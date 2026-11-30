@@ -200,6 +200,16 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 	if err = registerInstallScope(ctx, meta, s); err != nil {
 		return deferOnError(err)
 	}
+	if args[0] == "upgrade" {
+		// Keep the installed image and its provenance in the same upgrade
+		// transaction. The shared directory lock still lets this upgrader
+		// call the verified replacement to reconcile Agent integrations.
+		unlock, e := lockFile(ctx, filepath.Join(meta, ".upgrade-lock"))
+		if e != nil {
+			return deferOnError(errors.New("installation_busy"))
+		}
+		return func() { unlock(); d.Close() }, nil
+	}
 	return func() { d.Close() }, nil
 }
 
