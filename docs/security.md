@@ -272,10 +272,19 @@ epoch. Stop persists the intent before waking the server and waits for its
 lifetime lock to be released. It sends no signal to a PID.
 
 A presence grant for an active Pair permits an authenticated outbound WSS
-connection. Redirects and compression are disabled. The peer accepts a
-single fixed JSON challenge schema, at most 4096 bytes; the signed response
+connection. Redirects and compression are disabled. Presence accepts a
+fixed JSON challenge schema, at most 4096 bytes; the signed response
 contains identity, freshness and process generation. Local Pair keys,
 activation state and the current epoch are checked for each proof. A
 bounded nonce cache covers the current epoch and survives reconnects within
-it. The relay cannot sign a receipt. Native replies and Agent operations
-continue over their existing protocols. Read the [presence contract](runtime-presence-v1.md).
+it. The relay cannot sign a receipt. Read the [presence contract](runtime-presence-v1.md).
+
+Explicit per-Pair business consent can additionally enable only ordinary reply
+and Codex append inspect/send/status through [business wire v1](runtime-business-v1.md).
+Requests and receipts use independent HKDF/AES-GCM domains; business plaintext
+never enters relay storage or logs. Native source, lease, Agent grant and activation
+checks remain shared with trusted SSH. A persisted transport digest prevents a
+second handler invocation, and the original source store arbitrates all transports.
+Before a new native claim, the host rechecks cloud consent and then local stop,
+epoch and grant under the same lock as the source claim. Uncertain mutations remain
+query-only. This does not make cloud revocation and native consumption atomic.

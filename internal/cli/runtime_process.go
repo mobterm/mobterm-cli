@@ -125,7 +125,10 @@ func startRuntimeProcess(ctx context.Context, s Store, key string, r runtimeReco
 	// Only configuration needed for the runtime follows it out of the SSH
 	// session. Closed stdio is connected to the OS null device by os/exec.
 	cmd.Env = []string{"MOBTERM_CONFIG_DIR=" + s.Dir}
-	for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
+	// Native handlers need the trusted account's tool search and home paths.
+	// Do not inherit terminal selectors, Agent hooks, arbitrary debug variables,
+	// or SSH secrets; targets still come exclusively from verified source records.
+	for _, name := range []string{"HOME", "PATH", "USER", "LOGNAME", "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if v := os.Getenv(name); v != "" {
 			cmd.Env = append(cmd.Env, name+"="+v)
 		}

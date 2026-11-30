@@ -143,3 +143,12 @@ section with each running version, verified IPC state and relay observation
 (`connected`, `not_observed` or `unconfirmed`). After an
 interrupted rotation, repeat this command to recover the journaled operation.
 The result reports the active `credential_generation`.
+
+Business-capable installations additionally advertise `runtime_business_protocols:[1]`
+and `runtime_capabilities`. An explicit enrollment can include a sorted, unique
+`capabilities` list containing `agent.append/v2` and/or `agent.reply/v1`. Missing
+or empty means presence only. A new enrollment generation replaces the full set;
+it does not inherit prior business rights. Enrollment receipts echo the effective
+set, omitting it when empty. These optional capabilities never replace native
+Agent policy or activation. The [business wire](runtime-business-v1.md) specifies
+encryption, delivery, revocation, bounds and query-only handling of uncertainty.

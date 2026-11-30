@@ -158,16 +158,23 @@ func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f r
 			return result, err
 		}
 	}
+	if err = refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
+		return result, err
+	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return result, err
 	}
 	// Re-read both the immutable delivery and current activation after network I/O.
+	if err = runtimeBusinessClaim(ctx, s); err != nil {
+		unlock()
+		return result, err
+	}
 	if err = client.checkAppendOwner(ctx, r.Runtime); err != nil {
 		unlock()
 		return appendUnavailable(result, op, f, "codex_daemon_owner_changed"), nil
 	}
-	result, claimed, err := prepareAppend(s, p, op, f, grant, r.Runtime, result)
+	result, claimed, err := prepareAppend(ctx, s, p, op, f, grant, r.Runtime, result)
 	unlock()
 	if err != nil || !claimed {
 		return result, err
@@ -179,7 +186,7 @@ func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f r
 	return updateAppendEvidence(ctx, s, p, f, result, state, qid, reason, state == "queued")
 }
 
-func prepareAppend(s Store, p Pair, op string, f replyFrame, g InteractionCapabilities, verified codexRuntimeSource, result replyResult) (replyResult, bool, error) {
+func prepareAppend(ctx context.Context, s Store, p Pair, op string, f replyFrame, g InteractionCapabilities, verified codexRuntimeSource, result replyResult) (replyResult, bool, error) {
 	db, err := loadAppendStore(s)
 	if err != nil {
 		return result, false, err
@@ -225,6 +232,9 @@ func prepareAppend(s Store, p Pair, op string, f replyFrame, g InteractionCapabi
 		return result, false, err
 	}
 	if err = unusedReplyDecision(s, f.DecisionID, id); err != nil {
+		return result, false, err
+	}
+	if err = runtimeBusinessClaim(ctx, s); err != nil {
 		return result, false, err
 	}
 	f.Text, f.Proof = "", ""

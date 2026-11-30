@@ -164,7 +164,7 @@ func TestAppendNotificationClaimAndQuery(t *testing.T) {
 		if err != nil || cfg.(map[string]any)["async_enabled"] != (i == 0) {
 			t.Fatal("append enable changed async scope", err)
 		}
-		v, _, err = prepareAppend(fx.s, p, "inspect", f, interactionTestGrant(p), rt, replyResult{SourceID: source, OpportunityExpires: created + appendSourceTTL})
+		v, _, err = prepareAppend(ctx, fx.s, p, "inspect", f, interactionTestGrant(p), rt, replyResult{SourceID: source, OpportunityExpires: created + appendSourceTTL})
 		if err != nil || v.State != "eligible" || v.OpportunityExpires != created+appendSourceTTL {
 			t.Fatal("valid old notification could not obtain lease", v.State, err)
 		}
@@ -187,12 +187,12 @@ func TestAppendNotificationClaimAndQuery(t *testing.T) {
 		t.Fatal("append disable revoked async scope", err)
 	}
 	setConfig(p, 2, true)
-	res, claimed, err := prepareAppend(fx.s, p, "send", frames[0], interactionTestGrant(p), rt, replyResult{SourceID: source})
+	res, claimed, err := prepareAppend(ctx, fx.s, p, "send", frames[0], interactionTestGrant(p), rt, replyResult{SourceID: source})
 	if err != nil || claimed || res.Reason != "lease_expired" {
 		t.Fatal("disable/reenable revived old lease", err)
 	}
 	inspect := replyFrame{bodyIdentity: frames[0].bodyIdentity, Agent: "codex", Mode: appendMode, Expires: now + 30}
-	res, _, err = prepareAppend(fx.s, p, "inspect", inspect, interactionTestGrant(p), rt, replyResult{SourceID: source})
+	res, _, err = prepareAppend(ctx, fx.s, p, "inspect", inspect, interactionTestGrant(p), rt, replyResult{SourceID: source})
 	if err != nil || res.State != "eligible" {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestAppendNotificationClaimAndQuery(t *testing.T) {
 				return
 			}
 			defer unlock()
-			results[i], winners[i], e = prepareAppend(fx.s, fx.pairs[i], "send", frames[i], interactionTestGrant(fx.pairs[i]), rt, replyResult{SourceID: source})
+			results[i], winners[i], e = prepareAppend(ctx, fx.s, fx.pairs[i], "send", frames[i], interactionTestGrant(fx.pairs[i]), rt, replyResult{SourceID: source})
 			if e != nil {
 				t.Error(e)
 			}

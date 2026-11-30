@@ -586,6 +586,9 @@ func replyCommand(ctx context.Context, s Store, api API, op string, in io.Reader
 			return result, nil
 		}
 	}
+	if err = refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
+		return nil, err
+	}
 	unlock, err = s.lock(ctx)
 	if err != nil {
 		return nil, err
@@ -636,6 +639,9 @@ func replyCommand(ctx context.Context, s Store, api API, op string, in io.Reader
 		return nil, err
 	}
 	r.State = "decision_recorded"
+	if err = runtimeBusinessClaim(ctx, s); err != nil {
+		return nil, err
+	}
 	f.Proof = ""
 	r.VisibleSession = d.VisibleSession
 	r.Frame = &f

@@ -1,0 +1,680 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
+	raw, err := os.ReadFile(testdataDir + "/runtime-business-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Key              string `json:"key_base64"`
+		Origin           string
+		RequestPlaintext string `json:"request_plaintext"`
+		ReceiptPlaintext string `json:"receipt_plaintext"`
+		RequestAAD       string `json:"request_aad_base64"`
+		ReceiptAAD       string `json:"receipt_aad_base64"`
+		Request          runtimeBusinessEnvelope
+		Receipt          runtimeBusinessEnvelope
+	}
+	if err = json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := decode64(v.Key, 32)
+	for _, tc := range []struct {
+		e          runtimeBusinessEnvelope
+		plain, aad string
+	}{{v.Request, v.RequestPlaintext, v.RequestAAD}, {v.Receipt, v.ReceiptPlaintext, v.ReceiptAAD}} {
+		opened, err := openRuntimeBusiness(key, v.Origin, tc.e)
+		if err != nil || string(opened) != tc.plain {
+			t.Fatal("independent AES-GCM vector mismatch", err)
+		}
+		nonce, _ := base64.RawURLEncoding.DecodeString(tc.e.Nonce)
+		sealed, err := sealRuntimeBusiness(key, v.Origin, tc.e, []byte(tc.plain), nonce)
+		if err != nil || sealed != tc.e {
+			t.Fatal("ciphertext differs from independent implementation", err)
+		}
+		aad, _, err := tc.e.aad(v.Origin)
+		if err != nil || base64.StdEncoding.EncodeToString(aad) != tc.aad {
+			t.Fatal("AAD differs", err)
+		}
+	}
+	for _, mutate := range []func(*runtimeBusinessEnvelope){
+		func(e *runtimeBusinessEnvelope) { e.Type = "business_receipt" },
+		func(e *runtimeBusinessEnvelope) { e.V++ },
+		func(e *runtimeBusinessEnvelope) { e.PairID += "x" },
+		func(e *runtimeBusinessEnvelope) { e.InstallationID += "x" },
+		func(e *runtimeBusinessEnvelope) { e.RuntimeID = newRuntimeUUID() },
+		func(e *runtimeBusinessEnvelope) { e.RequestID = newRuntimeUUID() },
+		func(e *runtimeBusinessEnvelope) { e.RunEpoch = newRuntimeUUID() },
+		func(e *runtimeBusinessEnvelope) { e.CredentialGeneration++ },
+		func(e *runtimeBusinessEnvelope) { e.GrantGeneration++ },
+		func(e *runtimeBusinessEnvelope) { e.StopGeneration++ },
+		func(e *runtimeBusinessEnvelope) { e.Capability = "agent.append/v2" },
+		func(e *runtimeBusinessEnvelope) { e.Operation = "status" },
+		func(e *runtimeBusinessEnvelope) { e.IssuedAt-- },
+		func(e *runtimeBusinessEnvelope) { e.Deadline-- },
+		func(e *runtimeBusinessEnvelope) { e.Nonce = strings.Repeat("A", 16) },
+		func(e *runtimeBusinessEnvelope) { e.Ciphertext += "=" },
+	} {
+		e := v.Request
+		mutate(&e)
+		if _, err := openRuntimeBusiness(key, v.Origin, e); err == nil {
+			t.Fatal("modified routing identity accepted")
+		}
+	}
+	if _, err = openRuntimeBusiness(key, "https://other.invalid", v.Request); err == nil {
+		t.Fatal("cross-origin ciphertext accepted")
+	}
+}
+
+func businessRuntimeFixture(t *testing.T, fx replyFixture, capabilities []string) runtimeRecord {
+	t.Helper()
+	p := fx.pairs[0]
+	q := runtimeRequest{V: 1, APIURL: p.APIURL, InstallationID: p.InstallationID}
+	if _, err := manageRuntime(t.Context(), fx.s, "status", q, false); err != nil {
+		t.Fatal(err)
+	}
+	r, err := readRuntimeRecord(fx.s, digest(p.APIURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Epoch = newRuntimeUUID()
+	for _, p := range fx.pairs {
+		r.Grants[p.PairID] = runtimeGrant{Generation: 1, OperationID: newRuntimeUUID(), KeyDigest: digest(p.EncryptionKey), Capabilities: capabilities}
+	}
+	if err = saveRuntimeRecord(fx.s, digest(p.APIURL), r); err != nil {
+		t.Fatal(err)
+	}
+	base := fx.api.Client.Transport
+	fx.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.Path, "/runtime/v1/connect/"+r.ID+"/grants/") {
+			pair := strings.TrimPrefix(req.URL.Path, "/runtime/v1/connect/"+r.ID+"/grants/")
+			if req.Header.Get("Authorization") != "Bearer "+r.Connector {
+				t.Error("business grant check did not use connector authority")
+			}
+			grant := r.Grants[pair]
+			raw, _ := json.Marshal(map[string]any{"pair_id": pair, "runtime_id": r.ID, "installation_id": r.Installation,
+				"credential_generation": r.CredentialGeneration, "grant_generation": grant.Generation, "enabled": true, "capabilities": grant.Capabilities})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(raw))}, nil
+		}
+		return base.RoundTrip(req)
+	})
+	return r
+}
+
+func businessRequestFixture(t *testing.T, r runtimeRecord, p Pair, capability, operation string, f replyFrame) runtimeBusinessEnvelope {
+	t.Helper()
+	key, _ := decode64(p.EncryptionKey, 32)
+	f.Proof, _ = replyMAC(key, operation, f)
+	raw, err := json.Marshal(runtimeBusinessRequest{capability, operation, f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	e := runtimeBusinessEnvelope{Type: "business_request", V: 1, RuntimeID: r.ID, InstallationID: r.Installation,
+		PairID: p.PairID, RequestID: newRuntimeUUID(), CredentialGeneration: r.CredentialGeneration,
+		GrantGeneration: r.Grants[p.PairID].Generation, RunEpoch: r.Epoch, StopGeneration: r.Generation,
+		Capability: capability, Operation: operation, IssuedAt: now - 5, Deadline: now + 25}
+	e, err = sealRuntimeBusiness(key, r.APIURL, e, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func businessResultFixture(t *testing.T, p Pair, receipt *runtimeBusinessEnvelope) (runtimeBusinessReply, replyResult) {
+	t.Helper()
+	if receipt == nil {
+		t.Fatal("missing authenticated receipt")
+	}
+	key, _ := decode64(p.EncryptionKey, 32)
+	raw, err := openRuntimeBusiness(key, p.APIURL, *receipt)
+	var result runtimeBusinessReply
+	if err != nil || decodeQuickResultObject(raw, &result) != nil {
+		t.Fatal("unreadable business receipt", err)
+	}
+	var native replyResult
+	if result.OK && json.Unmarshal(result.Result, &native) != nil {
+		t.Fatal("invalid original native receipt")
+	}
+	return result, native
+}
+
+func callBusinessFixture(t *testing.T, fx replyFixture, r runtimeRecord, e runtimeBusinessEnvelope) (*runtimeBusinessEnvelope, runtimeBusinessReply, replyResult) {
+	t.Helper()
+	raw, _ := json.Marshal(e)
+	receipt, err := handleRuntimeBusiness(t.Context(), fx.s, digest(r.APIURL), r, fx.api, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p Pair
+	for _, pair := range fx.pairs {
+		if pair.PairID == e.PairID {
+			p = pair
+		}
+	}
+	result, native := businessResultFixture(t, p, receipt)
+	return receipt, result, native
+}
+
+func TestRuntimeBusinessGrantAndTypedBoundary(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, nil)
+	p := fx.pairs[0]
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	_, result, _ := callBusinessFixture(t, fx, r, e)
+	if result.OK || result.Error != "runtime_capability_not_authorized" {
+		t.Fatal("presence grant became business permission", result)
+	}
+	g := r.Grants[p.PairID]
+	g.Capabilities = []string{"agent.reply/v1"}
+	r.Grants[p.PairID] = g
+	if err := saveRuntimeRecord(fx.s, digest(r.APIURL), r); err != nil {
+		t.Fatal(err)
+	}
+	_, result, native := callBusinessFixture(t, fx, r, e)
+	if !result.OK || native.State != "eligible" {
+		t.Fatal(result, native)
+	}
+	key, _ := decode64(p.EncryptionKey, 32)
+	raw, _ := openRuntimeBusiness(key, p.APIURL, e)
+	var q runtimeBusinessRequest
+	_ = json.Unmarshal(raw, &q)
+	for _, op := range []string{"configure", "reopen", "host", "navigation-confirm", "latest", "authorize"} {
+		q.Operation = op
+		body, _ := json.Marshal(q)
+		if _, err := parseRuntimeBusinessRequest(body, e, p); err == nil {
+			t.Fatal("exposed non-allowlisted operation", op)
+		}
+	}
+	q.Operation = "inspect"
+	q.Capability = "agent.append/v2"
+	body, _ := json.Marshal(q)
+	if _, err := parseRuntimeBusinessRequest(body, e, p); err == nil {
+		t.Fatal("capability substitution accepted")
+	}
+	for _, invalid := range []string{
+		strings.TrimSuffix(string(raw), "}") + `,"command":"arbitrary"}`,
+		strings.TrimSuffix(string(raw), "}") + `,"operation":"send"}`,
+		strings.Replace(string(raw), `"expires_at"`, `"Expires_At"`, 1),
+	} {
+		if _, err := parseRuntimeBusinessRequest([]byte(invalid), e, p); err == nil {
+			t.Fatal("unknown or duplicate field accepted")
+		}
+	}
+	outer, _ := json.Marshal(e)
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(outer, &fields)
+	for _, value := range []json.RawMessage{nil, json.RawMessage("null")} {
+		if value == nil {
+			delete(fields, "stop_generation")
+		} else {
+			fields["stop_generation"] = value
+		}
+		malformed, _ := json.Marshal(fields)
+		if _, err := handleRuntimeBusiness(t.Context(), fx.s, digest(r.APIURL), r, fx.api, malformed); err == nil {
+			t.Fatal("missing or null required envelope field accepted")
+		}
+	}
+}
+
+func TestRuntimeBusinessEnrollmentRequiresIndependentGeneration(t *testing.T) {
+	s, q, initial := runtimeFixture(t, "https://fixture.invalid")
+	p := testPair(q.InstallationID, q.APIURL)
+	if err := s.savePair(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	q.PairID, q.OperationID, q.GrantGeneration, q.Generation = p.PairID, newRuntimeUUID(), 1, &initial.Generation
+	enroll := func(q runtimeRequest) (runtimeStatus, error) {
+		value, err := runtimeCommand(t.Context(), s, []string{"enroll", "--stdin-frame", "--json"}, bytes.NewReader(framed(q)))
+		if err != nil {
+			return runtimeStatus{}, err
+		}
+		return value.(runtimeStatus), nil
+	}
+	presence, err := enroll(q)
+	if err != nil || len(presence.Capabilities) != 0 {
+		t.Fatal("legacy enrollment acquired business capabilities", presence, err)
+	}
+	q.Capabilities = runtimeBusinessCapabilities
+	if _, err = enroll(q); err == nil {
+		t.Fatal("same enrollment silently expanded authorization")
+	}
+	q.GrantGeneration, q.OperationID, q.Generation = 2, newRuntimeUUID(), &presence.Generation
+	business, err := enroll(q)
+	if err != nil || !reflect.DeepEqual(business.Capabilities, runtimeBusinessCapabilities) {
+		t.Fatal("explicit business enrollment failed", business, err)
+	}
+	retry, err := enroll(q)
+	if err != nil || retry.Generation != business.Generation {
+		t.Fatal("identical business enrollment was not idempotent", err)
+	}
+	q.Capabilities = nil
+	q.GrantGeneration, q.OperationID, q.Generation = 3, newRuntimeUUID(), &business.Generation
+	downgraded, err := enroll(q)
+	r, readErr := readRuntimeRecord(s, digest(q.APIURL))
+	if err != nil || readErr != nil || len(downgraded.Capabilities) != 0 || len(r.Grants[p.PairID].Capabilities) != 0 {
+		t.Fatal("presence-only re-enrollment retained business rights", err, readErr)
+	}
+	for _, caps := range [][]string{{"agent.reply/v1", "agent.reply/v1"}, {"agent.reply/v1", "agent.append/v2"}, {"arbitrary.exec/v1"}} {
+		q.Capabilities = caps
+		q.GrantGeneration, q.OperationID, q.Generation = 4, newRuntimeUUID(), &downgraded.Generation
+		if _, err = enroll(q); err == nil {
+			t.Fatal("noncanonical or unknown capability accepted")
+		}
+	}
+}
+
+func TestRuntimeBusinessUpgradePreservesActiveAuthorization(t *testing.T) {
+	scopes := []runtimeUpdateScope{{record: runtimeRecord{Grants: map[string]runtimeGrant{"fixture": {Generation: 1}}}}}
+	if !runtimeBusinessUpgradeCompatible(scopes, nil, nil) {
+		t.Fatal("presence-only scope lost legacy upgrade compatibility")
+	}
+	scopes[0].record.Grants["fixture"] = runtimeGrant{Generation: 2, Capabilities: runtimeBusinessCapabilities}
+	if runtimeBusinessUpgradeCompatible(scopes, nil, runtimeBusinessCapabilities) ||
+		runtimeBusinessUpgradeCompatible(scopes, []int{1}, []string{"agent.reply/v1"}) {
+		t.Fatal("active business grant accepted an incompatible replacement")
+	}
+	if !runtimeBusinessUpgradeCompatible(scopes, []int{1}, runtimeBusinessCapabilities) {
+		t.Fatal("compatible candidate was rejected")
+	}
+}
+
+// The native owner has already been verified at this boundary. The independent
+// Codex socket tests cover that I/O; this test covers the shared durable claim
+// and an encrypted query of its authoritative receipt without opening a socket.
+func TestRuntimeBusinessAppendClaimGateAndStatus(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	ctx := t.Context()
+	now := time.Now().Unix()
+	rt := codexRuntimeSource{Installation: p.InstallationID, Home: t.TempDir(), Socket: "/fixture/socket", UID: os.Geteuid(), PeerPID: 22, PeerBirth: "birth"}
+	source, err := registerAppendSource(fx.s, rt, appendThreadFixture, appendTurnFixture, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := loadAppendStore(fx.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fx.frames[0]
+	f.V, f.Agent, f.Mode, f.Expires = 2, "codex", appendMode, now+30
+	db.Sources[source].Participants[p.PairID] = appendParticipant{Origin: p.APIURL, Event: f.Event, Envelope: f.Envelope}
+	if err = db.save(fx.s); err != nil {
+		t.Fatal(err)
+	}
+	cfg := replyTestConfig(p, 3, 0, true)
+	cfg.V, cfg.Mode, cfg.Agent = 2, appendMode, "codex"
+	key, _ := decode64(p.EncryptionKey, 32)
+	cfg.Proof, _ = cfg.mac(key)
+	if _, err = replyConfiguration(ctx, fx.s, fx.api, "configure", bytes.NewReader(interactionFrameBytes(cfg))); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := fx.s.lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspected, _, err := prepareAppend(ctx, fx.s, p, "inspect", f, interactionTestGrant(p), rt, replyResult{SourceID: source})
+	unlock()
+	if err != nil || inspected.State != "eligible" {
+		t.Fatal(inspected, err)
+	}
+	f.SourceID, f.Lease, f.PolicyGeneration, f.ActivationRevision = source, inspected.Lease, inspected.Generation, inspected.ActivationRevision
+	f.Action, f.DecisionID, f.ClientID, f.Text = "send", randomID(), randomID(), "原样 Codex 🙂\n"
+	f.ResponseDigest = digest(f.Text)
+	e := businessRequestFixture(t, r, p, "agent.append/v2", "send", f)
+	gate := &runtimeBusinessGate{Key: digest(p.APIURL), Envelope: e, Capability: e.Capability, Pair: p}
+	runtimeCtx := context.WithValue(ctx, runtimeBusinessContextKey{}, gate)
+	claim := func(want string) {
+		t.Helper()
+		unlock, err := fx.s.lock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, claimed, err := prepareAppend(runtimeCtx, fx.s, p, "send", f, interactionTestGrant(p), rt, replyResult{SourceID: source})
+		unlock()
+		if err == nil || err.Error() != want || claimed {
+			t.Fatal("invalid Runtime authorization crossed append claim", claimed, err)
+		}
+		db, err := loadAppendStore(fx.s)
+		if err != nil || db.Sources[source].Decision != nil {
+			t.Fatal("rejected Runtime request left a native claim", err)
+		}
+	}
+	claim("runtime_cloud_grant_unconfirmed")
+	if err = refreshRuntimeBusinessGrant(runtimeCtx, fx.s, fx.api); err != nil {
+		t.Fatal(err)
+	}
+	stopped := r
+	stopped.ManualStop = true
+	if err = saveRuntimeRecord(fx.s, gate.Key, stopped); err != nil {
+		t.Fatal(err)
+	}
+	claim("runtime_epoch_changed")
+	if err = saveRuntimeRecord(fx.s, gate.Key, r); err != nil {
+		t.Fatal(err)
+	}
+	gate.CloudChecked = time.Now().Add(-3 * time.Second)
+	claim("runtime_cloud_grant_unconfirmed")
+	if err = refreshRuntimeBusinessGrant(runtimeCtx, fx.s, fx.api); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err = fx.s.lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, claimed, err := prepareAppend(runtimeCtx, fx.s, p, "send", f, interactionTestGrant(p), rt, replyResult{SourceID: source})
+	unlock()
+	if err != nil || !claimed || native.State != "delivery_unknown" {
+		t.Fatal("valid Runtime append did not share native durable claim", native, claimed, err)
+	}
+	// A native admission is persisted before the transport receives its result.
+	// A fresh encrypted status must recover that same original Decision.
+	f.Text = ""
+	if _, err = updateAppendEvidence(ctx, fx.s, p, f, native, "admitted", "fixture-queue", "", true); err != nil {
+		t.Fatal(err)
+	}
+	status := businessRequestFixture(t, r, p, "agent.append/v2", "status", f)
+	_, reply, got := callBusinessFixture(t, fx, r, status)
+	if !reply.OK || got.State != "admitted" || got.Decision != f.DecisionID || got.ClientID != f.ClientID || !got.AckConfirmed {
+		t.Fatal("Runtime append status lost native receipt", reply, got)
+	}
+}
+
+func TestRuntimeBusinessSharesSourceClaimAndRecoversLostReceipt(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	f := replySendFrame(fx.frames[0], fx.record, "  原样回复🙂\n$(literal only)  ")
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "send", f)
+	first, result, native := callBusinessFixture(t, fx, r, e)
+	if !result.OK || native.State != "decision_recorded" || native.Decision != f.DecisionID {
+		t.Fatal(result, native)
+	}
+	// Pretend the WSS response was lost. The identical ciphertext is a cached
+	// response, never a second handler dispatch or a new source claim.
+	again, _, _ := callBusinessFixture(t, fx, r, e)
+	if *again != *first {
+		t.Fatal("duplicate request did not return the exact persisted ciphertext")
+	}
+	other := replySendFrame(fx.frames[1], fx.record, "competing SSH decision")
+	ssh, err := replyRequest(t.Context(), fx.s, fx.api, fx.pairs[1], "send", other)
+	if err != nil || ssh.State != "other_decision" || ssh.Decision != "" {
+		t.Fatal("SSH did not share the cloud source claim", ssh, err)
+	}
+	f.Text = ""
+	ssh, err = replyRequest(t.Context(), fx.s, fx.api, p, "status", f)
+	if err != nil || ssh.State != "decision_recorded" || ssh.Decision != f.DecisionID {
+		t.Fatal("lost cloud receipt not recoverable through SSH status", ssh, err)
+	}
+	saved, err := readReply(fx.s, fx.record.SourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := fx.s.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := claimReplyLocked(fx.s, saved, p, interactionTestGrant(p))
+	unlock()
+	if err != nil || out.(map[string]any)["text"] != "  原样回复🙂\n$(literal only)  " {
+		t.Fatal("native handler changed bytes", err)
+	}
+	if _, err := claimReplyLocked(fx.s, saved, p, interactionTestGrant(p)); err == nil {
+		t.Fatal("native claim was repeated")
+	}
+	journal, err := os.ReadFile(runtimeBusinessJournalPath(fx.s, digest(r.APIURL)))
+	if err != nil || bytes.Contains(journal, []byte("原样回复")) || bytes.Contains(journal, []byte(f.DecisionID)) {
+		t.Fatal("transport journal contains business plaintext", err)
+	}
+}
+
+func TestRuntimeBusinessConcurrentSSHClaim(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	f := replySendFrame(fx.frames[0], fx.record, "cloud")
+	e := businessRequestFixture(t, r, fx.pairs[0], "agent.reply/v1", "send", f)
+	var states [2]string
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, v, n := callBusinessFixture(t, fx, r, e)
+		if !v.OK {
+			t.Error(v)
+		}
+		states[0] = n.State
+	})
+	wg.Go(func() {
+		q := replySendFrame(fx.frames[1], fx.record, "ssh")
+		n, err := replyRequest(t.Context(), fx.s, fx.api, fx.pairs[1], "send", q)
+		if err != nil {
+			t.Error(err)
+		}
+		states[1] = n.State
+	})
+	wg.Wait()
+	if !reflect.DeepEqual(states[:], []string{"decision_recorded", "other_decision"}) &&
+		!reflect.DeepEqual(states[:], []string{"other_decision", "decision_recorded"}) {
+		t.Fatal("cross-transport source did not have exactly one winner", states)
+	}
+}
+
+func TestRuntimeBusinessStopBeforeClaim(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	f := replySendFrame(fx.frames[0], fx.record, "must not be claimed")
+	e := businessRequestFixture(t, r, fx.pairs[0], "agent.reply/v1", "send", f)
+	entered, release := make(chan struct{}), make(chan struct{})
+	base := fx.api.Client.Transport
+	var once sync.Once
+	fx.api.Client = &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/interaction-capabilities") {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+		return base.RoundTrip(req)
+	})}
+	raw, _ := json.Marshal(e)
+	finished := make(chan *runtimeBusinessEnvelope, 1)
+	go func() {
+		out, err := handleRuntimeBusiness(t.Context(), fx.s, digest(r.APIURL), r, fx.api, raw)
+		if err != nil {
+			t.Error(err)
+		}
+		finished <- out
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("handler did not reach authorization request")
+	}
+	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}
+	if _, err := manageRuntime(t.Context(), fx.s, "stop", q, true); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	receipt := <-finished
+	result, _ := businessResultFixture(t, fx.pairs[0], receipt)
+	saved, err := readReply(fx.s, fx.record.SourceID)
+	if err != nil || result.OK || result.Error != "runtime_epoch_changed" || saved.Frame != nil {
+		t.Fatal("stop did not linearize before claim", result, err)
+	}
+}
+
+func TestRuntimeBusinessEnvelopeExpiryAndConflict(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	key, _ := decode64(p.EncryptionKey, 32)
+	plain, _ := openRuntimeBusiness(key, p.APIURL, e)
+	for _, tc := range []struct {
+		issued, deadline int64
+		reason           string
+	}{
+		{time.Now().Unix() + 10, time.Now().Unix() + 40, "runtime_clock_skew"},
+		{time.Now().Unix() - 30, time.Now().Unix(), "runtime_request_expired"},
+	} {
+		q := e
+		q.IssuedAt, q.Deadline = tc.issued, tc.deadline
+		q, _ = sealRuntimeBusiness(key, p.APIURL, q, plain, nil)
+		_, result, _ := callBusinessFixture(t, fx, r, q)
+		if result.Error != tc.reason {
+			t.Fatal(tc.reason, result)
+		}
+	}
+	_, result, _ := callBusinessFixture(t, fx, r, e)
+	if !result.OK {
+		t.Fatal(result)
+	}
+	changed, _ := sealRuntimeBusiness(key, p.APIURL, e, plain, nil)
+	_, result, _ = callBusinessFixture(t, fx, r, changed)
+	if result.Error != "runtime_request_conflict" {
+		t.Fatal("request ID allowed new ciphertext", result)
+	}
+}
+
+func TestRuntimeBusinessCloudRevocationBeforeLocalSync(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	f := replySendFrame(fx.frames[0], fx.record, "must remain unclaimed after cloud revoke")
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "send", f)
+	base := fx.api.Client.Transport
+	fx.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/grants/") {
+			// Local grant is intentionally still enabled: the App revoked at
+			// the relay first while its SSH reconciliation is unavailable.
+			return &http.Response{StatusCode: 403, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}
+		return base.RoundTrip(req)
+	})
+	_, result, _ := callBusinessFixture(t, fx, r, e)
+	saved, err := readReply(fx.s, fx.record.SourceID)
+	if err != nil || result.OK || result.Error != "runtime_cloud_grant_unconfirmed" || saved.Frame != nil {
+		t.Fatal("cloud revocation was bypassed by stale local consent", result, err)
+	}
+}
+
+func TestRuntimeBusinessJournalBoundsAndRetention(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	key := digest(r.APIURL)
+	now := time.Now().Unix()
+	j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{
+		digest("old"):  {Digest: digest("old-cipher"), Recorded: now - 86400},
+		digest("keep"): {Digest: digest("keep-cipher"), Recorded: now - 600, Receipt: &runtimeBusinessEnvelope{Type: "business_receipt"}},
+	}}
+	if err := saveRuntimeBusinessJournal(fx.s, key, j); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadRuntimeBusinessJournal(fx.s, key, now)
+	if err != nil || len(got.Attempts) != 1 || got.Attempts[digest("keep")].Receipt != nil {
+		t.Fatal("receipt TTL erased responsibility or retained ciphertext", got, err)
+	}
+	for i := 0; i < 1024; i++ {
+		got.Attempts[digest(string(rune(i+1)))] = runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: now}
+	}
+	if err := saveRuntimeBusinessJournal(fx.s, key, got); err != nil {
+		t.Fatal(err)
+	}
+	e := businessRequestFixture(t, r, fx.pairs[0], "agent.reply/v1", "inspect", fx.frames[0])
+	_, result, _ := callBusinessFixture(t, fx, r, e)
+	if result.OK || result.Error != "runtime_journal_unavailable" {
+		t.Fatal("overflow did not fail closed", result)
+	}
+}
+
+func TestRuntimeBusinessWebSocketAndOriginalHandler(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	requests := make(chan runtimeBusinessEnvelope, 1)
+	results := make(chan runtimeBusinessEnvelope, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer "+r.Connector {
+			t.Error("wrong WSS authority")
+		}
+		c, err := websocket.Accept(w, req, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.CloseNow()
+		e := <-requests
+		// An unknown business operation must not reach a handler or terminate
+		// the connector used by the subsequent valid request.
+		bad := e
+		bad.Operation = "configure"
+		for _, value := range []runtimeBusinessEnvelope{bad, e} {
+			raw, _ := json.Marshal(value)
+			if err = c.Write(ctx, websocket.MessageText, raw); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		_, raw, err := c.Read(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var result runtimeBusinessEnvelope
+		if err = json.Unmarshal(raw, &result); err != nil {
+			t.Error(err)
+			return
+		}
+		results <- result
+		<-ctx.Done()
+	}))
+	defer server.Close()
+	// The test HTTP transport sends only the connector route to this local TLS
+	// peer; Pair/native identity remains the original fixture throughout.
+	endpoint, _ := url.Parse(server.URL)
+	transport := server.Client().Transport
+	client := &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+		copy := req.Clone(req.Context())
+		copy.URL.Host = endpoint.Host
+		return transport.RoundTrip(copy)
+	})}
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	requests <- e
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &atomic.Bool{}, fx.api)
+	}()
+	select {
+	case receipt := <-results:
+		result, native := businessResultFixture(t, p, &receipt)
+		if !result.OK || native.State != "eligible" {
+			t.Fatal(result, native)
+		}
+	case <-ctx.Done():
+		t.Fatal("business WSS handler did not reply")
+	}
+	cancel()
+	<-done
+}

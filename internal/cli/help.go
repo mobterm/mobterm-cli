@@ -51,8 +51,8 @@ var helpGroups = []helpGroup{
 			{name: "stop", summary: "Persist the stop intent and stop the verified runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "restart", summary: "Replace the running process for this installation.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "rotate-connector", summary: "Replace the installation connector credential.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
-			{name: "enroll", summary: "Authorize signed presence for a verified local pair.", usage: "--stdin-frame --json"},
-			{name: "revoke", summary: "Withdraw local presence authorization for a pair.", usage: "--stdin-frame --json"},
+			{name: "enroll", summary: "Authorize presence and explicit capabilities for a pair.", usage: "--stdin-frame --json"},
+			{name: "revoke", summary: "Withdraw local runtime authorization for a pair.", usage: "--stdin-frame --json"},
 		}},
 		{name: "outbox", summary: "Inspect or retry queued notifications.", children: []helpTopic{
 			{name: "status", summary: "Show the local delivery queue.", usage: "[--pair ID] [--json]", example: "outbox status --json"},

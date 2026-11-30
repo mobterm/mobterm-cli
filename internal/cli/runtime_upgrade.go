@@ -93,6 +93,19 @@ type runtimeUpdateReport struct {
 	Scopes           []runtimeVersionCheck `json:"scopes,omitempty"`
 }
 
+func runtimeBusinessUpgradeCompatible(scopes []runtimeUpdateScope, protocols []int, capabilities []string) bool {
+	for _, scope := range scopes {
+		for _, grant := range scope.record.Grants {
+			for _, capability := range grant.Capabilities {
+				if !slices.Contains(protocols, 1) || !slices.Contains(capabilities, capability) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport) error {
 	dir, release, err := lockRuntimeRegistry(ctx, dest)
 	if err != nil {
@@ -143,11 +156,16 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 		wire, code := installedCLI(probe, candidate, "capabilities", "--json")
 		cancel()
 		var caps struct {
-			Version   string `json:"version"`
-			Protocols []int  `json:"runtime_lifecycle_protocols"`
+			Version           string   `json:"version"`
+			Protocols         []int    `json:"runtime_lifecycle_protocols"`
+			BusinessProtocols []int    `json:"runtime_business_protocols"`
+			Capabilities      []string `json:"runtime_capabilities"`
 		}
 		if code != 0 || json.Unmarshal(wire, &caps) != nil || caps.Version != target || !slices.Contains(caps.Protocols, 1) {
 			return errors.New("runtime_target_incompatible_stop_first")
+		}
+		if !runtimeBusinessUpgradeCompatible(running, caps.BusinessProtocols, caps.Capabilities) {
+			return errors.New("runtime_target_business_incompatible")
 		}
 	}
 	var drained []runtimeUpdateScope

@@ -34,22 +34,27 @@ CONTENT_RULES = {
         rb"(?:\bWF-\d+\.\d+\b|\b(?:IMP|FIX|REV)-R\d+-v\d+\.\d+\b)"),
 }
 # These published protocol vectors use the bytes 0 through 31 as their key.
-# Pin the exact key/key_base64 line for each reviewed file. A changed value,
+# Pin exact key and derived-key lines for each reviewed file. A changed value,
 # another path, or any other detector must still fail.
 LINE_DIGEST = "1a2557153af0b29be6cda114f75e229c40c5a10b2f1238595546f0a4555daf1b"
 BASE64_LINE_DIGEST = "7230b6923176ff48487d8895a298232249750ce323904e79c059c79b9b107d9c"
 VECTOR_LINES = {
-    "testdata/approval-v2.json": LINE_DIGEST,
-    "testdata/interaction-v1.json": BASE64_LINE_DIGEST,
-    "testdata/message-body-v1.json": BASE64_LINE_DIGEST,
-    "testdata/protocol-v1-extended.json": LINE_DIGEST,
-    "testdata/protocol-v1-summary.json": LINE_DIGEST,
-    "testdata/protocol-v1.json": LINE_DIGEST,
-    "testdata/protocol-v2-summary.json": LINE_DIGEST,
-    "testdata/protocol-v2.json": LINE_DIGEST,
-    "testdata/quick-command-result-v1.json": LINE_DIGEST,
-    "testdata/reply-v1.json": BASE64_LINE_DIGEST,
-    "testdata/reply-v2.json": BASE64_LINE_DIGEST,
+    "testdata/approval-v2.json": {LINE_DIGEST},
+    "testdata/interaction-v1.json": {BASE64_LINE_DIGEST},
+    "testdata/message-body-v1.json": {BASE64_LINE_DIGEST},
+    "testdata/protocol-v1-extended.json": {LINE_DIGEST},
+    "testdata/protocol-v1-summary.json": {LINE_DIGEST},
+    "testdata/protocol-v1.json": {LINE_DIGEST},
+    "testdata/protocol-v2-summary.json": {LINE_DIGEST},
+    "testdata/protocol-v2.json": {LINE_DIGEST},
+    "testdata/quick-command-result-v1.json": {LINE_DIGEST},
+    "testdata/reply-v1.json": {BASE64_LINE_DIGEST},
+    "testdata/reply-v2.json": {BASE64_LINE_DIGEST},
+    "testdata/runtime-business-v1.json": {
+        BASE64_LINE_DIGEST,
+        "d9c6c4fbe8a22a7f0b111195573937d7954a8c75deaf94ba8ad84542b69033b3",
+        "9244a70490667522766929a5f10a91b79cc0fafdb7bf7acc8ecc3be4ecec415f",
+    },
 }
 
 
@@ -362,7 +367,7 @@ def run(args):
                 lines = raw.split(b"\n")
                 if number <= len(lines):
                     digest = hashlib.sha256(lines[number - 1]).hexdigest()
-                    if digest == VECTOR_LINES[name]:
+                    if digest in VECTOR_LINES[name]:
                         continue
             findings.add((parts, oid, number, rule))
 

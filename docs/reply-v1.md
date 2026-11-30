@@ -4,6 +4,11 @@ The App queries the exact notification copy through the paired host. A reply is 
 
 Codex conversation append has its own [reply wire v2](reply-v2.md).
 
+Compatible, explicitly authorized clients may wrap inspect/send/status in
+[Runtime business wire v1](runtime-business-v1.md). This preserves the SSH wire,
+HMAC, original source and native claim/receipt rules described here. Configuration
+and other management operations remain on trusted SSH.
+
 ## Discovery and local activation
 
 `status --installation-json --read-only` advertises `reply_protocols:[1,2]` and `reply_modes:["thread_append"]`. An absent version leaves notifications, Jump to and existing native interactions usable. Native support also requires the correct loaded adapter and source. Wire v1 Codex replies return `ordinary_reply_unavailable`, including shared and embedded/profile modes. A loaded logical thread does not identify the original TUI incarnation.

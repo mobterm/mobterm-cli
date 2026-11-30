@@ -215,3 +215,10 @@ has stopped. Multiple saved connections to the same installation and origin
 share one process. A manual stop affects those connections and suppresses
 automatic ensure until explicitly started again. No boot service is installed.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
+
+Compatible clients can separately enable encrypted Agent replies for a Pair.
+This does not enable any previously disabled Agent or native adapter. The runtime
+then handles only the existing ordinary reply and Codex append operations. If a
+submission's result is unknown, query that same decision instead of sending it
+again. Disabling business access can retain signed presence. See the
+[business transport contract](runtime-business-v1.md).

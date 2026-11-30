@@ -29,6 +29,8 @@ func readCapabilities(s Store) (map[string]any, error) {
 		"server_time": time.Now().Unix(), "execution_backends": []string{},
 		"quick_command_result_protocols": []int{1},
 		"runtime_lifecycle_protocols":    []int{1},
+		"runtime_business_protocols":     []int{1},
+		"runtime_capabilities":           runtimeBusinessCapabilities,
 		"hooks_reconcile":                1,
 		"doctor_protocols":               []int{1},
 		"limits": map[string]int{"frame_bytes": maxFrame, "response_bytes": maxDiscoveryOutput,

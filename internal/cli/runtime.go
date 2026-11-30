@@ -11,25 +11,28 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
 type runtimeRequest struct {
-	V               int    `json:"v"`
-	APIURL          string `json:"api_url"`
-	InstallationID  string `json:"installation_id"`
-	RuntimeID       string `json:"runtime_id,omitempty"`
-	OperationID     string `json:"operation_id,omitempty"`
-	Generation      *int64 `json:"stop_generation,omitempty"`
-	PairID          string `json:"pair_id,omitempty"`
-	GrantGeneration int64  `json:"grant_generation,omitempty"`
+	V               int      `json:"v"`
+	APIURL          string   `json:"api_url"`
+	InstallationID  string   `json:"installation_id"`
+	RuntimeID       string   `json:"runtime_id,omitempty"`
+	OperationID     string   `json:"operation_id,omitempty"`
+	Generation      *int64   `json:"stop_generation,omitempty"`
+	PairID          string   `json:"pair_id,omitempty"`
+	GrantGeneration int64    `json:"grant_generation,omitempty"`
+	Capabilities    []string `json:"capabilities,omitempty"`
 }
 
 type runtimeGrant struct {
-	Generation  int64  `json:"generation"`
-	OperationID string `json:"operation_id"`
-	KeyDigest   string `json:"key_digest,omitempty"`
+	Generation   int64    `json:"generation"`
+	OperationID  string   `json:"operation_id"`
+	KeyDigest    string   `json:"key_digest,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type runtimeRotation struct {
@@ -56,22 +59,25 @@ type runtimeRecord struct {
 }
 
 type runtimeStatus struct {
-	RelayConnected       bool   `json:"relay_connected,omitempty"`
-	V                    int    `json:"v"`
-	APIURL               string `json:"api_url"`
-	Installation         string `json:"installation_id"`
-	ID                   string `json:"runtime_id"`
-	Epoch                string `json:"run_epoch"`
-	Generation           int64  `json:"stop_generation"`
-	ManualStop           bool   `json:"manual_stop"`
-	State                string `json:"state"`
-	InstalledVersion     string `json:"installed_version"`
-	RunningVersion       string `json:"running_version,omitempty"`
-	Reason               string `json:"reason,omitempty"`
-	ConnectorHash        string `json:"connector_hash,omitempty"`
-	EnrollmentID         string `json:"enrollment_id,omitempty"`
-	GrantGeneration      int64  `json:"grant_generation,omitempty"`
-	CredentialGeneration int64  `json:"credential_generation,omitempty"`
+	RelayConnected       bool     `json:"relay_connected,omitempty"`
+	V                    int      `json:"v"`
+	APIURL               string   `json:"api_url"`
+	Installation         string   `json:"installation_id"`
+	ID                   string   `json:"runtime_id"`
+	Epoch                string   `json:"run_epoch"`
+	Generation           int64    `json:"stop_generation"`
+	ManualStop           bool     `json:"manual_stop"`
+	State                string   `json:"state"`
+	InstalledVersion     string   `json:"installed_version"`
+	RunningVersion       string   `json:"running_version,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
+	ConnectorHash        string   `json:"connector_hash,omitempty"`
+	EnrollmentID         string   `json:"enrollment_id,omitempty"`
+	GrantGeneration      int64    `json:"grant_generation,omitempty"`
+	CredentialGeneration int64    `json:"credential_generation,omitempty"`
+	BusinessProtocols    []int    `json:"runtime_business_protocols,omitempty"`
+	RuntimeCapabilities  []string `json:"runtime_capabilities,omitempty"`
+	Capabilities         []string `json:"capabilities,omitempty"`
 }
 
 func newRuntimeUUID() string {
@@ -116,6 +122,11 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 	owner, err := runtimeOwner(s)
 	if err != nil || r.V != 1 || r.Owner != owner || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
 		return r, errors.New("runtime_identity_changed")
+	}
+	for _, grant := range r.Grants {
+		if !validRuntimeCapabilities(grant.Capabilities) {
+			return r, errors.New("runtime_grant_invalid")
+		}
 	}
 	return r, nil
 }
@@ -170,6 +181,9 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	hasGrant := op == "enroll" || op == "revoke"
 	if hasGrant && (!opaqueID.MatchString(q.PairID) || q.GrantGeneration <= 0) || !hasGrant && (q.PairID != "" || q.GrantGeneration != 0) {
 		return nil, errors.New("invalid_runtime_grant")
+	}
+	if !validRuntimeCapabilities(q.Capabilities) || op != "enroll" && len(q.Capabilities) != 0 {
+		return nil, errors.New("invalid_runtime_capability")
 	}
 	if framed && op != "status" && (!opaqueID.MatchString(q.OperationID) || !opaqueID.MatchString(q.RuntimeID) || q.Generation == nil || *q.Generation < 0) {
 		return nil, errors.New("runtime_generation_required")
@@ -254,7 +268,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	}
 	if op == "enroll" || op == "revoke" {
 		g := r.Grants[q.PairID]
-		if q.RuntimeID == r.ID && g.OperationID == q.OperationID && g.Generation == q.GrantGeneration && (op == "enroll") == (g.KeyDigest != "") {
+		if q.RuntimeID == r.ID && g.OperationID == q.OperationID && g.Generation == q.GrantGeneration && (op == "enroll") == (g.KeyDigest != "") && slices.Equal(g.Capabilities, q.Capabilities) {
 			return addRuntimeEnrollment(result, r, op, q), nil
 		}
 	}
@@ -297,7 +311,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		if g.Generation == 0 && len(r.Grants) >= 128 {
 			return runtimeStatus{}, errors.New("runtime_grant_capacity")
 		}
-		r.Grants[q.PairID] = runtimeGrant{Generation: q.GrantGeneration, KeyDigest: keyHash, OperationID: q.OperationID}
+		r.Grants[q.PairID] = runtimeGrant{Generation: q.GrantGeneration, KeyDigest: keyHash, OperationID: q.OperationID, Capabilities: slices.Clone(q.Capabilities)}
 	case op == "stop":
 		r.ManualStop = true
 	case wantStart:
@@ -354,12 +368,13 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 		result.ConnectorHash = digest(r.Connector)
 		result.CredentialGeneration = r.CredentialGeneration
 		result.GrantGeneration = r.Grants[q.PairID].Generation
+		result.Capabilities = slices.Clone(r.Grants[q.PairID].Capabilities)
 	}
 	return result
 }
 
 func runtimeProjection(r runtimeRecord, live *runtimeLive) runtimeStatus {
-	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration}
+	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration, BusinessProtocols: []int{1}, RuntimeCapabilities: slices.Clone(runtimeBusinessCapabilities)}
 	if live != nil {
 		result.RunningVersion = live.Version
 		result.RelayConnected = live.RelayConnected

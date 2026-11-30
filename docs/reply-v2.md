@@ -1,5 +1,10 @@
 # Codex conversation append over trusted SSH
 
+Compatible, explicitly authorized clients may also carry the unchanged
+inspect/send/status frames inside [Runtime business wire v1](runtime-business-v1.md).
+Both transports use the same source slot and queue/add responsibility. Configuration,
+native identity verification and the lifetime guarantees below remain unchanged.
+
 A verified completion notification from a default shared Codex daemon can receive one ordinary message for its original main thread. Other input and newer notifications can arrive first. The queue uses the conversation context at execution time. An idle thread can start work immediately, a busy thread can wait, and an unloaded persistent thread can wait for manual restoration. Interrupted work can pause native consumption even after restoration. Questions, approvals and terminal navigation retain their own identities and authorization.
 
 Install the compatible CLI first, update the App, then explicitly enable append in server notification settings. Discovery requires both reply protocol 2 and mode `thread_append`. Embedded operation, older notices without a verified append source, and a replaced or unsupported daemon leave the action unavailable. Disable the local scope before rolling back. Preserve the private claim store and App ledger through upgrades and rollback so a previous unknown decision remains query-only.
