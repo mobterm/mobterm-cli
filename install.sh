@@ -545,6 +545,14 @@ check_runtime_owner() {
         kind=dir
     done
 }
+installed_file_id() {
+    if file_id=$(stat -L -f '%d:%i:%z:%m' "$1" 2>/dev/null); then
+        printf '%s\n' "$file_id"
+    else
+        stat -L -c '%d:%i:%s:%Y' "$1"
+    fi
+}
+
 runtime_uid=$(id -u) || fail 'Cannot verify current account.'
 # Only packages that register every configuration may create a complete
 # fresh-install index. A pre-existing, unindexed binary stays unmanaged.
@@ -584,6 +592,7 @@ if [ -d "$meta" ]; then
         fi
         if [ -e "$meta/removing-image" ] || [ -L "$meta/removing-image" ]; then
             check_runtime_owner "$meta/removing-image" file || fail 'Unsafe interrupted image.'
+            [ -n "$old_file_id" ] && [ "$(installed_file_id "$meta/removing-image")" = "$old_file_id" ] || fail 'Interrupted image identity changed.'
             staged_hash=$(sha256 "$meta/removing-image") || fail 'Cannot verify interrupted image.'
             [ "${staged_hash%% *}" = "$old_image" ] || fail 'Interrupted image changed; manual inspection required.'
             rm "$meta/removing-image" || fail 'Cannot finish the interrupted handoff.'
@@ -592,6 +601,7 @@ if [ -d "$meta" ]; then
     fi
     if [ -f "$destination" ]; then
         IFS=' ' read -r old_hash old_generation old_file_id < "$meta/image" || fail 'Invalid installation record.'
+        [ -n "$old_file_id" ] && [ "$(installed_file_id "$destination")" = "$old_file_id" ] || fail 'The installed image identity changed.'
         previous_hash=$(sha256 "$destination") || fail 'Cannot verify current image.'
         [ "${previous_hash%% *}" = "$old_hash" ] || fail 'The installed image changed outside this installation.'
         generation=$old_generation
@@ -668,9 +678,7 @@ if [ -d "$meta" ]; then
     # manual-only. Its old scope list cannot attest to later dependencies.
     [ "$tracked" = 1 ] || generation=untracked
     record=$(mktemp "$meta/.image.XXXXXXXX") || fail 'Cannot stage installation record.'
-    if image_id=$(stat -L -f '%d:%i:%z:%m' "$destination" 2>/dev/null); then :; else
-        image_id=$(stat -L -c '%d:%i:%s:%Y' "$destination") || fail 'Cannot inspect installed image identity.'
-    fi
+    image_id=$(installed_file_id "$destination") || fail 'Cannot inspect installed image identity.'
     if ! printf '%s %s %s\n' "$image_hash" "$generation" "$image_id" > "$record" || ! mv -f "$record" "$meta/image"; then
         rm -f "$record"
         fail 'Installed image needs manual ownership verification.'

@@ -906,6 +906,14 @@ class InstallerTests(unittest.TestCase):
             elif not name.startswith(".config/mobterm/runtime-v1/"):
                 self.assertEqual(after.get(name), value, name)
 
+        # The bytes still match the official release, but a different inode
+        # now owns the user's path. A fresh invocation must leave it alone.
+        replacement = self.destination.with_name("manual-copy")
+        shutil.copy2(self.destination, replacement)
+        replacement.replace(self.destination)
+        rejected = self.run_install("--version", "v0.0.0", success=False)
+        self.assertIn(b"installed image identity changed", rejected.stderr)
+
     def test_real_packages(self):
         if DIST is None:
             self.skipTest("pass --dist and --commit to test real package outputs")
