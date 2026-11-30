@@ -31,26 +31,71 @@ func runtimeBusinessJournalPath(s Store, key string) string {
 }
 
 func loadRuntimeBusinessJournal(s Store, key string, now int64) (runtimeBusinessJournal, error) {
+	j, _, _, err := readRuntimeBusinessJournal(s, key, now)
+	return j, err
+}
+
+func readRuntimeBusinessJournal(s Store, key string, now int64) (runtimeBusinessJournal, bool, int64, error) {
 	j := runtimeBusinessJournal{V: 1, Attempts: make(map[string]runtimeBusinessAttempt)}
 	err := doctorReadJSON(runtimeBusinessJournalPath(s, key), runtimeBusinessJournalLimit, &j)
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
 	if err != nil || j.V != 1 || j.Attempts == nil || len(j.Attempts) > 1024 {
-		return j, errors.New("runtime_journal_unavailable")
+		return j, false, 0, errors.New("runtime_journal_unavailable")
 	}
+	// A newly added receipt can expire ten minutes after this scan.
+	next := now + 600
+	changed := false
 	for id, a := range j.Attempts {
 		if !bodyHashPattern.MatchString(id) || !bodyHashPattern.MatchString(a.Digest) || a.Recorded <= 0 {
-			return j, errors.New("runtime_journal_invalid")
+			return j, false, 0, errors.New("runtime_journal_invalid")
 		}
 		if a.Recorded+86400 <= now {
 			delete(j.Attempts, id)
+			changed = true
+			continue
 		} else if a.Recorded+600 <= now && a.Receipt != nil {
 			a.Receipt = nil
 			j.Attempts[id] = a
+			changed = true
+		}
+		if a.Receipt != nil {
+			next = min(next, a.Recorded+600)
+		} else {
+			next = min(next, a.Recorded+86400)
 		}
 	}
-	return j, nil
+	return j, changed, next, nil
+}
+
+func compactRuntimeJournal(ctx context.Context, s Store, key string, now int64) (int64, error) {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	j, changed, next, err := readRuntimeBusinessJournal(s, key, now)
+	if err == nil && changed {
+		err = saveRuntimeBusinessJournal(s, key, j)
+	}
+	return next, err
+}
+
+// One timer per running scope, independent of relay connectivity and grants.
+func runRuntimeJournalCleanup(ctx context.Context, s Store, key string) {
+	for ctx.Err() == nil {
+		check, cancel := context.WithTimeout(ctx, time.Second)
+		next, err := compactRuntimeJournal(check, s, key, time.Now().Unix())
+		cancel()
+		delay := time.Until(time.Unix(next, 0))
+		if err != nil {
+			delay = time.Minute
+		}
+		if !sleepRuntime(ctx, max(time.Second, delay)) {
+			return
+		}
+	}
 }
 
 func saveRuntimeBusinessJournal(s Store, key string, j runtimeBusinessJournal) error {
@@ -73,8 +118,11 @@ type runtimeBusinessContextKey struct{}
 
 // Caller holds Store.lock. This is also the final, linearized check immediately
 // before the ordinary reply or append handler persists its original source claim.
-// Trusted SSH callers have no Runtime context and retain their existing behavior.
+// Installation maintenance fences the native claim on both SSH and Runtime.
 func runtimeBusinessClaim(ctx context.Context, s Store) error {
+	if err := checkUninstallFence(s); err != nil {
+		return err
+	}
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 	if !ok {
 		return nil
@@ -160,25 +208,26 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		return q, errors.New("runtime_business_request_invalid")
 	}
 	q.Capability, q.Operation = wire.Capability, wire.Operation
-	if (q.Operation != "inspect" && q.Operation != "send" && q.Operation != "status") ||
-		(q.Capability != "agent.reply/v1" && q.Capability != "agent.append/v2") ||
+	route, known := runtimeBusinessRoutes[q.Capability]
+	if !validRuntimeOperation(q.Operation) || !known ||
 		q.Capability != e.Capability || q.Operation != e.Operation ||
 		q.Frame.Origin != strings.TrimSuffix(p.APIURL, "/") || q.Frame.Pair != e.PairID || q.Frame.Installation != e.InstallationID {
 		return q, errors.New("runtime_business_request_invalid")
 	}
-	if q.Capability == "agent.reply/v1" && q.Frame.V == 1 {
-		return q, verifyReply(q.Operation, q.Frame, p)
+	if q.Frame.V != route.version {
+		return q, errors.New("runtime_capability_mismatch")
 	}
-	if q.Capability == "agent.append/v2" && q.Frame.V == 2 {
-		return q, verifyAppend(q.Operation, q.Frame, p)
-	}
-	return q, errors.New("runtime_capability_mismatch")
+	return q, route.verify(q.Operation, q.Frame, p)
 }
 
 // One transport request can invoke a native handler at most once. The native
 // handler independently arbitrates source/Decision claims with every SSH caller.
 // A disconnected controller, unknown result or daemon crash never causes replay.
 func handleRuntimeBusiness(ctx context.Context, s Store, key string, connected runtimeRecord, api API, raw []byte) (*runtimeBusinessEnvelope, error) {
+	return admitRuntimeBusiness(ctx, s, key, connected, api, raw, false)
+}
+
+func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected runtimeRecord, api API, raw []byte, rejectBusy bool) (*runtimeBusinessEnvelope, error) {
 	var e runtimeBusinessEnvelope
 	var fields map[string]json.RawMessage
 	if len(raw) > runtimeBusinessLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
@@ -226,15 +275,24 @@ func handleRuntimeBusiness(ctx context.Context, s Store, key string, connected r
 	requestDigest := digest(string(canonical))
 	unlock, err := s.lock(requestCtx)
 	if err != nil {
-		return fail(errors.New("runtime_busy"))
+		return nil, errors.New("runtime_admission_unconfirmed")
 	}
-	if err = runtimeBusinessLocalCheck(requestCtx, s); err != nil {
+	if e.Operation == "send" {
+		err = checkUninstallFence(s)
+	}
+	if err == nil {
+		err = runtimeBusinessLocalCheck(requestCtx, s)
+	}
+	if err != nil {
 		unlock()
 		return fail(err)
 	}
 	j, err := loadRuntimeBusinessJournal(s, key, now)
 	if err != nil {
 		unlock()
+		if rejectBusy {
+			return nil, err
+		}
 		return fail(err)
 	}
 	if attempt, exists := j.Attempts[id]; exists {
@@ -245,23 +303,44 @@ func handleRuntimeBusiness(ctx context.Context, s Store, key string, connected r
 		if attempt.Receipt != nil {
 			return attempt.Receipt, nil
 		}
+		if rejectBusy {
+			return nil, nil
+		}
 		return fail(errors.New("runtime_delivery_unknown"))
 	}
 	if len(j.Attempts) >= 1024 {
 		unlock()
+		if rejectBusy {
+			return nil, errors.New("runtime_journal_capacity")
+		}
 		return fail(errors.New("runtime_journal_capacity"))
 	}
 	// Reserve room for a maximum-size encrypted response before admitting work.
 	currentBytes, _ := json.Marshal(j)
 	if len(currentBytes)+4*runtimeBusinessLimit+4096 > runtimeBusinessJournalLimit {
 		unlock()
+		if rejectBusy {
+			return nil, errors.New("runtime_journal_capacity")
+		}
 		return fail(errors.New("runtime_journal_capacity"))
 	}
-	j.Attempts[id] = runtimeBusinessAttempt{Digest: requestDigest, Recorded: now}
+	attempt := runtimeBusinessAttempt{Digest: requestDigest, Recorded: now}
+	if rejectBusy {
+		receipt, err := fail(errors.New("runtime_busy"))
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		attempt.Receipt = receipt
+	}
+	j.Attempts[id] = attempt
 	err = saveRuntimeBusinessJournal(s, key, j)
 	unlock()
 	if err != nil {
-		return fail(err)
+		return nil, err
+	}
+	if rejectBusy {
+		return attempt.Receipt, nil
 	}
 	// The dispatcher cannot reach configure, reopen, authorize, navigation,
 	// arbitrary executables, or caller-selected native endpoints.

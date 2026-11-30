@@ -523,7 +523,7 @@ check_runtime_owner() {
         if [ -L "$path" ]; then
             case "$system:$path" in darwin:/tmp|darwin:/var) ;; *) return 1 ;; esac
         fi
-        if [ "$system" = darwin ]; then
+        if stat -L -f '%u %Op' "$path" > "$work/owner-stat" 2>/dev/null; then
             attrs=$(stat -L -f '%u %Op' "$path") || return 1
         else
             attrs=$(stat -L -c '%u %a' "$path") || return 1
@@ -545,6 +545,64 @@ check_runtime_owner() {
         kind=dir
     done
 }
+runtime_uid=$(id -u) || fail 'Cannot verify current account.'
+# Only packages that register every configuration may create a complete
+# fresh-install index. A pre-existing, unindexed binary stays unmanaged.
+meta=$install_dir/.mobterm-install-v1
+tracked=0
+if awk '$0=="build-info.json" {found=1} END {exit !found}' "$work/names"; then
+    (ulimit -f 8 && exec tar -xOzf "$work/$asset" build-info.json) > "$work/build-info" || fail 'Cannot verify package build information.'
+    if awk '/"install_index": 1[,}]/ {found=1} END {exit !found}' "$work/build-info"; then tracked=1; fi
+fi
+generation=${staged##*/}
+image_hash=$(sha256 "$staged") || fail 'Cannot verify installation image.'
+image_hash=${image_hash%% *}
+fresh=0
+if [ -L "$meta" ]; then fail 'Unsafe installation record.'; fi
+if [ -d "$meta" ]; then
+    check_runtime_owner "$meta/image" file || fail 'Installation record is unverified.'
+    exec 7< "$meta"
+    if command -v flock >/dev/null 2>&1; then
+        flock -x -n 7 || fail 'Uninstall in progress.'
+    elif command -v perl >/dev/null 2>&1; then
+        perl -MFcntl=:flock -e 'open(my $f,"<&=7") && flock($f,LOCK_EX|LOCK_NB) or exit 1' || fail 'Uninstall in progress.'
+    else fail 'Cannot verify the installation maintenance lock.'; fi
+    if [ -e "$meta/maintenance" ] || [ -L "$meta/maintenance" ]; then
+        [ ! -e "$destination" ] && [ ! -L "$destination" ] &&
+            check_runtime_owner "$meta/maintenance" file && check_runtime_owner "$meta/uninstall-receipt.json" file ||
+            fail 'Complete the interrupted uninstall before reinstalling.'
+        IFS=' ' read -r stage operation old_image checkpoint_hash < "$meta/maintenance" || fail 'Malformed uninstall checkpoint.'
+        [ "$stage" = ready ] && [ -n "$operation" ] && [ -n "$old_image" ] || fail 'Missing ready-to-remove checkpoint.'
+        IFS=' ' read -r recorded_image old_generation old_file_id < "$meta/image" || fail 'Cannot read installation identity.'
+        [ "$recorded_image" = "$old_image" ] || fail 'Uninstall checkpoint belongs to another image.'
+        receipt_hash=$(sha256 "$meta/uninstall-receipt.json") || fail 'Cannot verify uninstall receipt.'
+        if [ "${receipt_hash%% *}" != "$checkpoint_hash" ]; then
+            # After unlink the CLI may have persisted the final receipt before
+            # it could remove this marker. Match its fixed, local JSON fields.
+            LC_ALL=C awk -v op="$operation" 'index($0,"\"operation_id\":\"" op "\"") && /"state":"(standard_removed|purged)"/ {ok=1} END {exit !ok}' "$meta/uninstall-receipt.json" ||
+                fail 'Uninstall receipt no longer matches its checkpoint.'
+        fi
+        if [ -e "$meta/removing-image" ] || [ -L "$meta/removing-image" ]; then
+            check_runtime_owner "$meta/removing-image" file || fail 'Unsafe interrupted image.'
+            staged_hash=$(sha256 "$meta/removing-image") || fail 'Cannot verify interrupted image.'
+            [ "${staged_hash%% *}" = "$old_image" ] || fail 'Interrupted image changed; manual inspection required.'
+            rm "$meta/removing-image" || fail 'Cannot finish the interrupted handoff.'
+        fi
+        rm "$meta/maintenance" || fail 'Cannot release the completed uninstall fence.'
+    fi
+    if [ -f "$destination" ]; then
+        IFS=' ' read -r old_hash old_generation old_file_id < "$meta/image" || fail 'Invalid installation record.'
+        previous_hash=$(sha256 "$destination") || fail 'Cannot verify current image.'
+        [ "${previous_hash%% *}" = "$old_hash" ] || fail 'The installed image changed outside this installation.'
+        generation=$old_generation
+    fi
+elif [ ! -e "$destination" ] && [ "$tracked" = 1 ]; then
+    mkdir "$meta" || fail 'Cannot protect new installation metadata.'
+    fresh=1
+else
+    tracked=0
+fi
+
 coordinated=0
 if [ -f "$destination" ]; then
     # Publish a kernel-observable, crash-safe replacement intent before
@@ -580,9 +638,12 @@ if [ -d "$install_dir" ]; then
         if [ "$coordinated" = 0 ]; then
             # An external binary replacement can invalidate the manager digest.
             # Ignore dead registrations. Never execute that unverified binary.
-            for registration in "$scope_dir"/instance-*; do
+            for registration in "$scope_dir"/instance-* "$scope_dir"/session-*; do
                 [ -f "$registration" ] || continue
                 check_runtime_owner "$registration" file || fail 'Unsafe runtime registration.'
+                case "$registration" in
+                    */session-*) fail 'A managed user-session service still references this image. Stop it with its verified CLI before replacement.' ;;
+                esac
                 if command -v flock >/dev/null 2>&1; then
                     flock -s -n "$registration" -c ':' ||
                         fail 'A runtime in another configuration is active or unverifiable. Stop it with its verified CLI before replacement.'
@@ -597,11 +658,24 @@ if [ -d "$install_dir" ]; then
     fi
 fi
 if [ "$coordinated" = 0 ]; then
-    mv -f "$staged" "$destination" || fail 'Cannot atomically install executable.'
+    mv -f "$staged" "$destination" || { if [ "$fresh" = 1 ]; then rmdir "$meta" || :; fi; fail 'Cannot atomically install executable.'; }
 else
     rm -f "$staged" || warn_cleanup 'Cannot remove staged executable.'
 fi
 committed=1
+if [ -d "$meta" ]; then
+    # Downgrading to a package without scope tracking leaves the install
+    # manual-only. Its old scope list cannot attest to later dependencies.
+    [ "$tracked" = 1 ] || generation=untracked
+    record=$(mktemp "$meta/.image.XXXXXXXX") || fail 'Cannot stage installation record.'
+    if image_id=$(stat -L -f '%d:%i:%z:%m' "$destination" 2>/dev/null); then :; else
+        image_id=$(stat -L -c '%d:%i:%s:%Y' "$destination") || fail 'Cannot inspect installed image identity.'
+    fi
+    if ! printf '%s %s %s\n' "$image_hash" "$generation" "$image_id" > "$record" || ! mv -f "$record" "$meta/image"; then
+        rm -f "$record"
+        fail 'Installed image needs manual ownership verification.'
+    fi
+fi
 staged=
 defer_signals=0
 [ "$interrupted" = 0 ] || exit 1

@@ -207,11 +207,11 @@ class InstallerTests(unittest.TestCase):
                              "staged binary leaked or historical file removed")
         after = self.home_snapshot()
         for name, original in before.items():
-            if success and name == ".local/bin/mobterm-cli":
+            if success and name in (".local/bin/mobterm-cli", ".local/bin/.mobterm-install-v1/image"):
                 continue
             self.assertEqual(after.get(name), original, f"existing user path changed: {name}")
         self.assertLessEqual(set(after) - set(before),
-                             {".local", ".local/bin", ".local/bin/mobterm-cli"} | set(extra_files),
+                             {".local", ".local/bin", ".local/bin/mobterm-cli", ".local/bin/.mobterm-install-v1", ".local/bin/.mobterm-install-v1/image"} | set(extra_files),
                              "unexpected user path created")
         return result
 
@@ -890,7 +890,17 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn(b'"installed_version"', stdout)
         after = self.home_snapshot()
         for name, value in before.items():
-            if not name.startswith(".config/mobterm/runtime-v1/"):
+            if name == ".local/bin/.mobterm-install-v1/image":
+                # Atomic reinstall replaces the image's inode. Content hash
+                # and stable installation generation still identify this installation.
+                mode, raw = after[name]
+                previous_mode, previous = value
+                self.assertEqual(mode, previous_mode)
+                self.assertEqual(raw.split()[:2], previous.split()[:2])
+                self.assertEqual(raw.split()[0].decode(), hashlib.sha256(self.destination.read_bytes()).hexdigest())
+                image = self.destination.stat()
+                self.assertEqual(raw.split()[2].decode(), f"{image.st_dev}:{image.st_ino}:{image.st_size}:{int(image.st_mtime)}")
+            elif not name.startswith(".config/mobterm/runtime-v1/"):
                 self.assertEqual(after.get(name), value, name)
 
     def test_real_packages(self):
@@ -915,7 +925,7 @@ class InstallerTests(unittest.TestCase):
                         self.assertEqual(archive.getmember("mobterm-cli").mode, 0o755)
                         binary = archive.extractfile("mobterm-cli").read()
                         metadata = json.load(archive.extractfile("build-info.json"))
-                        self.assertEqual(metadata, dict(version="v0.0.0", commit=COMMIT, os=system, arch=arch))
+                        self.assertEqual(metadata, dict(version="v0.0.0", commit=COMMIT, os=system, arch=arch, install_index=1))
                     self.run_install("--version", "v0.0.0")
                     self.assertEqual(self.destination.read_bytes(), binary)
                     self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)

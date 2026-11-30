@@ -457,6 +457,27 @@ func doctorRuntime(ctx context.Context, s Store) doctor.Result {
 			return doctorFact("fail", "runtime_scope_unverified", "filesystem")
 		}
 		r.Counts["scopes"]++
+		if record.SupervisionRevision != "" {
+			r.Counts["user_session_supervision"]++
+		}
+		if record.Recovery.LastRecoveryAt != 0 {
+			if r.Details == nil {
+				r.Details = map[string]string{}
+			}
+			last, _ := strconv.ParseInt(r.Details["last_recovery_at"], 10, 64)
+			if record.Recovery.LastRecoveryAt > last {
+				r.Details["last_recovery_at"] = strconv.FormatInt(record.Recovery.LastRecoveryAt, 10)
+			}
+		}
+		if record.Recovery.CooldownUntil > time.Now().Unix() {
+			r.Status, r.Reason = "warn", "runtime_recovery_cooldown"
+			r.Counts["recovery_cooldown"]++
+			if r.Details == nil {
+				r.Details = map[string]string{}
+			}
+			r.Details["next_action"] = "start_after_cooldown"
+		}
+		r.Counts["recent_recoveries"] += record.Recovery.Count
 		if record.ManualStop {
 			r.Counts["manual_stop"]++
 		}
@@ -480,6 +501,13 @@ func doctorRuntime(ctx context.Context, s Store) doctor.Result {
 			return doctorFact("unknown", "runtime_process_unverified", "local_process")
 		}
 		r.Counts["running"]++
+		if live.WorkHealth == "stalled" || live.WorkHealth == "busy" {
+			r.Counts[live.WorkHealth]++
+		}
+		switch live.RelayReason {
+		case "authorization_required", "protocol_rejected", "cooldown", "reconnecting":
+			r.Counts[live.RelayReason]++
+		}
 		if live.RelayConnected {
 			r.Counts["relay_connected"]++
 		}

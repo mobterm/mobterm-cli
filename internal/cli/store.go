@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -126,59 +127,96 @@ func lockFile(ctx context.Context, path string) (func(), error) {
 	return lockFileWait(ctx, path, false)
 }
 
+// Queue same-process writers before opening an FD. Only the head polls the
+// cross-process flock, so a fresh observer cannot repeatedly pass a writer.
+type storeLockQueue struct {
+	slot  chan struct{}
+	users int
+}
+
+var storeQueues = struct {
+	sync.Mutex
+	paths map[string]*storeLockQueue
+}{paths: make(map[string]*storeLockQueue)}
+
+func enterStoreQueue(ctx context.Context, path string) (func(), error) {
+	storeQueues.Lock()
+	q := storeQueues.paths[path]
+	if q == nil {
+		q = &storeLockQueue{slot: make(chan struct{}, 1)}
+		storeQueues.paths[path] = q
+	}
+	if q.users >= 128 {
+		storeQueues.Unlock()
+		return nil, errors.New("configuration busy")
+	}
+	q.users++
+	storeQueues.Unlock()
+	leave := func() {
+		storeQueues.Lock()
+		defer storeQueues.Unlock()
+		q.users--
+		if q.users == 0 {
+			delete(storeQueues.paths, path)
+		}
+	}
+	select {
+	case q.slot <- struct{}{}:
+		return func() { <-q.slot; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, errors.New("configuration busy")
+	}
+}
+
 func lockFileWait(ctx context.Context, path string, queued bool) (func(), error) {
 	if ctx.Err() != nil {
 		return nil, errors.New("command_budget_exhausted")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	unlock := func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }
-	for {
-		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-			return unlock, nil
-		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
-			f.Close()
+	leave := func() {}
+	interval := 20 * time.Millisecond
+	if queued {
+		var err error
+		leave, err = enterStoreQueue(ctx, path)
+		if err != nil {
 			return nil, err
 		}
-		if queued {
-			// Store writers must join the kernel wait queue, rather than sleep
-			// 20ms while a new observer/flush repeatedly acquires the lock first.
-			// The unbuffered handoff gives the file exactly one owner. If the
-			// caller's budget expires, this waiter only unlocks/closes when the
-			// current writer finishes; it can never perform a late state write.
-			acquired := make(chan error)
-			go func() {
-				err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-				select {
-				case acquired <- err:
-				case <-ctx.Done():
-					unlock()
-				}
-			}()
-			select {
-			case err := <-acquired:
-				if err != nil || ctx.Err() != nil {
-					unlock()
-					if err != nil {
-						return nil, err
-					}
-					return nil, errors.New("configuration busy")
-				}
-				return unlock, nil
-			case <-ctx.Done():
-				return nil, errors.New("configuration busy")
+		interval = 2 * time.Millisecond
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		leave()
+		return nil, err
+	}
+	closeFile := func() { _ = f.Close(); leave() }
+	var tick *time.Ticker
+	defer func() {
+		if tick != nil {
+			tick.Stop()
+		}
+	}()
+	for ctx.Err() == nil {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			if ctx.Err() != nil {
+				break
 			}
+			return closeFile, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN && err != syscall.EINTR {
+			closeFile()
+			return nil, err
+		}
+		if tick == nil {
+			tick = time.NewTicker(interval)
 		}
 		select {
 		case <-ctx.Done():
-			f.Close()
-			return nil, errors.New("configuration busy")
-		case <-time.After(20 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
+	closeFile()
+	return nil, errors.New("configuration busy")
 }
 func (s Store) readJSON(name string, v any) error {
 	b, err := secureRead(filepath.Join(s.Dir, name), 2*1024*1024)
@@ -284,6 +322,9 @@ func (s Store) transitionPair(ctx context.Context, expected Pair, status string)
 	return s.savePairLocked(next)
 }
 func (s Store) savePairLocked(p Pair) error {
+	if err := checkUninstallFence(s); err != nil {
+		return err
+	}
 	v, err := s.pairs()
 	if err != nil {
 		return err

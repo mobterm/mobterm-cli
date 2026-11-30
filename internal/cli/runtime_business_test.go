@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -664,7 +663,7 @@ func TestRuntimeBusinessWebSocketAndOriginalHandler(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &atomic.Bool{}, fx.api)
+		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &runtimeRelayHealth{}, fx.api)
 	}()
 	select {
 	case receipt := <-results:

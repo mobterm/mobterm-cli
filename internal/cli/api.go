@@ -38,13 +38,22 @@ type APIError struct {
 
 func (e *APIError) Error() string { return fmt.Sprintf("API HTTP %d (%s)", e.Status, e.Code) }
 func newAPI() API {
+	api, _ := newOwnedAPI()
+	return api
+}
+
+// A long-lived network owner uses the returned cleanup function. A custom
+// shared RoundTripper remains the responsibility of its provider.
+func newOwnedAPI() (API, func()) {
 	transport := http.DefaultTransport
+	closeIdle := func() {}
 	if base, ok := transport.(*http.Transport); ok {
 		owned := base.Clone()
 		owned.TLSHandshakeTimeout = apiRequestTimeout
 		transport = owned
+		closeIdle = owned.CloseIdleConnections
 	}
-	return API{&http.Client{Transport: transport, Timeout: apiRequestTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("redirect refused") }}}
+	return API{&http.Client{Transport: transport, Timeout: apiRequestTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("redirect refused") }}}, closeIdle
 }
 func (a API) request(ctx context.Context, p Pair, method, path string, body any) (result map[string]any, requestErr error) {
 	// Keep the last second of a finite command budget for durable result commits.

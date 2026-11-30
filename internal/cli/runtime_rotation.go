@@ -32,7 +32,12 @@ func rotateRuntimeConnector(ctx context.Context, s Store, key string, r *runtime
 		if err != nil {
 			return err
 		}
-		err = saveRuntimeRecord(s, key, *r)
+		current, readErr := readRuntimeRecord(s, key)
+		if readErr != nil || current.Generation != r.Generation {
+			err = errors.New("runtime_generation_changed")
+		} else {
+			err = saveRuntimeRecord(s, key, *r)
+		}
 		unlock()
 		if err != nil {
 			return err

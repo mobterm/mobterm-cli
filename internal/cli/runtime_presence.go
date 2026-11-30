@@ -21,29 +21,90 @@ const runtimePresenceLimit = 4096
 func runtimeHTTPClient() *http.Client {
 	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
-func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecord, connected *atomic.Bool) {
+
+type runtimeRelayHealth struct {
+	connected atomic.Bool
+	reason    atomic.Pointer[string]
+	deadlines [4]atomic.Pointer[time.Time]
+}
+
+func (h *runtimeRelayHealth) Reason() string {
+	if h.connected.Load() {
+		return "connected"
+	}
+	if reason := h.reason.Load(); reason != nil {
+		return *reason
+	}
+	return "offline"
+}
+
+// A normal native operation has ten seconds plus two seconds to persist
+// and two to write the receipt. Keep scheduling slack before declaring a
+// stalled lane. Monotonic deadlines do not jump when the host clock changes.
+func (h *runtimeRelayHealth) WorkHealth() string {
+	busy := 0
+	now := time.Now()
+	for i := range h.deadlines {
+		if deadline := h.deadlines[i].Load(); deadline != nil {
+			if now.After(*deadline) {
+				return "stalled"
+			}
+			busy++
+		}
+	}
+	if busy == len(h.deadlines) {
+		return "busy"
+	}
+	return "ready"
+}
+
+type runtimeRelayRetry struct {
+	after   time.Duration
+	refusal string
+}
+
+func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecord, health *runtimeRelayHealth) {
+	api, closeIdle := newOwnedAPI()
+	defer closeIdle()
 	client := runtimeHTTPClient()
+	client.Transport = api.Client.Transport
 	backoff := time.Second
 	seen := make(map[string]int64)
 	for ctx.Err() == nil {
+		reason := "reconnecting"
+		health.reason.Store(&reason)
 		start := time.Now()
-		retry := runtimePresenceConnection(ctx, s, key, r, client, seen, connected)
-		if time.Since(start) > 60*time.Second {
+		retry := runtimePresenceConnectionWithAPI(ctx, s, key, r, client, seen, health, api)
+		if ctx.Err() != nil {
+			return
+		}
+		if retry.refusal != "" {
+			// Never propagate a connector refusal into another Pair's grant.
+			// Rotation can temporarily invalidate this particular credential.
+			latest, err := readRuntimeRecord(s, key)
+			if err == nil && latest.Connector == r.Connector && latest.Epoch == r.Epoch &&
+				latest.CredentialGeneration == r.CredentialGeneration && latest.PendingRotation == nil {
+				health.reason.Store(&retry.refusal)
+				<-ctx.Done()
+				return
+			}
+		}
+		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
-		delay := max(retry, backoff/2+rand.N(backoff/2))
+		delay := max(retry.after, backoff/2+rand.N(backoff/2))
+		if backoff >= time.Minute || retry.after >= time.Minute {
+			cooldown := "cooldown"
+			health.reason.Store(&cooldown)
+		}
 		if !sleepRuntime(ctx, delay) {
 			return
 		}
-		backoff = min(60*time.Second, 2*backoff)
+		backoff = min(5*time.Minute, 2*backoff)
 	}
 }
 
-func runtimePresenceConnection(ctx context.Context, s Store, key string, r runtimeRecord, client *http.Client, seen map[string]int64, connected *atomic.Bool) time.Duration {
-	return runtimePresenceConnectionWithAPI(ctx, s, key, r, client, seen, connected, newAPI())
-}
-
-func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, r runtimeRecord, client *http.Client, seen map[string]int64, connected *atomic.Bool, api API) time.Duration {
+func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, r runtimeRecord, client *http.Client, seen map[string]int64, health *runtimeRelayHealth, api API) runtimeRelayRetry {
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + r.Connector}}, CompressionMode: websocket.CompressionDisabled})
@@ -51,20 +112,33 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	if err != nil {
 		if resp != nil {
 			defer resp.Body.Close()
-			return parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+			retry := runtimeRelayRetry{after: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+			switch resp.StatusCode {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				retry.refusal = "authorization_required"
+			case http.StatusUpgradeRequired:
+				retry.refusal = "protocol_rejected"
+			}
+			return retry
 		}
-		return 0
+		return runtimeRelayRetry{}
 	}
-	connected.Store(true)
-	defer connected.Store(false)
+	health.connected.Store(true)
+	defer health.connected.Store(false)
 	defer c.CloseNow()
 	c.SetReadLimit(runtimeBusinessLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var workers sync.WaitGroup
-	slots := make(chan struct{}, 4)
+	slots := make(chan int, len(health.deadlines))
+	for i := range health.deadlines {
+		slots <- i
+	}
+	rejectSlot := make(chan struct{}, 1)
 	defer func() { cancel(); workers.Wait() }()
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
@@ -88,7 +162,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	frames := 0
 	for stream.Err() == nil {
 		if frames >= 32 && !sleepRuntime(stream, max(0, time.Until(window.Add(time.Second)))) {
-			return 0
+			return runtimeRelayRetry{}
 		}
 		if time.Since(window) >= time.Second {
 			window = time.Now()
@@ -97,7 +171,12 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		frames++
 		kind, raw, err := c.Read(stream)
 		if err != nil {
-			return 0
+			// A v1 policy close can also mean overload or an older relay's
+			// storage error. Neither 1008 nor 1011 withdraws local grants.
+			if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
+				return runtimeRelayRetry{after: time.Minute}
+			}
+			return runtimeRelayRetry{}
 		}
 		if kind != websocket.MessageText {
 			continue
@@ -111,28 +190,38 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			continue
 		}
 		if messageType == "business_request" {
+			lane := -1
 			select {
-			case slots <- struct{}{}:
-				workers.Add(1)
-				go func(raw []byte) {
-					defer workers.Done()
-					defer func() { <-slots }()
-					receipt, err := handleRuntimeBusiness(stream, s, key, r, api, raw)
-					if err != nil || receipt == nil {
-						return
-					}
-					body, err := json.Marshal(receipt)
-					if err != nil {
-						return
-					}
-					write, stop := context.WithTimeout(stream, 2*time.Second)
-					defer stop()
-					_ = c.Write(write, websocket.MessageText, body)
-				}(raw)
+			case lane = <-slots:
 			default:
-				// No unbounded goroutine or queue: the relay retains uncertainty.
-				// A controller never interprets an absent receipt as safe to resend.
+				select {
+				case rejectSlot <- struct{}{}:
+				default:
+					continue
+				}
 			}
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				if lane < 0 {
+					defer func() { <-rejectSlot }()
+				} else {
+					deadline := time.Now().Add(18 * time.Second)
+					health.deadlines[lane].Store(&deadline)
+					defer func() { health.deadlines[lane].Store(nil); slots <- lane }()
+				}
+				receipt, err := admitRuntimeBusiness(stream, s, key, r, api, raw, lane < 0)
+				if err != nil || receipt == nil {
+					return
+				}
+				body, err := json.Marshal(receipt)
+				if err != nil {
+					return
+				}
+				write, stop := context.WithTimeout(stream, 2*time.Second)
+				defer stop()
+				_ = c.Write(write, websocket.MessageText, body)
+			}()
 			continue
 		}
 		var challenge runtimePresenceChallenge
@@ -145,16 +234,16 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		}
 		body, err := json.Marshal(receipt)
 		if err != nil {
-			return 0
+			return runtimeRelayRetry{}
 		}
 		write, stop := context.WithTimeout(stream, 2*time.Second)
 		err = c.Write(write, websocket.MessageText, body)
 		stop()
 		if err != nil {
-			return 0
+			return runtimeRelayRetry{}
 		}
 	}
-	return 0
+	return runtimeRelayRetry{}
 }
 
 func answerRuntimePresence(ctx context.Context, s Store, key string, connected runtimeRecord, q runtimePresenceChallenge, seen map[string]int64) (runtimePresenceReceipt, error) {

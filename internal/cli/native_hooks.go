@@ -288,6 +288,11 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 		return err
 	}
 	defer unlock()
+	if action == "install" {
+		if err := checkUninstallFence(s); err != nil {
+			return err
+		}
+	}
 	var r nativeHookRecord
 	err = s.readJSON(nativeRecordName(agent), &r)
 	owned := err == nil

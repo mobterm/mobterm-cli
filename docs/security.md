@@ -269,7 +269,15 @@ process takes a lifetime file lock, detaches from the SSH session and serves
 only its status on a private Unix socket. Both ends verify the peer UID; the
 caller matches the socket peer PID, process birth identity, runtime ID and
 epoch. Stop persists the intent before waking the server and waits for its
-lifetime lock to be released. It sends no signal to a PID.
+lifetime lock to be released. Optional crash recovery binds the OS job to a
+private single-use service identity for this scope; each admitted incarnation
+revalidates durable intent and obtains a fresh epoch. An explicit manager stop
+checks the session job, registered process birth, effective UID and executable
+image before removing a live service. The Linux unit uses `KillMode=process`;
+the macOS job uses `AbandonProcessGroup` to protect other process-group members.
+An unverifiable or edited service is reported for recovery. Network outage
+does not trigger process replacement. Recovery does not replay operations or
+grant any additional capability.
 
 A presence grant for an active Pair permits an authenticated outbound WSS
 connection. Redirects and compression are disabled. Presence accepts a
@@ -288,3 +296,16 @@ second handler invocation, and the original source store arbitrates all transpor
 Before a new native claim, the host rechecks cloud consent and then local stop,
 epoch and grant under the same lock as the source claim. Uncertain mutations remain
 query-only. This does not make cloud revocation and native consumption atomic.
+
+### Local uninstall authority
+
+Uninstall runs through the current account's terminal or trusted SSH. The
+read-only preview binds confirmation to the verified installation image,
+registered configurations, runtime generations, hook ownership and mode.
+The installer records a private image identity next to the managed executable.
+Status may expose its opaque installation generation as a same-host hint.
+Destructive execution checks the full digest, owner, paths, device and inode.
+The receipt carries diagnostic scope identifiers and steps, without Pair
+credentials or business payloads. Standard preserves cloud and local pairing
+responsibilities. Purge blocks on unresolved decisions, jobs or active pairs.
+The local CLI cannot revoke other devices. See [uninstall](install.md#uninstall).

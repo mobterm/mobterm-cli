@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,7 +176,7 @@ func TestRuntimePresenceConnectionAndGrant(t *testing.T) {
 	}
 	in <- ch
 	seen := map[string]int64{}
-	runtimePresenceConnection(ctx, s, digest(server.URL), r, server.Client(), seen, &atomic.Bool{})
+	runtimePresenceConnectionWithAPI(ctx, s, digest(server.URL), r, server.Client(), seen, &runtimeRelayHealth{}, API{Client: server.Client()})
 	select {
 	case rec := <-out:
 		if rec.RunEpoch != r.Epoch || rec.Type != "presence_receipt" {

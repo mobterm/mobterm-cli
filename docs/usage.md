@@ -214,6 +214,14 @@ presence. An unavailable cloud route does not establish that the process
 has stopped. Multiple saved connections to the same installation and origin
 share one process. A manual stop affects those connections and suppresses
 automatic ensure until explicitly started again. No boot service is installed.
+For recovery after a crash, explicitly select **Recover after abnormal exit** in a
+compatible client or run `daemon enable-supervision` for the same origin. The
+next start uses the current OS user session. Changing modes on a running instance
+restarts it. A stopped instance stays stopped. `daemon disable-supervision` returns
+to on-demand startup. Check `daemon status` for local readiness and the relay
+reason. An authorization pause needs a verified enrollment or credential repair.
+After a crash loop, allow the reported cooldown to expire and explicitly start.
+Without a session manager, use an explicit start or the next permitted SSH ensure.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 
 Compatible clients can separately enable encrypted Agent replies for a Pair.
@@ -222,3 +230,5 @@ then handles only the existing ordinary reply and Codex append operations. If a
 submission's result is unknown, query that same decision instead of sending it
 again. Disabling business access can retain signed presence. See the
 [business transport contract](runtime-business-v1.md).
+
+To remove the CLI, run `mobterm-cli uninstall --dry-run` first. Standard retains local data. Purge requires explicit confirmation. Check the [uninstall guide and interruption recovery](install.md#uninstall) for blocked jobs, retained data and older installations.

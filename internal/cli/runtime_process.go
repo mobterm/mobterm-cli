@@ -12,12 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+
 	"syscall"
 	"time"
 )
 
 type runtimeLive struct {
+	WorkHealth     string `json:"work_health,omitempty"`
+	RelayReason    string `json:"relay_reason,omitempty"`
 	RelayConnected bool   `json:"relay_connected"`
 	ID             string `json:"runtime_id"`
 	Epoch          string `json:"run_epoch"`
@@ -124,23 +126,7 @@ func startRuntimeProcess(ctx context.Context, s Store, key string, r runtimeReco
 	cmd := exec.Command(binary, "daemon", "serve", key, r.Epoch)
 	// Only configuration needed for the runtime follows it out of the SSH
 	// session. Closed stdio is connected to the OS null device by os/exec.
-	cmd.Env = []string{"MOBTERM_CONFIG_DIR=" + s.Dir}
-	// Native handlers need the trusted account's tool search and home paths.
-	// Do not inherit terminal selectors, Agent hooks, arbitrary debug variables,
-	// or SSH secrets; targets still come exclusively from verified source records.
-	for _, name := range []string{"HOME", "PATH", "USER", "LOGNAME", "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
-		if v := os.Getenv(name); v != "" {
-			cmd.Env = append(cmd.Env, name+"="+v)
-		}
-	}
-	// Go on macOS uses the platform verifier by default. Keep an explicit
-	// custom CA opt-in, without inheriting unrelated runtime debug settings.
-	for _, opt := range strings.Split(os.Getenv("GODEBUG"), ",") {
-		if opt == "x509sslcertoverrideplatform=1" {
-			cmd.Env = append(cmd.Env, "GODEBUG="+opt)
-			break
-		}
-	}
+	cmd.Env = runtimeEnvironment(s)
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{write}
@@ -160,29 +146,93 @@ func startRuntimeProcess(ctx context.Context, s Store, key string, r runtimeReco
 	return observeRuntime(s, key, r)
 }
 
+func runtimeEnvironment(s Store) []string {
+	environment := []string{"MOBTERM_CONFIG_DIR=" + s.Dir}
+	// Native handlers need the trusted account's tool search and home paths.
+	// Do not inherit terminal selectors, Agent hooks, arbitrary debug variables,
+	// or SSH secrets; targets still come exclusively from verified source records.
+	for _, name := range []string{"HOME", "PATH", "USER", "LOGNAME", "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if v := os.Getenv(name); v != "" {
+			environment = append(environment, name+"="+v)
+		}
+	}
+	// Go on macOS uses the platform verifier by default. Keep an explicit
+	// custom CA opt-in, without inheriting unrelated runtime debug settings.
+	for _, opt := range strings.Split(os.Getenv("GODEBUG"), ",") {
+		if opt == "x509sslcertoverrideplatform=1" {
+			environment = append(environment, "GODEBUG="+opt)
+			break
+		}
+	}
+	return environment
+}
+
 func runtimeServe(ctx context.Context, s Store, key, epoch string) error {
-	if os.Geteuid() == 0 || !bodyHashPattern.MatchString(key) || !opaqueID.MatchString(epoch) {
+	if !opaqueID.MatchString(epoch) {
 		return errors.New("runtime_scope_invalid")
 	}
-	// Startup is only valid with the parent's readiness pipe.
 	ready := os.NewFile(3, "runtime-ready")
 	info, err := ready.Stat()
 	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 		return errors.New("runtime_start_unverified")
 	}
 	defer ready.Close()
+	return serveRuntimeLoop(ctx, s, key, epoch, "", ready)
+}
+
+func serveRuntimeLoop(ctx context.Context, s Store, key, epoch, service string, ready *os.File) error {
+	if os.Geteuid() == 0 || !bodyHashPattern.MatchString(key) {
+		return errors.New("runtime_scope_invalid")
+	}
+
+	// An OS restart contends with management before acquiring the lifetime
+	// lock. The initial launch already has a parent holding the management lock.
+	if service != "" {
+		initial, e := readRuntimeRecord(s, key)
+		if e != nil || initial.ServiceToken != service || initial.ManualStop {
+			return errServiceInactive
+		}
+		if initial.Recovery.StartedAt != 0 {
+			unlock, e := lockFile(ctx, filepath.Join(filepath.Dir(runtimeStateFile(s, key)), ".control"))
+			if e != nil {
+				return errServiceInactive
+			}
+			return startAndServeRuntime(ctx, s, key, epoch, service, ready, unlock)
+		}
+	}
+	return startAndServeRuntime(ctx, s, key, epoch, service, ready, func() {})
+}
+
+func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service string, ready *os.File, releaseControl func()) (result error) {
+	defer func() {
+		if releaseControl != nil {
+			releaseControl()
+		}
+	}()
 	life, err := os.OpenFile(runtimeLockPath(s, key), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
 	defer life.Close()
 	if err = syscall.Flock(int(life.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if service != "" {
+			return errServiceInactive
+		}
 		return errors.New("runtime_busy")
 	}
 	r, err := readRuntimeRecord(s, key)
-	if err != nil || r.Epoch != epoch || r.ManualStop {
+	if service != "" {
+		r, err = admitSupervisedRuntime(ctx, s, key, service)
+		if err != nil {
+			return err
+		}
+		epoch = r.Epoch
+	}
+	if err != nil || r.Epoch != epoch || r.ManualStop || r.ServiceToken != service || checkUninstallFence(s) != nil {
 		return errors.New("runtime_start_superseded")
 	}
+	releaseControl()
+	releaseControl = nil
 	unregister, err := registerRuntimeProcess(s, key, r)
 	if err != nil {
 		return err
@@ -219,18 +269,36 @@ func runtimeServe(ctx context.Context, s Store, key, epoch string) error {
 		return err
 	}
 	live := runtimeLive{ID: r.ID, Epoch: epoch, PID: os.Getpid(), Birth: birth, Version: version}
-	var connected atomic.Bool
-	if _, err = ready.WriteString("ready\n"); err != nil {
-		return err
+	var connected runtimeRelayHealth
+	if ready != nil {
+		if _, err = ready.WriteString("ready\n"); err != nil {
+			return err
+		}
+		ready.Close()
 	}
-	ready.Close()
+	if service != "" {
+		notifyRuntimeManager("READY=1")
+	}
 	runCtx, cancel := context.WithCancel(ctx)
+	journalDone := make(chan struct{})
+	go func() { defer close(journalDone); runRuntimeJournalCleanup(runCtx, s, key) }()
 	var networkDone chan struct{}
 	var closeNetwork context.CancelFunc
 	var networkCredential string
+	var networkGeneration int64
 	// Consent changes wake the server over local IPC. A changed grant set
 	// only reopens the network if its first grant appears or its last goes away.
-	refresh := func(r runtimeRecord) {
+	waitForDrain := func(done <-chan struct{}) bool {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
+	refresh := func(r runtimeRecord) error {
 		wanted := false
 		for _, g := range r.Grants {
 			if g.KeyDigest != "" {
@@ -238,32 +306,43 @@ func runtimeServe(ctx context.Context, s Store, key, epoch string) error {
 				break
 			}
 		}
-		if closeNetwork != nil && (!wanted || networkCredential != r.Connector) {
+		if closeNetwork != nil && (!wanted || networkCredential != r.Connector || networkGeneration != r.Generation && (connected.Reason() == "authorization_required" || connected.Reason() == "protocol_rejected")) {
 			closeNetwork()
-			<-networkDone
+			if !waitForDrain(networkDone) {
+				return errors.New("runtime_worker_drain_timeout")
+			}
 			closeNetwork = nil
 		}
 		if wanted && closeNetwork == nil {
-			networkCredential = r.Connector
+			networkCredential, networkGeneration = r.Connector, r.Generation
 			var netCtx context.Context
 			netCtx, closeNetwork = context.WithCancel(runCtx)
 			networkDone = make(chan struct{})
 			go func() { defer close(networkDone); runRuntimePresence(netCtx, s, key, r, &connected) }()
 		}
+		return nil
 	}
 	defer func() {
 		cancel()
-		if closeNetwork != nil {
-			<-networkDone
+		// This loop is the daemon's process entry. A worker that cannot drain
+		// after cancellation must not keep a stuck service alive indefinitely.
+		if !waitForDrain(journalDone) || closeNetwork != nil && !waitForDrain(networkDone) {
+			result = errors.New("runtime_worker_drain_timeout")
 		}
 	}()
 	stopAccept := context.AfterFunc(runCtx, func() { listener.Close() })
 	defer stopAccept()
-	refresh(r)
+	if err := refresh(r); err != nil {
+		return err
+	}
 	for {
 		// A dead management process after persisting a stop cannot leave the
 		// daemon running indefinitely even if it missed the wakeup.
-		listener.SetDeadline(time.Now().Add(30 * time.Second))
+		interval := 30 * time.Second
+		if service != "" {
+			interval = 5 * time.Second
+		}
+		listener.SetDeadline(time.Now().Add(interval))
 		c, e := listener.AcceptUnix()
 		if e != nil && runCtx.Err() != nil {
 			return nil
@@ -275,7 +354,7 @@ func runtimeServe(ctx context.Context, s Store, key, epoch string) error {
 			}
 		}
 		current, e := readRuntimeRecord(s, key)
-		if e != nil || current.Epoch != epoch || current.ManualStop {
+		if e != nil || current.Epoch != epoch || current.ManualStop || current.ServiceToken != service || checkUninstallFence(s) != nil {
 			if c != nil {
 				c.Close()
 			}
@@ -285,11 +364,23 @@ func runtimeServe(ctx context.Context, s Store, key, epoch string) error {
 			_, uid, e := codexSocketPeer(c)
 			if e == nil && uid == os.Geteuid() {
 				c.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
-				live.RelayConnected = connected.Load()
+				live.RelayConnected = connected.connected.Load()
+				live.RelayReason = connected.Reason()
+				live.WorkHealth = connected.WorkHealth()
 				_ = json.NewEncoder(c).Encode(live)
 			}
 			c.Close()
 		}
-		refresh(current)
+		if err := refresh(current); err != nil {
+			return err
+		}
+		// The same control loop that serves IPC, reloads consent and synchronizes
+		// the network workers must make progress before notifying the manager.
+		if service != "" {
+			if connected.WorkHealth() == "stalled" {
+				return errors.New("runtime_worker_stalled")
+			}
+			notifyRuntimeManager("WATCHDOG=1")
+		}
 	}
 }

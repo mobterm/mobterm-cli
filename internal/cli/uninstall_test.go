@@ -1,0 +1,271 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"testing"
+)
+
+func testUninstallInstall(t *testing.T) (Store, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := filepath.Join(home, ".local", "bin", "mobterm-cli")
+	meta := installMetadataDir(bin)
+	if err := os.MkdirAll(meta, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("test executable image"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := runtimeBinaryDigest(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(meta, "image"), []byte(hash+" .mobterm-cli-install.fixture1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return Store{filepath.Join(home, ".config", "mobterm")}, bin
+}
+
+func confirmUninstall(p uninstallInventory) uninstallConfirm {
+	return uninstallConfirm{1, p.Mode, p.Operation, p.Digest, true}
+}
+
+func TestUninstallDryRunAndStandard(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := context.Background()
+	q := inventoryUninstall(ctx, s, bin, "standard", newRuntimeUUID())
+	if len(q.Blockers) > 0 {
+		t.Fatalf("preview blockers %v", q.Blockers)
+	}
+	if _, err := os.Lstat(s.Dir); !os.IsNotExist(err) {
+		t.Fatal("empty preview created state")
+	}
+	names, _ := os.ReadDir(installMetadataDir(bin))
+	if len(names) != 1 {
+		t.Fatal("preview wrote metadata")
+	}
+	if _, err := s.installation(); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "user-note"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := newRuntimeUUID()
+	p := inventoryUninstall(ctx, s, bin, "standard", id)
+	r := executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if r.State != "standard_removed" {
+		t.Fatalf("standard: %+v", r)
+	}
+	if b, err := os.ReadFile(filepath.Join(s.Dir, "user-note")); err != nil || string(b) != "keep" {
+		t.Fatal("user data lost")
+	}
+	if _, err := s.existingInstallation(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(bin); !os.IsNotExist(err) {
+		t.Fatal("image still present")
+	}
+	if _, err := os.Lstat(filepath.Join(installMetadataDir(bin), "removing-image")); !os.IsNotExist(err) {
+		t.Fatal("quarantine still present")
+	}
+	var got uninstallPlan
+	if err := doctorReadJSON(r.Receipt, 64<<10, &got); err != nil || got.State != r.State || got.Operation != id || got.Digest != p.Digest {
+		t.Fatal("independent receipt mismatch", err, got)
+	}
+	if checkUninstallFence(s) == nil {
+		t.Fatal("old binary can accept work")
+	}
+}
+
+func TestUninstallPurgeAndDrift(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := context.Background()
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	p := inventoryUninstall(ctx, s, bin, "purge", newRuntimeUUID())
+	if len(p.Blockers) > 0 {
+		t.Fatal(p.Blockers)
+	}
+	foreign := filepath.Join(s.Dir, "foreign.json")
+	if err = os.WriteFile(foreign, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if r.State != "blocked" && r.State != "plan_changed" {
+		t.Fatal(r)
+	}
+	if _, err = os.Stat(bin); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(foreign); err != nil {
+		t.Fatal(err)
+	}
+	pair := "pair_1234567890abcdef"
+	if err = s.writeJSON("pairs.json", map[string]Pair{pair: {SetupPacket: SetupPacket{PairID: pair, InstallationID: id, APIURL: "https://example.org"}}}); err != nil {
+		t.Fatal(err)
+	}
+	p = inventoryUninstall(ctx, s, bin, "purge", newRuntimeUUID())
+	if !slices.Contains(p.Blockers, "pair_revocation_required") {
+		t.Fatal(p.Blockers)
+	}
+	if err = os.Remove(filepath.Join(s.Dir, "pairs.json")); err != nil {
+		t.Fatal(err)
+	}
+	p = inventoryUninstall(ctx, s, bin, "purge", newRuntimeUUID())
+	r = executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if r.State != "purged" {
+		t.Fatalf("purge: %+v", r)
+	}
+	if _, err = s.existingInstallation(); !os.IsNotExist(err) {
+		t.Fatal("purge retained identity")
+	}
+}
+
+func TestUninstallSharedScopesAndBusy(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := context.Background()
+	other := Store{filepath.Join(os.Getenv("HOME"), "another")}
+	for _, scope := range []Store{s, other} {
+		if _, err := scope.installation(); err != nil {
+			t.Fatal(err)
+		}
+		if err := registerInstallScope(ctx, installMetadataDir(bin), scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := inventoryUninstall(ctx, s, bin, "standard", newRuntimeUUID())
+	if len(p.Configs) != 2 || len(p.Installations) != 2 || len(p.Blockers) > 0 {
+		t.Fatal(p.uninstallPlan)
+	}
+	d, err := os.Open(installMetadataDir(bin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err = syscall.Flock(int(d.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	r := executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if !slices.Contains(r.Blockers, "active_command") {
+		t.Fatal(r)
+	}
+	if err = syscall.Flock(int(d.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atomicWrite(bin, b, 0700); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(bin)
+	if os.SameFile(before, after) {
+		t.Fatal("test failed to replace image")
+	}
+	r = executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if r.State != "plan_changed" {
+		t.Fatal(r)
+	}
+	os.Remove(bin)
+	os.Symlink(filepath.Join(s.Dir, "installation.json"), bin)
+	r = executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if r.State != "blocked" {
+		t.Fatal(r)
+	}
+	if _, err := other.existingInstallation(); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestUninstallWireAndUnmanaged(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	if err := os.Remove(filepath.Join(installMetadataDir(bin), "image")); err != nil {
+		t.Fatal(err)
+	}
+	p := inventoryUninstall(context.Background(), s, bin, "standard", newRuntimeUUID())
+	raw, err := json.Marshal(p.uninstallPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shape map[string]any
+	if json.Unmarshal(raw, &shape) != nil || shape["pair_ids"] == nil || !slices.Contains(p.Blockers, "unmanaged_installation") {
+		t.Fatal(string(raw))
+	}
+	r := executeUninstall(context.Background(), s, bin, confirmUninstall(p))
+	if r.State != "blocked" {
+		t.Fatal(r)
+	}
+}
+
+func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := context.Background()
+	if _, e := s.installation(); e != nil {
+		t.Fatal(e)
+	}
+	if e := registerInstallScope(ctx, installMetadataDir(bin), s); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(os.Getenv("HOME"), "agent-profile", "config.toml")
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		t.Fatal(e)
+	}
+	original := []byte("# user comment\nnotify = [\"original\", \"argument\"]\n")
+	if e := os.WriteFile(path, original, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := changeClassicHooks(ctx, s, "codex", "install", path, bin, false, nil); e != nil {
+		t.Fatal(e)
+	}
+	managed, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(path, []byte("notify = [\"my-replacement\"]\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	blocked := inventoryUninstall(ctx, s, bin, "standard", newRuntimeUUID())
+	if !slices.Contains(blocked.Blockers, "hook_edited") {
+		t.Fatal(blocked.Blockers)
+	}
+	r := executeUninstall(ctx, s, bin, confirmUninstall(blocked))
+	if r.State != "blocked" {
+		t.Fatal(r)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "notify = [\"my-replacement\"]\n" {
+		t.Fatal("edited hook changed")
+	}
+	if e = os.WriteFile(path, managed, 0600); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), "unrelated-profile"))
+	p := inventoryUninstall(ctx, s, bin, "standard", newRuntimeUUID())
+	r = executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if r.State != "standard_removed" {
+		t.Fatal(r)
+	}
+	if raw, e := os.ReadFile(path); e != nil || string(raw) != string(original) {
+		t.Fatal("original config not preserved", e)
+	}
+	if _, e = os.Lstat(os.Getenv("CODEX_HOME")); !os.IsNotExist(e) {
+		t.Fatal("unrelated profile changed")
+	}
+}

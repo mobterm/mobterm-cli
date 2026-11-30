@@ -28,6 +28,9 @@ func readCapabilities(s Store) (map[string]any, error) {
 		"v": 1, "version": version, "commit": commit, "operations": workspaceOperations,
 		"server_time": time.Now().Unix(), "execution_backends": []string{},
 		"quick_command_result_protocols": []int{1},
+		"uninstall_protocols":            []int{1},
+		"runtime_supervision_backend":    runtimeSupervisionBackend(context.Background()),
+		"runtime_supervision_protocols":  []int{1},
 		"runtime_lifecycle_protocols":    []int{1},
 		"runtime_business_protocols":     []int{1},
 		"runtime_capabilities":           runtimeBusinessCapabilities,
@@ -36,6 +39,7 @@ func readCapabilities(s Store) (map[string]any, error) {
 		"limits": map[string]int{"frame_bytes": maxFrame, "response_bytes": maxDiscoveryOutput,
 			"tmux_sessions": maxDiscoverySessions, "panes_per_session": maxPanesPerSession},
 	}
+	addInstallGeneration(result)
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, errors.New("executable_unavailable")

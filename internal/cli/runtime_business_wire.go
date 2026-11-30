@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -18,7 +20,22 @@ import (
 const runtimeBusinessLimit = 256 << 10
 const runtimeBusinessInnerLimit = 128 << 10
 
-var runtimeBusinessCapabilities = []string{"agent.append/v2", "agent.reply/v1"}
+// Both routes share the native inspect/send/status dispatcher and its source
+// claim. Only the signed frame schema and verifier vary by capability.
+type runtimeBusinessRoute struct {
+	version int
+	verify  func(string, replyFrame, Pair) error
+}
+
+var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
+	"agent.append/v2": {2, verifyAppend},
+	"agent.reply/v1":  {1, verifyReply},
+}
+var runtimeBusinessCapabilities = slices.Sorted(maps.Keys(runtimeBusinessRoutes))
+
+func validRuntimeOperation(op string) bool {
+	return op == "inspect" || op == "send" || op == "status"
+}
 
 // Only routing identity, capability and operation are public. Source, native
 // target, decision, policy, activation and literal text remain in ciphertext.
@@ -64,8 +81,8 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 		!runtimeBusinessUUID(e.RequestID) || !runtimeBusinessUUID(e.RunEpoch) ||
 		e.CredentialGeneration < 1 || e.CredentialGeneration > maxExact ||
 		e.GrantGeneration < 1 || e.GrantGeneration > maxExact || e.StopGeneration < 0 || e.StopGeneration > maxExact ||
-		(e.Capability != "agent.reply/v1" && e.Capability != "agent.append/v2") ||
-		(e.Operation != "inspect" && e.Operation != "send" && e.Operation != "status") ||
+		runtimeBusinessRoutes[e.Capability].verify == nil ||
+		!validRuntimeOperation(e.Operation) ||
 		e.IssuedAt <= 0 || e.IssuedAt > maxExact-30 || e.Deadline-e.IssuedAt != 30 {
 		return nil, "", errors.New("runtime_envelope_invalid")
 	}
@@ -188,7 +205,7 @@ func validRuntimeCapabilities(values []string) bool {
 	}
 	last := ""
 	for _, value := range values {
-		if value != "agent.reply/v1" && value != "agent.append/v2" || value <= last {
+		if runtimeBusinessRoutes[value].verify == nil || value <= last {
 			return false
 		}
 		last = value

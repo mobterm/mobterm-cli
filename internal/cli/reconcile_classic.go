@@ -256,6 +256,9 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 		return classicAttention("write_failed")
 	}
 	defer unlock()
+	if checkUninstallFence(s) != nil {
+		return classicAttention("maintenance_in_progress")
+	}
 	if nativeMigrationNode(path+".mobterm-lock", true) != nil {
 		return classicAttention("ownership_conflict")
 	}

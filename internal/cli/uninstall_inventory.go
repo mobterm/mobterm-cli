@@ -1,0 +1,610 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// This projection is the complete machine receipt. Local secrets, notification
+// content, commands, process environments and Agent documents stay off the wire.
+type uninstallPlan struct {
+	V                 int      `json:"v"`
+	State             string   `json:"state"`
+	Mode              string   `json:"mode"`
+	Operation         string   `json:"operation_id"`
+	Digest            string   `json:"plan_digest"`
+	Binary            string   `json:"binary_path"`
+	Receipt           string   `json:"receipt_path"`
+	InstallGeneration string   `json:"install_generation"`
+	Image             string   `json:"binary_identity"`
+	Installations     []string `json:"installation_ids"`
+	Configs           []string `json:"config_paths"`
+	Pairs             []string `json:"pair_ids"`
+	Origins           []string `json:"origins"`
+	Hooks             []string `json:"hooks"`
+	Runtimes          []string `json:"runtimes"`
+	Running           []string `json:"running_runtimes"`
+	ActiveJobs        []string `json:"active_jobs"`
+	Services          []string `json:"services"`
+	Blockers          []string `json:"blockers"`
+	Retained          []string `json:"retained"`
+	Steps             []string `json:"steps"`
+}
+
+type uninstallHook struct {
+	dir, agent, path string
+	native           bool
+}
+type uninstallRuntime struct {
+	s      Store
+	key    string
+	record runtimeRecord
+}
+type uninstallInventory struct {
+	uninstallPlan
+	stores   []Store
+	hooks    []uninstallHook
+	runtimes []uninstallRuntime
+	remove   map[string]string
+	versions []string
+}
+
+func (p *uninstallInventory) block(code string) {
+	if !slices.Contains(p.Blockers, code) {
+		p.Blockers = append(p.Blockers, code)
+	}
+}
+func uninstallImageIdentity(path string) (string, error) {
+	if err := nativeMigrationNode(path, false); err != nil {
+		return "", err
+	}
+	i, err := os.Lstat(path)
+	if err != nil || !i.Mode().IsRegular() || i.Mode().Perm()&0111 == 0 {
+		return "", errors.New("binary_unverified")
+	}
+	stat := i.Sys().(*syscall.Stat_t)
+	if stat.Nlink != 1 {
+		return "", errors.New("binary_shared")
+	}
+	hash, err := runtimeBinaryDigest(path)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%d:%d", hash, stat.Dev, stat.Ino), nil
+}
+
+func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) uninstallInventory {
+	empty := []string{}
+	p := uninstallInventory{uninstallPlan: uninstallPlan{V: 1, State: "preview", Mode: mode, Operation: id, Binary: bin,
+		Receipt: filepath.Join(installMetadataDir(bin), uninstallReceipt), Installations: empty, Configs: empty, Pairs: empty, Origins: empty, Hooks: empty, Runtimes: empty, Running: empty, ActiveJobs: empty, Services: empty, Blockers: empty, Steps: empty,
+		Retained: []string{"maintenance_receipt", "scope_index", "maintenance_fence"}}, remove: map[string]string{}}
+	if mode == "standard" {
+		p.Retained = append(p.Retained, "configuration_credentials_history_results")
+	}
+	meta := installMetadataDir(bin)
+	provenance, err := readInstallProvenance(bin)
+	if err != nil || !officialInstallPath(bin) || provenance.Generation == "untracked" {
+		p.block("unmanaged_installation")
+	} else {
+		p.InstallGeneration = provenance.Generation
+		p.Image, err = uninstallImageIdentity(bin)
+		if err != nil || !strings.HasPrefix(p.Image, provenance.Hash+":") {
+			p.block("binary_changed")
+		}
+	}
+	dirs, err := installScopes(meta)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.block("scope_index_unverified")
+	}
+	// A command-line override can name an unrelated pre-existing store.
+	// Never adopt that directory just because it was supplied to uninstall.
+	if !slices.ContainsFunc(dirs, func(dir string) bool { return sameInstallScope(s.Dir, dir) }) {
+		if _, e := os.Lstat(s.Dir); !errors.Is(e, os.ErrNotExist) {
+			p.block("unregistered_configuration")
+		}
+	}
+	dirs = append(dirs, s.Dir)
+	slices.Sort(dirs)
+	for _, dir := range slices.Compact(dirs) {
+		if !safeUninstallPath(dir) {
+			p.block("unsafe_configuration")
+			continue
+		}
+		p.Configs = append(p.Configs, dir)
+		if slices.ContainsFunc(p.stores, func(cfg Store) bool { return sameInstallScope(cfg.Dir, dir) }) {
+			continue
+		}
+		p.stores = append(p.stores, Store{dir})
+		if err := p.scanConfig(ctx, Store{dir}); err != nil {
+			p.block("configuration_unverified")
+		}
+	}
+	for _, list := range []*[]string{&p.Installations, &p.Pairs, &p.Origins, &p.Hooks, &p.Runtimes, &p.Services, &p.Running, &p.ActiveJobs, &p.Blockers, &p.versions} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+	}
+	if len(p.Configs) > 32 || len(p.Pairs) > 128 || len(p.Runtimes) > 128 {
+		p.block("inventory_capacity")
+	}
+	if wire, _ := json.Marshal(p.uninstallPlan); len(wire) > 44<<10 {
+		// Scope discovery failed the machine budget. Return a bounded preview
+		// and no executable plan rather than truncating an executable scope.
+		p.block("inventory_capacity")
+		p.Hooks = []string{}
+		p.Runtimes = []string{}
+		p.Running = []string{}
+		p.Services = []string{}
+		p.ActiveJobs = []string{}
+		p.Pairs = []string{}
+		p.Origins = []string{}
+		p.Configs = []string{}
+	}
+	data, _ := json.Marshal(struct {
+		Plan     uninstallPlan
+		Versions []string
+		Remove   map[string]string
+	}{p.uninstallPlan, p.versions, p.remove})
+	p.Digest = digest(string(data))
+	return p
+}
+
+func sameInstallScope(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if doctorDirectory(a) != nil || doctorDirectory(b) != nil {
+		return false
+	}
+	x, e := os.Stat(a)
+	y, f := os.Stat(b)
+	return e == nil && f == nil && os.SameFile(x, y)
+}
+func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
+	if _, err := os.Lstat(s.Dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	names, err := doctorRecordNames(ctx, s.Dir, 4096, func(string) bool { return true })
+	if err != nil {
+		return err
+	}
+	id, err := s.existingInstallation()
+	if err == nil {
+		p.Installations = append(p.Installations, id)
+		gen, e := doctorInstallationGeneration(s)
+		if e != nil {
+			return e
+		}
+		p.versions = append(p.versions, s.Dir+"="+id+"="+gen)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := filepath.Join(s.Dir, name)
+		_, isInteraction := interactionFileID(name)
+		switch {
+		case name == ".lock" || name == uninstallFence:
+			// The stop fence and lock inode also protect late, already-loaded processes.
+
+			continue
+		case name == "runtime-v1":
+			if err := p.scanRuntimes(ctx, s); err != nil {
+				return err
+			}
+			continue
+		case name == "outbox-v1":
+			if doctorDirectory(path) != nil {
+				return errors.New("outbox_unverified")
+			}
+			idx, e := s.outboxLoad(false)
+			if e != nil {
+				return e
+			}
+			if idx.Total.Pending > 0 || idx.Total.HandedOff > 0 {
+				p.block("outstanding_deliveries")
+			}
+			// Only the validated store's shard/index files are purge candidates.
+			items, e := doctorRecordNames(ctx, path, 260, func(string) bool { return true })
+			if e != nil {
+				return e
+			}
+			for _, item := range items {
+				if item != "index.json" {
+					shard, jsonFile := strings.CutSuffix(item, ".json")
+					if !jsonFile || len(shard) != 2 || strings.Trim(shard, "0123456789abcdef") != "" {
+						if p.Mode == "purge" {
+							p.block("unknown_data")
+						}
+						continue
+					}
+					if _, e := s.loadShard(shard); e != nil {
+						return e
+					}
+				}
+				if e := p.purgeCandidate(filepath.Join(path, item)); e != nil {
+					return e
+				}
+			}
+			continue
+		case name == "reply-activations-v1.json":
+			if _, e := localReplyActivations(s); e != nil {
+				return e
+			}
+		case name == "pair-history.json":
+			if c := doctorReadCatalog(s); c.pairsErr != nil {
+				return c.pairsErr
+			}
+		case name == "message-bodies-v1":
+			items, e := doctorRecordNames(ctx, path, 4096, func(string) bool { return true })
+			if e != nil {
+				return e
+			}
+			for _, item := range items {
+				match := bodyNamePattern.FindStringSubmatch(item)
+				if match == nil || match[2] != digest(id) {
+					if p.Mode == "purge" {
+						p.block("unknown_data")
+					}
+					continue
+				}
+				if e = p.purgeCandidate(filepath.Join(path, item)); e != nil {
+					return e
+				}
+			}
+			continue
+		case quickStoreName(name, "quick-result-"):
+			var r quickResultReceipt
+			if e := doctorReadJSON(path, quickResultTailLimit*3, &r); e != nil || !r.quickResultIdentity.valid() || r.InstallationID != id || name != "quick-result-"+r.JobID+".json" {
+				return errors.New("result_unverified")
+			}
+		case name == "installation.json":
+			if id == "" {
+				return errors.New("installation_unverified")
+			}
+		case name == "pairs.json":
+			pairs, err := s.pairs()
+			if err != nil {
+				return err
+			}
+			for pair, r := range pairs {
+				if !opaqueID.MatchString(pair) || r.PairID != pair || r.InstallationID != id || !validRuntimeOrigin(strings.TrimSuffix(r.APIURL, "/")) {
+					return errors.New("pair_unverified")
+				}
+				p.Pairs = append(p.Pairs, pair)
+				p.Origins = append(p.Origins, strings.TrimSuffix(r.APIURL, "/"))
+				if p.Mode == "purge" {
+					p.block("pair_revocation_required")
+				}
+			}
+		case quickStoreName(name, "quick-job-"):
+			var r quickJobRecord
+			if err := doctorReadJSON(path, quickRecordSize, &r); err != nil || !r.quickResultIdentity.valid() || r.filename() != name || r.InstallationID != id {
+				return errors.New("job_unverified")
+			}
+			if quickRunning(r.State) || r.State == "unknown" || r.Delivery == "pending" {
+				p.ActiveJobs = append(p.ActiveJobs, r.JobID)
+				p.block("outstanding_job")
+			}
+		case strings.HasPrefix(name, "reply-source-") && strings.HasSuffix(name, ".json"):
+			key := strings.TrimSuffix(strings.TrimPrefix(name, "reply-source-"), ".json")
+			if !bodyHashPattern.MatchString(key) {
+				return errors.New("source_unverified")
+			}
+			r, err := readReply(s, key)
+			if err != nil {
+				return err
+			}
+			if unresolvedDecision(r.State) || r.State == "pending" && r.Expires > time.Now().Unix() && r.alive(true) {
+				p.block("outstanding_decision")
+			}
+		case name == "reply-append-v2.json":
+			db, err := loadAppendStore(s)
+			if err != nil {
+				return err
+			}
+			for _, r := range db.Sources {
+				if r.Decision != nil && (unresolvedDecision(r.State) || r.State == "queued" || r.State == "waiting") {
+					p.block("outstanding_decision")
+				}
+			}
+		case name == "runs-v2.json":
+			runs, e := loadRuns(s)
+			if e != nil {
+				return e
+			}
+			if len(runs.Intents) > 0 {
+				p.block("outstanding_deliveries")
+			}
+		case name == "approval-policy-v2.json":
+			if _, e := localApprovals(s); e != nil {
+				return e
+			}
+		case name == "interaction-policy-v1.json":
+			if _, e := localInteractions(s); e != nil {
+				return e
+			}
+		case isInteraction, stringsHasApproval(name):
+			var r struct {
+				RequestID string `json:"request_id"`
+				State     string `json:"state"`
+				Expires   int64  `json:"expires_at"`
+			}
+			if err := doctorReadJSON(path, 2<<20, &r); err != nil || r.RequestID == "" {
+				return errors.New("decision_unverified")
+			}
+			if unresolvedDecision(r.State) || r.State == "pending" && r.Expires > time.Now().Unix() {
+				p.block("outstanding_decision")
+			}
+		case strings.HasPrefix(name, "native-hooks-") || strings.HasPrefix(name, "hooks-"):
+			if err := p.scanHook(s, name); err != nil {
+				return err
+			}
+			continue
+		case name == "events.json":
+			p.block("legacy_deliveries")
+			continue
+		default:
+			// Preserve unrecognized/private user additions. Purge must never
+			// delete by filename pattern alone.
+			if p.Mode == "purge" {
+				p.block("unknown_data")
+			}
+			continue
+		}
+		if err := p.purgeCandidate(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func unresolvedDecision(state string) bool {
+	switch state {
+	case "decision_recorded", "dispatching", "delivery_unknown", "response_written":
+		return true
+	}
+	return false
+}
+func (p *uninstallInventory) purgeCandidate(path string) error {
+	if p.Mode != "purge" {
+		return nil
+	}
+	stamp, e := privateDataStamp(path)
+	if e == nil {
+		p.remove[path] = stamp
+	}
+	return e
+}
+func privateDataStamp(path string) (string, error) {
+	f, e := doctorPrivateFile(path)
+	if e != nil {
+		return "", e
+	}
+	defer f.Close()
+	i, e := f.Stat()
+	if e != nil {
+		return "", e
+	}
+	st := i.Sys().(*syscall.Stat_t)
+	if st.Nlink != 1 {
+		return "", errors.New("data_linked")
+	}
+	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, i.Size(), i.ModTime().UnixNano()), nil
+}
+
+// Moving into a new private directory pins the entry being removed. Restore
+// a raced-in replacement without overwriting anything at the original path.
+func removeUninstallData(path, stamp string) error {
+	dir, e := os.MkdirTemp(filepath.Dir(path), ".mobterm-purge-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(dir)
+	frozen := filepath.Join(dir, filepath.Base(path))
+	if e = os.Rename(path, frozen); e != nil {
+		return e
+	}
+	if got, e := privateDataStamp(frozen); e == nil && got == stamp {
+		if e = os.Remove(frozen); e == nil {
+			return nil
+		}
+	}
+	if os.Link(frozen, path) == nil {
+		_ = os.Remove(frozen)
+	}
+	return errors.New("purge_data_changed")
+}
+func (p *uninstallInventory) scanHook(s Store, name string) error {
+	native := strings.HasPrefix(name, "native-")
+	prefix := "hooks-"
+	if native {
+		prefix = "native-hooks-"
+	}
+	agent := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
+	if !slices.Contains([]string{"codex", "claude", "opencode", "pi"}, agent) {
+		p.block("pending_hook_transaction")
+		return nil
+	}
+	var path string
+	var classic HookRecord
+	if native {
+		var r nativeHookRecord
+		if s.readJSON(name, &r) != nil || !sameInstallScope(s.Dir, r.Store) {
+			p.block("hook_ownership_unverified")
+			return nil
+		}
+		s = Store{r.Store}
+		if nativeValidateRecord(s, r, agent) != nil || r.Executable != p.Binary || r.Pending != "" {
+			p.block("hook_ownership_unverified")
+			return nil
+		}
+		path = r.Path
+		for asset, owned := range r.Files {
+			raw, exists, _, err := nativeRead(asset)
+			if err != nil || !exists || nativeDigest(raw) != owned.SHA {
+				p.block("hook_edited")
+			}
+		}
+	} else {
+		r := &classic
+		if s.readJSON(name, r) != nil || r.Agent != agent || !safeUninstallPath(r.Path) {
+			p.block("hook_ownership_unverified")
+			return nil
+		}
+		switch agent {
+		case "codex":
+			_, _, argv, e := rootNotify([]byte(r.Managed))
+			if e != nil || len(argv) == 0 || argv[0] != p.Binary {
+				p.block("hook_ownership_unverified")
+				return nil
+			}
+		case "claude":
+			if r.Managed != shellQuote(p.Binary)+" notify --source claude" {
+				p.block("hook_ownership_unverified")
+				return nil
+			}
+		default:
+			return errors.New("unknown_hook")
+		}
+		path = r.Path
+	}
+	if err := nativeMigrationNode(path, false); err != nil {
+		return err
+	}
+	raw, exists, _, err := nativeRead(path)
+	if err != nil {
+		return err
+	}
+	if !native {
+		if agent == "codex" {
+			_, _, other, e := editCodexLayout(raw, "uninstall", path, p.Binary, classic, false)
+			if e != nil {
+				p.block("hook_edited")
+			}
+			if other != nil {
+				p.versions = append(p.versions, other.Path+":"+other.BeforeSHA)
+			}
+		} else if _, _, e := editClaudeWithNative(raw, "uninstall", path, p.Binary, classic, true); e != nil {
+			p.block("hook_edited")
+		}
+	}
+	p.versions = append(p.versions, fmt.Sprintf("%s:%t:%s", path, exists, nativeDigest(raw)))
+	p.Hooks = append(p.Hooks, agent+" "+path)
+	p.hooks = append(p.hooks, uninstallHook{s.Dir, agent, path, native})
+	return nil
+}
+
+func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
+	dir := filepath.Join(s.Dir, "runtime-v1")
+	names, err := doctorRecordNames(ctx, dir, 512, func(string) bool { return true })
+	if err != nil {
+		return err
+	}
+	ownedServiceFiles := map[string]bool{}
+	for _, name := range names {
+		key, ok := strings.CutSuffix(name, ".json")
+		if !ok || !bodyHashPattern.MatchString(key) {
+			continue
+		}
+		r, e := readRuntimeRecord(s, key)
+		if e != nil {
+			return e
+		}
+		for _, token := range []string{r.ServiceToken, r.RetiredService} {
+			if token != "" {
+				ownedServiceFiles[filepath.Base(runtimePlist(s, key, token))] = true
+			}
+		}
+	}
+	for _, name := range names {
+		if name == ".control" || ownedServiceFiles[name] {
+			continue
+		}
+		for _, ext := range []string{".lifetime", ".business"} {
+			key, ok := strings.CutSuffix(name, ext)
+			if !ok || !bodyHashPattern.MatchString(key) {
+				continue
+			}
+			if _, e := readRuntimeRecord(s, key); e != nil {
+				return e
+			}
+			if ext == ".business" {
+				j, e := loadRuntimeBusinessJournal(s, key, time.Now().Unix())
+				if e != nil {
+					return e
+				}
+				for _, a := range j.Attempts {
+					if a.Receipt == nil && a.Recorded+600 > time.Now().Unix() {
+						p.block("outstanding_decision")
+					}
+				}
+			} else if i, e := os.Lstat(filepath.Join(dir, name)); e != nil || i.Size() != 0 {
+				return errors.New("runtime_lock_unverified")
+			}
+			if e := p.purgeCandidate(filepath.Join(dir, name)); e != nil {
+				return e
+			}
+			ownedServiceFiles[name] = true
+		}
+		if ownedServiceFiles[name] {
+			continue
+		}
+		key, ok := strings.CutSuffix(name, ".json")
+		if !ok || !bodyHashPattern.MatchString(key) {
+			if p.Mode == "purge" && name != ".control" {
+				p.block("runtime_data_retained")
+			}
+			continue
+		}
+		r, err := readRuntimeRecord(s, key)
+		if err != nil {
+			return err
+		}
+		if r.Executable != "" && r.Executable != p.Binary {
+			p.block("shared_runtime")
+			continue
+		}
+		p.runtimes = append(p.runtimes, uninstallRuntime{s, key, r})
+		p.Runtimes = append(p.Runtimes, r.ID)
+		f, e := doctorPrivateFile(runtimeLockPath(s, key))
+		if e == nil {
+			e = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+			f.Close()
+			if errors.Is(e, syscall.EWOULDBLOCK) {
+				p.Running = append(p.Running, r.ID)
+			} else if e != nil {
+				return e
+			}
+		} else if !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+		p.Origins = append(p.Origins, r.APIURL)
+		p.versions = append(p.versions, fmt.Sprintf("%s:%d:%s", r.ID, r.Generation, r.Epoch))
+		if r.ServiceToken != "" || r.RetiredService != "" || r.SupervisionRevision != "" {
+			p.Services = append(p.Services, r.ID)
+		}
+		if p.Mode == "purge" {
+			for _, g := range r.Grants {
+				if g.KeyDigest != "" {
+					p.block("pair_revocation_required")
+				}
+			}
+		}
+		if r.PendingRotation != nil {
+			p.block("pending_rotation")
+		}
+		if err := p.purgeCandidate(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}

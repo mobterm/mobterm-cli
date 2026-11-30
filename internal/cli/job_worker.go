@@ -243,6 +243,9 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, 
 	if !errors.Is(err, os.ErrNotExist) {
 		return r, nil, "error", "identity_mismatch"
 	}
+	if checkUninstallFence(s) != nil {
+		return r, nil, "not_started", "uninstall_in_progress"
+	}
 	if shellErr != nil {
 		return r, nil, "not_started", "unsupported_shell"
 	}

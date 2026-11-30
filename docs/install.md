@@ -115,6 +115,18 @@ registration from a dead process cannot block replacement. Unverifiable live
 registrations require checking and stopping the owning process before replacement. Before downgrading
 to a version without runtime support, stop each active scope explicitly.
 
+### Session recovery
+
+Supervision-capable builds can use a transient systemd **user** unit on Linux or
+an explicitly loaded launchd job in the current macOS GUI login domain. Enabling
+this for a stopped scope only saves its preference. A start loads the service.
+There is no sudo, login item, system unit or linger change. A container without
+a user bus and a macOS account without a GUI domain report the manager unavailable.
+Do not depend on survival across logout, shutdown or sleep. A new login can start
+the runtime explicitly. Disable supervision before rolling back to a build without
+the feature. If a supervised scope is between restarts, stop it before upgrading.
+See the [management commands](cli-reference.md#local-remote-runtime-management).
+
 ## Updating existing Agent integrations
 
 On a CLI supporting integration migration, opt in to updating existing owned
@@ -157,6 +169,41 @@ Before downgrading, check pending operations and adapter revisions for
 compatibility. SSH clients can inspect the [migration receipt](protocol-v1.md#integration-reconciliation-over-ssh).
 
 ## Uninstall
+
+For a release advertising `uninstall_protocols: [1]`, preview the actual
+installation as the same remote account that installed the CLI:
+
+```sh
+mobterm-cli uninstall --dry-run
+mobterm-cli uninstall
+```
+
+Confirm the displayed mode at the terminal to remove the verified binary,
+stop its registered runtimes and user-session services, and remove its managed
+hook entries. Standard retains credentials, history, results and configuration.
+It does not revoke cloud pairs. The account-local scope index covers at most
+32 configurations registered by an indexed release installed with the official
+installer. A copied executable, changed image, legacy unindexed installation,
+unknown live dependency, shared or unsafe path requires manual inspection.
+
+For irreversible removal of verified private records, preview
+`mobterm-cli uninstall --dry-run --purge`, revoke active pairs in the App,
+complete pending decisions/jobs/deliveries and run `mobterm-cli uninstall --purge`.
+Edited integrations or unknown data can block removal. The scope index,
+maintenance fences, lock files/directories and non-secret receipt remain for
+recovery. Purge never recursively deletes a configuration tree. No mode
+terminates user jobs or deletes your Agent installation or shell profile.
+
+After interruption, inspect the [uninstall receipt](cli-reference.md#uninstall-protocol-v1).
+If the CLI remains, preview the remaining impact with
+`mobterm-cli uninstall --resume OPERATION_ID --dry-run`. Fix the listed
+blockers and explicitly confirm `mobterm-cli uninstall --resume OPERATION_ID`.
+If the binary is already removed, verify the receipt and paths independently.
+Reinstall explicitly with the installer when needed. If interrupted during the
+final removal, the installer can finish the exact verified image handoff from
+its private checkpoint. Re-enable runtime startup explicitly after reinstall.
+
+### Manual uninstall for older or unmanaged versions
 
 Stop the runtime for each managed API origin before removing its executable.
 Use the same account and configuration directory as the running installation.

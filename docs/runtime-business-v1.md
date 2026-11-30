@@ -143,12 +143,18 @@ Pair/Agent policy API dependency of the SSH path.
 Outer HTTP/WSS JSON is limited to 256 KiB, decrypted request/receipt to 128 KiB,
 and existing literal reply text to 16 KiB. Presence retains its separate 4096-byte
 limit. The connector runs at most four business handlers concurrently and has no
-unbounded work queue. An absent receipt under overload retains uncertainty.
+unbounded work queue. One additional refusal worker can authenticate a new
+request and durably record an encrypted `runtime_busy` without calling a native
+handler. A duplicate retains its original outcome. If the refusal worker is
+occupied or cannot confirm admission, the controller may receive no answer.
+After a send may have crossed its claim boundary, even an authenticated busy
+result permits only a query for the original Decision.
 
 Each host scope keeps at most 1,024 transport attempts and 4 MiB of metadata and
 encrypted receipts, reserving response space before admission. Receipt reuse
 expires after ten minutes; digest tombstones after 24 hours. Expired entries are
-compacted on access. This transport retention is independent of the original
+compacted on access and during idle operation of the local daemon. Cleanup
+uses a single scope timer and preserves the original native claim. This transport retention is independent of the original
 native source and replay stores, which remain authoritative. Transport files
 contain no plaintext body, source, Decision or private native path.
 

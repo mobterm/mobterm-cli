@@ -156,13 +156,19 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 		wire, code := installedCLI(probe, candidate, "capabilities", "--json")
 		cancel()
 		var caps struct {
-			Version           string   `json:"version"`
-			Protocols         []int    `json:"runtime_lifecycle_protocols"`
-			BusinessProtocols []int    `json:"runtime_business_protocols"`
-			Capabilities      []string `json:"runtime_capabilities"`
+			Version              string   `json:"version"`
+			Protocols            []int    `json:"runtime_lifecycle_protocols"`
+			SupervisionProtocols []int    `json:"runtime_supervision_protocols"`
+			BusinessProtocols    []int    `json:"runtime_business_protocols"`
+			Capabilities         []string `json:"runtime_capabilities"`
 		}
 		if code != 0 || json.Unmarshal(wire, &caps) != nil || caps.Version != target || !slices.Contains(caps.Protocols, 1) {
 			return errors.New("runtime_target_incompatible_stop_first")
+		}
+		for _, scope := range running {
+			if scope.record.SupervisionRevision != "" && !slices.Contains(caps.SupervisionProtocols, 1) {
+				return errors.New("runtime_target_incompatible_stop_first")
+			}
 		}
 		if !runtimeBusinessUpgradeCompatible(running, caps.BusinessProtocols, caps.Capabilities) {
 			return errors.New("runtime_target_business_incompatible")
@@ -180,11 +186,11 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 				version = scope.version
 			}
 			current, readErr := readRuntimeRecord(scope.store, scope.key)
-			if readErr != nil || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch {
+			if readErr != nil || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch || current.RetiredService != "" || checkUninstallFence(scope.store) != nil {
 				failures = append(failures, errors.New("runtime_intent_changed"))
 				continue
 			}
-			live, e := startRuntimeProcess(recoverCtx, scope.store, scope.key, snapshot)
+			live, e := startDesiredRuntime(recoverCtx, scope.store, scope.key, &snapshot)
 			if e == nil && live != nil && live.Version == version && scope.relayConnected {
 				for !live.RelayConnected && sleepRuntime(recoverCtx, 100*time.Millisecond) {
 					live, e = observeRuntime(scope.store, scope.key, snapshot)
@@ -231,12 +237,22 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 			// superseded epoch and its generation belong to this transition.
 			latest.Epoch = newRuntimeUUID()
 			latest.Generation++
+			if latest.ServiceToken != "" {
+				latest.RetiredService = latest.ServiceToken
+				latest.ServiceToken = newRuntimeUUID()
+				latest.Recovery = runtimeRecovery{}
+			}
 			e = saveRuntimeRecord(scope.store, scope.key, latest)
 		}
 		unlock()
 		if e != nil {
 			err = e
 			break
+		}
+		if latest.RetiredService != "" {
+			if err = retireRuntimeService(ctx, scope.store, scope.key, &latest); err != nil {
+				break
+			}
 		}
 		scope.record = latest
 		drained = append(drained, scope)

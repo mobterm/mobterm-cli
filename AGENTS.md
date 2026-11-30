@@ -35,4 +35,5 @@ This repository owns [v1 pairing and targets](docs/protocol-v1.md), [v2 state/in
 
 - Keep the [README](README.md) focused on what a visitor needs to install and get started. Put changed user workflows in [usage](docs/usage.md) and installation procedures in the [installation guide](docs/install.md). Keep the [documentation index](docs/README.md) navigable from the homepage.
 - Maintain options in command help, output and budgets in the CLI reference, trust boundaries in security, Agent support in compatibility and the relevant action guide, wire changes in their protocol, and test procedures in validation. Describe version-specific changes in the published release notes.
+- When Runtime lifecycle or supervision changes, update usage, installation and the CLI reference together. For changes to a capability, grant or wire format, update its security and protocol contracts and verify compatibility.
 - Check changed claims against source and release scope, follow local links and old anchors, and link to the authoritative section for details. Keep private material and implementation or test histories out of the homepage.

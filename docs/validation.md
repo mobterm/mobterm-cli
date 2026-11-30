@@ -23,6 +23,14 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Short Runtime resource checks
+
+`go test -race ./internal/cli -run 'Test(StoreCancellation|Runtime)'` exercises
+contended cancellation while an independent lock is still held, encrypted WSS
+requests, native claim arbitration, overload and expiry. The lock test records
+FD and goroutine counts before releasing the external owner. These bounded
+samples measure cleanup of the exercised paths.
+
 ## Release packages and installer
 
 ```sh
@@ -206,3 +214,5 @@ local synchronization, limits and a real local TLS WebSocket exchange. Run the
 same selection with `-race`. Existing reply and append tests remain the authority
 for native eligibility, queue acknowledgment and literal-body semantics. These
 fixtures do not replace real Agent, device or production-network validation.
+
+Run `go test ./internal/cli -run TestUninstall -count=1` to check read-only previews, confirmation drift, shared configurations, retained state, purge and installation ownership against isolated fixtures.

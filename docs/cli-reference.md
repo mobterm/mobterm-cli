@@ -101,6 +101,8 @@ canonical HTTPS origin (lowercase host, no trailing slash or default port).
 mobterm-cli daemon status --origin https://api.example.invalid --json
 mobterm-cli daemon start --origin https://api.example.invalid --json
 mobterm-cli daemon ensure --origin https://api.example.invalid --json
+mobterm-cli daemon enable-supervision --origin https://api.example.invalid --json
+mobterm-cli daemon disable-supervision --origin https://api.example.invalid --json
 mobterm-cli daemon restart --origin https://api.example.invalid --json
 mobterm-cli daemon stop --origin https://api.example.invalid --json
 ```
@@ -121,6 +123,28 @@ observed stop_generation and a fresh operation_id for a lifecycle mutation.
 A stale operation returns an error. After an uncertain outcome read status.
 A successful manual stop suppresses ensure until explicit start/restart.
 Checks of a running or manually stopped scope through ensure are idempotent.
+Builds advertising `runtime_supervision_protocols:[1]` accept `enable-supervision`
+and `disable-supervision` with the same scope, operation and generation checks.
+The read-only `capabilities --json` also reports `runtime_supervision_backend` without initializing a scope. After a mode change, read status again. Optional fields include `supervision_mode`
+(`detached` or `user_session`), `supervision_backend` on status (`systemd`, `launchd`
+or `unavailable`), local `health`, `relay_reason`, `recovery_count`, `last_recovery_at`
+and `cooldown_until` (Unix seconds). A held lifetime lock and unconfirmed IPC produce
+`state=starting` with `health=unresponsive`. A healthy control loop can report
+`health=ready` while the relay is offline. Only fresh signed Pair evidence verifies
+that a business route is available.
+
+Session recovery waits at least five seconds between automatic starts. After
+three consecutive recoveries without a minute of stable operation, the next
+attempt records a five-minute cooldown and exits successfully. Explicit start
+after cooldown rearms the service. Each admitted incarnation advances both the
+epoch and generation before serving. On Linux a 30-second systemd watchdog checks
+progress of the same control loop that serves IPC and reconciles network workers.
+A native worker stalled past its bounded operation deadline can make the runtime
+exit after a bounded cancellation/drain. Ordinary work and an offline relay
+keep the process running. launchd monitors abnormal exit; it cannot detect a
+process that is entirely frozen.
+Detached mode relies on a later explicit start or eligible ensure after process death.
+
 Runtime status may initialize a private origin-specific local identity for the
 verified installation. Its management commands have a ten-second budget.
 
@@ -152,3 +176,30 @@ it does not inherit prior business rights. Enrollment receipts echo the effectiv
 set, omitting it when empty. These optional capabilities never replace native
 Agent policy or activation. The [business wire](runtime-business-v1.md) specifies
 encryption, delivery, revocation, bounds and query-only handling of uncertainty.
+
+## Uninstall protocol v1
+
+Use `capabilities --json` or the installation status field
+`uninstall_protocols` to check for version 1. Over a trusted SSH exec session,
+run `uninstall --dry-run --json` for Standard or append `--purge` for Purge.
+The bounded JSON preview includes the operation UUID, SHA-256 plan digest,
+mode, binary and receipt paths, registered configurations and installation IDs,
+pairs, origins, integrations, runtime/service IDs, blockers and retained items.
+A blocked preview still exits 0. It does not write a plan or initialize state.
+
+After explicit confirmation, run `uninstall --stdin-frame --json` once. Send
+a four-byte big-endian length, then the UTF-8 JSON object (at most 2 KiB),
+then EOF. Supply the preview's `v: 1`, `mode`, `operation_id`,
+`plan_digest`, and `confirm: true`. The output uses the preview fields plus
+the completed `steps`. Success exits 0 with `standard_removed` or `purged`.
+A blocked, partial or changed plan exits 2. Invalid input or unknown outcome
+exits 1. A successful command exit alone does not establish removal.
+
+The private receipt is `.mobterm-install-v1/uninstall-receipt.json` beside
+the binary. Observe its real steps over independent trusted SSH. After losing
+the execution session, match the frozen operation, mode, image and digest.
+For `ready_to_remove` or a final success receipt, independently verify both
+the original binary and the receipt directory's `removing-image` are absent,
+including symlinks. If either exists, or the operation cannot be verified,
+retain the unknown/partial outcome. Do not replay a lost write or invoke a
+removed CLI. See [recovery and supported installations](install.md#uninstall).

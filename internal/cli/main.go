@@ -25,7 +25,9 @@ func flags(name string, args []string, defs func(*flag.FlagSet)) (*flag.FlagSet,
 	return f, f.Parse(args)
 }
 func installationStatus(id string) map[string]any {
-	return map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}, "runtime_lifecycle_protocols": []int{1}, "runtime_business_protocols": []int{1}, "runtime_capabilities": runtimeBusinessCapabilities}
+	r := map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}, "uninstall_protocols": []int{1}, "runtime_lifecycle_protocols": []int{1}, "runtime_supervision_protocols": []int{1}, "runtime_business_protocols": []int{1}, "runtime_capabilities": runtimeBusinessCapabilities}
+	addInstallGeneration(r)
+	return r
 }
 
 func status(ctx context.Context, s Store, a API, pairID string, installationOnly bool) (result map[string]any, err error) {
@@ -215,6 +217,9 @@ func commandTimeout(args []string) time.Duration {
 }
 
 func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
+	if len(args) == 4 && args[0] == "daemon" && (args[1] == "supervised" || args[1] == "supervised-loop") {
+		return runRuntimeService(args[1], args[2], args[3])
+	}
 	if code, handled := handleHelp(args, out, diagnostic); handled {
 		return code
 	}
@@ -226,7 +231,8 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	if display.helpPath != nil && renderHelp(out, detectTerminal(out, display), display.helpPath) {
 		return 0
 	}
-	if args[0] == "doctor" {
+
+	if args[0] == "doctor" && !uninstallAdmissionRequired(args) {
 		return runDoctor(args[1:], display, in, out, diagnostic)
 	}
 	var stdout terminalCaps
@@ -242,6 +248,26 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		}
 		return 1
 	}
+	if args[0] == "uninstall" {
+		return runUninstall(s, args[1:], in, out, diagnostic)
+	}
+	admissionCtx, stopAdmission := context.WithTimeout(context.Background(), 2*time.Second)
+	releaseAdmission, admissionErr := beginInstallCommand(admissionCtx, s, args)
+	stopAdmission()
+	if admissionErr != nil {
+		fmt.Fprintln(diagnostic, "mobterm-cli: installation maintenance or configuration unavailable")
+		code := "installation_unavailable"
+		switch admissionErr.Error() {
+		case "runtime_update_in_progress", "uninstall_in_progress", "installation_busy":
+			code = admissionErr.Error()
+		}
+		printJSON(out, map[string]any{"v": 1, "ok": false, "error": code})
+		return 1
+	}
+	defer releaseAdmission()
+	if args[0] == "doctor" {
+		return runDoctor(args[1:], display, in, out, diagnostic)
+	}
 	if len(args) == 2 && args[0] == "job" && args[1] == "worker" {
 		if err := quickWorker(s, newAPI()); err != nil {
 			return 1
@@ -250,6 +276,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	}
 	base, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
 	if len(args) == 4 && args[0] == "daemon" && args[1] == "serve" {
 		if runtimeServe(base, s, args[2], args[3]) != nil {
 			return 1

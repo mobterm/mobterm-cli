@@ -41,6 +41,10 @@ type runtimeRotation struct {
 }
 
 type runtimeRecord struct {
+	SupervisionRevision  string                  `json:"supervision_revision,omitempty"`
+	ServiceToken         string                  `json:"service_token,omitempty"`
+	RetiredService       string                  `json:"retired_service,omitempty"`
+	Recovery             runtimeRecovery         `json:"recovery,omitzero"`
 	CredentialGeneration int64                   `json:"credential_generation,omitempty"`
 	PendingRotation      *runtimeRotation        `json:"pending_rotation,omitempty"`
 	V                    int                     `json:"v"`
@@ -59,6 +63,13 @@ type runtimeRecord struct {
 }
 
 type runtimeStatus struct {
+	SupervisionMode      string   `json:"supervision_mode,omitempty"`
+	SupervisionBackend   string   `json:"supervision_backend,omitempty"`
+	Health               string   `json:"health,omitempty"`
+	RelayReason          string   `json:"relay_reason,omitempty"`
+	RecoveryCount        int      `json:"recovery_count,omitempty"`
+	LastRecoveryAt       int64    `json:"last_recovery_at,omitempty"`
+	CooldownUntil        int64    `json:"cooldown_until,omitempty"`
 	RelayConnected       bool     `json:"relay_connected,omitempty"`
 	V                    int      `json:"v"`
 	APIURL               string   `json:"api_url"`
@@ -116,6 +127,9 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 		return r, err
 	}
 	// The first record format predated rotation and always used generation 1.
+	if !validRuntimeSupervision(r) {
+		return r, errors.New("runtime_supervision_unverified")
+	}
 	if r.CredentialGeneration == 0 {
 		r.CredentialGeneration = 1
 	}
@@ -148,7 +162,7 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 		return runtimeInstallerUpdate(ctx, s, args[1:])
 	}
 	switch op {
-	case "start", "stop", "restart", "status", "ensure", "enroll", "revoke", "rotate-connector":
+	case "start", "stop", "restart", "status", "ensure", "enable-supervision", "disable-supervision", "enroll", "revoke", "rotate-connector":
 	default:
 		return nil, errors.New("invalid_runtime_operation")
 	}
@@ -252,6 +266,16 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if err != nil || r.Installation != id {
 		return result, errors.New("runtime_identity_changed")
 	}
+	if op != "status" && op != "stop" && op != "revoke" && op != "disable-supervision" {
+		if err := checkUninstallFence(s); err != nil {
+			return result, err
+		}
+	}
+	if r.RetiredService != "" && op != "status" && op != "revoke" {
+		if err := retireRuntimeService(ctx, s, key, &r); err != nil {
+			return result, err
+		}
+	}
 	if interactive && op != "status" {
 		g := r.Generation
 		q.Generation = &g
@@ -259,11 +283,16 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		q.OperationID = randomID()
 	}
 	live, err := observeRuntime(s, key, r)
-	if err != nil && op != "stop" {
+	unresponsive := err != nil
+	if unresponsive && op != "status" && op != "stop" && op != "disable-supervision" && !(op == "restart" && r.ServiceToken != "") && op != "revoke" {
 		return result, err
 	}
 	result = runtimeProjection(r, live)
 	if op == "status" {
+		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
+		if unresponsive {
+			result.State, result.Health, result.Reason = "starting", "unresponsive", "runtime_ipc_unconfirmed"
+		}
 		return result, nil
 	}
 	if op == "enroll" || op == "revoke" {
@@ -286,9 +315,29 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if q.RuntimeID != r.ID || q.Generation == nil || *q.Generation != r.Generation {
 		return runtimeStatus{}, errors.New("runtime_generation_changed")
 	}
-	restart := op == "restart"
-	wantStart := op == "start" || restart || op == "ensure" && !r.ManualStop
 	old := r
+	modeChange := op == "enable-supervision" && r.SupervisionRevision == "" || op == "disable-supervision" && r.SupervisionRevision != ""
+	if op == "enable-supervision" && runtimeSupervisionBackend(ctx) == "unavailable" {
+		return result, errors.New("runtime_supervision_unavailable")
+	}
+	restart := op == "restart" || modeChange && (live != nil || r.ServiceToken != "" || unresponsive) && !r.ManualStop
+	wantStart := op == "start" || restart || op == "ensure" && !r.ManualStop
+	if op == "enable-supervision" && modeChange {
+		r.SupervisionRevision = newRuntimeUUID()
+	}
+	if op == "disable-supervision" {
+		r.SupervisionRevision = ""
+	}
+	if op == "ensure" && r.SupervisionRevision != "" && (r.ServiceToken != "" || r.Recovery.CooldownUntil > time.Now().Unix()) {
+		// The session manager owns this attempt. An ensure must not reset its budget.
+		return result, nil
+	}
+	if wantStart && r.SupervisionRevision != "" && live == nil && r.Recovery.CooldownUntil > time.Now().Unix() {
+		return result, errors.New("runtime_recovery_cooldown")
+	}
+	if wantStart && r.SupervisionRevision != "" && (live == nil || restart) && runtimeSupervisionBackend(ctx) == "unavailable" {
+		return result, errors.New("runtime_supervision_unavailable")
+	}
 	switch {
 	case op == "rotate-connector":
 		if err = rotateRuntimeConnector(ctx, s, key, &r, runtimeHTTPClient()); err != nil {
@@ -330,6 +379,13 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 			}
 		}
 	}
+	if op == "stop" || restart || wantStart && live == nil {
+		r.RetiredService, r.ServiceToken = old.ServiceToken, ""
+		if wantStart && r.SupervisionRevision != "" {
+			r.ServiceToken = newRuntimeUUID()
+			r.Recovery = runtimeRecovery{}
+		}
+	}
 	r.Generation++
 	r.LastOperation = q.OperationID
 	r.LastDigest = content
@@ -339,19 +395,29 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if err != nil {
 		return runtimeStatus{}, err
 	}
-	err = saveRuntimeRecord(s, key, r)
+	latest, e := readRuntimeRecord(s, key)
+	if e != nil || latest.Generation != old.Generation || latest.ServiceToken != old.ServiceToken {
+		err = errors.New("runtime_generation_changed")
+	} else {
+		err = saveRuntimeRecord(s, key, r)
+	}
 	unlock()
 	if err != nil {
 		return runtimeStatus{}, err
 	}
-	if op == "stop" || live != nil && restart {
+	if r.RetiredService != "" && op != "revoke" {
+		if err = retireRuntimeService(ctx, s, key, &r); err != nil {
+			return runtimeStatus{}, err
+		}
+	}
+	if op == "stop" || restart && (live != nil || unresponsive) {
 		if err = waitRuntimeExit(ctx, s, key, old); err != nil {
 			return runtimeStatus{}, err
 		}
 		live = nil
 	}
 	if wantStart && live == nil {
-		live, err = startRuntimeProcess(ctx, s, key, r)
+		live, err = startDesiredRuntime(ctx, s, key, &r)
 		if err != nil {
 			return runtimeStatus{}, err
 		}
@@ -375,7 +441,22 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 
 func runtimeProjection(r runtimeRecord, live *runtimeLive) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration, BusinessProtocols: []int{1}, RuntimeCapabilities: slices.Clone(runtimeBusinessCapabilities)}
+	result.SupervisionMode, result.Health = "detached", "stopped"
+	if r.SupervisionRevision != "" {
+		result.SupervisionMode = "user_session"
+	}
+	if r.ServiceToken != "" && !r.ManualStop && live == nil {
+		result.Health = "recovering"
+		if r.Recovery.CooldownUntil > time.Now().Unix() {
+			result.Health = "cooldown"
+		}
+	}
+	result.RecoveryCount, result.LastRecoveryAt, result.CooldownUntil = r.Recovery.Count, r.Recovery.LastRecoveryAt, r.Recovery.CooldownUntil
 	if live != nil {
+		result.Health, result.RelayReason = "ready", live.RelayReason
+		if live.WorkHealth == "stalled" || live.WorkHealth == "busy" {
+			result.Health = live.WorkHealth
+		}
 		result.RunningVersion = live.Version
 		result.RelayConnected = live.RelayConnected
 		result.State = "running"

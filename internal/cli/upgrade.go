@@ -9,12 +9,14 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -126,7 +128,8 @@ func download(ctx context.Context, transport http.RoundTripper, raw, media strin
 	return b, nil
 }
 
-func extractBinary(archive []byte) ([]byte, error) {
+func extractBinary(archive []byte) ([]byte, error) { return extractInstallPackage(archive, nil) }
+func extractInstallPackage(archive []byte, indexed *bool) ([]byte, error) {
 	g, e := gzip.NewReader(bytes.NewReader(archive))
 	if e != nil {
 		return nil, e
@@ -154,7 +157,21 @@ func extractBinary(archive []byte) ([]byte, error) {
 			if e != nil {
 				return nil, e
 			}
-		case "LICENSE", "README.md", "THIRD_PARTY.md", "build-info.json":
+		case "build-info.json":
+			if indexed != nil {
+				if h.Size > 4096 {
+					return nil, errors.New("invalid package metadata")
+				}
+				var meta struct {
+					Index int `json:"install_index"`
+				}
+				raw, e := io.ReadAll(t)
+				if e != nil || json.Unmarshal(raw, &meta) != nil {
+					return nil, errors.New("invalid package metadata")
+				}
+				*indexed = meta.Index == 1
+			}
+		case "LICENSE", "README.md", "THIRD_PARTY.md":
 		default:
 			return nil, errors.New("unexpected release entry")
 		}
@@ -255,7 +272,8 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 		return e
 	}
 	progress.begin("Extracting executable", "Extract")
-	binary, e := extractBinary(archive)
+	var indexed bool
+	binary, e := extractInstallPackage(archive, &indexed)
 	if e != nil {
 		return e
 	}
@@ -275,5 +293,24 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	if e != nil {
 		return e
 	}
-	return replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report)
+	prior, priorErr := readInstallProvenance(destination)
+	if priorErr == nil {
+		hash, e := runtimeBinaryDigest(destination)
+		if e != nil || hash != prior.Hash {
+			return errors.New("install_image_changed")
+		}
+	}
+	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report)
+	if priorErr == nil {
+		// The lifecycle transition may report a failed restore after swapping.
+		// Bind the record only if the new verified bytes are actually installed.
+		hash, e := runtimeBinaryDigest(destination)
+		if e == nil && hash == nativeDigest(binary) {
+			if !indexed {
+				prior.Generation = "untracked"
+			}
+			replaceErr = errors.Join(replaceErr, atomicWrite(filepath.Join(installMetadataDir(destination), "image"), []byte(hash+" "+prior.Generation+" "+imageFileID(destination)+"\n"), 0600))
+		}
+	}
+	return replaceErr
 }

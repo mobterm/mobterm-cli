@@ -22,7 +22,7 @@ for system, arch in [('linux','amd64'), ('linux','arm64'), ('darwin','amd64'), (
     subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags',
                     f'-s -w -X main.version={args.version} -X main.commit={args.commit}',
                     '-o', str(binary), '.'], cwd=root, env=env, check=True)
-    metadata = json.dumps({'version':args.version,'commit':args.commit,'os':system,'arch':arch},sort_keys=True).encode()+b'\n'
+    metadata = json.dumps({'version':args.version,'commit':args.commit,'os':system,'arch':arch,'install_index':1},sort_keys=True).encode()+b'\n'
     entries = [('mobterm-cli',binary.read_bytes(),0o755),('LICENSE',(root/'LICENSE').read_bytes(),0o644),
                ('README.md',(root/'README.md').read_bytes(),0o644),('THIRD_PARTY.md',(root/'THIRD_PARTY.md').read_bytes(),0o644),('build-info.json',metadata,0o644)]
     with (out/name).open('wb') as raw, gzip.GzipFile(fileobj=raw,mode='wb',mtime=0,filename='') as zipped:

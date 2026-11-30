@@ -133,6 +133,24 @@ func liveRuntimeInventory(ctx context.Context, dir string) ([]runtimeUpdateScope
 			active = append(active, runtimeUpdateScope{store: s, key: reg.Key, record: r, version: live.Version, relayConnected: live.RelayConnected})
 		}
 	}
+	// Session jobs can be between OS-managed restarts without a live process
+	// registration. Never swap their executable until the manager is quiesced.
+	sessions, e := doctorRecordNames(ctx, dir, 512, func(n string) bool { return strings.HasPrefix(n, "session-") })
+	if e != nil {
+		return nil, e
+	}
+	liveSessions := make(map[string]bool)
+	for _, scope := range active {
+		if scope.record.ServiceToken != "" {
+			liveSessions[scope.record.ServiceToken] = true
+		}
+	}
+	for _, name := range sessions {
+		token := strings.TrimPrefix(name, "session-")
+		if !opaqueID.MatchString(token) || !liveSessions[token] {
+			return nil, errors.New("runtime_recovery_in_progress_stop_first")
+		}
+	}
 	return active, nil
 }
 

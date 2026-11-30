@@ -127,6 +127,11 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 		return err
 	}
 	defer unlock()
+	if action == "install" {
+		if err := checkUninstallFence(s); err != nil {
+			return err
+		}
+	}
 	// A second, adjacent lock serializes separate Mobterm state directories targeting the same agent config.
 	configUnlock, err := lockFile(ctx, path+".mobterm-lock")
 	if err != nil {

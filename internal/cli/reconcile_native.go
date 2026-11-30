@@ -60,6 +60,9 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 		return nativeComponent("attention", "write_failed")
 	}
 	defer unlock()
+	if checkUninstallFence(s) != nil {
+		return nativeComponent("attention", "maintenance_in_progress")
+	}
 	// A legitimate pending install was written only after its config directory
 	// existed. Never recreate an effective root removed by its owner.
 	if nativeMigrationNode(path+".mobterm-lock", true) != nil {
