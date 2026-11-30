@@ -114,7 +114,9 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mobterm-install-test-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # The platform fixtures also simulate Linux on Darwin. Use the physical
+        # temp path so a Darwin /var alias does not appear as a Linux symlink.
+        self.root = Path(self.temp.name).resolve()
         self.home = self.root / "home with spaces"
         self.bin = self.root / "tools"
         self.assets = self.root / "assets"
@@ -813,7 +815,8 @@ class InstallerTests(unittest.TestCase):
         second = daemon("start", "running", second_config)
         self.addCleanup(daemon, "stop", "running", second_config)
         daemon("start", "stopped")
-        stopped = daemon("stop", "stopped")
+        self.assertTrue(daemon("stop", "stopped")["manual_stop"])
+        stopped = daemon("status", "stopped")
         # The managed epoch and CAS metadata for the running scope should change.
         # Compare the unrelated user paths independently of that scoped store.
         # On macOS /var and /private/var are two supported spellings of one

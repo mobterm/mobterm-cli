@@ -565,7 +565,7 @@ if [ -d "$meta" ]; then
     if command -v flock >/dev/null 2>&1; then
         flock -x -n 7 || fail 'Uninstall in progress.'
     elif command -v perl >/dev/null 2>&1; then
-        perl -MFcntl=:flock -e 'open(my $f,"<&=7") && flock($f,LOCK_EX|LOCK_NB) or exit 1' || fail 'Uninstall in progress.'
+        perl -MFcntl=:flock -e 'open(my $f,"<&=7") or exit 1; flock($f,LOCK_EX|LOCK_NB) or exit 1' || fail 'Uninstall in progress.'
     else fail 'Cannot verify the installation maintenance lock.'; fi
     if [ -e "$meta/maintenance" ] || [ -L "$meta/maintenance" ]; then
         [ ! -e "$destination" ] && [ ! -L "$destination" ] &&
@@ -648,7 +648,7 @@ if [ -d "$install_dir" ]; then
                     flock -s -n "$registration" -c ':' ||
                         fail 'A runtime in another configuration is active or unverifiable. Stop it with its verified CLI before replacement.'
                 elif command -v perl >/dev/null 2>&1; then
-                    perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) && flock($f, LOCK_SH|LOCK_NB) or exit 1' "$registration" ||
+                    perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or exit 1; flock($f, LOCK_SH|LOCK_NB) or exit 1' "$registration" ||
                         fail 'A runtime in another configuration is active or unverifiable. Stop it with its verified CLI before replacement.'
                 else
                     fail 'Inspect the registered runtime with its verified CLI before replacing this unrecognized executable.'
