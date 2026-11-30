@@ -630,7 +630,7 @@ if [ -d "$install_dir" ]; then
             if [ "$recorded_hash" = "$current_hash" ]; then
                 new_hash=$(sha256 "$staged") || fail 'Cannot verify the staged executable.'
                 new_hash=${new_hash%% *}
-                "$destination" daemon install-update "$staged" "$version" "$new_hash" 8>&- >/dev/null ||
+                "$destination" daemon install-update "$staged" "$version" "$new_hash" 7<&- 8>&- >/dev/null ||
                     fail 'Runtime transition unconfirmed. Use daemon status to check installed/running versions and relay connectivity.'
                 coordinated=1
             fi
