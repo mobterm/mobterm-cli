@@ -260,3 +260,22 @@ use a matching, unique mark from a complete, normally failed invocation of
 its trusted installer. Missing or contradictory output, a signal or a lost
 connection requires a fresh read-only check. On success, read back the reported
 absolute executable path and verify its version and platform.
+
+## Optional runtime presence
+
+A trusted local start can launch one same-account, unprivileged process for
+each installation, private configuration identity and HTTPS origin. The
+process takes a lifetime file lock, detaches from the SSH session and serves
+only its status on a private Unix socket. Both ends verify the peer UID; the
+caller matches the socket peer PID, process birth identity, runtime ID and
+epoch. Stop persists the intent before waking the server and waits for its
+lifetime lock to be released. It sends no signal to a PID.
+
+A presence grant for an active Pair permits an authenticated outbound WSS
+connection. Redirects and compression are disabled. The peer accepts a
+single fixed JSON challenge schema, at most 4096 bytes; the signed response
+contains identity, freshness and process generation. Local Pair keys,
+activation state and the current epoch are checked for each proof. A
+bounded nonce cache covers the current epoch and survives reconnects within
+it. The relay cannot sign a receipt. Native replies and Agent operations
+continue over their existing protocols. Read the [presence contract](runtime-presence-v1.md).

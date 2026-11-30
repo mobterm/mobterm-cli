@@ -1,0 +1,30 @@
+{
+  "key_bytes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+  "origin": "https://fixture.invalid",
+  "challenge": {
+    "type": "presence",
+    "runtime_id": "00000000-0000-4000-8000-000000000001",
+    "installation_id": "install_fixture_0000000000000001",
+    "pair_id": "pair_fixture_000000000000000001",
+    "nonce": "00000000-0000-4000-8000-000000000002",
+    "credential_generation": 1,
+    "grant_generation": 3,
+    "issued_at": 2000000000,
+    "deadline": 2000000030,
+    "proof": "f8YR2L_VX1wsrb85GzSquCybHGt1CZw6V-AVuDsf8es"
+  },
+  "receipt": {
+    "type": "presence_receipt",
+    "runtime_id": "00000000-0000-4000-8000-000000000001",
+    "installation_id": "install_fixture_0000000000000001",
+    "pair_id": "pair_fixture_000000000000000001",
+    "nonce": "00000000-0000-4000-8000-000000000002",
+    "credential_generation": 1,
+    "grant_generation": 3,
+    "issued_at": 2000000000,
+    "deadline": 2000000030,
+    "proof": "sRqVP1GlDNbzPzE4qMD60G4nEr4NikBwT9kYfjLAEXo",
+    "run_epoch": "00000000-0000-4000-8000-000000000003",
+    "stop_generation": 7
+  }
+}

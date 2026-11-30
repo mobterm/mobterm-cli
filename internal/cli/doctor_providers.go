@@ -59,6 +59,7 @@ func doctorProviders(s Store, a API, o doctorOptions) []doctor.Check {
 			}
 			return doctorFact("pass", "installation_identity_valid", "filesystem")
 		}},
+		{ID: "storage.remote_runtime", Scope: doctorHost, Depends: []string{identity}, Run: func(ctx context.Context) doctor.Result { return doctorRuntime(ctx, s) }},
 		{ID: "storage.pairs", Scope: doctorHost, Depends: []string{private}, Run: func(context.Context) doctor.Result {
 			if catalog.pairsErr != nil {
 				return doctorFact("fail", "pair_store_invalid", "filesystem")

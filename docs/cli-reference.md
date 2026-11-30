@@ -89,3 +89,57 @@ There is no idle retry scheduler.
 The App's generic SSH notification wait is 75 seconds and its outer setup
 wait is 90 seconds. Either can end before the CLI's network budget expires.
 For phase-level evidence see [troubleshooting](usage.md#troubleshooting).
+
+## Local Remote Runtime management
+
+A compatible installation advertises integer `1` in
+`runtime_lifecycle_protocols` from installation status and capabilities. Run
+the CLI as the same non-root account that owns its configuration. Select the
+canonical HTTPS origin (lowercase host, no trailing slash or default port).
+
+```sh
+mobterm-cli daemon status --origin https://api.example.invalid --json
+mobterm-cli daemon start --origin https://api.example.invalid --json
+mobterm-cli daemon ensure --origin https://api.example.invalid --json
+mobterm-cli daemon restart --origin https://api.example.invalid --json
+mobterm-cli daemon stop --origin https://api.example.invalid --json
+```
+
+The JSON result has `v`, `api_url`, `installation_id`, `runtime_id`,
+`run_epoch`, `stop_generation`, `manual_stop`, `installed_version` and
+`state`. A verified running child also supplies `running_version` and an optional `relay_connected` socket hint.
+`state=stopped` comes from local process evidence. An unverified peer or store
+produces an error. A privileged account receives `state=unsupported` and
+`reason=privileged_user` on status/start/ensure/restart.
+`doctor --scope storage --offline --json` reports counts of existing scopes,
+manual stops, verified running processes and observed version mismatches.
+
+SSH clients invoke `daemon OP --stdin-frame --json`: a four-byte big-endian
+length followed by one JSON object (at most 4096 bytes) and EOF. Read
+`status` with v=1, api_url and installation_id. Freeze runtime_id, the
+observed stop_generation and a fresh operation_id for a lifecycle mutation.
+A stale operation returns an error. After an uncertain outcome read status.
+A successful manual stop suppresses ensure until explicit start/restart.
+Checks of a running or manually stopped scope through ensure are idempotent.
+Runtime status may initialize a private origin-specific local identity for the
+verified installation. Its management commands have a ten-second budget.
+
+`enroll` and `revoke` additionally require pair_id and the next per-Pair
+grant_generation (1 for initial enrollment); use a lowercase random UUID
+for operation_id. The grant authorizes signed presence. Both receipts contain
+grant_generation, enrollment_id (the operation ID), credential_generation
+and connector_hash (lowercase hex SHA-256 of the connector token text).
+Replaying the latest identical grant action returns its descriptor even after
+a lifecycle operation. A Pair must be active and match the installation and
+origin to enroll. All other cloud grants are managed independently. See
+[Remote Runtime presence v1](runtime-presence-v1.md).
+
+Run `daemon rotate-connector --origin HTTPS_ORIGIN --json` from the owning
+account to rotate the shared connector secret. This affects all enrolled
+Pairs for this origin. The CLI journals the proposed secret locally, submits
+the digest with the previous credential, and verifies the new generation
+with the proposed credential before switching its connector. During an upgrade with live processes, the JSON receipt adds a `runtime`
+section with each running version, verified IPC state and relay observation
+(`connected`, `not_observed` or `unconfirmed`). After an
+interrupted rotation, repeat this command to recover the journaled operation.
+The result reports the active `credential_generation`.

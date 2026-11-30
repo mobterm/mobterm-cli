@@ -1,0 +1,380 @@
+package cli
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type runtimeRequest struct {
+	V               int    `json:"v"`
+	APIURL          string `json:"api_url"`
+	InstallationID  string `json:"installation_id"`
+	RuntimeID       string `json:"runtime_id,omitempty"`
+	OperationID     string `json:"operation_id,omitempty"`
+	Generation      *int64 `json:"stop_generation,omitempty"`
+	PairID          string `json:"pair_id,omitempty"`
+	GrantGeneration int64  `json:"grant_generation,omitempty"`
+}
+
+type runtimeGrant struct {
+	Generation  int64  `json:"generation"`
+	OperationID string `json:"operation_id"`
+	KeyDigest   string `json:"key_digest,omitempty"`
+}
+
+type runtimeRotation struct {
+	Token    string `json:"token"`
+	Expected int64  `json:"expected_generation"`
+}
+
+type runtimeRecord struct {
+	CredentialGeneration int64                   `json:"credential_generation,omitempty"`
+	PendingRotation      *runtimeRotation        `json:"pending_rotation,omitempty"`
+	V                    int                     `json:"v"`
+	APIURL               string                  `json:"api_url"`
+	Installation         string                  `json:"installation_id"`
+	Owner                string                  `json:"owner"`
+	ID                   string                  `json:"runtime_id"`
+	Epoch                string                  `json:"run_epoch"`
+	Generation           int64                   `json:"stop_generation"`
+	ManualStop           bool                    `json:"manual_stop"`
+	Connector            string                  `json:"connector"`
+	Grants               map[string]runtimeGrant `json:"grants"`
+	LastOperation        string                  `json:"last_operation"`
+	LastDigest           string                  `json:"last_digest"`
+	Executable           string                  `json:"executable,omitempty"`
+}
+
+type runtimeStatus struct {
+	RelayConnected       bool   `json:"relay_connected,omitempty"`
+	V                    int    `json:"v"`
+	APIURL               string `json:"api_url"`
+	Installation         string `json:"installation_id"`
+	ID                   string `json:"runtime_id"`
+	Epoch                string `json:"run_epoch"`
+	Generation           int64  `json:"stop_generation"`
+	ManualStop           bool   `json:"manual_stop"`
+	State                string `json:"state"`
+	InstalledVersion     string `json:"installed_version"`
+	RunningVersion       string `json:"running_version,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+	ConnectorHash        string `json:"connector_hash,omitempty"`
+	EnrollmentID         string `json:"enrollment_id,omitempty"`
+	GrantGeneration      int64  `json:"grant_generation,omitempty"`
+	CredentialGeneration int64  `json:"credential_generation,omitempty"`
+}
+
+func newRuntimeUUID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&15 | 64
+	b[8] = b[8]&63 | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func validRuntimeOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return len(origin) <= 512 && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && origin == "https://"+strings.ToLower(u.Host) && u.Port() != "443"
+}
+
+func runtimeOwner(s Store) (string, error) {
+	gen, err := doctorInstallationGeneration(s)
+	if err != nil {
+		return "", errors.New("runtime_store_unverified")
+	}
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "", errors.New("runtime_host_unverified")
+	}
+	return digest(fmt.Sprintf("%s\n%d\n%s", host, os.Geteuid(), gen)), nil
+}
+
+func runtimeStateFile(s Store, key string) string {
+	return filepath.Join(s.Dir, "runtime-v1", key+".json")
+}
+
+func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
+	var r runtimeRecord
+	err := doctorReadJSON(runtimeStateFile(s, key), 64<<10, &r)
+	if err != nil {
+		return r, err
+	}
+	// The first record format predated rotation and always used generation 1.
+	if r.CredentialGeneration == 0 {
+		r.CredentialGeneration = 1
+	}
+	owner, err := runtimeOwner(s)
+	if err != nil || r.V != 1 || r.Owner != owner || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
+		return r, errors.New("runtime_identity_changed")
+	}
+	return r, nil
+}
+
+func saveRuntimeRecord(s Store, key string, r runtimeRecord) error {
+	b, err := json.Marshal(r)
+	if err != nil || len(b) > 64<<10 {
+		return errors.New("runtime_capacity")
+	}
+	return atomicWrite(runtimeStateFile(s, key), b, 0600)
+}
+
+func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("invalid_runtime_operation")
+	}
+	op := args[0]
+	if op == "install-update" {
+		return runtimeInstallerUpdate(ctx, s, args[1:])
+	}
+	switch op {
+	case "start", "stop", "restart", "status", "ensure", "enroll", "revoke", "rotate-connector":
+	default:
+		return nil, errors.New("invalid_runtime_operation")
+	}
+	var framed, asJSON bool
+	var origin string
+	flags, err := flags("daemon", args[1:], func(f *flag.FlagSet) {
+		f.BoolVar(&framed, "stdin-frame", false, "")
+		f.BoolVar(&asJSON, "json", false, "")
+		f.StringVar(&origin, "origin", "", "")
+	})
+	if err != nil || flags.NArg() != 0 || !asJSON || framed == (origin != "") {
+		return nil, errors.New("invalid_runtime_arguments")
+	}
+	var q runtimeRequest
+	if framed {
+		var frame json.RawMessage
+		if readStrictFrame(ctx, in, &frame, 4096) != nil || decodeQuickResultObject(frame, &q) != nil {
+			return nil, errors.New("invalid_runtime_frame")
+		}
+	} else {
+		id, err := s.installation()
+		if err != nil {
+			return nil, errors.New("installation_unavailable")
+		}
+		q = runtimeRequest{V: 1, InstallationID: id, APIURL: origin}
+	}
+	if q.V != 1 || !validRuntimeOrigin(q.APIURL) || !opaqueID.MatchString(q.InstallationID) {
+		return nil, errors.New("invalid_runtime_scope")
+	}
+	hasGrant := op == "enroll" || op == "revoke"
+	if hasGrant && (!opaqueID.MatchString(q.PairID) || q.GrantGeneration <= 0) || !hasGrant && (q.PairID != "" || q.GrantGeneration != 0) {
+		return nil, errors.New("invalid_runtime_grant")
+	}
+	if framed && op != "status" && (!opaqueID.MatchString(q.OperationID) || !opaqueID.MatchString(q.RuntimeID) || q.Generation == nil || *q.Generation < 0) {
+		return nil, errors.New("runtime_generation_required")
+	}
+	result, err := manageRuntime(ctx, s, op, q, !framed)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, interactive bool) (runtimeStatus, error) {
+	var result runtimeStatus
+	id, err := s.existingInstallation()
+	if err != nil || id != q.InstallationID {
+		return result, errors.New("installation_changed")
+	}
+	if os.Geteuid() == 0 && op != "stop" && op != "revoke" {
+		return runtimeStatus{V: 1, Installation: id, APIURL: q.APIURL, State: "unsupported", InstalledVersion: version, Reason: "privileged_user"}, nil
+	}
+	key := digest(q.APIURL)
+	dir := filepath.Dir(runtimeStateFile(s, key))
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return result, err
+	}
+	err = ensureDir(dir, true)
+	if err == nil {
+		err = doctorDirectory(dir)
+	}
+	if err == nil {
+		_, err = readRuntimeRecord(s, key)
+		if errors.Is(err, os.ErrNotExist) {
+			var owner string
+			owner, err = runtimeOwner(s)
+			if err == nil {
+				entries, listErr := os.ReadDir(dir)
+				if listErr != nil || len(entries) >= 160 {
+					err = errors.New("runtime_scope_capacity")
+				} else {
+					r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: id, Connector: randomID(), Grants: map[string]runtimeGrant{}}
+					err = saveRuntimeRecord(s, key, r)
+				}
+			}
+		}
+	}
+	unlock()
+	if err != nil {
+		return result, err
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		return result, err
+	}
+	_, releaseBinary, err := lockRuntimeRegistry(ctx, binary)
+	if err != nil {
+		return result, err
+	}
+	defer releaseBinary()
+	control, err := lockFile(ctx, filepath.Join(dir, ".control"))
+	if err != nil {
+		return result, err
+	}
+	defer control()
+	r, err := readRuntimeRecord(s, key)
+	if err != nil || r.Installation != id {
+		return result, errors.New("runtime_identity_changed")
+	}
+	if interactive && op != "status" {
+		g := r.Generation
+		q.Generation = &g
+		q.RuntimeID = r.ID
+		q.OperationID = randomID()
+	}
+	live, err := observeRuntime(s, key, r)
+	if err != nil && op != "stop" {
+		return result, err
+	}
+	result = runtimeProjection(r, live)
+	if op == "status" {
+		return result, nil
+	}
+	if op == "enroll" || op == "revoke" {
+		g := r.Grants[q.PairID]
+		if q.RuntimeID == r.ID && g.OperationID == q.OperationID && g.Generation == q.GrantGeneration && (op == "enroll") == (g.KeyDigest != "") {
+			return addRuntimeEnrollment(result, r, op, q), nil
+		}
+	}
+	raw, _ := json.Marshal(q)
+	content := digest(op + "\n" + string(raw))
+	if r.LastOperation == q.OperationID {
+		if r.LastDigest != content {
+			return runtimeStatus{}, errors.New("runtime_operation_conflict")
+		}
+		return addRuntimeEnrollment(result, r, op, q), nil
+	}
+	if q.RuntimeID == r.ID && op == "ensure" && (r.ManualStop || live != nil) {
+		return result, nil
+	}
+	if q.RuntimeID != r.ID || q.Generation == nil || *q.Generation != r.Generation {
+		return runtimeStatus{}, errors.New("runtime_generation_changed")
+	}
+	restart := op == "restart"
+	wantStart := op == "start" || restart || op == "ensure" && !r.ManualStop
+	old := r
+	switch {
+	case op == "rotate-connector":
+		if err = rotateRuntimeConnector(ctx, s, key, &r, runtimeHTTPClient()); err != nil {
+			return runtimeStatus{}, err
+		}
+	case op == "enroll" || op == "revoke":
+		g := r.Grants[q.PairID]
+		var keyHash string
+		if op == "enroll" {
+			p, e := replyPair(s, q.PairID)
+			if e != nil || p.InstallationID != id || strings.TrimSuffix(p.APIURL, "/") != r.APIURL {
+				return runtimeStatus{}, errors.New("runtime_pair_unavailable")
+			}
+			keyHash = digest(p.EncryptionKey)
+		}
+		// The owner can revoke through the service while this host is offline.
+		if q.GrantGeneration <= g.Generation {
+			return runtimeStatus{}, errors.New("runtime_grant_changed")
+		}
+		if g.Generation == 0 && len(r.Grants) >= 128 {
+			return runtimeStatus{}, errors.New("runtime_grant_capacity")
+		}
+		r.Grants[q.PairID] = runtimeGrant{Generation: q.GrantGeneration, KeyDigest: keyHash, OperationID: q.OperationID}
+	case op == "stop":
+		r.ManualStop = true
+	case wantStart:
+		r.ManualStop = false
+		if live == nil || restart {
+			r.Epoch = newRuntimeUUID()
+			r.Executable, err = os.Executable()
+			if err == nil {
+				err = rememberRuntimeBinary(s, r.Executable)
+				if err == nil {
+					err = checkRuntimeInstallerGuard(r.Executable)
+				}
+			}
+			if err != nil {
+				return runtimeStatus{}, err
+			}
+		}
+	}
+	r.Generation++
+	r.LastOperation = q.OperationID
+	r.LastDigest = content
+	// A stop or local revocation and the signing of a presence receipt serialize
+	// on the same store lock. Network and process waits are outside that lock.
+	unlock, err = s.lock(ctx)
+	if err != nil {
+		return runtimeStatus{}, err
+	}
+	err = saveRuntimeRecord(s, key, r)
+	unlock()
+	if err != nil {
+		return runtimeStatus{}, err
+	}
+	if op == "stop" || live != nil && restart {
+		if err = waitRuntimeExit(ctx, s, key, old); err != nil {
+			return runtimeStatus{}, err
+		}
+		live = nil
+	}
+	if wantStart && live == nil {
+		live, err = startRuntimeProcess(ctx, s, key, r)
+		if err != nil {
+			return runtimeStatus{}, err
+		}
+	}
+	if live != nil && (op == "enroll" || op == "revoke" || op == "rotate-connector") {
+		_, _ = runtimeIPC(s, key, r)
+	}
+	return addRuntimeEnrollment(runtimeProjection(r, live), r, op, q), nil
+}
+
+func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q runtimeRequest) runtimeStatus {
+	if op == "enroll" || op == "revoke" {
+		result.EnrollmentID = q.OperationID
+		result.ConnectorHash = digest(r.Connector)
+		result.CredentialGeneration = r.CredentialGeneration
+		result.GrantGeneration = r.Grants[q.PairID].Generation
+	}
+	return result
+}
+
+func runtimeProjection(r runtimeRecord, live *runtimeLive) runtimeStatus {
+	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration}
+	if live != nil {
+		result.RunningVersion = live.Version
+		result.RelayConnected = live.RelayConnected
+		result.State = "running"
+	}
+	return result
+}
+
+func sleepRuntime(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

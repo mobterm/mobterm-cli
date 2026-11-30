@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline black-box installer tests; all network calls and HOME are isolated."""
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,7 +122,7 @@ class InstallerTests(unittest.TestCase):
         for directory in (self.home, self.bin, self.assets, self.work):
             directory.mkdir()
         for tool in ("awk", "tar", "mktemp", "mkdir", "rmdir", "cat", "chmod", "mv", "rm", "gzip",
-                     "sha256sum", "shasum", "wc", "tr", "cmp", "date", "od"):
+                     "sha256sum", "shasum", "wc", "tr", "cmp", "date", "od", "stat", "id", "perl", "flock", "mkfifo"):
             source = shutil.which(tool)
             if source:
                 (self.bin / tool).symlink_to(source)
@@ -764,6 +766,132 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(b"warning: Cannot remove private download directory", result.stderr)
         self.assertEqual(self.destination.read_bytes(), PAYLOAD)
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
+
+    def test_runtime_reinstall(self):
+        if DIST is None or os.geteuid() == 0:
+            self.skipTest("requires a native package and an unprivileged runtime")
+        system = "darwin" if platform.system() == "Darwin" else "linux"
+        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        self.env.update(FIXTURE_VERSION="v0.0.0", INCLUDE_DIGEST="1", SYSTEM=platform.system(),
+                        ARCH="arm64" if arch == "arm64" else "x86_64")
+        archive = DIST / f"mobterm-cli_v0.0.0_{system}_{arch}.tar.gz"
+        shutil.copyfile(archive, self.assets / archive.name)
+        shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
+        self.run_install("--version", "v0.0.0")
+        Path(self.env["MOBTERM_CONFIG_DIR"]).chmod(0o700)
+
+        def daemon(op, host, config=None):
+            env = dict(self.env)
+            if config is not None:
+                env["MOBTERM_CONFIG_DIR"] = str(config)
+            out = subprocess.run([self.destination, "daemon", op, "--origin", f"https://{host}.invalid", "--json"],
+                                 env=env, capture_output=True, timeout=12)
+            self.assertEqual(out.returncode, 0, out.stderr.decode())
+            return json.loads(out.stdout)
+
+        # Reinstall a compatible image while its first start races the actual
+        # final mv, after the installer already saw no active registrations.
+        observation = self.root / "start-at-replace.json"
+        self.intercept_tool("mv", """if args[-1] == os.environ["FIRST_TARGET"]:
+    capture = subprocess.run([args[-1], "daemon", "start", "--origin", "https://first.invalid", "--json"],
+                             capture_output=True, timeout=10)
+    pathlib.Path(os.environ["FIRST_OBSERVATION"]).write_bytes(capture.stdout)
+""")
+        self.env.update(FIRST_TARGET=str(self.destination), FIRST_OBSERVATION=str(observation))
+        try:
+            raced = subprocess.run([shutil.which("sh"), ROOT / "install.sh", "--version", "v0.0.0"],
+                                   env=self.env, capture_output=True, timeout=30)
+        finally:
+            self.restore_tool("mv")
+        self.assertEqual(raced.returncode, 0, raced.stderr.decode())
+        self.assertEqual(json.loads(observation.read_bytes()).get("error"), "runtime_update_in_progress")
+        self.assertEqual(daemon("status", "first")["state"], "stopped")
+
+        first = daemon("start", "running")
+        self.addCleanup(daemon, "stop", "running")
+        second_config = self.root / "other-private-store"
+        second = daemon("start", "running", second_config)
+        self.addCleanup(daemon, "stop", "running", second_config)
+        daemon("start", "stopped")
+        stopped = daemon("stop", "stopped")
+        # The managed epoch and CAS metadata for the running scope should change.
+        # Compare the unrelated user paths independently of that scoped store.
+        # On macOS /var and /private/var are two supported spellings of one
+        # store. Multiple origins in it must acquire its management lock once.
+        original_store = Path(self.env["MOBTERM_CONFIG_DIR"])
+        same_store = original_store.resolve()
+        if system == "darwin" and str(same_store).startswith("/private/var/") and same_store == original_store:
+            same_store = Path(str(same_store)[len("/private"):])
+        daemon("start", "stop-during-update", same_store)
+        self.addCleanup(daemon, "stop", "stop-during-update", same_store)
+        alternate = self.root / "alternate-cli"
+        shutil.copy2(self.destination, alternate)
+        before = self.home_snapshot()
+        third_env = dict(self.env, MOBTERM_CONFIG_DIR=str(self.root / "unused-store"))
+        # Hold the original scope's management lock, then let the installer
+        # reach its inventory. Exercise a late local grant under the scope
+        # lock and a real stop from a second binary sharing the same config.
+        store = Path(self.env["MOBTERM_CONFIG_DIR"])
+        registry = Path("/tmp") / f"mobterm-runtime-{os.geteuid()}"
+        with (store / "runtime-v1/.control").open("rb") as scope_lock:
+            fcntl.flock(scope_lock, fcntl.LOCK_EX)
+            with subprocess.Popen([shutil.which("sh"), ROOT / "install.sh", "--version", "v0.0.0"],
+                                  env=third_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as installer:
+                stop = None
+                try:
+                    deadline = time.monotonic() + 25
+                    with (registry / ".control").open("rb") as coordinator:
+                        while time.monotonic() < deadline:
+                            self.assertIsNone(installer.poll(), "installer ignored a scope management lock")
+                            if any(self.destination.parent.glob("*.runtime-guard")):
+                                try:
+                                    fcntl.flock(coordinator, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                                    fcntl.flock(coordinator, fcntl.LOCK_UN)
+                                except BlockingIOError:
+                                    break
+                            time.sleep(.02)
+                        else:
+                            self.fail("installer did not reach the shared lock")
+                    name = hashlib.sha256(b"https://running.invalid").hexdigest() + ".json"
+                    record_path = store / "runtime-v1" / name
+                    with (store / ".lock").open("rb") as state_lock:
+                        fcntl.flock(state_lock, fcntl.LOCK_EX)
+                        record = json.loads(record_path.read_bytes())
+                        record["grants"]["revocation_fixture_000001"] = {"generation": 7, "operation_id": "late_grant_fixture_000001"}
+                        temporary = record_path.with_suffix(".tmp")
+                        temporary.write_text(json.dumps(record))
+                        temporary.chmod(0o600)
+                        os.replace(temporary, record_path)
+                    stop = subprocess.Popen([alternate, "daemon", "stop", "--origin", "https://stop-during-update.invalid", "--json"],
+                                            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                finally:
+                    fcntl.flock(scope_lock, fcntl.LOCK_UN)
+                stdout, stderr = installer.communicate(timeout=30)
+                self.assertEqual(installer.returncode, 0, stderr.decode())
+                self.assertIsNotNone(stop)
+                try:
+                    stopped_output, stopped_error = stop.communicate(timeout=12)
+                finally:
+                    stop.stdout.close()
+                    stop.stderr.close()
+                self.assertEqual(stop.returncode, 0, stopped_error.decode())
+                self.assertTrue(json.loads(stopped_output)["manual_stop"])
+        self.assertTrue(daemon("status", "stop-during-update")["manual_stop"])
+        self.assertEqual(json.loads(record_path.read_bytes())["grants"]["revocation_fixture_000001"]["generation"], 7)
+        current = daemon("status", "running")
+        self.assertEqual(current["state"], "running")
+        self.assertEqual(current["running_version"], "v0.0.0")
+        self.assertNotEqual(current["run_epoch"], first["run_epoch"])
+        other = daemon("status", "running", second_config)
+        self.assertEqual(other["running_version"], "v0.0.0")
+        self.assertNotEqual(other["run_epoch"], second["run_epoch"])
+        self.assertEqual(daemon("status", "stopped"), stopped)
+        self.assertFalse((self.root / "unused-store").exists())
+        self.assertNotIn(b'"installed_version"', stdout)
+        after = self.home_snapshot()
+        for name, value in before.items():
+            if not name.startswith(".config/mobterm/runtime-v1/"):
+                self.assertEqual(after.get(name), value, name)
 
     def test_real_packages(self):
         if DIST is None:

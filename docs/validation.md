@@ -186,3 +186,14 @@ range, use `git log --all --format=%H --find-object="$BLOB_SHA"` to find commits
 that changed its presence. A staged blob can exist only in the index. Inspect
 the map locally and remove it after use. Filenames can themselves contain
 sensitive data.
+
+## Remote Runtime
+
+`go test ./internal/cli -run TestRuntime -count=1` exercises real detached
+processes, competing ensures, epoch and generation checks, a persistent stop,
+Pair grant retry/revocation and a local TLS WebSocket challenge/receipt. The
+public wire vector checks request and receipt proofs across implementations.
+Run process tests as an unprivileged account on the target OS. The scoped
+checks use private temporary configuration; they make no request to a
+production service. A local TLS fixture does not measure deployed relay
+latency, provider hibernation or device energy use.

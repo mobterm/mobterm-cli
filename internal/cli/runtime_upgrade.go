@@ -1,0 +1,250 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+func runtimeBinaryDigest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, 64<<20+1))
+	if err != nil || n == 0 || n > 64<<20 {
+		return "", errors.New("runtime_binary_unverified")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// The installer only uses an existing absolute executable if a trusted start
+// recorded this exact image. Neither a PATH lookup nor the downloaded staging
+// name is used as an existing lifecycle manager.
+func rememberRuntimeBinary(s Store, path string) error {
+	hash, err := runtimeBinaryDigest(path)
+	if err != nil {
+		return err
+	}
+	dir, err := runtimeRegistryPath(path)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(dir, "manager"), []byte(hash+"\n"), 0600)
+}
+
+func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, error) {
+	if len(args) != 3 || !releaseVersion.MatchString(args[1]) || !bodyHashPattern.MatchString(args[2]) {
+		return nil, errors.New("runtime_install_arguments")
+	}
+	dest, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || dest != filepath.Join(home, ".local", "bin", "mobterm-cli") {
+		return nil, errors.New("runtime_install_destination")
+	}
+	staged := args[0]
+	if filepath.Dir(staged) != filepath.Dir(dest) || !strings.HasPrefix(filepath.Base(staged), ".mobterm-cli-install.") {
+		return nil, errors.New("runtime_install_staged_path")
+	}
+	data, _, err := secureReadWithMode(staged, 64<<20)
+	sum := sha256.Sum256(data)
+	if err != nil || hex.EncodeToString(sum[:]) != args[2] || verifyExecutable(data, platformOS, platformArch) != nil {
+		return nil, errors.New("runtime_install_unverified")
+	}
+	var report runtimeUpdateReport
+	err = replaceRuntimeBinary(ctx, s, dest, data, 0755, args[1], &report)
+	if err != nil {
+		return nil, err
+	}
+	return report, nil
+}
+
+type runtimeUpdateScope struct {
+	store          Store
+	relayConnected bool
+	key            string
+	record         runtimeRecord
+	version        string
+}
+
+// Serialize the inventory, drain, atomic replacement and restoration with
+// local lifecycle actions. A stop queued during an update wins afterwards.
+type runtimeVersionCheck struct {
+	ID             string `json:"runtime_id"`
+	RunningVersion string `json:"running_version,omitempty"`
+	IPC            bool   `json:"ipc_verified"`
+	Relay          string `json:"relay"`
+}
+type runtimeUpdateReport struct {
+	InstalledVersion string                `json:"installed_version,omitempty"`
+	Scopes           []runtimeVersionCheck `json:"scopes,omitempty"`
+}
+
+func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport) error {
+	dir, release, err := lockRuntimeRegistry(ctx, dest)
+	if err != nil {
+		return err
+	}
+	defer release()
+	running, err := liveRuntimeInventory(ctx, dir)
+	if err != nil {
+		return err
+	}
+	// Lock order matches explicit operations: binary registry, config
+	// management, then short-lived store writes. A second executable can
+	// legitimately manage the same scope through the trusted local interface.
+	lockedStores := make(map[string]bool)
+	for _, scope := range running {
+		if lockedStores[scope.record.Owner] {
+			continue
+		}
+		unlock, e := lockFile(ctx, filepath.Join(scope.store.Dir, "runtime-v1", ".control"))
+		if e != nil {
+			return e
+		}
+		defer unlock()
+		lockedStores[scope.record.Owner] = true
+	}
+	running, err = liveRuntimeInventory(ctx, dir)
+	if err != nil {
+		return err
+	}
+	for _, scope := range running {
+		if !lockedStores[scope.record.Owner] {
+			return errors.New("runtime_inventory_changed")
+		}
+	}
+	if len(running) > 0 {
+		// Old target versions can still be installed after an explicit stop.
+		// Probe only the verified release image, before disturbing a live scope.
+		staging, err := os.MkdirTemp(filepath.Dir(dest), ".runtime-upgrade-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(staging)
+		candidate := filepath.Join(staging, "mobterm-cli")
+		if err := atomicWrite(candidate, data, 0700); err != nil {
+			return err
+		}
+		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+		wire, code := installedCLI(probe, candidate, "capabilities", "--json")
+		cancel()
+		var caps struct {
+			Version   string `json:"version"`
+			Protocols []int  `json:"runtime_lifecycle_protocols"`
+		}
+		if code != 0 || json.Unmarshal(wire, &caps) != nil || caps.Version != target || !slices.Contains(caps.Protocols, 1) {
+			return errors.New("runtime_target_incompatible_stop_first")
+		}
+	}
+	var drained []runtimeUpdateScope
+	restore := func(expected string) error {
+		var failures []error
+		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		for _, scope := range drained {
+			snapshot := scope.record
+			version := expected
+			if version == "" {
+				version = scope.version
+			}
+			current, readErr := readRuntimeRecord(scope.store, scope.key)
+			if readErr != nil || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch {
+				failures = append(failures, errors.New("runtime_intent_changed"))
+				continue
+			}
+			live, e := startRuntimeProcess(recoverCtx, scope.store, scope.key, snapshot)
+			if e == nil && live != nil && live.Version == version && scope.relayConnected {
+				for !live.RelayConnected && sleepRuntime(recoverCtx, 100*time.Millisecond) {
+					live, e = observeRuntime(scope.store, scope.key, snapshot)
+					if live == nil || e != nil {
+						break
+					}
+				}
+				if live == nil || !live.RelayConnected {
+					failures = append(failures, errors.New("runtime_relay_unconfirmed"))
+				}
+			}
+			if report != nil {
+				check := runtimeVersionCheck{ID: snapshot.ID, Relay: "unconfirmed"}
+				if live != nil {
+					check.IPC = true
+					check.RunningVersion = live.Version
+					if live.RelayConnected {
+						check.Relay = "connected"
+					} else if !scope.relayConnected {
+						check.Relay = "not_observed"
+					}
+				}
+				report.Scopes = append(report.Scopes, check)
+			}
+			if e != nil || live == nil || live.Version != version {
+				failures = append(failures, errors.New("runtime_running_version_unconfirmed"))
+			}
+		}
+		return errors.Join(failures...)
+	}
+	for _, scope := range running {
+		var unlock func()
+		unlock, err = scope.store.lock(ctx)
+		if err != nil {
+			break
+		}
+		latest, e := readRuntimeRecord(scope.store, scope.key)
+		if e == nil && (latest.ManualStop || latest.ID != scope.record.ID || latest.Epoch != scope.record.Epoch || latest.Executable != scope.record.Executable) {
+			e = errors.New("runtime_inventory_changed")
+		}
+		prior := latest
+		if e == nil {
+			// Preserve grants, rotation journal and operator intent. Only the
+			// superseded epoch and its generation belong to this transition.
+			latest.Epoch = newRuntimeUUID()
+			latest.Generation++
+			e = saveRuntimeRecord(scope.store, scope.key, latest)
+		}
+		unlock()
+		if e != nil {
+			err = e
+			break
+		}
+		scope.record = latest
+		drained = append(drained, scope)
+		if err = waitRuntimeExit(ctx, scope.store, scope.key, prior); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = atomicWrite(dest, data, mode)
+	}
+	if err != nil {
+		return errors.Join(err, restore(""))
+	}
+	if report != nil {
+		report.InstalledVersion = target
+	}
+	if len(drained) > 0 {
+		err = rememberRuntimeBinary(s, dest)
+	} else {
+		err = os.Remove(filepath.Join(dir, "manager"))
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	}
+	return errors.Join(err, restore(target))
+}

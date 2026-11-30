@@ -433,3 +433,61 @@ func doctorDeliveryError(code string) string {
 	}
 	return "unclassified"
 }
+
+// Read existing files only. A diagnostic on an unused installation must not
+// bootstrap a scope, grant, lock file or background process.
+func doctorRuntime(ctx context.Context, s Store) doctor.Result {
+	dir := filepath.Join(s.Dir, "runtime-v1")
+	entries, e := doctorRecordNames(ctx, dir, 160, func(name string) bool { return strings.HasSuffix(name, ".json") })
+	if errors.Is(e, os.ErrNotExist) {
+		return doctorFact("skipped", "runtime_not_configured", "filesystem")
+	}
+	if e != nil {
+		return doctorFact("unknown", "runtime_inventory_unconfirmed", "filesystem")
+	}
+	r := doctorFact("pass", "runtime_inventory", "local_process")
+	r.Counts = map[string]int{}
+	for _, name := range entries {
+		key := strings.TrimSuffix(name, ".json")
+		if !bodyHashPattern.MatchString(key) || ctx.Err() != nil {
+			return doctorFact("unknown", "runtime_inventory_unconfirmed", "filesystem")
+		}
+		record, e := readRuntimeRecord(s, key)
+		if e != nil {
+			return doctorFact("fail", "runtime_scope_unverified", "filesystem")
+		}
+		r.Counts["scopes"]++
+		if record.ManualStop {
+			r.Counts["manual_stop"]++
+		}
+		f, e := doctorPrivateFile(runtimeLockPath(s, key))
+		if errors.Is(e, os.ErrNotExist) {
+			continue
+		}
+		if e != nil {
+			return doctorFact("unknown", "runtime_lock_unverified", "filesystem")
+		}
+		e = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		f.Close()
+		if e == nil {
+			continue
+		}
+		if !errors.Is(e, syscall.EWOULDBLOCK) {
+			return doctorFact("unknown", "runtime_lock_unverified", "filesystem")
+		}
+		live, e := runtimeIPC(s, key, record)
+		if e != nil || live == nil {
+			return doctorFact("unknown", "runtime_process_unverified", "local_process")
+		}
+		r.Counts["running"]++
+		if live.RelayConnected {
+			r.Counts["relay_connected"]++
+		}
+		if live.Version != version {
+			r.Counts["different_version"]++
+			r.Status = "warn"
+			r.Reason = "runtime_version_mismatch"
+		}
+	}
+	return r
+}

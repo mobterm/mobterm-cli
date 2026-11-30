@@ -25,7 +25,7 @@ func flags(name string, args []string, defs func(*flag.FlagSet)) (*flag.FlagSet,
 	return f, f.Parse(args)
 }
 func installationStatus(id string) map[string]any {
-	return map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}}
+	return map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}, "runtime_lifecycle_protocols": []int{1}}
 }
 
 func status(ctx context.Context, s Store, a API, pairID string, installationOnly bool) (result map[string]any, err error) {
@@ -250,6 +250,12 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	}
 	base, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(args) == 4 && args[0] == "daemon" && args[1] == "serve" {
+		if runtimeServe(base, s, args[2], args[3]) != nil {
+			return 1
+		}
+		return 0
+	}
 	ctx, cancel := context.WithTimeout(base, commandTimeout(args))
 	defer cancel()
 	ctx = withNetworkDiagnostics(ctx, diagnostic, os.Getenv("MOBTERM_NETWORK_DIAGNOSTICS") == "1")
@@ -261,6 +267,11 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	var value any
 	var progress *upgradeProgress
 	switch args[0] {
+	case "daemon":
+		value, err = runtimeCommand(ctx, s, args[1:], in)
+		if err != nil {
+			err = errors.New(safeCode(err.Error()))
+		}
 	case "capabilities":
 		if len(args) != 2 || args[1] != "--json" {
 			err = errors.New("invalid_request")
@@ -623,10 +634,14 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			progress = newUpgradeProgress(diagnostic, func() terminalCaps { return detectTerminal(diagnostic, display) }, display.progress)
 		}
 		downloadCtx, stopDownload := context.WithTimeout(ctx, 2*time.Minute)
-		err = upgradeWithProgress(downloadCtx, target, dest, progress)
+		var rtReport runtimeUpdateReport
+		err = upgradeWithProgress(downloadCtx, target, dest, progress, &rtReport)
 		stopDownload()
 		if err == nil && withIntegrations {
 			result := upgradeIntegrations(ctx, dest, target)
+			if len(rtReport.Scopes) > 0 {
+				result.Runtime = &rtReport
+			}
 			if result.IntegrationState != "complete" {
 				exitCode = 2
 			}
@@ -639,7 +654,11 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 				fmt.Fprintln(out, wrapCells("Path: "+terminalText(dest), stdout.Width))
 			}
 		} else {
-			value = map[string]any{"version": target, "upgraded": err == nil}
+			receipt := map[string]any{"version": target, "upgraded": err == nil || rtReport.InstalledVersion == target}
+			if len(rtReport.Scopes) > 0 {
+				receipt["runtime"] = rtReport
+			}
+			value = receipt
 		}
 	default:
 		err = errors.New("unknown command")
@@ -681,7 +700,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			if args[0] == "target" {
 				code = targetErrorCode(err)
 			}
-			if args[0] == "interaction" || args[0] == "reply" {
+			if args[0] == "interaction" || args[0] == "reply" || args[0] == "daemon" {
 				code = safeCode(err.Error())
 			}
 			printJSON(out, map[string]any{"v": 1, "ok": false, "error": code})

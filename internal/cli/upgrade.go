@@ -220,10 +220,10 @@ func verifyExecutable(data []byte, system, arch string) error {
 	return errors.New("unsupported executable platform")
 }
 func upgrade(ctx context.Context, version, destination string) error {
-	return upgradeWithProgress(ctx, version, destination, nil)
+	return upgradeWithProgress(ctx, version, destination, nil, nil)
 }
 
-func upgradeWithProgress(ctx context.Context, version, destination string, progress *upgradeProgress) error {
+func upgradeWithProgress(ctx context.Context, version, destination string, progress *upgradeProgress, report *runtimeUpdateReport) error {
 	defer progress.finish()
 	if !releaseVersion.MatchString(version) {
 		return errors.New("upgrade requires explicit --version vX.Y.Z")
@@ -271,5 +271,9 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	if e != nil || !info.Mode().IsRegular() {
 		return errors.New("upgrade destination must be current regular executable")
 	}
-	return atomicWrite(destination, binary, info.Mode().Perm())
+	s, e := defaultStore()
+	if e != nil {
+		return e
+	}
+	return replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report)
 }

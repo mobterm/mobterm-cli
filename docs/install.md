@@ -103,6 +103,18 @@ If an older CLI rejects the release URL after a repository transfer, use the
 current installer with an explicit tag, then verify the version at the absolute
 path. An older App with a bundled installer needs a separate App update.
 
+When this account has started runtimes for the installed executable, upgrade
+checks live registrations for the executable across this account’s config stores. It verifies support
+before draining active processes, atomically replaces the binary and starts
+the previously running scopes with fresh epochs. Manually stopped scopes
+stay stopped. The installer uses a recorded digest of the existing absolute
+executable before asking it to coordinate a replacement. A version or
+transition error requires checking both the installed CLI and each scope's
+running version with `daemon status`. A private kernel-locked registration identifies each live scope. A stale
+registration from a dead process cannot block replacement. Unverifiable live
+registrations require checking and stopping the owning process before replacement. Before downgrading
+to a version without runtime support, stop each active scope explicitly.
+
 ## Updating existing Agent integrations
 
 On a CLI supporting integration migration, opt in to updating existing owned
@@ -145,6 +157,13 @@ Before downgrading, check pending operations and adapter revisions for
 compatibility. SSH clients can inspect the [migration receipt](protocol-v1.md#integration-reconciliation-over-ssh).
 
 ## Uninstall
+
+Stop the runtime for each managed API origin before removing its executable.
+Use the same account and configuration directory as the running installation.
+
+```sh
+mobterm-cli daemon stop --origin https://api.example.invalid --json
+```
 
 Remove each installed integration while its recorded CLI executable is still
 available. Choose the commands for your Agents:

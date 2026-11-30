@@ -12,12 +12,13 @@ import (
 )
 
 type integrationUpgrade struct {
-	Version          string            `json:"version"`
-	Path             string            `json:"path"`
-	Upgraded         bool              `json:"upgraded"`
-	Verified         bool              `json:"verified"`
-	IntegrationState string            `json:"integration_state"`
-	Receipt          *reconcileReceipt `json:"integrations,omitempty"`
+	Runtime          *runtimeUpdateReport `json:"runtime,omitempty"`
+	Version          string               `json:"version"`
+	Path             string               `json:"path"`
+	Upgraded         bool                 `json:"upgraded"`
+	Verified         bool                 `json:"verified"`
+	IntegrationState string               `json:"integration_state"`
+	Receipt          *reconcileReceipt    `json:"integrations,omitempty"`
 }
 
 // Only inspect the freshly installed binary. Do not consult PATH or use the

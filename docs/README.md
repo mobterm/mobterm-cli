@@ -25,6 +25,7 @@ interactions and replies negotiate their versions independently.
 | Discover workspaces over SSH | [Workspace discovery](workspace-discovery.md) |
 | Answer a native request | [Interaction wire v1](interaction-v1.md) |
 | Reply to a running Agent or append to a verified Codex thread | [Ordinary replies v1](reply-v1.md) and [Codex thread append v2](reply-v2.md) |
+| Authenticate optional runtime presence | [Presence v1](runtime-presence-v1.md) and [local lifecycle](cli-reference.md#local-remote-runtime-management) |
 | Request a diagnostic or a scoped repair | [Doctor v1](doctor-v1.md) |
 
 ## Developing and verifying

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install only the official Release binary; never execute downloaded content.
+# Install only the verified Release binary. Existing managed runtimes use their recorded local CLI for the transition.
 set -eu
 umask 077
 
@@ -45,7 +45,7 @@ done
 [ -z "$expected_id" ] || [ -n "$version" ] || usage
 
 code=dependency
-for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od; do
+for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od id mkfifo; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required tool unavailable: $tool"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -72,6 +72,7 @@ case ${TMPDIR:-/tmp} in /*) ;; *) fail 'TMPDIR must be an absolute directory pat
 
 work=
 staged=
+runtime_guard=
 created_local=0
 created_bin=0
 committed=0
@@ -84,6 +85,10 @@ cleanup() {
     status=$?
     trap - 0
     trap '' HUP INT TERM
+    if [ -n "$runtime_guard" ]; then
+        exec 8>&-
+        rm -f "$runtime_guard" || warn_cleanup 'Cannot remove the inactive installer guard.'
+    fi
     if [ -n "$staged" ] && ! rm -f "$staged"; then
         warn_cleanup 'Cannot remove staged executable; inspect installation directory.'
     fi
@@ -509,7 +514,93 @@ check_destination
 # Record a successful move before honoring a signal arriving during that move.
 defer_signals=1
 phase=unknown
-mv -f "$staged" "$destination" || fail 'Cannot atomically install executable.'
+# Before executing any prior installation, establish who controls its image,
+# the recorded digest, and their ancestor directories. The non-runtime
+# installer never needs these additional tools.
+check_runtime_owner() {
+    path=$1 kind=$2
+    while :; do
+        if [ -L "$path" ]; then
+            case "$system:$path" in darwin:/tmp|darwin:/var) ;; *) return 1 ;; esac
+        fi
+        if [ "$system" = darwin ]; then
+            attrs=$(stat -L -f '%u %Op' "$path") || return 1
+        else
+            attrs=$(stat -L -c '%u %a' "$path") || return 1
+        fi
+        owner=${attrs%% *} mode=${attrs#* }
+        case "$mode" in ''|*[!0-7]*) return 1 ;; esac
+        if [ "$kind" = file ]; then
+            [ -f "$path" ] && [ "$owner" = "$runtime_uid" ] || return 1
+        else
+            [ -d "$path" ] && { [ "$owner" = "$runtime_uid" ] || [ "$owner" = 0 ]; } || return 1
+        fi
+        bits=$((0$mode))
+        if [ "$((bits & 022))" -ne 0 ]; then
+            [ "$kind" = dir ] && [ "$owner" = 0 ] && [ "$((bits & 01000))" -ne 0 ] || return 1
+        fi
+        [ "$path" != / ] || return 0
+        path=${path%/*}
+        [ -n "$path" ] || path=/
+        kind=dir
+    done
+}
+coordinated=0
+if [ -f "$destination" ]; then
+    # Publish a kernel-observable, crash-safe replacement intent before
+    # inspecting any manager marker. First startup publishes its marker
+    # before checking this FIFO, so at least one side observes the other.
+    mkfifo "$staged.runtime-guard" || fail 'Cannot protect the executable replacement.'
+    runtime_guard=$staged.runtime-guard
+    exec 8<> "$runtime_guard"
+fi
+if [ -d "$install_dir" ]; then
+    runtime_uid=$(id -u) || fail 'Cannot verify runtime manager owner.'
+    registry=/tmp/mobterm-runtime-$runtime_uid
+    if [ -d "$registry" ]; then
+        physical_dir=$(CDPATH= cd -P "$install_dir" && pwd -P) || fail 'Cannot verify runtime manager path.'
+        printf '%s' "$physical_dir/mobterm-cli" > "$work/runtime-path" || fail 'Cannot verify runtime manager path.'
+        path_hash=$(sha256 "$work/runtime-path") || fail 'Cannot verify runtime manager path.'
+        scope_dir=$registry/${path_hash%% *}
+        marker=$scope_dir/manager
+        if [ -f "$marker" ] && [ -f "$destination" ]; then
+            check_runtime_owner "$marker" file && check_runtime_owner "$destination" file ||
+                fail 'Runtime manager or its verification record has an unsafe owner or directory.'
+            current_hash=$(sha256 "$destination") || fail 'Cannot verify the existing runtime manager.'
+            current_hash=${current_hash%% *}
+            IFS= read -r recorded_hash < "$marker" || fail 'Cannot read recorded runtime manager identity.'
+            if [ "$recorded_hash" = "$current_hash" ]; then
+                new_hash=$(sha256 "$staged") || fail 'Cannot verify the staged executable.'
+                new_hash=${new_hash%% *}
+                "$destination" daemon install-update "$staged" "$version" "$new_hash" 8>&- >/dev/null ||
+                    fail 'Runtime transition unconfirmed. Use daemon status to check installed/running versions and relay connectivity.'
+                coordinated=1
+            fi
+        fi
+        if [ "$coordinated" = 0 ]; then
+            # An external binary replacement can invalidate the manager digest.
+            # Ignore dead registrations. Never execute that unverified binary.
+            for registration in "$scope_dir"/instance-*; do
+                [ -f "$registration" ] || continue
+                check_runtime_owner "$registration" file || fail 'Unsafe runtime registration.'
+                if command -v flock >/dev/null 2>&1; then
+                    flock -s -n "$registration" -c ':' ||
+                        fail 'A runtime in another configuration is active or unverifiable. Stop it with its verified CLI before replacement.'
+                elif command -v perl >/dev/null 2>&1; then
+                    perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) && flock($f, LOCK_SH|LOCK_NB) or exit 1' "$registration" ||
+                        fail 'A runtime in another configuration is active or unverifiable. Stop it with its verified CLI before replacement.'
+                else
+                    fail 'Inspect the registered runtime with its verified CLI before replacing this unrecognized executable.'
+                fi
+            done
+        fi
+    fi
+fi
+if [ "$coordinated" = 0 ]; then
+    mv -f "$staged" "$destination" || fail 'Cannot atomically install executable.'
+else
+    rm -f "$staged" || warn_cleanup 'Cannot remove staged executable.'
+fi
 committed=1
 staged=
 defer_signals=0

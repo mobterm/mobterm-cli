@@ -204,3 +204,14 @@ build, API origin and the absolute CLI path, version and commit seen by the
 App's installation step. Recheck that executable with `version`. Pairing
 uses the selected binary without automatically upgrading it.
 `status --installation-json` can initialize installation state.
+
+## Optional Remote Runtime
+
+Start the runtime for a specific API origin from a trusted SSH session. It
+keeps running after that SSH connection closes. Starting without enrollment
+only enables local status. Each Pair separately authorizes signed online
+presence. An unavailable cloud route does not establish that the process
+has stopped. Multiple saved connections to the same installation and origin
+share one process. A manual stop affects those connections and suppresses
+automatic ensure until explicitly started again. No boot service is installed.
+See [local runtime management](cli-reference.md#local-remote-runtime-management).

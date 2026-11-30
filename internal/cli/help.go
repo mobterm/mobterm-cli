@@ -44,6 +44,16 @@ var helpGroups = []helpGroup{
 		{name: "help", summary: "Show help for a command or subcommand.", usage: "[command [subcommand]]", example: "help hooks install"},
 	}},
 	{"Maintenance", []helpTopic{
+		{name: "daemon", summary: "Manage the optional per-installation runtime.", children: []helpTopic{
+			{name: "status", summary: "Read the current local process and stop intent.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "start", summary: "Explicitly start the current user's runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "ensure", summary: "Start only when the runtime is not manually stopped.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "stop", summary: "Persist the stop intent and stop the verified runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "restart", summary: "Replace the running process for this installation.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "rotate-connector", summary: "Replace the installation connector credential.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "enroll", summary: "Authorize signed presence for a verified local pair.", usage: "--stdin-frame --json"},
+			{name: "revoke", summary: "Withdraw local presence authorization for a pair.", usage: "--stdin-frame --json"},
+		}},
 		{name: "outbox", summary: "Inspect or retry queued notifications.", children: []helpTopic{
 			{name: "status", summary: "Show the local delivery queue.", usage: "[--pair ID] [--json]", example: "outbox status --json"},
 			{name: "flush", summary: "Retry pending deliveries.", usage: "[--pair ID] [--json]", example: "outbox flush --pair PAIR_ID"},
