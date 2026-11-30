@@ -240,26 +240,7 @@ func (s Store) lockBodyRead(ctx context.Context) (func(), error) {
 	if err := checkBodyDir(s.Dir); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(s.Dir, ".lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
-		if err == nil {
-			return func() { _ = f.Close() }, nil
-		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
-			f.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	return s.lockData(ctx, os.O_RDONLY, syscall.LOCK_SH)
 }
 
 func readMessageBody(ctx context.Context, s Store, in io.Reader) (bodyResponse, error) {

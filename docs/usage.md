@@ -220,6 +220,7 @@ next start uses the current OS user session. Changing modes on a running instanc
 restarts it. A stopped instance stays stopped. `daemon disable-supervision` returns
 to on-demand startup. Check `daemon status` for local readiness and the relay
 reason. An authorization pause needs a verified enrollment or credential repair.
+A recovering process waits automatically for other configuration writers to finish.
 After a crash loop, allow the reported cooldown to expire and explicitly start.
 Without a session manager, use an explicit start or the next permitted SSH ensure.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).

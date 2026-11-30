@@ -133,6 +133,12 @@ and `cooldown_until` (Unix seconds). A held lifetime lock and unconfirmed IPC pr
 `health=ready` while the relay is offline. Only fresh signed Pair evidence verifies
 that a business route is available.
 
+While the configuration store is busy, a session-managed process retries admission
+locally. Each lock wait has a three-second budget. The process releases its
+lifecycle locks between attempts, backs off from 250 ms to five seconds and
+rechecks the current service identity and stop intent. These waits do not consume
+a crash recovery or admit business work.
+
 Session recovery waits at least five seconds between automatic starts. After
 three consecutive recoveries without a minute of stable operation, the next
 attempt records a five-minute cooldown and exits successfully. Explicit start
@@ -195,6 +201,11 @@ the completed `steps`. Success exits 0 with `standard_removed` or `purged`.
 A blocked, partial or changed plan exits 2. Invalid input or unknown outcome
 exits 1. A successful command exit alone does not establish removal.
 
+An interrupted Purge keeps a private bounded manifest and cursor. A resume
+preview keeps the operation ID and returns the digest for the remaining work.
+Confirm that preview before continuing. The CLI reconciles only the original
+file identities and preserves new or changed entries.
+
 The private receipt is `.mobterm-install-v1/uninstall-receipt.json` beside
 the binary. Observe its real steps over independent trusted SSH. After losing
 the execution session, match the frozen operation, mode, image and digest.
@@ -203,3 +214,23 @@ the original binary and the receipt directory's `removing-image` are absent,
 including symlinks. If either exists, or the operation cannot be verified,
 retain the unknown/partial outcome. Do not replay a lost write or invoke a
 removed CLI. See [recovery and supported installations](install.md#uninstall).
+
+### Cancelling an unstarted uninstall
+
+A CLI advertising `uninstall_cancel_protocols: [1]` can rule out a delayed
+confirmed command when the client has a saved plan but no execution receipt.
+`uninstall --cancel-status --stdin-frame --json` only reads a cancellation
+receipt. To explicitly cancel, use `uninstall --cancel-pending --stdin-frame
+--json`. Both accept a length-prefixed JSON frame with the original
+`v`, `operation_id`, `mode`, `plan_digest`, `binary_path`,
+`install_generation` and `binary_identity`. Set `confirm` to false for a
+query or true for the confirmed cancellation. The input limit is 8 KiB.
+Only `state: cancelled_before_start` with all original identity fields
+confirms cancellation. Verify the original uninstall receipt when maintenance
+already began. Unconfirmed or busy results keep the client operation pending.
+
+Cancellation authenticates the installed image and serializes with execution
+under the installation lock. It changes the admission generation of the
+installation, so other outstanding previews also require a fresh preview
+before execution. Older versions without this extension keep an uncertain
+operation pending until a matching outcome can be independently verified.

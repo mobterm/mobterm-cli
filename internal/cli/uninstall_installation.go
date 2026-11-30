@@ -76,26 +76,112 @@ func safeUninstallPath(path string) bool {
 	return len(path) <= 1024 && filepath.IsAbs(path) && path == filepath.Clean(path) && !strings.ContainsAny(path, "\x00\r\n") && path != "/"
 }
 
+// The path-only list from older versions cannot establish ownership of the
+// directory currently at that address. Keep it readable without upgrading
+// its authority just because a new executable was invoked there.
+type installScopeOwner struct {
+	Directory    string `json:"directory_id"`
+	Installation string `json:"installation_id"`
+	Generation   string `json:"generation"`
+}
+
+func readScopeOwners(meta string) (map[string]installScopeOwner, error) {
+	owners := map[string]installScopeOwner{}
+	err := doctorReadJSON(filepath.Join(meta, "scopes-v2.json"), 64<<10, &owners)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]installScopeOwner{}, nil
+	}
+	if err != nil || owners == nil || len(owners) > 32 {
+		return nil, errors.New("scope_index_unverified")
+	}
+	for path, entry := range owners {
+		if !safeUninstallPath(path) || entry.Directory == "" || !opaqueID.MatchString(entry.Installation) || entry.Generation == "" {
+			return nil, errors.New("scope_index_unverified")
+		}
+	}
+	return owners, nil
+}
+
+func scopeDirectoryID(path string) (string, error) {
+	if err := doctorDirectory(path); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
+}
+
+func registeredScopeCurrent(s Store, owner installScopeOwner) bool {
+	dir, e := scopeDirectoryID(s.Dir)
+	id, err := s.existingInstallation()
+	return e == nil && err == nil && dir == owner.Directory && id == owner.Installation
+}
+
 func registerInstallScope(ctx context.Context, meta string, s Store) error {
-	dirs, err := installScopes(meta)
-	if err != nil || slices.Contains(dirs, s.Dir) {
+	owners, err := readScopeOwners(meta)
+	if err != nil {
 		return err
+	}
+	if owner, ok := owners[s.Dir]; ok && registeredScopeCurrent(s, owner) {
+		return nil
 	}
 	unlock, err := lockFile(ctx, filepath.Join(meta, ".scopes-lock"))
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	dirs, err = installScopes(meta)
-	if err != nil || slices.Contains(dirs, s.Dir) {
+	owners, err = readScopeOwners(meta)
+	if err != nil {
 		return err
 	}
-	if len(dirs) >= 32 || !safeUninstallPath(s.Dir) {
-		return errors.New("scope_index_capacity")
+	bin := filepath.Join(filepath.Dir(meta), "mobterm-cli")
+	image, err := readInstallProvenance(bin)
+	if err != nil {
+		return err
 	}
-	dirs = append(dirs, s.Dir)
-	slices.Sort(dirs)
-	return (Store{meta}).writeJSON("scopes.json", dirs)
+	if owner, ok := owners[s.Dir]; ok {
+		if registeredScopeCurrent(s, owner) {
+			return nil
+		}
+		// A verified purge removed this identity intentionally. Only a
+		// subsequent installation may initialize the same pinned directory.
+		var prior uninstallPlan
+		dir, e := scopeDirectoryID(s.Dir)
+		_, idErr := s.existingInstallation()
+		if e != nil || dir != owner.Directory || !errors.Is(idErr, os.ErrNotExist) || owner.Generation == image.Generation ||
+			doctorReadJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &prior) != nil || prior.State != "purged" ||
+			prior.InstallGeneration == image.Generation || !slices.Contains(prior.Installations, owner.Installation) || !slices.Contains(prior.Configs, s.Dir) {
+			return errors.New("scope_identity_changed")
+		}
+	} else {
+		old, err := installScopes(meta)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(old, s.Dir) {
+			return nil
+		}
+		if len(owners) >= 32 || !safeUninstallPath(s.Dir) {
+			return errors.New("scope_index_capacity")
+		}
+	}
+	id, err := s.installation()
+	if err != nil {
+		return err
+	}
+	directory, err := scopeDirectoryID(s.Dir)
+	if err != nil {
+		return err
+	}
+	owner := installScopeOwner{directory, id, image.Generation}
+	if !registeredScopeCurrent(s, owner) {
+		return errors.New("scope_identity_changed")
+	}
+	owners[s.Dir] = owner
+	return (Store{meta}).writeJSON("scopes-v2.json", owners)
 }
 
 type maintenanceFence struct {

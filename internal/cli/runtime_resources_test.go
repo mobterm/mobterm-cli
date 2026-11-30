@@ -3,17 +3,20 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sync/atomic"
-
-	"github.com/coder/websocket"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func TestStoreCancellationReleasesWaitersWhileExternalLockHeld(t *testing.T) {
@@ -195,5 +198,93 @@ func TestRuntimeReconnectDrainsSocketAndBusinessWorkers(t *testing.T) {
 	}
 	if rounds.Load() != 12 {
 		t.Fatal("incomplete reconnect rounds")
+	}
+}
+
+// Prove that a different process already queued for .lock cannot be overtaken
+// by the process releasing it and immediately requesting its next transaction.
+func TestStoreCrossProcessWaiterProgress(t *testing.T) {
+	const childEnv = "MOBTERM_TEST_STORE_WAITER"
+	const proof = "waiter-committed"
+	if dir := os.Getenv(childEnv); dir != "" {
+		s := Store{dir}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		for i := range 12 {
+			unlock, err := s.lock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = os.WriteFile(filepath.Join(dir, proof), []byte{byte(i + 1)}, 0600)
+			unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	s := testStore(t)
+	release, err := s.lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStoreCrossProcessWaiterProgress$")
+	cmd.Env = append(os.Environ(), childEnv+"="+s.Dir)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	gate, err := os.Open(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	for {
+		err = syscall.Flock(int(gate.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = syscall.Flock(int(gate.Fd()), syscall.LOCK_UN); err != nil {
+			t.Fatal(err)
+		}
+		if !sleepRuntime(ctx, time.Millisecond) {
+			t.Fatal("writer never reached the cross-process queue")
+		}
+	}
+	release()
+	release = nil
+	for {
+		unlock, err := s.lock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark, err := os.ReadFile(filepath.Join(s.Dir, proof))
+		unlock()
+		if err != nil || len(mark) != 1 {
+			t.Fatal("previous owner overtook queued process", err)
+		}
+		if mark[0] == 12 {
+			break
+		}
+	}
+	if err = cmd.Wait(); err != nil {
+		t.Fatal(err)
 	}
 }

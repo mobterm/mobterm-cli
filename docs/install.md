@@ -125,6 +125,8 @@ a user bus and a macOS account without a GUI domain report the manager unavailab
 Do not depend on survival across logout, shutdown or sleep. A new login can start
 the runtime explicitly. Disable supervision before rolling back to a build without
 the feature. If a supervised scope is between restarts, stop it before upgrading.
+A recovery waiting on the configuration lock rechecks the persisted stop or
+replacement intent before it can start.
 See the [management commands](cli-reference.md#local-remote-runtime-management).
 
 ## Updating existing Agent integrations
@@ -185,6 +187,10 @@ It does not revoke cloud pairs. The account-local scope index covers at most
 32 configurations registered by an indexed release installed with the official
 installer. A copied executable, changed image, legacy unindexed installation,
 unknown live dependency, shared or unsafe path requires manual inspection.
+The index binds each configuration to its registered directory device/inode
+and installation ID. A path-only historical registration cannot authorize
+automated removal. Standard keeps receipts already handed off to the service.
+Deliveries still waiting for a local submission block removal.
 
 For irreversible removal of verified private records, preview
 `mobterm-cli uninstall --dry-run --purge`, revoke active pairs in the App,
@@ -195,6 +201,15 @@ recovery. Purge never recursively deletes a configuration tree. No mode
 terminates user jobs or deletes your Agent installation or shell profile.
 
 After interruption, inspect the [uninstall receipt](cli-reference.md#uninstall-protocol-v1).
+During Purge, a bounded private manifest next to the executable records the
+approved files, directory identities and installation generation. The cursor
+is synchronized before each staged file is unlinked. A lost SSH session can
+leave an operation-specific staging name in its original private directory.
+Leave it in place. Recovery matches its inode and the frozen plan even if the
+installation identity or outbox index was already removed. A replacement,
+unexpected entry or changed directory blocks further removal and preserves
+the CLI. An older interrupted purge with no manifest may need manual inspection.
+
 If the CLI remains, preview the remaining impact with
 `mobterm-cli uninstall --resume OPERATION_ID --dry-run`. Fix the listed
 blockers and explicitly confirm `mobterm-cli uninstall --resume OPERATION_ID`.

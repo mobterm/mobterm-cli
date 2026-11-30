@@ -26,7 +26,7 @@ func testUninstallInstall(t *testing.T) (Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(meta, "image"), []byte(hash+" .mobterm-cli-install.fixture1\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(meta, "image"), []byte(hash+" .mobterm-cli-install.fixture1 "+imageFileID(bin)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return Store{filepath.Join(home, ".config", "mobterm")}, bin
@@ -182,7 +182,7 @@ func TestUninstallSharedScopesAndBusy(t *testing.T) {
 		t.Fatal("test failed to replace image")
 	}
 	r = executeUninstall(ctx, s, bin, confirmUninstall(p))
-	if r.State != "plan_changed" {
+	if r.State != "blocked" || !slices.Contains(r.Blockers, "binary_changed") {
 		t.Fatal(r)
 	}
 	os.Remove(bin)

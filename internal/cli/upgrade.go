@@ -296,7 +296,7 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	prior, priorErr := readInstallProvenance(destination)
 	if priorErr == nil {
 		hash, e := runtimeBinaryDigest(destination)
-		if e != nil || hash != prior.Hash {
+		if e != nil || hash != prior.Hash || prior.FileID == "" || prior.FileID != imageFileID(destination) {
 			return errors.New("install_image_changed")
 		}
 	}

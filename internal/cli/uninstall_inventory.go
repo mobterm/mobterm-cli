@@ -49,6 +49,7 @@ type uninstallRuntime struct {
 	record runtimeRecord
 }
 type uninstallInventory struct {
+	purge *purgeRecovery
 	uninstallPlan
 	stores   []Store
 	hooks    []uninstallHook
@@ -90,19 +91,43 @@ func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) unin
 		p.Retained = append(p.Retained, "configuration_credentials_history_results")
 	}
 	meta := installMetadataDir(bin)
+	revoked, cancelErr := cancelledPlan(meta)
+	if cancelErr != nil {
+		p.block("plan_cancellation_unverified")
+	} else if revoked.Epoch != "" {
+		p.versions = append(p.versions, "admission:"+revoked.Epoch)
+		if revoked.Receipt.Operation == id {
+			p.block("plan_cancelled")
+		}
+	}
 	provenance, err := readInstallProvenance(bin)
 	if err != nil || !officialInstallPath(bin) || provenance.Generation == "untracked" {
 		p.block("unmanaged_installation")
 	} else {
 		p.InstallGeneration = provenance.Generation
 		p.Image, err = uninstallImageIdentity(bin)
-		if err != nil || !strings.HasPrefix(p.Image, provenance.Hash+":") {
+		if err != nil || provenance.FileID == "" || imageFileID(bin) != provenance.FileID || !strings.HasPrefix(p.Image, provenance.Hash+":") {
 			p.block("binary_changed")
 		}
 	}
 	dirs, err := installScopes(meta)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		p.block("scope_index_unverified")
+	}
+	owners, ownerErr := readScopeOwners(meta)
+	if ownerErr != nil {
+		p.block("scope_index_unverified")
+	}
+	for _, old := range dirs {
+		if _, ok := owners[old]; !ok {
+			p.block("scope_ownership_unverified")
+		}
+	}
+	for path, owner := range owners {
+		dirs = append(dirs, path)
+		if !registeredScopeCurrent(Store{path}, owner) {
+			p.block("scope_identity_changed")
+		}
 	}
 	// A command-line override can name an unrelated pre-existing store.
 	// Never adopt that directory just because it was supplied to uninstall.
@@ -210,8 +235,11 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			if e != nil {
 				return e
 			}
-			if idx.Total.Pending > 0 || idx.Total.HandedOff > 0 {
+			if idx.Total.Pending > 0 || p.Mode == "purge" && idx.Total.HandedOff > 0 {
 				p.block("outstanding_deliveries")
+			}
+			if p.Mode == "standard" && idx.Total.HandedOff > 0 && !slices.Contains(p.Retained, "handed_off_receipts") {
+				p.Retained = append(p.Retained, "handed_off_receipts")
 			}
 			// Only the validated store's shard/index files are purge candidates.
 			items, e := doctorRecordNames(ctx, path, 260, func(string) bool { return true })
@@ -334,15 +362,16 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				return e
 			}
 		case isInteraction, stringsHasApproval(name):
-			var r struct {
-				RequestID string `json:"request_id"`
-				State     string `json:"state"`
-				Expires   int64  `json:"expires_at"`
+			state, expires, err := uninstallDecision(s, name, id, isInteraction)
+			if err != nil {
+				if p.Mode == "purge" {
+					p.block("decision_unverified")
+				} else {
+					p.block("unverified_responsibility")
+				}
+				continue
 			}
-			if err := doctorReadJSON(path, 2<<20, &r); err != nil || r.RequestID == "" {
-				return errors.New("decision_unverified")
-			}
-			if unresolvedDecision(r.State) || r.State == "pending" && r.Expires > time.Now().Unix() {
+			if unresolvedDecision(state) || state == "pending" && expires > time.Now().Unix() {
 				p.block("outstanding_decision")
 			}
 		case strings.HasPrefix(name, "native-hooks-") || strings.HasPrefix(name, "hooks-"):
@@ -366,6 +395,29 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 		}
 	}
 	return nil
+}
+func uninstallDecision(s Store, name, installation string, interaction bool) (string, int64, error) {
+	invalid := errors.New("decision_unverified")
+	if interaction {
+		id, ok := interactionFileID(name)
+		if !ok {
+			return "", 0, invalid
+		}
+		r, err := interactionRead(s, id)
+		if err != nil || !interactionKind(r.Kind) || !interactionAgent(r.Agent) || r.Locator.InstallationID != installation || r.Locator.validate() != nil ||
+			!bodyHashPattern.MatchString(r.Digest) || r.CreatedAt <= 0 || r.ExpiresAt <= 0 || !slices.Contains([]string{"pending", "decision_recorded", "dispatching", "delivery_unknown", "response_written", "expired", "released", "unavailable", "superseded", "native_confirmed", "native_cancelled", "native_rejected"}, r.State) {
+			return "", 0, invalid
+		}
+		return r.State, r.ExpiresAt, nil
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(name, "approval-"), ".json")
+	r, err := approvalRead(s, id)
+	if err != nil || !opaqueID.MatchString(id) || !interactionAgent(r.Agent) || r.Locator.InstallationID != installation || r.Locator.validate() != nil ||
+		!bodyHashPattern.MatchString(r.Digest) || r.CreatedAt <= 0 || r.ExpiresAt <= 0 ||
+		!slices.Contains([]string{"pending", "decision_recorded", "consumed", "released", "expired", "cancelled"}, r.State) {
+		return "", 0, invalid
+	}
+	return r.State, r.ExpiresAt, nil
 }
 func unresolvedDecision(state string) bool {
 	switch state {
@@ -401,28 +453,6 @@ func privateDataStamp(path string) (string, error) {
 	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, i.Size(), i.ModTime().UnixNano()), nil
 }
 
-// Moving into a new private directory pins the entry being removed. Restore
-// a raced-in replacement without overwriting anything at the original path.
-func removeUninstallData(path, stamp string) error {
-	dir, e := os.MkdirTemp(filepath.Dir(path), ".mobterm-purge-")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(dir)
-	frozen := filepath.Join(dir, filepath.Base(path))
-	if e = os.Rename(path, frozen); e != nil {
-		return e
-	}
-	if got, e := privateDataStamp(frozen); e == nil && got == stamp {
-		if e = os.Remove(frozen); e == nil {
-			return nil
-		}
-	}
-	if os.Link(frozen, path) == nil {
-		_ = os.Remove(frozen)
-	}
-	return errors.New("purge_data_changed")
-}
 func (p *uninstallInventory) scanHook(s Store, name string) error {
 	native := strings.HasPrefix(name, "native-")
 	prefix := "hooks-"

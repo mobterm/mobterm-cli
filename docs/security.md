@@ -308,4 +308,9 @@ Destructive execution checks the full digest, owner, paths, device and inode.
 The receipt carries diagnostic scope identifiers and steps, without Pair
 credentials or business payloads. Standard preserves cloud and local pairing
 responsibilities. Purge blocks on unresolved decisions, jobs or active pairs.
-The local CLI cannot revoke other devices. See [uninstall](install.md#uninstall).
+The local CLI cannot revoke other devices. Purge checks the filename, request
+identity, native record and installation of each approval or interaction.
+A verified cancellation of an unstarted operation invalidates older plan
+digests under the same exclusive installation lock. Presence or absence of
+the executable alone cannot resolve an interrupted action.
+See [uninstall](install.md#uninstall).

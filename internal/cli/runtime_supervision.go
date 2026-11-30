@@ -20,6 +20,16 @@ import (
 // A successful exit tells both managers to leave a stale or exhausted service
 // stopped. An explicit start creates a fresh service token after cooldown.
 var errServiceInactive = errors.New("runtime_service_inactive")
+var errServiceAdmissionPending = errors.New("runtime_service_admission_pending")
+
+// An absent record retires the entry. A present but unreadable store
+// gives no such proof; keep admission closed while its owner retries.
+func serviceRecordError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return errServiceInactive
+	}
+	return errServiceAdmissionPending
+}
 
 type runtimeRecovery struct {
 	StartedAt      int64 `json:"started_at,omitempty"`
@@ -92,30 +102,40 @@ func admitSupervisedRuntime(ctx context.Context, s Store, key, token string) (ru
 	defer cancel()
 	unlock, err := s.lock(c)
 	if err != nil {
-		return r, errServiceInactive
+		return r, errServiceAdmissionPending
 	}
 	defer unlock()
 	r, err = readRuntimeRecord(s, key)
-	bin, e := os.Executable()
-	id, identityErr := s.existingInstallation()
-	if err != nil || e != nil || identityErr != nil || id != r.Installation || r.Executable != bin || r.ManualStop || r.SupervisionRevision == "" || token != r.ServiceToken || r.RetiredService != "" || checkUninstallFence(s) != nil {
+	if err != nil {
+		return r, serviceRecordError(err)
+	}
+	id, err := s.existingInstallation()
+	if err != nil {
+		return r, serviceRecordError(err)
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return r, errServiceAdmissionPending
+	}
+	if id != r.Installation || bin != r.Executable || r.ManualStop || r.SupervisionRevision == "" || token != r.ServiceToken || r.RetiredService != "" || checkUninstallFence(s) != nil {
 		return r, errServiceInactive
 	}
-	// Installer maintenance may be restoring this exact new image while holding
-	// its guard. All other attempts wait for explicit recovery from that fence.
+	// A coordinated upgrade permits its first launch under the install guard.
 	if r.Recovery.StartedAt != 0 && checkRuntimeInstallerGuard(bin) != nil {
-		return r, errServiceInactive
+		return r, errServiceAdmissionPending
 	}
 	if !r.Recovery.accept(time.Now().Unix()) {
 		r.Generation++
-		_ = saveRuntimeRecord(s, key, r)
+		if err = saveRuntimeRecord(s, key, r); err != nil {
+			return r, errServiceAdmissionPending
+		}
 		return r, errServiceInactive
 	}
 	r.Epoch = newRuntimeUUID()
 	r.Generation++
 	birth, e := processIdentity(os.Getpid())
 	if e != nil || sessionRegistration(s, key, r, token, os.Getpid(), birth, "") != nil || saveRuntimeRecord(s, key, r) != nil {
-		return r, errServiceInactive
+		return r, errServiceAdmissionPending
 	}
 	return r, nil
 }
@@ -153,8 +173,22 @@ func runRuntimeService(entry, key, token string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serveRuntimeLoop(ctx, s, key, "", token, nil); err != nil && !errors.Is(err, errServiceInactive) {
-		return 1
+	// A busy store is not a crash or a user stop. Retry within this same
+	// manager process, releasing the control and lifetime locks between tries.
+	// Each attempt revalidates the service identity before admitting any work.
+	for delay := 250 * time.Millisecond; ctx.Err() == nil; delay = min(5*time.Second, delay*2) {
+		err := serveRuntimeLoop(ctx, s, key, "", token, nil)
+		switch {
+		case err == nil || errors.Is(err, errServiceInactive):
+			return 0
+		case errors.Is(err, errServiceAdmissionPending):
+			notifyRuntimeManager("EXTEND_TIMEOUT_USEC=20000000")
+			if !sleepRuntime(ctx, delay) {
+				return 0
+			}
+		default:
+			return 1
+		}
 	}
 	return 0
 }

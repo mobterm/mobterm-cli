@@ -189,13 +189,18 @@ func serveRuntimeLoop(ctx context.Context, s Store, key, epoch, service string, 
 	// lock. The initial launch already has a parent holding the management lock.
 	if service != "" {
 		initial, e := readRuntimeRecord(s, key)
-		if e != nil || initial.ServiceToken != service || initial.ManualStop {
+		if e != nil {
+			return serviceRecordError(e)
+		}
+		if initial.ServiceToken != service || initial.ManualStop {
 			return errServiceInactive
 		}
 		if initial.Recovery.StartedAt != 0 {
-			unlock, e := lockFile(ctx, filepath.Join(filepath.Dir(runtimeStateFile(s, key)), ".control"))
+			check, cancel := context.WithTimeout(ctx, 3*time.Second)
+			unlock, e := lockFile(check, filepath.Join(filepath.Dir(runtimeStateFile(s, key)), ".control"))
+			cancel()
 			if e != nil {
-				return errServiceInactive
+				return errServiceAdmissionPending
 			}
 			return startAndServeRuntime(ctx, s, key, epoch, service, ready, unlock)
 		}
@@ -211,12 +216,15 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}()
 	life, err := os.OpenFile(runtimeLockPath(s, key), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
+		if service != "" {
+			return serviceRecordError(err)
+		}
 		return err
 	}
 	defer life.Close()
 	if err = syscall.Flock(int(life.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if service != "" {
-			return errServiceInactive
+			return errServiceAdmissionPending
 		}
 		return errors.New("runtime_busy")
 	}

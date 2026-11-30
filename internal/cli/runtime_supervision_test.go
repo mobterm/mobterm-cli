@@ -196,3 +196,113 @@ func TestRuntimeLaunchConfigurationPreservesScope(t *testing.T) {
 		t.Fatal("unsafe service placement or credential disclosure")
 	}
 }
+
+func TestRuntimeSupervisionWaitsThroughStoreContention(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		name := "recover"
+		if stopped {
+			name = "stop"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _, key, r := supervisedFixture(t)
+			// The runtime has already run once. Drive a real recovery entry with
+			// its control and lifetime locks, including the manager's exit code.
+			r.Recovery.StartedAt = time.Now().Unix()
+			if err := saveRuntimeRecord(s, key, r); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			release, err := s.lock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if release != nil {
+					release()
+				}
+			}()
+			cmd := exec.CommandContext(ctx, r.Executable, "daemon", "supervised", key, r.ServiceToken)
+			cmd.Env = runtimeEnvironment(s)
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			}()
+			for {
+				held, e := runtimeHeld(s, key)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if held {
+					break
+				}
+				if !sleepRuntime(ctx, time.Millisecond*10) {
+					t.Fatal("no recovery attempt")
+				}
+			}
+			start := time.Now()
+			// Observe its three-second attempt actually release the lifetime and
+			// then the management lock while the data lock is still unavailable.
+			for {
+				held, e := runtimeHeld(s, key)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if !held {
+					break
+				}
+				if !sleepRuntime(ctx, 10*time.Millisecond) {
+					t.Fatal("busy admission kept the lifetime lock")
+				}
+			}
+			if !sleepRuntime(ctx, 3*time.Second+100*time.Millisecond-time.Since(start)) {
+				t.Fatal(ctx.Err())
+			}
+			current, err := readRuntimeRecord(s, key)
+			if err != nil || current.Generation != r.Generation || current.Epoch != r.Epoch || current.Recovery.Count != 0 {
+				t.Fatal("busy admission consumed budget", err)
+			}
+			if stopped {
+				current.ManualStop = true
+				current.Generation++
+				if err = saveRuntimeRecord(s, key, current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release()
+			release = nil
+			if stopped {
+				if err = cmd.Wait(); err != nil {
+					t.Fatal("stop must exit without manager retry", err)
+				}
+				after, err := readRuntimeRecord(s, key)
+				if err != nil || !after.ManualStop || after.Epoch != r.Epoch || after.Generation != current.Generation {
+					t.Fatal("waiting recovery resurrected a stop", err)
+				}
+				return
+			}
+			for {
+				current, err = readRuntimeRecord(s, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				live, e := observeRuntime(s, key, current)
+				if e == nil && live != nil && live.PID == cmd.Process.Pid {
+					break
+				}
+				if !sleepRuntime(ctx, 10*time.Millisecond) {
+					t.Fatal("authorized manager process never became ready")
+				}
+			}
+			if current.Recovery.Count != 1 || current.Epoch == r.Epoch || current.Generation != r.Generation+1 {
+				t.Fatal("recovery did not advance exactly once")
+			}
+		})
+	}
+}

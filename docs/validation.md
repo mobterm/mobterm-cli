@@ -25,10 +25,13 @@ python3 tests/install_test.py
 
 ## Short Runtime resource checks
 
-`go test -race ./internal/cli -run 'Test(StoreCancellation|Runtime)'` exercises
+`go test -race ./internal/cli -run 'Test(StoreCancellation|StoreCrossProcess|Runtime)'` exercises
 contended cancellation while an independent lock is still held, encrypted WSS
 requests, native claim arbitration, overload and expiry. The lock test records
-FD and goroutine counts before releasing the external owner. These bounded
+FD and goroutine counts before releasing the external owner. Another process
+queues for the same store and verifies that the releasing owner cannot overtake
+its pending write. Supervision tests hold the store beyond one admission timeout,
+then verify local recovery or a superseding stop. These bounded
 samples measure cleanup of the exercised paths.
 
 ## Release packages and installer

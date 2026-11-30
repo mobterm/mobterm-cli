@@ -121,7 +121,7 @@ func (s Store) lock(ctx context.Context) (func(), error) {
 	if err := ensureDir(s.Dir, true); err != nil {
 		return nil, err
 	}
-	return lockFileWait(ctx, filepath.Join(s.Dir, ".lock"), true)
+	return s.lockData(ctx, os.O_CREATE|os.O_RDWR, syscall.LOCK_EX)
 }
 func lockFile(ctx context.Context, path string) (func(), error) {
 	return lockFileWait(ctx, path, false)
@@ -169,26 +169,72 @@ func enterStoreQueue(ctx context.Context, path string) (func(), error) {
 	}
 }
 
-func lockFileWait(ctx context.Context, path string, queued bool) (func(), error) {
-	if ctx.Err() != nil {
-		return nil, errors.New("command_budget_exhausted")
+// A writer waiting for the data lock holds a short-lived exclusive flock on
+// the existing config directory. A process releasing and reacquiring .lock
+// must pass this gate again. No queue files survive an interrupted command.
+// Only the general store uses this gate: independent bucket locks can nest
+// store transactions and must never contend on the same gate.
+func (s Store) lockData(ctx context.Context, flags, mode int) (func(), error) {
+	path := filepath.Join(s.Dir, ".lock")
+	if mode == syscall.LOCK_SH {
+		return s.lockThroughDirectory(ctx, path, flags, mode)
 	}
-	leave := func() {}
-	interval := 20 * time.Millisecond
-	if queued {
-		var err error
-		leave, err = enterStoreQueue(ctx, path)
-		if err != nil {
-			return nil, err
-		}
-		interval = 2 * time.Millisecond
+	leave, err := enterStoreQueue(ctx, path)
+	if err != nil {
+		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	unlock, err := s.lockThroughDirectory(ctx, path, flags, mode)
 	if err != nil {
 		leave()
 		return nil, err
 	}
-	closeFile := func() { _ = f.Close(); leave() }
+	return func() { unlock(); leave() }, nil
+}
+
+func (s Store) lockThroughDirectory(ctx context.Context, path string, flags, mode int) (func(), error) {
+	gate, err := os.OpenFile(s.Dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer gate.Close()
+	if err = waitFlock(ctx, gate, syscall.LOCK_EX, 2*time.Millisecond); err != nil {
+		return nil, err
+	}
+	return lockPath(ctx, path, flags, mode, 2*time.Millisecond)
+}
+
+func lockFileWait(ctx context.Context, path string, queued bool) (func(), error) {
+	if !queued {
+		return lockPath(ctx, path, os.O_CREATE|os.O_RDWR, syscall.LOCK_EX, 20*time.Millisecond)
+	}
+	leave, err := enterStoreQueue(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := lockPath(ctx, path, os.O_CREATE|os.O_RDWR, syscall.LOCK_EX, 2*time.Millisecond)
+	if err != nil {
+		leave()
+		return nil, err
+	}
+	return func() { unlock(); leave() }, nil
+}
+
+func lockPath(ctx context.Context, path string, flags, mode int, interval time.Duration) (func(), error) {
+	if ctx.Err() != nil {
+		return nil, errors.New("command_budget_exhausted")
+	}
+	f, err := os.OpenFile(path, flags|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = waitFlock(ctx, f, mode, interval); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+func waitFlock(ctx context.Context, f *os.File, mode int, interval time.Duration) error {
 	var tick *time.Ticker
 	defer func() {
 		if tick != nil {
@@ -196,16 +242,15 @@ func lockFileWait(ctx context.Context, path string, queued bool) (func(), error)
 		}
 	}()
 	for ctx.Err() == nil {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB)
 		if err == nil {
 			if ctx.Err() != nil {
 				break
 			}
-			return closeFile, nil
+			return nil
 		}
 		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN && err != syscall.EINTR {
-			closeFile()
-			return nil, err
+			return err
 		}
 		if tick == nil {
 			tick = time.NewTicker(interval)
@@ -215,8 +260,7 @@ func lockFileWait(ctx context.Context, path string, queued bool) (func(), error)
 		case <-tick.C:
 		}
 	}
-	closeFile()
-	return nil, errors.New("configuration busy")
+	return errors.New("configuration busy")
 }
 func (s Store) readJSON(name string, v any) error {
 	b, err := secureRead(filepath.Join(s.Dir, name), 2*1024*1024)
