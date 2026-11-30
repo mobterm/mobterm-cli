@@ -89,6 +89,8 @@ func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) unin
 		Retained: []string{"maintenance_receipt", "scope_index", "maintenance_fence"}}, remove: map[string]string{}}
 	if mode == "standard" {
 		p.Retained = append(p.Retained, "configuration_credentials_history_results")
+	} else if mode == "purge" {
+		p.Retained = append(p.Retained, "interruption_recovery_journal")
 	}
 	meta := installMetadataDir(bin)
 	revoked, cancelErr := cancelledPlan(meta)
@@ -155,6 +157,9 @@ func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) unin
 	for _, list := range []*[]string{&p.Installations, &p.Pairs, &p.Origins, &p.Hooks, &p.Runtimes, &p.Services, &p.Running, &p.ActiveJobs, &p.Blockers, &p.versions} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
+	}
+	if len(p.remove) > 16384 {
+		p.block("purge_manifest_capacity")
 	}
 	if len(p.Configs) > 32 || len(p.Pairs) > 128 || len(p.Runtimes) > 128 {
 		p.block("inventory_capacity")

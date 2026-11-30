@@ -185,7 +185,7 @@ func (r *purgeRecovery) inspect(ctx context.Context, s Store, bin string) error 
 	m, c := &r.Manifest, &r.Cursor
 	meta := installMetadataDir(bin)
 	pr, e := readInstallProvenance(bin)
-	if e != nil || !officialInstallPath(bin) || pr.Generation != m.Plan.InstallGeneration || m.Plan.Binary != bin || m.Plan.Receipt != filepath.Join(meta, uninstallReceipt) {
+	if e != nil || !officialInstallPath(bin) || pr.Generation != m.Plan.InstallGeneration || pr.FileID == "" || pr.FileID != imageFileID(bin) || !strings.HasPrefix(m.Plan.Image, pr.Hash+":") || m.Plan.Binary != bin || m.Plan.Receipt != filepath.Join(meta, uninstallReceipt) {
 		return errPurgeChanged
 	}
 	id, e := uninstallImageIdentity(bin)

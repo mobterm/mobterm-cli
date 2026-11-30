@@ -208,7 +208,9 @@ leave an operation-specific staging name in its original private directory.
 Leave it in place. Recovery matches its inode and the frozen plan even if the
 installation identity or outbox index was already removed. A replacement,
 unexpected entry or changed directory blocks further removal and preserves
-the CLI. An older interrupted purge with no manifest may need manual inspection.
+the CLI. After the final unlink, an interrupted cleanup may retain this
+private recovery journal alongside the receipt. It contains paths and file
+identities. An older interrupted purge with no manifest may need manual inspection.
 
 If the CLI remains, preview the remaining impact with
 `mobterm-cli uninstall --resume OPERATION_ID --dry-run`. Fix the listed
