@@ -23,6 +23,21 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Agent integration ownership
+
+Run the focused ownership checks from the repository root:
+
+```sh
+go test ./internal/cli -run 'Test(CodexOwnershipAfterFormatting|CodexTOMLUpgradePreservesSourceAndOrder|CodexHandlerExecutionScopeAndTrust|CodexJSONUpdatesOnlyOwnedGroup|ClaudeEquivalentEncodingKeepsUserBytes|CurrentAdapterPreservesPostInstallSettings|UninstallHookOwnershipAndCapturedRoot)$'
+```
+
+These fixtures install in temporary configuration directories, modify settings
+and check the on-disk result. They cover no-op writes, targeted template
+updates and removal with user content present. Version-probe fixtures exercise
+CLI decisions. The [Agent lifecycle checks](#agent-lifecycle-on-linux-and-macos)
+exercise the selected official packages. A clean disk check cannot confirm the
+running Agent's trust or loading state.
+
 ## Short Runtime resource checks
 
 `go test -race ./internal/cli -run 'Test(StoreCancellation|StoreCrossProcess|Runtime)'` exercises

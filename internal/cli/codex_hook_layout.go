@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -71,154 +73,132 @@ func equalHookJSON(a, b []byte) bool {
 	return reflect.DeepEqual(left, right)
 }
 
-func encodeCodexJSON(root map[string]json.RawMessage, hooks map[string][]json.RawMessage) []byte {
-	root["hooks"], _ = json.Marshal(hooks)
-	data, _ := json.MarshalIndent(root, "", "  ")
-	return append(data, '\n')
+func stripCodexJSON(data []byte, owned string) ([]byte, error) {
+	return updateCodexGroups(data, owned, "")
 }
 
-func stripCodexJSON(data []byte, owned string) ([]byte, error) {
-	root, hooks, err := parseCodexJSON(data)
-	if err != nil || owned == "" {
-		return data, err
+// Replace each verified group in its own slot. Other groups can carry trust
+// decisions keyed by index, and unrelated JSON retains its original bytes.
+func updateCodexGroups(data []byte, previous, target string) ([]byte, error) {
+	_, hooks, err := parseCodexJSON(data)
+	if err != nil {
+		return nil, diagnosticError("config_parse_failed", err)
 	}
-	var expected map[string][]json.RawMessage
-	if json.Unmarshal([]byte(owned), &expected) != nil || len(expected) == 0 {
-		return nil, errors.New("invalid Codex JSON ownership")
-	}
-	for event, groups := range expected {
-		if len(groups) != 1 {
-			return nil, errors.New("invalid owned Codex JSON group")
+	decode := func(record string) (map[string][]json.RawMessage, error) {
+		if record == "" {
+			return nil, nil
 		}
-		kept := []json.RawMessage{}
-		count := 0
-		for _, group := range hooks[event] {
-			if equalHookJSON(group, groups[0]) {
-				count++
-			} else {
-				kept = append(kept, group)
+		var events map[string][]json.RawMessage
+		if _, err := parseJSONC([]byte(record)); err != nil || json.Unmarshal([]byte(record), &events) != nil || len(events) == 0 {
+			return nil, errors.New("invalid Codex JSON ownership")
+		}
+		for _, groups := range events {
+			if len(groups) != 1 {
+				return nil, errors.New("invalid owned Codex JSON group")
 			}
 		}
-		if count != 1 {
-			return nil, errors.New("managed Codex JSON hook edited, missing or duplicated; unchanged")
-		}
-		if len(kept) == 0 {
-			delete(hooks, event)
-		} else {
-			hooks[event] = kept
-		}
+		return events, nil
 	}
-	return encodeCodexJSON(root, hooks), nil
-}
-
-// The caller has verified the exact old groups with stripCodexJSON. Replace
-// each in its own slot so a user's later handlers retain their order and keys.
-func updateCodexGroups(data []byte, previous, target string) ([]byte, error) {
-	root, hooks, err := parseCodexJSON(data)
+	old, err := decode(previous)
 	if err != nil {
-		return nil, err
+		return nil, diagnosticError("record_invalid", err)
 	}
-	var old, next map[string][]json.RawMessage
-	if json.Unmarshal([]byte(previous), &old) != nil || json.Unmarshal([]byte(target), &next) != nil {
-		return nil, errors.New("invalid Codex JSON ownership")
+	next, err := decode(target)
+	if err != nil {
+		return nil, diagnosticError("record_invalid", err)
 	}
-	for event, owned := range old {
+	var edits []hookJSONEdit
+	for _, event := range slices.Sorted(maps.Keys(old)) {
+		match := -1
 		for i, group := range hooks[event] {
-			if !equalHookJSON(group, owned[0]) {
+			if equalHookJSON(group, old[event][0]) {
+				if match >= 0 {
+					return nil, diagnosticError("ownership_ambiguous", errors.New("duplicate managed Codex JSON group"))
+				}
+				match = i
+			}
+		}
+		if match < 0 {
+			code := "managed_semantics_changed"
+			if len(hooks[event]) == 0 {
+				code = "managed_component_removed"
+			}
+			return nil, diagnosticError(code, errors.New("managed Codex JSON group missing or changed"))
+		}
+		edit := hookJSONEdit{event: event, group: match, handler: -1}
+		if groups := next[event]; len(groups) != 0 {
+			edit.value = groups[0]
+			delete(next, event)
+			if equalHookJSON(old[event][0], edit.value) {
 				continue
 			}
-			if len(next[event]) != 0 {
-				hooks[event][i] = next[event][0]
-			} else {
-				hooks[event] = append(hooks[event][:i], hooks[event][i+1:]...)
-				if len(hooks[event]) == 0 {
-					delete(hooks, event)
-				}
-			}
-			delete(next, event)
-			break
 		}
+		edits = append(edits, edit)
 	}
-	for event, entries := range next {
-		hooks[event] = append(hooks[event], entries...)
+	for _, event := range slices.Sorted(maps.Keys(next)) {
+		edits = append(edits, hookJSONEdit{event: event, group: -1, handler: -1, value: next[event][0]})
 	}
-	return encodeCodexJSON(root, hooks), nil
+	result, err := editHookJSON(data, edits, false)
+	if err != nil {
+		return nil, diagnosticError("edit_span_unavailable", err)
+	}
+	return result, nil
 }
 
 // Trust state is stored under hooks.state even for JSON definitions. It is not
 // an inline event source and must never be moved or granted by the installer.
-func codexTOMLEvents(data []byte) (bool, error) {
-	var root map[string]any
-	if toml.Unmarshal(data, &root) != nil {
-		return false, errors.New("invalid Codex TOML")
-	}
-	raw, present := root["hooks"]
-	if !present {
-		return false, nil
-	}
-	hooks, ok := raw.(map[string]any)
-	if !ok {
-		return false, errors.New("invalid Codex TOML hooks table")
-	}
-	hasEvents := false
-	for event, value := range hooks {
-		if event == "state" {
-			continue
-		}
-		groups, ok := value.([]any)
-		if !ok {
-			return false, errors.New("invalid Codex TOML matcher groups")
-		}
-		hasEvents = hasEvents || len(groups) > 0
-	}
-	return hasEvents, nil
-}
-
-func selectCodexHookLayout(cleanTOML, cleanJSON []byte, previous HookRecord) (string, error) {
-	hasTOML, err := codexTOMLEvents(cleanTOML)
-	if err != nil {
+func selectCodexHookLayout(remaining map[string]any, cleanJSON []byte, previous HookRecord, executable string) (string, error) {
+	if err := checkCodexNativeCommands(remaining, executable); err != nil {
 		return "", err
 	}
-	_, hooks, err := parseCodexJSON(cleanJSON)
-	if err != nil {
-		return "", err
+	var jsonRoot map[string]any
+	if len(cleanJSON) > 0 {
+		decoder := json.NewDecoder(bytes.NewReader(cleanJSON))
+		decoder.UseNumber()
+		if decoder.Decode(&jsonRoot) != nil {
+			return "", diagnosticError("config_parse_failed", errors.New("invalid Codex hooks JSON"))
+		}
+		if err := checkCodexNativeCommands(jsonRoot, executable); err != nil {
+			return "", err
+		}
 	}
-	hasJSON := false
-	for _, entries := range hooks {
-		hasJSON = hasJSON || len(entries) > 0
+	hasEvents := func(root map[string]any) bool {
+		hooks, _ := root["hooks"].(map[string]any)
+		for name, entries := range hooks {
+			if groups, _ := entries.([]any); name != "state" && len(groups) > 0 {
+				return true
+			}
+		}
+		return false
 	}
+	hasTOML, hasJSON := hasEvents(remaining), hasEvents(jsonRoot)
 	if hasTOML && hasJSON {
-		return "", errCodexMixedHooks
+		return "", diagnosticError("hook_sources_mixed", errCodexMixedHooks)
 	}
-	if hasJSON {
-		return "json", nil
-	}
-	if hasTOML {
-		return "toml", nil
-	}
-	if previous.CodexNative != "" {
+	if hasTOML || (!hasJSON && previous.CodexNative != "") {
 		return "toml", nil
 	}
 	return "json", nil
 }
 
-func inspectCodexLayout(data []byte, r HookRecord, executable string) (string, error) {
-	if r.CodexNative != "" && (r.CodexJSON != "" || r.CodexNative != codexNativeBlock(executable)) || r.CodexJSON != "" && r.CodexJSON != codexJSONBlock(executable) {
-		return "", errors.New("invalid Codex hook ownership")
+func inspectCodexLayout(data []byte, r HookRecord, executable string) (string, string, error) {
+	if !codexOwnedCommands(r, executable) {
+		return "", "", diagnosticError("record_invalid", errors.New("invalid Codex native ownership"))
 	}
-	cleanTOML, err := stripCodexNative(data, r.CodexNative)
+	remaining, _, err := codexNativeRemainder(data, r.CodexNative)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	jsonData, _, err := readHookFile(filepath.Join(filepath.Dir(r.Path), "hooks.json"))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	cleanJSON, err := stripCodexJSON(jsonData, r.CodexJSON)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return selectCodexHookLayout(cleanTOML, cleanJSON, r)
+	layout, err := selectCodexHookLayout(remaining, cleanJSON, r, executable)
+	return layout, codexStateChange(data, data, jsonData, jsonData, r.Path, r, r, true), err
 }
 
 func editCodexLayout(data []byte, action, path, executable string, r HookRecord, installNative bool) ([]byte, HookRecord, *hookFileChange, error) {
@@ -236,50 +216,56 @@ func editCodexLayout(data []byte, action, path, executable string, r HookRecord,
 
 func renderCodexLayout(data, jsonData []byte, file hookFileChange, action, path, executable string, r HookRecord) ([]byte, HookRecord, *hookFileChange, error) {
 	original := r
-	if r.CodexNative != "" && r.CodexJSON != "" {
-		return nil, r, nil, errors.New("ambiguous Codex hook ownership")
+	if !codexOwnedCommands(r, executable) {
+		return nil, r, nil, diagnosticError("record_invalid", errors.New("invalid Codex native ownership"))
 	}
-	if r.CodexNative == "" && bytes.Contains(data, []byte("# mobterm-cli managed native hooks")) {
-		return nil, r, nil, errors.New("Codex native hook ownership missing; unchanged")
-	}
-	cleanTOML, err := stripCodexNative(data, r.CodexNative)
+	remaining, _, err := codexNativeRemainder(data, r.CodexNative)
 	if err != nil {
 		return nil, r, nil, err
 	}
 	cleanJSON, err := stripCodexJSON(jsonData, r.CodexJSON)
 	if err != nil {
+		if _, typed := errors.AsType[*integrationError](err); !typed {
+			err = diagnosticError("config_parse_failed", err)
+		}
 		return nil, r, nil, err
 	}
 	layout := ""
-	if action == "install" {
-		layout, err = selectCodexHookLayout(cleanTOML, cleanJSON, r)
+	if action != "uninstall" {
+		layout, err = selectCodexHookLayout(remaining, cleanJSON, r, executable)
 		if err != nil {
 			return nil, r, nil, err
 		}
-		var parsedTOML, parsedJSON map[string]any
-		_ = toml.Unmarshal(cleanTOML, &parsedTOML)
-		_ = json.Unmarshal(cleanJSON, &parsedJSON)
-		if containsCodexNativeCommand(parsedTOML, executable) || containsCodexNativeCommand(parsedJSON, executable) {
-			return nil, r, nil, errors.New("existing Codex native commands have unknown ownership")
+		if action == "reconcile" && (layout == "json" && r.CodexNative != "" || layout == "toml" && r.CodexJSON != "") {
+			return nil, r, nil, diagnosticError("config_source_changed", errors.New("Codex hook source changed"))
 		}
 	}
-	r.CodexNative, r.CodexJSON = "", ""
-	result, record, err := editCodexWithNative(cleanTOML, action, path, executable, r, layout == "toml")
+	result, record, err := editCodex(data, action, path, executable, r)
 	if err != nil {
-		return nil, original, nil, err
+		return nil, r, nil, err
 	}
+	target := ""
+	if layout == "toml" {
+		target = codexNativeBlock(executable)
+	}
+	native, err := editNativeTOML(result, r.CodexNative, target, executable)
+	if err != nil {
+		return nil, r, nil, err
+	}
+	if target != "" && bytes.Equal(result, native) {
+		target = r.CodexNative
+	}
+	result = native
+	record.CodexNative, record.CodexJSON = target, ""
 	if layout == "json" {
-		root, hooks, err := parseCodexJSON(cleanJSON)
+		record.CodexJSON = codexJSONBlock(executable)
+		if equalHookJSON([]byte(original.CodexJSON), []byte(record.CodexJSON)) {
+			record.CodexJSON = original.CodexJSON
+		}
+		cleanJSON, err = updateCodexGroups(jsonData, original.CodexJSON, record.CodexJSON)
 		if err != nil {
 			return nil, original, nil, err
 		}
-		record.CodexJSON = codexJSONBlock(executable)
-		var owned map[string][]json.RawMessage
-		_ = json.Unmarshal([]byte(record.CodexJSON), &owned)
-		for event, entries := range owned {
-			hooks[event] = append(hooks[event], entries...)
-		}
-		cleanJSON = encodeCodexJSON(root, hooks)
 	}
 	// Repeated installs preserve the existing bytes, mode and modification time.
 	if equalHookJSON(jsonData, cleanJSON) {
@@ -288,7 +274,12 @@ func renderCodexLayout(data, jsonData []byte, file hookFileChange, action, path,
 	file.After, file.AfterSHA = cleanJSON, digest(string(cleanJSON))
 	file.AfterExists = file.BeforeExists || cleanJSON != nil
 	if len(cleanJSON) > 2*1024*1024 {
-		return nil, original, nil, errors.New("Codex JSON hooks exceed size limit")
+		return nil, original, nil, diagnosticError("config_too_large", errors.New("Codex JSON hooks exceed size limit"))
+	}
+	if action != "reconcile" && (!bytes.Equal(data, result) || !bytes.Equal(cleanJSON, jsonData)) {
+		if code := codexStateChange(data, result, jsonData, cleanJSON, path, r, record, false); code != "" {
+			return nil, original, nil, diagnosticError(code, errors.New("cannot preserve Codex hook state"))
+		}
 	}
 	return result, record, &file, nil
 }

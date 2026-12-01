@@ -19,10 +19,11 @@ const (
 )
 
 type reconcileComponent struct {
-	Component  string `json:"component"`
-	Status     string `json:"status"`
-	Reason     string `json:"reason"`
-	Activation string `json:"activation"`
+	Component  string                 `json:"component"`
+	Status     string                 `json:"status"`
+	Reason     string                 `json:"reason"`
+	Activation string                 `json:"activation"`
+	Diagnostic *integrationDiagnostic `json:"diagnostic,omitempty"`
 }
 type reconcileAgent struct {
 	Agent      string               `json:"agent"`
@@ -82,8 +83,14 @@ func reconcileCandidate(s Store, agent, component string) (bool, error) {
 			return false, err
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0077 != 0 || directory && !info.IsDir() || !directory && !info.Mode().IsRegular() {
-			return false, errors.New("unsafe ownership record")
+		if directory && !info.IsDir() || !directory && !info.Mode().IsRegular() {
+			return false, diagnosticError("unsafe_file_type", errors.New("unexpected ownership record type"))
+		}
+		if !ok || stat.Uid != uint32(os.Geteuid()) {
+			return false, diagnosticError("unsafe_owner", errors.New("unsafe ownership record owner"))
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			return false, diagnosticError("unsafe_permissions", errors.New("unsafe ownership record permissions"))
 		}
 		return true, nil
 	}
@@ -123,6 +130,7 @@ func reconcile(ctx context.Context, s Store, executable string, check bool) reco
 			switch exists, err := reconcileCandidate(s, spec.name, component); {
 			case err != nil:
 				row.Status, row.Reason = "attention", "ownership_conflict"
+				row = row.withError(err, "ownership_record", "record_read_failed")
 			case !exists:
 				row.Status, row.Reason = "skipped", "unmanaged"
 			default:
@@ -203,19 +211,29 @@ func (r reconcileReceipt) display(h humanResult) {
 	h.line("title", "Agent integrations ("+r.Operation+")")
 	for _, a := range r.Agents {
 		for _, c := range a.Components {
-			line := fmt.Sprintf("%s %s: %s (%s)", a.Agent, c.Component, c.Status, strings.ReplaceAll(c.Reason, "_", " "))
-			switch c.Activation {
-			case "native_review_required":
-				line += ". Verify trust in Codex /hooks. Runtime loading unknown."
-			case "restart_required":
-				line += ". Restart the Agent."
-			default:
-				if c.Reason != "unmanaged" {
-					line += ". Runtime loading unknown."
+			label := strings.ReplaceAll(c.Reason, "_", " ")
+			if c.Diagnostic != nil {
+				label = integrationDiagnostics[c.Diagnostic.Code].description
+			} else if c.Reason == "ownership_conflict" {
+				label = "Integration ownership is unclear. Run Doctor to check whether an update is safe."
+			}
+			line := fmt.Sprintf("%s %s: %s (%s)", a.Agent, c.Component, c.Status, label)
+			if c.Status == "attention" && c.Reason != "write_failed" && c.Reason != "maintenance_in_progress" {
+				if r.Operation == "check" {
+					line += " This component is ineligible for automatic update."
+				} else {
+					line += " Check the component before attempting another update."
 				}
 			}
-			if c.Reason == "pending_conflict" {
-				line += " Inspect the pending operation with its original CLI."
+			switch c.Activation {
+			case "native_review_required":
+				line += " Verify trust in Codex /hooks. Runtime loading unknown."
+			case "restart_required":
+				line += " Restart the Agent."
+			default:
+				if c.Reason != "unmanaged" {
+					line += " Agent configuration loading has not been confirmed."
+				}
 			}
 			h.line("", line)
 		}

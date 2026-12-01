@@ -38,6 +38,14 @@ Phone display requires observation on the device.
 - Machine protocols, stdin frames, Agent callbacks and the single-line
   `version` probe keep their established formats, including with forced color.
 
+### Inspect existing Agent integrations
+
+`mobterm-cli hooks reconcile --check --json` returns bounded component
+results. `mobterm-cli doctor --scope agent --agent codex` provides local
+guidance for the same Agent configuration. Detailed ownership, path, format
+and file-safety categories are defined by the [integration receipt](protocol-v1.md#integration-reconciliation-over-ssh).
+Disk evidence and runtime loading are reported independently.
+
 ### Upgrade progress
 
 On an interactive run, progress goes to stderr and the installed version and

@@ -36,6 +36,9 @@ func installedCLI(ctx context.Context, path string, args ...string) ([]byte, int
 		}
 		return nil, -1
 	}
+	if out.exceeded {
+		return nil, -1
+	}
 	return out.Bytes(), 0
 }
 
@@ -71,12 +74,52 @@ func upgradeIntegrations(ctx context.Context, path, target string) integrationUp
 	defer stop()
 	wire, code = installedCLI(migrate, path, "hooks", "reconcile", "--json")
 	var receipt reconcileReceipt
-	if json.Unmarshal(wire, &receipt) != nil || !receipt.validUpgrade(path, target, code) {
+	if !decodeUpgradeReceipt(wire, &receipt) || !receipt.validUpgrade(path, target, code) {
 		return result
 	}
 	result.Receipt = &receipt
 	result.IntegrationState = receipt.Overall
 	return result
+}
+
+// encoding/json matches fields case-insensitively and accepts duplicate keys.
+// Bind the exact v1 field names and required boolean before using decoded facts.
+func decodeUpgradeReceipt(wire []byte, receipt *reconcileReceipt) bool {
+	if len(wire) > maxReconcileReceipt || !json.Valid(wire) {
+		return false
+	}
+	root, err := parseJSONC(wire)
+	if err != nil || !exactReceiptFields(root, "v", "operation", "cli_version", "cli_path", "overall", "requires_action", "agents") {
+		return false
+	}
+	if action := root.keys["requires_action"]; action.kind != 't' && action.kind != 'f' {
+		return false
+	}
+	for _, agent := range root.keys["agents"].children {
+		if !exactReceiptFields(agent, "agent", "status", "components") {
+			return false
+		}
+		for _, row := range agent.keys["components"].children {
+			if !exactReceiptFields(row, "component", "status", "reason", "activation") {
+				return false
+			}
+		}
+	}
+	return json.Unmarshal(wire, receipt) == nil
+}
+
+func exactReceiptFields(obj *jsoncNode, names ...string) bool {
+	for _, name := range names {
+		if obj.keys[name] == nil {
+			return false
+		}
+		for key := range obj.keys {
+			if name != key && strings.EqualFold(key, name) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
@@ -86,18 +129,40 @@ func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
 	}
 	for i, a := range r.Agents {
 		spec := reconcileAgents[i]
-		if spec.name != a.Agent || len(spec.components) != len(a.Components) || !slices.Contains([]string{"partial", "attention", "updated", "current", "skipped"}, a.Status) {
+		if spec.name != a.Agent || len(spec.components) != len(a.Components) {
 			return false
 		}
 		for j, c := range a.Components {
-			if c.Component != spec.components[j] || !slices.Contains([]string{"updated", "attention", "current", "skipped"}, c.Status) ||
-				!slices.Contains([]string{"current", "updated", "unmanaged", "missing_agent", "probe_failed", "unsupported", "ownership_conflict", "disabled", "pending_conflict", "write_failed"}, c.Reason) ||
-				!slices.Contains([]string{"unknown", "restart_required", "native_review_required"}, c.Activation) {
+			if c.Component != spec.components[j] || !c.validUpgrade(a.Agent) {
 				return false
 			}
 		}
 	}
+	expected := reconcileReceipt{Agents: slices.Clone(r.Agents)}
+	expected.summarize()
+	if expected.Overall != r.Overall || expected.RequiresAction != r.RequiresAction {
+		return false
+	}
+	for i, a := range expected.Agents {
+		if r.Agents[i].Status != a.Status {
+			return false
+		}
+	}
 	return true
+}
+
+func (c reconcileComponent) validUpgrade(agent string) bool {
+	switch c.Status {
+	case "skipped":
+		return c.Activation == "unknown" && slices.Contains([]string{"unmanaged", "missing_agent", "probe_failed", "unsupported"}, c.Reason)
+	case "attention":
+		return c.Activation == "unknown" && slices.Contains([]string{"ownership_conflict", "disabled", "pending_conflict", "unsupported", "write_failed", "maintenance_in_progress"}, c.Reason)
+	case "current":
+		return c.Reason == "current" && (c.Activation == "unknown" || agent == "codex" && c.Activation == "native_review_required")
+	case "updated":
+		return c.Reason == "updated" && (c.Activation == "restart_required" || agent == "codex" && c.Activation == "native_review_required")
+	}
+	return false
 }
 
 func (r integrationUpgrade) display(h humanResult) {

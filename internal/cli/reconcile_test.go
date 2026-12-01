@@ -89,7 +89,7 @@ func TestReconcileIndependentProbeFailures(t *testing.T) {
 
 func TestReconcilePreservesPartialAgentFacts(t *testing.T) {
 	r := reconcileReceipt{Agents: []reconcileAgent{{Agent: "claude", Components: []reconcileComponent{
-		{"hooks", "updated", "updated", "restart_required"}, {"adapter", "attention", "ownership_conflict", "unknown"},
+		{"hooks", "updated", "updated", "restart_required", nil}, {"adapter", "attention", "ownership_conflict", "unknown", nil},
 	}}}}
 	r.summarize()
 	if r.Overall != "attention" || !r.RequiresAction || r.Agents[0].Status != "partial" || r.Agents[0].Components[0].Status != "updated" {
@@ -105,7 +105,7 @@ func TestReplacedCLIReconcile(t *testing.T) {
 	r := reconcile(context.Background(), s, path, false)
 	r.CLIVersion = target
 	receipt, _ := json.Marshal(r)
-	r.Agents[0].Components[0] = reconcileComponent{"hooks", "attention", "ownership_conflict", "unknown"}
+	r.Agents[0].Components[0] = reconcileComponent{"hooks", "attention", "ownership_conflict", "unknown", nil}
 	r.summarize()
 	partial, _ := json.Marshal(r)
 	for _, tc := range []struct {
@@ -132,6 +132,126 @@ func TestReplacedCLIReconcile(t *testing.T) {
 			}
 			if tc.state == "attention" && (result.Receipt == nil || result.Receipt.Agents[0].Components[0].Reason != "ownership_conflict") {
 				t.Fatal("partial receipt lost")
+			}
+		})
+	}
+}
+
+func TestMaintenanceProjectionAndUpgradeValidation(t *testing.T) {
+	s, _ := discoveryEnvironment(t)
+	f := newNativeMigrationFixture(t, "pi")
+	f.record.Revision--
+	f.saveRecord(t)
+	if err := f.s.writeJSON(uninstallFence, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.snapshot(t)
+	row := f.run(false)
+	if row.Status != "attention" || row.Reason != "write_failed" || row.Activation != "unknown" || row.Diagnostic == nil || row.Diagnostic.Code != "maintenance_in_progress" {
+		t.Fatal(row)
+	}
+	assertNativeFilesUntouched(t, before)
+	// The outer admission gate cannot report component facts.
+	t.Setenv("MOBTERM_CONFIG_DIR", f.s.Dir)
+	var out, stderr bytes.Buffer
+	if code := run([]string{"hooks", "reconcile", "--json"}, nil, &out, &stderr); code != 1 || !strings.Contains(out.String(), "uninstall_in_progress") || strings.Contains(out.String(), "components") {
+		t.Fatalf("unexpected admission outcome: %d %s", code, out.String())
+	}
+
+	const path = "/installed/bin/mobterm-cli"
+	r := reconcile(context.Background(), s, path, false)
+	r.Agents[3].Components[0] = row
+	r.summarize()
+	wire, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modify := func(from, to string) []byte {
+		t.Helper()
+		if !bytes.Contains(wire, []byte(from)) {
+			t.Fatalf("missing test field %q", from)
+		}
+		return bytes.Replace(wire, []byte(from), []byte(to), 1)
+	}
+	detail, _ := json.Marshal(row.Diagnostic)
+	for _, tc := range []struct {
+		name          string
+		wire          []byte
+		exit          int
+		valid, detail bool
+	}{
+		{"current producer", wire, 2, true, true},
+		{"historical maintenance reason", modify(`"reason":"write_failed"`, `"reason":"maintenance_in_progress"`), 2, true, true},
+		{"legacy without detail", modify(`,"diagnostic":`+string(detail), ""), 2, true, false},
+		{"unknown code", modify(`"code":"maintenance_in_progress"`, `"code":"future"`), 2, true, false},
+		{"unknown version", modify(`"diagnostic":{"v":1`, `"diagnostic":{"v":2`), 2, true, false},
+		{"untrusted action", modify(`"action":"retry_after_maintenance"`, `"action":"other"`), 2, true, false},
+		{"wrong optional type", modify(string(detail), "true"), 2, true, false},
+		{"wrong core combination", modify(`"reason":"write_failed"`, `"reason":"current"`), 2, false, false},
+		{"wrong optional combination", modify(`"reason":"write_failed"`, `"reason":"disabled"`), 2, true, false},
+		{"unknown core", modify(`"reason":"write_failed"`, `"reason":"future"`), 2, false, false},
+		{"wrong summary", modify(`"agent":"pi","status":"attention"`, `"agent":"pi","status":"partial"`), 2, false, false},
+		{"wrong activation", modify(`"reason":"write_failed","activation":"unknown"`, `"reason":"write_failed","activation":"restart_required"`), 2, false, false},
+		{"missing action", modify(`,"requires_action":true`, ""), 2, false, false},
+		{"null action", modify(`"requires_action":true`, `"requires_action":null`), 2, false, false},
+		{"wrong action summary", modify(`"requires_action":true`, `"requires_action":false`), 2, false, false},
+		{"duplicate core", modify(`"requires_action":true`, `"requires_action":false,"requires_action":true`), 2, false, false},
+		{"wrong exit", wire, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var receipt reconcileReceipt
+			valid := decodeUpgradeReceipt(tc.wire, &receipt) && receipt.validUpgrade(path, version, tc.exit)
+			if valid != tc.valid {
+				t.Fatalf("valid=%v, want %v", valid, tc.valid)
+			}
+			if valid && (receipt.Agents[3].Components[0].Diagnostic != nil) != tc.detail {
+				t.Fatal("unexpected diagnostic", receipt.Agents[3].Components[0])
+			}
+		})
+	}
+}
+
+func TestOwnedConfigFileDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ change, code, subject string }{
+		{"mode", "unsafe_permissions", "agent_config"}, {"link", "unsafe_file_type", "agent_config"},
+		{"too large", "config_too_large", "agent_config"}, {"bad record", "record_invalid", "ownership_record"},
+		{"bad format", "config_parse_failed", "agent_config"}, {"new config root", "config_root_changed", "agent_config"},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			s, path, exe := codexLayoutEnvironment(t)
+			if err := changeClassicHooks(context.Background(), s, "codex", "install", path, exe, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.change {
+			case "mode":
+				if err := os.Chmod(path, 0666); err != nil {
+					t.Fatal(err)
+				}
+			case "link":
+				if err := os.Rename(path, path+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(path+".original", path); err != nil {
+					t.Fatal(err)
+				}
+			case "too large":
+				writeLayoutFile(t, path, bytes.Repeat([]byte("x"), 2*1024*1024+1), 0600)
+			case "bad record":
+				writeLayoutFile(t, filepath.Join(s.Dir, "hooks-codex.json"), []byte(`{"private":"DO_NOT_PRINT"}broken`), 0600)
+			case "bad format":
+				writeLayoutFile(t, path, []byte("DO_NOT_PRINT=\n"), 0600)
+			case "new config root":
+				t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "missing"))
+			}
+			for _, check := range []bool{true, false} {
+				row := reconcileClassic(context.Background(), s, "codex", exe, classicProbe("codex"), check)
+				if row.Diagnostic == nil || row.Diagnostic.Code != tc.code || row.Diagnostic.Subject != tc.subject {
+					t.Fatalf("%+v %+v", row, row.Diagnostic)
+				}
+				wire, _ := json.Marshal(row)
+				if bytes.Contains(wire, []byte("DO_NOT_PRINT")) || bytes.Contains(wire, []byte(path)) {
+					t.Fatal("diagnostic disclosed configuration")
+				}
 			}
 		})
 	}

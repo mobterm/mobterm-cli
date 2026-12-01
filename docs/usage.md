@@ -127,28 +127,28 @@ See the [Doctor contract](doctor-v1.md).
 
 ### Recover Agent configuration
 
-Read the Agent's `health` entry in `status --json`. For a missing owned hook,
-use the App repair action or rerun `hooks install --agent NAME` with the same
-configuration root. For a pending operation, follow its `recovery_action`:
-continue installation, finish removal, uninstall before reinstalling, or review
-a conflict. Keep the private journal. A false `hooks` flag can coexist with an
-unfinished operation. Changed or foreign entries need manual review.
+Check the existing integrations with `mobterm-cli hooks reconcile --check --json`.
+For a component requiring attention, run
+`mobterm-cli doctor --scope agent --agent NAME` in the same account and
+configuration environment. Compare the
+effective paths, record, settings or file attributes indicated by its
+diagnostic. A deliberately removed or disabled integration stays that way.
+If the cause is unclear, keep the files and inspect their ownership before
+attempting an update.
 
-- **Codex.** A partial installation can indicate a legacy notify-only setup
-  or managed events split between configuration files. Repair with the current
-  CLI, restart Codex and review trust. Keep native definitions in the
-  [managed representation](compatibility.md#negotiated-state-and-approval-2026-10-31).
-  During migration a handler may be temporarily absent. Resume the pending
-  operation before manually changing either file. Remove the integration with
+- **Codex.** A legacy notify-only installation can have a safe update. Review
+  the check before applying it. If configuration sources have changed or both
+  contain user hooks, inspect both files and the native `/hooks` view. Keep
+  third-party definitions and trust choices in their original locations.
+  After an update, restart Codex and review trust in `/hooks`. For an
+  unfinished operation, retain the private journal and inspect its recorded
+  recovery action before changing either file. Remove the integration with
   the current CLI before downgrading to one that predates JSON hook ownership.
-  For missing completions,
-  check the effective root `notify`, `last_terminal_owner_refusal_at` when
+  For missing completions, check
+  the effective root `notify`, `last_terminal_owner_refusal_at` when
   available, and the outbox.
-- **Claude.** Legacy ownership records can require manual review. Remove only
-  entries you can confirm Mobterm added, then move `hooks-claude.json` from
-  the active private Mobterm configuration directory to a private backup.
-  Retain installation identity and Pair files. Reinstall the integration to
-  record ownership. Leave user hooks and entries of uncertain origin intact.
+- **Claude.** Check the effective settings, event groups and integration
+  ownership record. Review entries of uncertain origin before changing them.
 - **OpenCode and Pi.** Check the effective root, owned assets and running TUI.
   A configured plugin or extension takes effect on reload. Before downgrading
   to a CLI that cannot manage the recorded integration, remove it with the

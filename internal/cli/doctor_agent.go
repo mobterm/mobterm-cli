@@ -122,11 +122,11 @@ func (c doctorComponent) plan(ctx context.Context, s Store, exe string, p agentP
 	if c.kind == "hooks" {
 		path, err := configPath(c.agent)
 		if err != nil {
-			return classicAttention("ownership_conflict"), nil, nil
+			return classicAttention("ownership_conflict").withDiagnostic("config_read_failed", "agent_config"), nil, nil
 		}
 		path, err = filepath.Abs(path)
 		if err != nil {
-			return classicAttention("ownership_conflict"), nil, nil
+			return classicAttention("ownership_conflict").withDiagnostic("config_read_failed", "agent_config"), nil, nil
 		}
 		tx, _, row := planClassicReconcile(s, c.agent, path, exe, p)
 		return row, tx, c.classicFiles(s, path)
@@ -143,8 +143,11 @@ func (c doctorComponent) plan(ctx context.Context, s Store, exe string, p agentP
 		return nativeComponent("attention", "ownership_conflict"), nil, nil
 	}
 	path, err = filepath.Abs(path)
-	if err != nil || nativeRealParents(path) != nil {
-		return nativeComponent("attention", "ownership_conflict"), nil, nil
+	if err != nil {
+		return nativeComponent("attention", "ownership_conflict").withDiagnostic("config_read_failed", "agent_config"), nil, nil
+	}
+	if err = nativeRealParents(path); err != nil {
+		return nativeComponent("attention", "ownership_conflict").withError(err, "agent_config", "config_read_failed"), nil, nil
 	}
 	plan, row := planNativeReconcile(ctx, s, c.agent, path, exe)
 	return row, c.nativeEvidence(plan), c.nativeFiles(s, path, plan)
@@ -207,7 +210,7 @@ func (c doctorComponent) inspect(ctx context.Context, s Store, exe string, p age
 	exists, err := reconcileCandidate(s, c.agent, c.kind)
 	switch {
 	case err != nil:
-		row = classicAttention("ownership_conflict")
+		row = classicAttention("ownership_conflict").withError(err, "ownership_record", "record_read_failed")
 	case !exists:
 	case offline:
 		row = reconcileComponent{Status: "unknown", Reason: "version_unconfirmed"}
@@ -238,6 +241,9 @@ func (c doctorComponent) inspect(ctx context.Context, s Store, exe string, p age
 		status, feature = "fail", "unavailable"
 	}
 	r := doctor.Result{Status: status, Reason: reason, Evidence: "disk", Features: []doctor.Feature{{ID: "agent.configuration", Scope: scope, Status: feature}}}
+	if d := row.Diagnostic; d != nil {
+		r.Details = map[string]string{"diagnostic_v": "1", "diagnostic_code": d.Code, "diagnostic_subject": d.Subject, "diagnostic_action": d.Action}
+	}
 	if exists {
 		r.Features = append(r.Features, doctor.Feature{ID: "agent.runtime", Scope: scope, Status: "unknown"})
 	}

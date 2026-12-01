@@ -163,7 +163,7 @@ func showDoctor(h humanResult, r doctor.Report) {
 	}
 	for _, c := range r.Checks {
 		if c.Status == "fail" || c.Status == "warn" {
-			label := c.ID + " [" + c.Scope + "]: " + strings.ReplaceAll(c.Reason, "_", " ")
+			label := c.ID + " [" + c.Scope + "]: " + doctorFindingReason(c)
 			if len(c.Features) > 0 {
 				label += ". Affects " + strings.Join(c.Features, ", ")
 			}
@@ -177,7 +177,7 @@ func showDoctor(h humanResult, r doctor.Report) {
 			h.line("title", group)
 			last = group
 		}
-		h.line("", fmt.Sprintf("  [%s] %s (%s): %s", c.Status, c.ID, c.Scope, strings.ReplaceAll(c.Reason, "_", " ")))
+		h.line("", fmt.Sprintf("  [%s] %s (%s): %s", c.Status, c.ID, c.Scope, doctorFindingReason(c)))
 		if len(c.BlockedBy) > 0 {
 			h.line("", "    Waiting on "+strings.Join(c.BlockedBy, ", "))
 		}
@@ -186,7 +186,9 @@ func showDoctor(h humanResult, r doctor.Report) {
 			fields = append(fields, fmt.Sprintf("%s=%d", k, v))
 		}
 		for k, v := range c.Details {
-			fields = append(fields, k+"="+terminalText(v))
+			if c.ID != "agent.integration" || !strings.HasPrefix(k, "diagnostic_") {
+				fields = append(fields, k+"="+terminalText(v))
+			}
 		}
 		sort.Strings(fields)
 		if len(fields) > 0 {
@@ -207,7 +209,20 @@ func showDoctor(h humanResult, r doctor.Report) {
 	}
 }
 
+func doctorFindingReason(c doctor.Finding) string {
+	if c.ID == "agent.integration" && c.Reason == "ownership_conflict" {
+		return "integration needs review"
+	}
+	return strings.ReplaceAll(c.Reason, "_", " ")
+}
+
 func doctorNextStep(c doctor.Finding) string {
+	if c.ID == "agent.integration" && c.Details["diagnostic_v"] == "1" {
+		detail := integrationDiagnostic{V: 1, Code: c.Details["diagnostic_code"], Subject: c.Details["diagnostic_subject"], Action: c.Details["diagnostic_action"]}
+		if detail.valid("attention", c.Reason) {
+			return integrationDiagnostics[detail.Code].description
+		}
+	}
 	switch c.Reason {
 	case "pair_reconcile_needed", "pair_pending":
 		return "Review the selected pairing in Mobterm, then reconcile that pair ID if its state needs to be synchronized."

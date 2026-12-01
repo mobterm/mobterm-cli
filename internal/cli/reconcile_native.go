@@ -10,6 +10,9 @@ import (
 
 func nativeComponent(status, reason string) reconcileComponent {
 	result := reconcileComponent{Component: "adapter", Status: status, Reason: reason, Activation: "unknown"}
+	if reason == "pending_conflict" {
+		return result.withDiagnostic("pending_operation_conflict", "transaction")
+	}
 	if status == "updated" {
 		result.Activation = "restart_required"
 	}
@@ -19,9 +22,9 @@ func nativeComponent(status, reason string) reconcileComponent {
 func nativeMigrationFailure(err error) reconcileComponent {
 	switch {
 	case errors.Is(err, errAdapterDisabled):
-		return nativeComponent("attention", "disabled")
+		return nativeComponent("attention", "disabled").withDiagnostic("user_disabled", "agent_settings")
 	case errors.Is(err, errAdapterSettings):
-		return nativeComponent("attention", "ownership_conflict")
+		return nativeComponent("attention", "ownership_conflict").withError(err, "agent_settings", "enablement_unconfirmed")
 	default:
 		return nativeComponent("attention", "write_failed")
 	}
@@ -44,7 +47,7 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 		return nativeComponent("attention", "ownership_conflict")
 	}
 	path, err = filepath.Abs(path)
-	if err != nil || nativeRealParents(path) != nil {
+	if err != nil {
 		return nativeComponent("attention", "ownership_conflict")
 	}
 	_, result := planNativeReconcile(ctx, s, agent, path, executable)
@@ -52,8 +55,8 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 		return result
 	}
 
-	if nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true) != nil || nativeMigrationNode(path+".mobterm-lock", true) != nil {
-		return nativeComponent("attention", "ownership_conflict")
+	if err := checkMigrationLocks(s, path); err != nil {
+		return nativeComponent("attention", "ownership_conflict").withError(err, "installation", "")
 	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -61,12 +64,12 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 	}
 	defer unlock()
 	if checkUninstallFence(s) != nil {
-		return nativeComponent("attention", "maintenance_in_progress")
+		return nativeComponent("attention", "write_failed").withDiagnostic("maintenance_in_progress", "installation")
 	}
 	// A legitimate pending install was written only after its config directory
 	// existed. Never recreate an effective root removed by its owner.
-	if nativeMigrationNode(path+".mobterm-lock", true) != nil {
-		return nativeComponent("attention", "ownership_conflict")
+	if err := nativeMigrationNode(path+".mobterm-lock", true); err != nil {
+		return nativeComponent("attention", "ownership_conflict").withError(err, "agent_config", "")
 	}
 	configUnlock, err := lockFile(ctx, path+".mobterm-lock")
 	if err != nil {
@@ -139,15 +142,14 @@ func reconcileSafeParents(path string) error {
 			return err
 		}
 		owner, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() || (owner.Uid != uid && owner.Uid != 0) {
-			return errors.New("unsafe migration directory")
+		if !info.IsDir() {
+			return diagnosticError("unsafe_file_type", errors.New("unexpected migration directory type"))
 		}
-		if dir == filepath.Dir(path) {
-			if owner.Uid != uid || info.Mode().Perm()&0022 != 0 {
-				return errors.New("unsafe migration directory")
-			}
-		} else if info.Mode().Perm()&0022 != 0 && !(owner.Uid == 0 && info.Mode()&os.ModeSticky != 0) {
-			return errors.New("writable migration ancestor")
+		if !ok || (owner.Uid != uid && owner.Uid != 0) || dir == filepath.Dir(path) && owner.Uid != uid {
+			return diagnosticError("unsafe_owner", errors.New("unsafe migration directory owner"))
+		}
+		if info.Mode().Perm()&0022 != 0 && (dir == filepath.Dir(path) || owner.Uid != 0 || info.Mode()&os.ModeSticky == 0) {
+			return diagnosticError("unsafe_permissions", errors.New("writable migration directory"))
 		}
 		if filepath.Dir(dir) == dir {
 			return nil
@@ -173,8 +175,14 @@ func nativeMigrationNode(path string, private bool) error {
 		disallowed = 0077
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || owner.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm()&disallowed != 0 {
-		return errors.New("unsafe native migration file")
+	if !info.Mode().IsRegular() {
+		return diagnosticError("unsafe_file_type", errors.New("unexpected migration file type"))
+	}
+	if !ok || owner.Uid != uint32(os.Geteuid()) {
+		return diagnosticError("unsafe_owner", errors.New("unsafe migration file owner"))
+	}
+	if info.Mode().Perm()&disallowed != 0 {
+		return diagnosticError("unsafe_permissions", errors.New("unsafe migration file permissions"))
 	}
 	return nil
 }
@@ -188,21 +196,30 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 	pendingConflict := nativeComponent("attention", "pending_conflict")
 	found, err := reconcileCandidate(s, agent, "adapter")
 	if err != nil {
-		return p, conflict
+		return p, conflict.withError(err, "ownership_record", "record_read_failed")
 	}
 	if !found {
 		return p, nativeComponent("skipped", "unmanaged")
 	}
 	var r nativeHookRecord
-	if s.readJSON(nativeRecordName(agent), &r) != nil {
-		return p, conflict
+	if err := s.readJSON(nativeRecordName(agent), &r); err != nil {
+		return p, conflict.withError(err, "ownership_record", "record_read_failed")
 	}
 	if r.Pending != "" {
 		conflict = pendingConflict
 	}
-	if nativeValidateRecord(s, r, agent) != nil || path != r.Path || r.Executable != executable || r.Revision > nativeAdapterRevision ||
+	if nativeValidateRecord(s, r, agent) != nil || r.Revision > nativeAdapterRevision ||
 		(r.HostToken != "" && !opaqueID.MatchString(r.HostToken)) {
-		return p, conflict
+		return p, conflict.withDiagnostic("record_invalid", "ownership_record")
+	}
+	if path != r.Path {
+		return p, conflict.withDiagnostic("config_root_changed", "agent_config")
+	}
+	if executable != r.Executable {
+		return p, conflict.withDiagnostic("cli_path_changed", "installation")
+	}
+	if err := nativeRealParents(path); err != nil {
+		return p, conflict.withError(err, "agent_config", "config_read_failed")
 	}
 	// Reconciliation has no authority to uninstall. An unfinished uninstall
 	// is left for the explicit operation which originally requested removal.
@@ -210,6 +227,9 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 		return p, pendingConflict
 	}
 	if err := checkNativeSettings(ctx, agent, path); err != nil {
+		if ctx.Err() != nil {
+			return p, conflict
+		}
 		return p, nativeMigrationFailure(err)
 	}
 	p.recovering = r.Pending == "install"
@@ -233,24 +253,24 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 	}
 	for asset, file := range r.Files {
 		if !bodyHashPattern.MatchString(file.SHA) || (file.PreviousSHA != "" && (!p.recovering || !bodyHashPattern.MatchString(file.PreviousSHA))) {
-			return p, conflict
+			return p, conflict.withDiagnostic("record_invalid", "ownership_record")
 		}
 		target := nativeDigest(p.files[asset])
 		if p.recovering && target != file.SHA {
 			return p, pendingConflict
 		}
-		if nativeMigrationNode(asset, true) != nil {
-			return p, conflict
+		if err := nativeMigrationNode(asset, true); err != nil {
+			return p, conflict.withError(err, "owned_asset", "config_read_failed")
 		}
 		data, exists, _, err := nativeRead(asset)
 		if err != nil {
-			return p, conflict
+			return p, conflict.withError(err, "owned_asset", "config_read_failed")
 		}
 		if !exists && !p.recovering {
-			return p, nativeComponent("attention", "disabled")
+			return p, nativeComponent("attention", "disabled").withDiagnostic("managed_component_removed", "owned_asset")
 		}
 		if !nativeAllowed(data, exists, file, r.Pending) {
-			return p, conflict
+			return p, conflict.withDiagnostic("managed_semantics_changed", "owned_asset")
 		}
 		if !p.recovering {
 			p.next.Files[asset] = nativeOwnedFile{SHA: target, PreviousSHA: file.SHA}
@@ -258,24 +278,27 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 		}
 	}
 	if agent == "opencode" {
-		if nativeMigrationNode(path, false) != nil {
-			return p, conflict
+		if err := nativeMigrationNode(path, false); err != nil {
+			return p, conflict.withError(err, "agent_config", "config_read_failed")
 		}
 		p.config, p.configExists, p.mode, err = nativeRead(path)
-		if err != nil || nativeOtherOpenCodeInstallation(ctx, p.config, r.Reference) != nil {
-			return p, conflict
+		if err != nil {
+			return p, conflict.withError(err, "agent_config", "config_read_failed")
+		}
+		if err := nativeOtherOpenCodeInstallation(ctx, p.config, r.Reference); err != nil {
+			return p, conflict.withError(err, "agent_config", "")
 		}
 		p.result, err = editNativePlugin(p.config, r.Reference, "install", true, p.recovering && !r.ReferenceRequired)
 		if errors.Is(err, errNativeReferenceRemoved) {
-			return p, nativeComponent("attention", "disabled")
+			return p, nativeComponent("attention", "disabled").withDiagnostic("managed_component_removed", "agent_config")
 		}
 		if err != nil {
-			return p, conflict
+			return p, conflict.withError(err, "agent_config", "")
 		}
 	}
 	if changed {
-		if nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true) != nil || nativeMigrationNode(path+".mobterm-lock", true) != nil {
-			return p, conflict
+		if err := checkMigrationLocks(s, path); err != nil {
+			return p, conflict.withError(err, "installation", "")
 		}
 		return p, nativeComponent("available", "template_changed")
 	}

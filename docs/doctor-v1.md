@@ -63,6 +63,14 @@ A remote non-PTY process cannot establish which TUI is foreground or whether a
 phone displayed a notification. No check submits a job, interacts with an
 Agent session, sends a test notification or initializes a missing installation.
 
+An `agent.integration` check with a confirmed ownership or file-safety detail
+reports `diagnostic_v` (the string `"1"`), `diagnostic_code`,
+`diagnostic_subject`, and `diagnostic_action` in its existing `details`. The
+values use the [integration receipt vocabulary](protocol-v1.md#integration-reconciliation-over-ssh).
+Ignore unknown or incompatible details and keep the check's core reason.
+Diagnostic guidance is independent of repair plans. Checking files cannot
+establish whether the running Agent loaded or trusted a hook.
+
 ## Selected recovery
 
 After displaying the plan and receiving confirmation for one component, send

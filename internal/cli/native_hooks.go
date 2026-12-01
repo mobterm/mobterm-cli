@@ -87,10 +87,10 @@ func nativeRealParents(path string) error {
 					target = filepath.Join(filepath.Dir(dir), target)
 				}
 				if e != nil || target != "/private"+dir {
-					return errors.New("unsafe system directory alias")
+					return diagnosticError("unsafe_file_type", errors.New("unsafe system directory alias"))
 				}
 			} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				return errors.New("native integration directory is not a real directory")
+				return diagnosticError("unsafe_file_type", errors.New("native integration directory is not a real directory"))
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -181,7 +181,7 @@ func nativeOtherOpenCodeInstallation(ctx context.Context, data []byte, reference
 	}
 	root, err := parseJSONC(data)
 	if err != nil {
-		return err
+		return diagnosticError("config_parse_failed", err)
 	}
 	plugins := root.keys["plugins"]
 	if plugins == nil || plugins.kind != '[' {
@@ -205,7 +205,7 @@ func nativeOtherOpenCodeInstallation(ctx context.Context, data []byte, reference
 			Name string `json:"name"`
 		}
 		if json.Unmarshal(data, &manifest) == nil && manifest.Name == "mobterm-jumpto" {
-			return errors.New("OpenCode already references another Mobterm installation; uninstall it using its owning state directory first")
+			return diagnosticError("ownership_ambiguous", errors.New("OpenCode already references another Mobterm installation; uninstall it using its owning state directory first"))
 		}
 	}
 	return nil

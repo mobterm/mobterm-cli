@@ -525,6 +525,23 @@ requires migration. Pending multi-file operations use journal version 2; version
 and do not understand JSON native ownership; complete recovery/removal with the
 new CLI before downgrading.
 
+For Codex 0.171.0, the native
+[discovery and trust keys](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/hooks/src/engine/discovery.rs)
+bind a handler to its source, event, group and handler position. An MCP tool
+handler's input is data. Only a command handler's command is checked for
+unowned native execution. Automatic reconciliation preserves the recorded source.
+If that source would change or existing state would attach to another handler,
+review the sources and state in Codex. Trust remains under native control.
+
+Ownership checks compare the recorded root notify arguments, chained notifier
+and unique native event groups with the effective configuration. Equivalent
+TOML quoting, line endings and comments can therefore remain in place. A
+template update needs an identifiable edit location that preserves user settings,
+comments and other groups. Some inline TOML forms support a read-only match
+but require manual review for edits. Claude settings use the same principle for
+the recorded matcher and command handler, including equivalent JSON string
+escapes. Generated adapter scripts retain their byte-level integrity checks.
+
 Claude 2.1.301 was the October schema reference for tool observations and
 PermissionRequest. Stop records a cycle boundary without completing the run;
 only idle for that still-current stopped cycle completes it. A late prior-cycle

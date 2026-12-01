@@ -343,3 +343,24 @@ func TestDoctorInstallationGeneration(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorIntegrationDiagnosticPreservesActionsAndPrivacy(t *testing.T) {
+	s, path, exe := codexLayoutEnvironment(t)
+	if err := changeHooks(t.Context(), s, "codex", "install", path, exe, true); err != nil {
+		t.Fatal(err)
+	}
+	writeLayoutFile(t, path, []byte("private_fixture = [\n"), 0600)
+	c := (doctorComponent{"codex", "hooks"}).inspect(t.Context(), s, exe, classicProbe("codex"), false)
+	if c.Reason != "ownership_conflict" || c.Status != "fail" || c.Details["diagnostic_code"] != "config_parse_failed" || c.Details["diagnostic_action"] != "inspect_config" || len(c.Actions) != 0 {
+		t.Fatal(c)
+	}
+	finding := doctor.Finding{ID: "agent.integration", Scope: "codex.hooks", Status: c.Status, Reason: c.Reason, Details: c.Details}
+	if got := doctorNextStep(finding); got != integrationDiagnostics["config_parse_failed"].description || strings.Contains(got, "private_fixture") {
+		t.Fatal(got)
+	}
+	report := doctor.Report{Checks: []doctor.Finding{finding}}
+	summary, err := json.Marshal(doctorShare(report))
+	if err != nil || bytes.Contains(summary, []byte("diagnostic")) || bytes.Contains(summary, []byte("private_fixture")) {
+		t.Fatal("extended private findings in shared report", err)
+	}
+}

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,98 +21,228 @@ func classicResult(status, reason, activation string) reconcileComponent {
 }
 
 func classicAttention(reason string) reconcileComponent {
-	return classicResult("attention", reason, "unknown")
+	row := classicResult("attention", reason, "unknown")
+	if reason == "pending_conflict" {
+		return row.withDiagnostic("pending_operation_conflict", "transaction")
+	}
+	return row
 }
 
 // Codex keys trust and enablement by source path, event, group and handler
 // index. Never let a changed template transfer someone else's stored choice.
-func codexStateChange(before, after, beforeJSON, afterJSON []byte, path, executable string) string {
-	var oldConfig, newConfig struct{ Hooks map[string]any }
-	if toml.Unmarshal(before, &oldConfig) != nil || toml.Unmarshal(after, &newConfig) != nil {
-		return "ownership_conflict"
+func codexStateChange(before, after, beforeJSON, afterJSON []byte, path string, previous, target HookRecord, checkEnabled bool) string {
+	var oldConfig, newConfig struct {
+		Hooks map[string]any `toml:"hooks" json:"hooks"`
 	}
-	states, _ := oldConfig.Hooks["state"].(map[string]any)
+	if toml.Unmarshal(before, &oldConfig) != nil || toml.Unmarshal(after, &newConfig) != nil {
+		return "config_parse_failed"
+	}
+	states, ok := oldConfig.Hooks["state"].(map[string]any)
+	if !ok && oldConfig.Hooks["state"] != nil {
+		return "enablement_unconfirmed"
+	}
 	if len(states) == 0 {
 		return ""
 	}
-	var oldJSON, newJSON struct{ Hooks map[string]any }
-	if len(beforeJSON) > 0 && json.Unmarshal(beforeJSON, &oldJSON) != nil || len(afterJSON) > 0 && json.Unmarshal(afterJSON, &newJSON) != nil {
-		return "ownership_conflict"
+	var oldJSON, newJSON struct {
+		Hooks map[string]any `toml:"hooks" json:"hooks"`
 	}
-	for key, entry := range states {
-		key = strings.TrimPrefix(key, "file:")
-		for _, source := range []struct {
-			path      string
-			old, next map[string]any
-		}{{path, oldConfig.Hooks, newConfig.Hooks}, {filepath.Join(filepath.Dir(path), "hooks.json"), oldJSON.Hooks, newJSON.Hooks}} {
+	// Preserve numeric identity when comparing user handlers bound to trust.
+	for _, source := range []struct {
+		data []byte
+		dest any
+	}{{beforeJSON, &oldJSON}, {afterJSON, &newJSON}} {
+		if len(source.data) > 0 {
+			d := json.NewDecoder(bytes.NewReader(source.data))
+			d.UseNumber()
+			if d.Decode(source.dest) != nil {
+				return "config_parse_failed"
+			}
+		}
+	}
+	oldOwned, _ := codexRecordEvents(previous)
+	nextOwned, _ := codexRecordEvents(target)
+	stateKeys := slices.Sorted(maps.Keys(states))
+	keyCount := map[string]int{}
+	for _, key := range stateKeys {
+		keyCount[strings.TrimSpace(key)]++
+	}
+	for _, source := range []struct {
+		path      string
+		old, next map[string]any
+	}{
+		{path, oldConfig.Hooks, newConfig.Hooks},
+		{filepath.Join(filepath.Dir(path), "hooks.json"), oldJSON.Hooks, newJSON.Hooks},
+	} {
+		// If a removed group shifts two identical user groups, comparing
+		// only the occupant's content would silently reassign its state.
+		shifted := map[string]int{}
+		for event, raw := range source.old {
+			prev, _ := raw.([]any)
+			next, _ := source.next[event].([]any)
+			if len(prev) == len(next) {
+				continue
+			}
+			first := 0
+			for first < len(prev) && first < len(next) && reflect.DeepEqual(prev[first], next[first]) {
+				first++
+			}
+			shifted[event] = first
+		}
+		for _, rawKey := range stateKeys {
+			key := strings.TrimSpace(rawKey)
+			entry := states[rawKey]
 			position, ok := strings.CutPrefix(key, source.path+":")
 			if !ok {
 				continue
 			}
-			oldGroup := codexStateGroup(source.old, position)
-			newGroup := codexStateGroup(source.next, position)
-			owned := containsCodexNativeCommand(oldGroup, executable)
-			willOwn := containsCodexNativeCommand(newGroup, executable)
-			state, _ := entry.(map[string]any)
-			if (owned || willOwn) && state["enabled"] == false {
-				return "disabled"
+			slot, ok := parseCodexStateSlot(position)
+			if !ok {
+				continue
 			}
-			if oldGroup != nil && !(owned && willOwn) && !reflect.DeepEqual(oldGroup, newGroup) {
-				return "ownership_conflict"
+			prev, oldGroup := slot.handlerIn(source.old)
+			next, newGroup := slot.handlerIn(source.next)
+			tomlSource := source.path == path
+			owned := tomlSource == (previous.CodexNative != "") && slot.matchesRecord(oldOwned, oldGroup)
+			willOwn := tomlSource == (target.CodexNative != "") && slot.matchesRecord(nextOwned, newGroup)
+			first, moved := shifted[slot.event]
+			if prev != nil && !owned && moved && slot.group >= first {
+				return "ownership_ambiguous"
+			}
+			if (next != nil || prev != nil && !owned) && !(owned && willOwn) && !reflect.DeepEqual(oldGroup, newGroup) {
+				return "ownership_ambiguous"
+			}
+			if checkEnabled && (owned || willOwn) {
+				if keyCount[key] > 1 {
+					return "enablement_unconfirmed"
+				}
+				state, ok := entry.(map[string]any)
+				if !ok {
+					return "enablement_unconfirmed"
+				}
+				for _, name := range []string{"trusted_hash", "trusted_content_hash"} {
+					if value, present := state[name]; present {
+						if _, ok := value.(string); !ok {
+							return "enablement_unconfirmed"
+						}
+					}
+				}
+				if value, present := state["enabled"]; present {
+					enabled, ok := value.(bool)
+					if !ok {
+						return "enablement_unconfirmed"
+					}
+					if !enabled {
+						return "user_disabled"
+					}
+				}
 			}
 		}
 	}
 	return ""
 }
 
-func codexStateGroup(hooks map[string]any, position string) any {
+type codexStateSlot struct {
+	event          string
+	group, handler int
+}
+
+func parseCodexStateSlot(position string) (codexStateSlot, bool) {
+	var slot codexStateSlot
 	fields := strings.Split(position, ":")
-	if len(fields) != 3 {
-		return nil
+	if len(fields) != 3 || fields[0] != strings.ToLower(fields[0]) {
+		return slot, false
 	}
-	group, err := strconv.Atoi(fields[1])
-	if err != nil || group < 0 {
-		return nil
+	group, e := strconv.Atoi(fields[1])
+	handler, h := strconv.Atoi(fields[2])
+	if e != nil || h != nil || group < 0 || handler < 0 || strconv.Itoa(group) != fields[1] || strconv.Itoa(handler) != fields[2] {
+		return slot, false
 	}
 	var event strings.Builder
 	for _, word := range strings.Split(fields[0], "_") {
 		if len(word) == 0 {
-			return nil
+			return slot, false
 		}
 		event.WriteString(strings.ToUpper(word[:1]))
 		event.WriteString(word[1:])
 	}
-	groups, _ := hooks[event.String()].([]any)
-	if group >= len(groups) {
-		return nil
-	}
-	return groups[group]
+	return codexStateSlot{event.String(), group, handler}, true
 }
 
-// Reject a corrupt historical record that claims an unrelated command. An
-// earlier timeout or event set is valid when the owned command is recognizable.
+func (slot codexStateSlot) handlerIn(hooks map[string]any) (any, any) {
+	groups, _ := hooks[slot.event].([]any)
+	if slot.group >= len(groups) {
+		return nil, nil
+	}
+	entry, _ := groups[slot.group].(map[string]any)
+	handlers, _ := entry["hooks"].([]any)
+	if slot.handler >= len(handlers) {
+		return nil, nil
+	}
+	return handlers[slot.handler], entry
+}
+
+func (slot codexStateSlot) matchesRecord(events map[string]any, group any) bool {
+	owned, _ := events[slot.event].([]any)
+	return group != nil && len(owned) == 1 && reflect.DeepEqual(owned[0], group)
+}
+
+func codexRecordEvents(r HookRecord) (map[string]any, bool) {
+	if r.CodexNative == "" && r.CodexJSON == "" {
+		return nil, true
+	}
+	var events map[string]any
+	if r.CodexNative != "" {
+		var doc map[string]any
+		if r.CodexJSON != "" || toml.Unmarshal([]byte(r.CodexNative), &doc) != nil || len(doc) != 1 {
+			return nil, false
+		}
+		events, _ = doc["hooks"].(map[string]any)
+	} else {
+		raw := []byte(r.CodexJSON)
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if _, err := parseJSONC(raw); err != nil || !json.Valid(raw) || decoder.Decode(&events) != nil {
+			return nil, false
+		}
+	}
+	return events, len(events) > 0
+}
+
+// Historical templates can have an earlier timeout and event set. Only this
+// install's complete, known handler shapes may confer ownership.
 func codexOwnedCommands(r HookRecord, executable string) bool {
 	if r.CodexNative == "" && r.CodexJSON == "" {
 		return true
 	}
-	type handler struct{ Type, Command string }
-	type group struct{ Hooks []handler }
-	var events map[string][]group
-	if r.CodexNative != "" {
-		var block struct{ Hooks map[string][]group }
-		if toml.Unmarshal([]byte(r.CodexNative), &block) != nil || r.CodexJSON != "" {
-			return false
-		}
-		events = block.Hooks
-	} else if json.Unmarshal([]byte(r.CodexJSON), &events) != nil {
+	events, ok := codexRecordEvents(r)
+	if !ok {
 		return false
 	}
-	for event, groups := range events {
+	for event, raw := range events {
+		groups, _ := raw.([]any)
+		if !slices.Contains(codexNativeEvents, event) || len(groups) != 1 {
+			return false
+		}
+		group, _ := groups[0].(map[string]any)
+		handlers, _ := group["hooks"].([]any)
+		if len(group) != 1 || len(handlers) != 1 {
+			return false
+		}
+		handler, _ := handlers[0].(map[string]any)
 		want := shellQuote(executable) + " observe --source codex"
 		if event == "PermissionRequest" {
 			want = shellQuote(executable) + " approval wait --source codex"
 		}
-		if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Type != "command" || groups[0].Hooks[0].Command != want {
+		timeout, _ := handler["timeout"].(int64)
+		if number, ok := handler["timeout"].(json.Number); ok {
+			var err error
+			timeout, err = number.Int64()
+			if err != nil {
+				return false
+			}
+		}
+		if len(handler) != 3 || handler["type"] != "command" || handler["command"] != want || timeout <= 0 {
 			return false
 		}
 	}
@@ -129,61 +261,66 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 
 	switch r.Agent {
 	case "codex":
-		_, want, e := editCodex(nil, "install", r.Path, executable, HookRecord{})
-		start, end, argv, parseErr := rootNotify(data)
-		if e != nil || parseErr != nil || r.Managed != want.Managed || !codexOwnedCommands(r, executable) {
-			return tx, classicAttention("ownership_conflict")
+		expected, e := codexNotifyRecord(r, executable)
+		if e != nil {
+			var detail *integrationError
+			subject := "ownership_record"
+			if errors.As(e, &detail) && detail.code == "cli_path_changed" {
+				subject = "installation"
+			}
+			return tx, classicAttention("ownership_conflict").withError(e, subject, "record_invalid")
+		}
+		if !codexOwnedCommands(r, executable) {
+			return tx, classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
+		}
+		_, _, argv, parseErr := rootNotify(data)
+		if parseErr != nil {
+			return tx, classicAttention("ownership_conflict").withDiagnostic("config_parse_failed", "agent_config")
 		}
 		if len(argv) == 0 {
-			return tx, classicAttention("disabled")
+			return tx, classicAttention("disabled").withDiagnostic("managed_component_removed", "agent_config")
 		}
-		fragment := bytes.Index(data, []byte(r.Managed))
-		if !reflect.DeepEqual(argv, []string{executable, "notify", "--source", "codex", "--mobterm-chain"}) || bytes.Count(data, []byte(r.Managed)) != 1 || start < fragment || end > fragment+len(r.Managed) {
-			return tx, classicAttention("ownership_conflict")
-		}
-		// editCodex normally restores a missing wrapper on explicit install.
-		// Reconciliation never takes that branch or replaces the original chain.
-		_, _, previous, originalErr := rootNotify([]byte(r.Original))
-		if originalErr != nil || !reflect.DeepEqual(previous, r.Chain) {
-			return tx, classicAttention("ownership_conflict")
+		if !reflect.DeepEqual(argv, expected) {
+			return tx, classicAttention("ownership_conflict").withDiagnostic("managed_semantics_changed", "agent_config")
 		}
 		if !codexNativeVersion(probe.actual) {
 			return tx, classicResult("skipped", "unsupported", "unknown")
 		}
-		if codexNativeDisabled(data) {
-			return tx, classicAttention("disabled")
+		enabled, e := codexNativeEnablement(data)
+		if e != nil {
+			return tx, classicAttention("ownership_conflict").withError(e, "agent_settings", "")
 		}
-		result, next, jsonChange, err = renderCodexLayout(data, jsonData, file, "install", r.Path, executable, r)
-		if err == nil && (r.CodexJSON != "" && next.CodexJSON == "" || r.CodexNative != "" && next.CodexNative == "") {
-			// A different active event source appeared after installation.
+		if !enabled {
+			return tx, classicAttention("disabled").withDiagnostic("user_disabled", "agent_settings")
+		}
+		result, next, jsonChange, err = renderCodexLayout(data, jsonData, file, "reconcile", r.Path, executable, r)
+		if err != nil {
+			if detail, ok := errors.AsType[*integrationError](err); ok {
+				return tx, classicAttention(integrationDiagnostics[detail.code].reason).withDiagnostic(detail.code, "hooks_file")
+			}
 			return tx, classicAttention("ownership_conflict")
 		}
-		if err == nil {
-			if reflect.DeepEqual(r, next) {
-				result, jsonChange.After = data, jsonData
-			} else if r.CodexNative != "" {
-				// Preserve the position of installed handlers relative to user groups.
-				result = bytes.Replace(data, []byte(r.CodexNative), []byte(next.CodexNative), 1)
-				_, err = stripCodexNative(result, next.CodexNative)
-			} else if r.CodexJSON != "" {
-				jsonChange.After, err = updateCodexGroups(jsonData, r.CodexJSON, next.CodexJSON)
-				jsonChange.AfterSHA = digest(string(jsonChange.After))
-			}
-			if reason := codexStateChange(data, result, jsonData, jsonChange.After, r.Path, executable); reason != "" {
-				return tx, classicAttention(reason)
-			}
+		if code := codexStateChange(data, result, jsonData, jsonChange.After, r.Path, r, next, true); code != "" {
+			return tx, classicAttention(integrationDiagnostics[code].reason).withDiagnostic(code, "agent_settings")
 		}
 		activation = "native_review_required"
 	case "claude":
-		if r.Managed != shellQuote(executable)+" notify --source claude" || len(r.ClaudeOwned) == 0 {
-			return tx, classicAttention("ownership_conflict")
+		recorded := recordedClaudeExecutable(r.Managed)
+		if recorded == "" || len(r.ClaudeOwned) == 0 {
+			return tx, classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
+		}
+		if recorded != executable {
+			return tx, classicAttention("ownership_conflict").withDiagnostic("cli_path_changed", "installation")
 		}
 		root, parseErr := parseJSONC(data)
-		if parseErr != nil || root.kind != '{' {
-			return tx, classicAttention("ownership_conflict")
+		if parseErr != nil || !json.Valid(data) {
+			return tx, classicAttention("ownership_conflict").withDiagnostic("config_parse_failed", "agent_config")
 		}
-		if claudeHooksDisabled(root) {
-			return tx, classicAttention("disabled")
+		if setting := claudeHooksSetting(root); setting != nil {
+			if errors.Is(setting, errAdapterDisabled) {
+				return tx, classicAttention("disabled").withDiagnostic("user_disabled", "agent_settings")
+			}
+			return tx, classicAttention("ownership_conflict").withDiagnostic("enablement_unconfirmed", "agent_settings")
 		}
 		policy := agentCompatibilities["claude"]
 		policy.minimum = stableVersion{2, 1, 301}
@@ -199,7 +336,7 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 		}
 		result, next, err = editClaudeWithNative(data, "reconcile", r.Path, executable, r, native)
 		if errors.Is(err, errClaudeHookMissing) {
-			return tx, classicAttention("disabled")
+			return tx, classicAttention("disabled").withDiagnostic("managed_component_removed", "hooks_file")
 		}
 		if err == nil {
 			for event := range r.ClaudeOwned {
@@ -211,8 +348,11 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 	default:
 		return tx, classicAttention("ownership_conflict")
 	}
-	if err != nil || len(result) > 2*1024*1024 {
-		return tx, classicAttention("ownership_conflict")
+	if err != nil {
+		return tx, classicAttention("ownership_conflict").withError(err, "agent_config", "")
+	}
+	if len(result) > 2*1024*1024 {
+		return tx, classicAttention("ownership_conflict").withDiagnostic("edit_span_unavailable", "agent_config")
 	}
 	// Rendering can move an unchanged hook past a later user hook. If the
 	// verified owned fragments already match the target, keep every byte.
@@ -248,8 +388,8 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if check || planned.Status != "available" {
 		return planned
 	}
-	if nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true) != nil || nativeMigrationNode(path+".mobterm-lock", true) != nil {
-		return classicAttention("ownership_conflict")
+	if err := checkMigrationLocks(s, path); err != nil {
+		return classicAttention("ownership_conflict").withError(err, "installation", "")
 	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -257,10 +397,10 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	}
 	defer unlock()
 	if checkUninstallFence(s) != nil {
-		return classicAttention("maintenance_in_progress")
+		return classicAttention("write_failed").withDiagnostic("maintenance_in_progress", "installation")
 	}
-	if nativeMigrationNode(path+".mobterm-lock", true) != nil {
-		return classicAttention("ownership_conflict")
+	if err := nativeMigrationNode(path+".mobterm-lock", true); err != nil {
+		return classicAttention("ownership_conflict").withError(err, "agent_config", "")
 	}
 	unlockConfig, err := lockFile(ctx, path+".mobterm-lock")
 	if err != nil {
@@ -301,30 +441,46 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 	var tx hookTransaction
 	ok, err := reconcileCandidate(s, agent, "hooks")
 	if err != nil {
-		return tx, false, classicAttention("ownership_conflict")
+		return tx, false, classicAttention("ownership_conflict").withError(err, "ownership_record", "record_read_failed")
 	}
 	if !ok {
 		return tx, false, classicResult("skipped", "unmanaged", "unknown")
 	}
-	if nativeMigrationNode(path, false) != nil {
-		return tx, false, classicAttention("ownership_conflict")
+
+	var record HookRecord
+	tx, journalErr := readHookTransaction(s, agent)
+	if journalErr != nil && !errors.Is(journalErr, os.ErrNotExist) {
+		return tx, false, classicAttention("pending_conflict")
+	}
+	if journalErr != nil {
+		if err := s.readJSON("hooks-"+agent+".json", &record); err != nil {
+			return tx, false, classicAttention("ownership_conflict").withError(err, "ownership_record", "record_read_failed")
+		}
+		if record.Agent != agent || !filepath.IsAbs(record.Path) {
+			return tx, false, classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
+		}
+		if record.Path != path {
+			return tx, false, classicAttention("ownership_conflict").withDiagnostic("config_root_changed", "agent_config")
+		}
+	}
+	if err := nativeMigrationNode(path, false); err != nil {
+		return tx, false, classicAttention("ownership_conflict").withError(err, "agent_config", "config_read_failed")
 	}
 	var jsonData []byte
 	var file hookFileChange
 	if agent == "codex" {
 		jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
-		if nativeMigrationNode(jsonPath, false) != nil {
-			return tx, false, classicAttention("ownership_conflict")
+		if err := nativeMigrationNode(jsonPath, false); err != nil {
+			return tx, false, classicAttention("ownership_conflict").withError(err, "hooks_file", "config_read_failed")
 		}
 		jsonData, file, err = readHookFile(jsonPath)
 		if err != nil {
-			return tx, false, classicAttention("ownership_conflict")
+			return tx, false, classicAttention("ownership_conflict").withError(err, "hooks_file", "config_read_failed")
 		}
 	}
 
-	tx, err = readHookTransaction(s, agent)
 	var planned reconcileComponent
-	if err == nil {
+	if journalErr == nil {
 		if tx.Path != path || tx.Action != "install" || tx.AfterRecord == nil || tx.Mode&0022 != 0 || tx.ReconcileVersion != "" && tx.ReconcileVersion != version {
 			return tx, false, classicAttention("pending_conflict")
 		}
@@ -347,21 +503,15 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 			activation = "native_review_required"
 		}
 		return tx, true, classicResult("available", "template_changed", activation)
-	} else if errors.Is(err, os.ErrNotExist) {
-		var record HookRecord
-		if s.readJSON("hooks-"+agent+".json", &record) != nil || record.Agent != agent || record.Path != path {
-			return tx, false, classicAttention("ownership_conflict")
-		}
-		data, primary, err := readHookFile(path)
-		if err != nil {
-			return tx, false, classicAttention("ownership_conflict")
-		}
-		if !primary.BeforeExists {
-			return tx, false, classicAttention("disabled")
-		}
-		tx, planned = planClassic(record, executable, probe, data, jsonData, file)
-		tx.Mode = primary.Mode
-		return tx, false, planned
 	}
-	return tx, false, classicAttention("pending_conflict")
+	data, primary, err := readHookFile(path)
+	if err != nil {
+		return tx, false, classicAttention("ownership_conflict").withError(err, "agent_config", "config_read_failed")
+	}
+	if !primary.BeforeExists {
+		return tx, false, classicAttention("disabled").withDiagnostic("managed_component_removed", "agent_config")
+	}
+	tx, planned = planClassic(record, executable, probe, data, jsonData, file)
+	tx.Mode = primary.Mode
+	return tx, false, planned
 }

@@ -69,14 +69,14 @@ func secureReadWithMode(path string, limit int64) ([]byte, os.FileMode, error) {
 		return nil, 0, err
 	}
 	if !i.Mode().IsRegular() {
-		return nil, 0, errors.New("configuration is not a regular file")
+		return nil, 0, diagnosticError("unsafe_file_type", errors.New("configuration is not a regular file"))
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, 0, err
 	}
 	if int64(len(b)) > limit {
-		return nil, 0, errors.New("configuration exceeds size limit")
+		return nil, 0, diagnosticError("config_too_large", errors.New("configuration exceeds size limit"))
 	}
 	return b, i.Mode().Perm(), nil
 }
@@ -267,8 +267,21 @@ func (s Store) readJSON(name string, v any) error {
 	if err != nil {
 		return err
 	}
+	switch v.(type) {
+	case *HookRecord, *nativeHookRecord:
+		return decodeIntegrationRecord(b, v)
+	}
 	return json.Unmarshal(b, v)
 }
+
+// Ownership and recovery require an unambiguous object at every level.
+func decodeIntegrationRecord(data []byte, target any) error {
+	if _, err := parseJSONC(data); err != nil || json.Unmarshal(data, target) != nil {
+		return diagnosticError("record_invalid", errors.New("invalid integration record"))
+	}
+	return nil
+}
+
 func (s Store) writeJSON(name string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

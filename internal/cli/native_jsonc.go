@@ -4,17 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"unicode/utf8"
 )
 
 // Positions refer to the original document. Parsing never rewrites comments,
 // whitespace or unrelated values; edits only insert/remove the owned array item.
 type jsoncNode struct {
-	start, end int
-	kind       byte
-	text       string
-	children   []*jsoncNode
-	keys       map[string]*jsoncNode
-	commas     []int
+	start, end  int
+	memberStart int // Start of the key for an object member.
+	kind        byte
+	text        string
+	children    []*jsoncNode
+	keys        map[string]*jsoncNode
+	commas      []int
 }
 type jsoncParser struct {
 	data []byte
@@ -95,6 +97,7 @@ func (p *jsoncParser) value(depth int) (*jsoncNode, error) {
 				n.end = p.pos
 				return n, nil
 			}
+			memberStart := p.pos
 			key := ""
 			if n.kind == '{' {
 				k, err := p.value(depth + 1)
@@ -120,6 +123,7 @@ func (p *jsoncParser) value(depth int) (*jsoncNode, error) {
 			if err != nil {
 				return nil, err
 			}
+			v.memberStart = memberStart
 			n.children = append(n.children, v)
 			if n.kind == '{' {
 				n.keys[key] = v
@@ -153,6 +157,9 @@ func (p *jsoncParser) value(depth int) (*jsoncNode, error) {
 	}
 }
 func parseJSONC(data []byte) (*jsoncNode, error) {
+	if !utf8.Valid(data) {
+		return nil, errors.New("invalid JSON text encoding")
+	}
 	p := jsoncParser{data: data}
 	n, err := p.value(0)
 	if err != nil {
@@ -205,31 +212,31 @@ func editNativePlugin(data []byte, reference, action string, owned, pending bool
 		return append(out, data[root.start+1:]...), nil
 	}
 	if plugins.kind != '[' {
-		return nil, errors.New("unsupported OpenCode plugins shape; config unchanged")
+		return nil, diagnosticError("config_parse_failed", errors.New("unsupported OpenCode plugins shape; config unchanged"))
 	}
 	found := -1
 	for i, item := range plugins.children {
 		if item.kind == '{' {
 			pkg := item.keys["package"]
 			if pkg == nil || pkg.kind != '"' || len(item.keys) > 2 || (item.keys["options"] != nil && item.keys["options"].kind != '{') {
-				return nil, errors.New("unsupported OpenCode plugin entry; config unchanged")
+				return nil, diagnosticError("config_parse_failed", errors.New("unsupported OpenCode plugin entry; config unchanged"))
 			}
 			for key := range item.keys {
 				if key != "package" && key != "options" {
-					return nil, errors.New("unsupported OpenCode plugin entry; config unchanged")
+					return nil, diagnosticError("config_parse_failed", errors.New("unsupported OpenCode plugin entry; config unchanged"))
 				}
 			}
 			if pkg.text == reference {
-				return nil, errors.New("managed plugin reference has user options or is not owned; config unchanged")
+				return nil, diagnosticError("ownership_ambiguous", errors.New("managed plugin reference has user options or is not owned; config unchanged"))
 			}
 			continue
 		}
 		if item.kind != '"' {
-			return nil, errors.New("unsupported OpenCode plugin entry; config unchanged")
+			return nil, diagnosticError("config_parse_failed", errors.New("unsupported OpenCode plugin entry; config unchanged"))
 		}
 		if item.text == reference {
 			if found >= 0 {
-				return nil, errors.New("duplicate managed plugin reference; config unchanged")
+				return nil, diagnosticError("ownership_ambiguous", errors.New("duplicate managed plugin reference; config unchanged"))
 			}
 			found = i
 		}

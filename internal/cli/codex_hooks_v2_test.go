@@ -117,11 +117,12 @@ func TestCodexNativeInstalledTransactionAndHealth(t *testing.T) {
 
 func TestCodexNativeDisabledSettingsAreNotRewritten(t *testing.T) {
 	for _, config := range []string{"allow_managed_hooks_only=true\n", "[features]\nhooks=false\n", "[features]\ncodex_hooks=false\n"} {
-		if !codexNativeDisabled([]byte(config)) {
+		if enabled, err := codexNativeEnablement([]byte(config)); err != nil || enabled {
 			t.Fatal("disabled hooks not detected")
 		}
 		after, r, err := editCodexWithNative([]byte(config), "install", "p", "/opt/bin/mobterm-cli", HookRecord{}, true)
-		if err != nil || !bytes.Contains(after, []byte(config)) || !codexNativeDisabled(after) {
+		enabled, enableErr := codexNativeEnablement(after)
+		if err != nil || !bytes.Contains(after, []byte(config)) || enableErr != nil || enabled {
 			t.Fatal("install bypassed disabled hook setting", err)
 		}
 		removed, _, err := editCodexWithNative(after, "uninstall", "p", "/opt/bin/mobterm-cli", r, false)
@@ -129,7 +130,7 @@ func TestCodexNativeDisabledSettingsAreNotRewritten(t *testing.T) {
 			t.Fatal("settings not preserved", err)
 		}
 	}
-	if codexNativeDisabled([]byte("[features]\nhooks=true\ncodex_hooks=false\n")) {
+	if enabled, err := codexNativeEnablement([]byte("[features]\nhooks=true\ncodex_hooks=false\n")); err != nil || !enabled {
 		t.Fatal("deprecated alias overrode explicit current feature")
 	}
 }

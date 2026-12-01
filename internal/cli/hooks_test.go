@@ -219,7 +219,7 @@ func TestClaudeUninstallPreservesCommandsAddedToManagedEntry(t *testing.T) {
 	entry["hooks"] = append(entry["hooks"].([]any), map[string]any{"type": "command", "command": "user-added", "timeout": 42})
 	edited, _ := json.Marshal(root)
 	removed, _, err := editClaude(edited, "uninstall", "p", "/opt/bin/mobterm-cli", record)
-	if err != nil || !bytes.Contains(removed, []byte("user-added")) || bytes.Contains(removed, []byte("mobterm-cli")) || !bytes.Contains(removed, []byte(`"timeout": 42`)) {
+	if err != nil || !bytes.Contains(removed, []byte("user-added")) || bytes.Contains(removed, []byte("mobterm-cli")) || !bytes.Contains(removed, []byte(`"timeout":42`)) {
 		t.Fatal("uninstall lost additional user command", err, string(removed))
 	}
 }
@@ -233,7 +233,7 @@ func TestClaudeLegacyOwnershipRequiresManualReview(t *testing.T) {
 			t.Fatal(err)
 		}
 		if modified {
-			data = bytes.Replace(data, []byte(`"timeout": 10`), []byte(`"timeout": 99`), 1)
+			data = bytes.Replace(data, []byte(`"timeout":10`), []byte(`"timeout":99`), 1)
 		}
 		record.ClaudeOwned = nil // Earlier records cannot distinguish user hooks.
 		if err := ensureDir(s.Dir, true); err != nil {
@@ -261,8 +261,10 @@ func TestClaudeLegacyOwnershipRequiresManualReview(t *testing.T) {
 	}
 }
 
-func TestClaudeRejectsUnknownNullShapes(t *testing.T) {
+func TestClaudeRejectsInvalidSettings(t *testing.T) {
 	for _, data := range []string{
+		"{\"theme\":\"\xff\"}",
+		`{"hooks":{}, "hooks":{}}`,
 		`{"hooks":null}`,
 		`{"hooks":{"Notification":null}}`,
 		`{"hooks":{"Stop":null}}`,

@@ -14,6 +14,12 @@ const userCodexJSON = `{"description":"keep", "large":9007199254740993,"hooks":{
 const userCodexTOML = "\n[[hooks.SessionStart]]\nmatcher='startup'\n[[hooks.SessionStart.hooks]]\ntype='command'\ncommand='user-command' # keep comment\ntimeout=42\n"
 const trustCodexTOML = "\n[hooks.state.user]\nenabled=false\ntrusted_hash='keep'\n"
 
+func encodeCodexJSON(root map[string]json.RawMessage, hooks map[string][]json.RawMessage) []byte {
+	root["hooks"], _ = json.Marshal(hooks)
+	data, _ := json.MarshalIndent(root, "", "  ")
+	return append(data, '\n')
+}
+
 func codexLayoutEnvironment(t *testing.T) (Store, string, string) {
 	t.Helper()
 	s, bin := discoveryEnvironment(t)

@@ -16,15 +16,6 @@ var (
 	errAdapterSettings = errors.New("cannot verify agent adapter settings")
 )
 
-func claudeHooksDisabled(root *jsoncNode) bool {
-	for _, key := range []string{"disableAllHooks", "allowManagedHooksOnly"} {
-		if setting := root.keys[key]; setting != nil && setting.kind != 'f' {
-			return true
-		}
-	}
-	return false
-}
-
 // Claude's personal settings govern plugin hooks as well as classic hooks.
 // Pi applies personal extension overrides relative to its selected agent dir.
 func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
@@ -40,29 +31,26 @@ func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
 	default:
 		return nil
 	}
-	if nativeMigrationNode(settingsPath, false) != nil {
-		return errAdapterSettings
+	if err := nativeMigrationNode(settingsPath, false); err != nil {
+		return settingsReadError(err)
 	}
 	data, exists, _, err := nativeRead(settingsPath)
 	if err != nil {
-		return errAdapterSettings
+		return settingsReadError(err)
 	}
 	if !exists {
 		return nil
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	if !json.Valid(data) {
-		return errAdapterSettings
+		return diagnosticError("config_parse_failed", errAdapterSettings)
 	}
 	root, err := parseJSONC(data) // also rejects duplicate keys
 	if err != nil {
-		return errAdapterSettings
+		return diagnosticError("config_parse_failed", errAdapterSettings)
 	}
 	if agent == "claude" {
-		if claudeHooksDisabled(root) {
-			return errAdapterDisabled
-		}
-		return nil
+		return claudeHooksSetting(root)
 	}
 	settings := root.keys["extensions"]
 	if settings == nil || settings.kind == 'n' {

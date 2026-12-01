@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,6 +132,47 @@ func TestReconcileNativeEnabledSettings(t *testing.T) {
 				t.Fatal(got)
 			}
 			assertNativeFilesUntouched(t, map[string]os.FileInfo{path: info})
+		})
+	}
+}
+
+func TestCurrentAdapterPreservesPostInstallSettings(t *testing.T) {
+	for _, agent := range []string{"claude", "opencode", "pi"} {
+		t.Run(agent, func(t *testing.T) {
+			f := newNativeMigrationFixture(t, agent)
+			path := f.path
+			var edited []byte
+			switch agent {
+			case "opencode":
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				edited = bytes.Replace(original, []byte("{"), []byte("{\n// added after install\n\"theme\" : \"user\","), 1)
+			case "pi":
+				path = filepath.Join(filepath.Dir(filepath.Dir(f.path)), "settings.json")
+				edited = []byte(`{ "extensions": ["!extensions/other-*"], "theme": "user" }`)
+			case "claude":
+				edited = []byte(`{ "disableAllHooks": false, "theme": "user" }`)
+			}
+			if err := os.WriteFile(path, edited, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := f.snapshot(t)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before[path] = info
+			for _, check := range []bool{true, false} {
+				if got := f.run(check); got.Status != "current" || got.Diagnostic != nil {
+					t.Fatal(got)
+				}
+			}
+			assertNativeFilesUntouched(t, before)
+			if actual, err := os.ReadFile(path); err != nil || !bytes.Equal(edited, actual) {
+				t.Fatal("lost post-install settings", err)
+			}
 		})
 	}
 }

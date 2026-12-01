@@ -168,9 +168,10 @@ func inspectHook(s Store, agent string) agentHealth {
 		return h
 	}
 
-	if agent == "codex" && r.Agent == agent && r.Managed != "" && r.Original != "" {
+	if agent == "codex" && r.Agent == agent && r.Managed != "" && r.Original != "" && r.CodexNative == "" && r.CodexJSON == "" {
 		start, end, argv, e := rootNotify(data)
-		if e == nil && start >= 0 && string(data[start:end]) == r.Original && reflect.DeepEqual(argv, r.Chain) {
+		_, historyErr := codexNotifyRecord(r, "")
+		if historyErr == nil && e == nil && start >= 0 && string(data[start:end]) == r.Original && reflect.DeepEqual(argv, r.Chain) {
 			h.issue("partial", "legacy_operation_incomplete", "agent-turn-complete", "turn_completed")
 			h.RecoveryAction = "uninstall_before_install"
 			return h
@@ -178,9 +179,18 @@ func inspectHook(s Store, agent string) agentHealth {
 	}
 	if agent == "codex" {
 		_, _, argv, err := rootNotify(data)
-		_, _, expected, recordErr := rootNotify([]byte(r.Managed))
-		if err != nil || recordErr != nil || len(expected) != 5 || expected[1] != "notify" || expected[2] != "--source" || expected[3] != "codex" || expected[4] != "--mobterm-chain" {
-			h.issue("modified", "notify_argv_invalid", "agent-turn-complete", "turn_completed")
+		localExecutable, _ := os.Executable()
+		expected, recordErr := codexNotifyRecord(r, localExecutable)
+		if recordErr != nil || r.Agent != "codex" {
+			code := "record_invalid"
+			if detail, ok := errors.AsType[*integrationError](recordErr); ok {
+				code = detail.code
+			}
+			h.issue("conflict", code, "agent-turn-complete", "turn_completed")
+			return h
+		}
+		if err != nil {
+			h.issue("modified", "config_parse_failed", "agent-turn-complete", "turn_completed")
 			return h
 		}
 		if len(argv) == 0 {
@@ -195,33 +205,35 @@ func inspectHook(s Store, agent string) agentHealth {
 		}
 		h.RunState, h.MobileApproval = "not_configured", "not_configured"
 		if r.CodexNative != "" || r.CodexJSON != "" {
-			layout, err := inspectCodexLayout(data, r, expected[0])
+			layout, stateCode, err := inspectCodexLayout(data, r, expected[0])
 			if err != nil {
-				h.issue("conflict", "native_hooks_modified", "all", "all")
+				code := "ownership_ambiguous"
 				if errors.Is(err, errCodexMixedHooks) {
-					h.issue("conflict", "native_hook_sources_mixed", "all", "run_state")
+					code = "native_hook_sources_mixed"
+				} else if detail, ok := errors.AsType[*integrationError](err); ok {
+					code = detail.code
 				}
+				h.issue("conflict", code, "all", "run_state")
 				h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
 			} else {
 				h.RunState, h.MobileApproval = "configured_unverified", "configured_default_off"
 				h.NativeTrust = "review_required"
 				h.RestartRequired = true
-				if layout == "json" && r.CodexJSON == "" || layout == "toml" && r.CodexNative == "" {
+				if !codexNativeTemplateCurrent(layout, r, expected[0]) {
 					h.issue("partial", "native_hook_migration_required", "all", "run_state")
 				}
-				if codexNativeDisabled(data) {
+				if enabled, e := codexNativeEnablement(data); e != nil || stateCode != "" && stateCode != "user_disabled" {
+					h.issue("conflict", "native_hook_enablement_unconfirmed", "all", "run_state")
+					h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
+				} else if !enabled || stateCode == "user_disabled" {
 					h.RunState, h.MobileApproval, h.NativeTrust = "disabled_by_configuration", "disabled_by_configuration", "disabled_by_configuration"
 				}
 			}
 		}
 		return h
 	}
-	prefix := strings.TrimSuffix(r.Managed, " notify --source claude")
-	executable := ""
-	if strings.HasPrefix(prefix, "'") && strings.HasSuffix(prefix, "'") {
-		executable = strings.ReplaceAll(prefix[1:len(prefix)-1], "'\"'\"'", "'")
-	}
-	if executable == "" || shellQuote(executable) != prefix {
+	executable := recordedClaudeExecutable(r.Managed)
+	if executable == "" {
 		h.issue("conflict", "command_entry_invalid", "all", "all")
 	} else if !executableAvailable(executable) {
 		h.issue("partial", "cli_entry_unavailable", "all", "all")
@@ -232,7 +244,7 @@ func inspectHook(s Store, agent string) agentHealth {
 	}
 	var root map[string]json.RawMessage
 	var hooks map[string][]map[string]json.RawMessage
-	if json.Unmarshal(data, &root) != nil || json.Unmarshal(root["hooks"], &hooks) != nil || hooks == nil {
+	if _, err := parseJSONC(data); err != nil || json.Unmarshal(data, &root) != nil || json.Unmarshal(root["hooks"], &hooks) != nil || hooks == nil {
 		h.issue("modified", "hooks_shape_invalid", "all", "all")
 		return h
 	}
@@ -250,6 +262,18 @@ func inspectHook(s Store, agent string) agentHealth {
 	}
 	counts := map[string]int{}
 	for event, entries := range hooks {
+		wantCommand := r.Managed
+		if event == "PermissionRequest" {
+			wantCommand = shellQuote(executable) + " approval wait --source claude"
+		} else if event != "UserPromptSubmit" && event != "Notification" {
+			wantCommand = shellQuote(executable) + " observe --source claude"
+		}
+		recorded := r.ClaudeOwned[event]
+		oldCommand, proven := recordedClaudeCommand(recorded, event, r.Managed, shellQuote(executable))
+		if proven {
+			wantCommand = oldCommand
+		}
+
 		for _, entry := range entries {
 			var commands []map[string]json.RawMessage
 			if json.Unmarshal(entry["hooks"], &commands) != nil {
@@ -259,22 +283,6 @@ func inspectHook(s Store, agent string) agentHealth {
 			for _, cmd := range commands {
 				var text string
 				_ = json.Unmarshal(cmd["command"], &text)
-				wantCommand := r.Managed
-				if event == "PermissionRequest" {
-					wantCommand = shellQuote(executable) + " approval wait --source claude"
-				} else if event != "UserPromptSubmit" && event != "Notification" {
-					wantCommand = shellQuote(executable) + " observe --source claude"
-				}
-				if event == "PreToolUse" || event == "Elicitation" {
-					var owned struct {
-						Hooks []struct {
-							Command string `json:"command"`
-						} `json:"hooks"`
-					}
-					if json.Unmarshal([]byte(r.ClaudeOwned[event]), &owned) == nil && len(owned.Hooks) == 1 && owned.Hooks[0].Command == shellQuote(executable)+" interaction wait --source claude" {
-						wantCommand = owned.Hooks[0].Command
-					}
-				}
 				if text != wantCommand {
 					if looksManagedClaude(text, r.Managed) {
 						h.issue("modified", "command_modified", event, expectedEvents[event])
@@ -287,37 +295,10 @@ func inspectHook(s Store, agent string) agentHealth {
 					h.issue("conflict", "event_moved", event, "all")
 					continue
 				}
-				var typ string
-				var timeout int
-				var matcher string
-				_ = json.Unmarshal(cmd["type"], &typ)
-				_ = json.Unmarshal(cmd["timeout"], &timeout)
-				_ = json.Unmarshal(entry["matcher"], &matcher)
-				validMatcher := event != "Notification" && matcher == "" || event == "Notification" && matcher == "^(permission_prompt|elicitation_dialog|idle_prompt)$"
-				wantTimeout := 10
-				if event == "PermissionRequest" {
-					wantTimeout = 130
-				}
-				if strings.Contains(wantCommand, " interaction wait --source claude") {
-					wantTimeout = 330
-				}
-				if typ != "command" || timeout != wantTimeout || !validMatcher {
-					h.issue("modified", "event_conditions_modified", event, capability)
-				}
-				candidate := map[string]json.RawMessage{}
-				for k, v := range entry {
-					candidate[k] = v
-				}
-				candidate["hooks"], _ = json.Marshal([]map[string]json.RawMessage{cmd})
-				actual, _ := json.Marshal(candidate)
-				var expected map[string]json.RawMessage
-				if json.Unmarshal([]byte(r.ClaudeOwned[event]), &expected) != nil {
+				if !proven {
 					h.issue("conflict", "ownership_unknown", event, capability)
-				} else {
-					want, _ := json.Marshal(expected)
-					if !bytes.Equal(actual, want) {
-						h.issue("modified", "owned_entry_modified", event, capability)
-					}
+				} else if !matchesClaudeEntry(entry, cmd, recorded) {
+					h.issue("modified", "owned_entry_modified", event, capability)
 				}
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -72,6 +73,11 @@ func changeHooks(ctx context.Context, s Store, agent, action, path, executable s
 	}
 	if agent == "opencode" || agent == "pi" {
 		return changeNativeHooks(ctx, s, agent, action, path, executable, checkVersion)
+	}
+	if agent == "codex" && action == "uninstall" {
+		// An explicit hooks uninstall removes the verified historical wrapper.
+		// Whole-installation cleanup passes its pinned binary directly.
+		executable = ""
 	}
 	return changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
@@ -168,8 +174,15 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	}
 	var before *HookRecord
 	if readErr == nil {
-		if record.Path != path || record.Agent != agent {
+		if record.Path != path || record.Agent != agent || record.Managed == "" {
 			return errors.New("agent already managed at another path or invalid ownership")
+		}
+		if agent == "codex" && action == "uninstall" && executable == "" {
+			argv, e := codexNotifyRecord(record, "")
+			if e != nil {
+				return e
+			}
+			executable = argv[0]
 		}
 		previous := record
 		before = &previous
@@ -180,7 +193,8 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	legacyRestored := false
 	if agent == "codex" && record.Managed != "" && record.Original != "" && record.CodexNative == "" && record.CodexJSON == "" {
 		start, end, argv, e := rootNotify(data)
-		legacyRestored = e == nil && start >= 0 && string(data[start:end]) == record.Original && reflect.DeepEqual(argv, record.Chain)
+		_, historyErr := codexNotifyRecord(record, executable)
+		legacyRestored = historyErr == nil && e == nil && start >= 0 && string(data[start:end]) == record.Original && reflect.DeepEqual(argv, record.Chain)
 		if legacyRestored {
 			record = HookRecord{}
 		}
@@ -264,62 +278,177 @@ func rootNotify(data []byte) (start, end int, argv []string, err error) {
 		for start > 0 && data[start-1] != '\n' {
 			start--
 		}
-		for end = start; end <= len(data); end++ {
-			if end < len(data) && data[end] != '\n' {
-				continue
-			}
-			finish := end
-			if end < len(data) {
-				finish++
-			}
-			var candidate map[string]any
-			if toml.Unmarshal(data[start:finish], &candidate) == nil {
-				if _, found := candidate["notify"]; found {
+		// All elements have been verified as strings. From the last string
+		// token, TOML permits only whitespace, comments and a trailing comma
+		// before the closing bracket. Verify the resulting single assignment.
+		last := n.Value().Child()
+		for last.Next().Valid() {
+			last = last.Next()
+		}
+		for i := int(last.Raw.Offset + last.Raw.Length); i < len(data); i++ {
+			switch data[i] {
+			case '#':
+				nl := bytes.IndexByte(data[i:], '\n')
+				if nl < 0 {
+					break
+				}
+				i += nl
+			case ']':
+				finish := len(data)
+				if nl := bytes.IndexByte(data[i:], '\n'); nl >= 0 {
+					finish = i + nl + 1
+				}
+				var candidate map[string]any
+				if toml.Unmarshal(data[start:finish], &candidate) == nil && len(candidate) == 1 && reflect.DeepEqual(candidate["notify"], value) {
 					return start, finish, argv, nil
 				}
+				return 0, 0, nil, errors.New("cannot isolate notify safely")
+			case ' ', '\t', '\r', '\n', ',':
+			default:
+				return 0, 0, nil, errors.New("cannot isolate notify safely")
 			}
 		}
 		return 0, 0, nil, errors.New("cannot isolate notify safely")
 	}
 	return 0, 0, nil, errors.New("root notify cannot be safely edited")
 }
-func editCodex(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, error) {
-	if r.Managed != "" {
-		_, _, actual, parseErr := rootNotify(data)
-		_, _, expected, recordErr := rootNotify([]byte(r.Managed))
-		if bytes.Count(data, []byte(r.Managed)) == 1 && parseErr == nil && recordErr == nil && reflect.DeepEqual(actual, expected) {
-			if action == "install" {
-				return data, r, nil
+
+// A saved fragment must describe only the root notifier. In particular, never
+// restore other keys from a damaged Original along with a valid argv.
+func recordedNotify(fragment string) ([]string, error) {
+	var root map[string]any
+	_, _, argv, err := rootNotify([]byte(fragment))
+	if err != nil || toml.Unmarshal([]byte(fragment), &root) != nil || len(root) != 1 || len(argv) == 0 {
+		return nil, diagnosticError("record_invalid", errors.New("invalid recorded Codex notifier"))
+	}
+	return argv, nil
+}
+
+func codexNotifyRecord(r HookRecord, executable string) ([]string, error) {
+	expected, err := recordedNotify(r.Managed)
+	if err != nil || len(expected) != 5 || !filepath.IsAbs(expected[0]) || !reflect.DeepEqual(expected[1:], []string{"notify", "--source", "codex", "--mobterm-chain"}) {
+		return nil, diagnosticError("record_invalid", errors.New("invalid recorded Codex wrapper"))
+	}
+	var original []string
+	if r.Original != "" {
+		original, err = recordedNotify(r.Original)
+	}
+	if err != nil || !reflect.DeepEqual(original, r.Chain) || recursiveNotify(original, expected[0]) {
+		return nil, diagnosticError("record_invalid", errors.New("invalid recorded Codex notify chain"))
+	}
+	if executable != "" && expected[0] != executable {
+		if !codexOwnedCommands(r, expected[0]) {
+			return nil, diagnosticError("record_invalid", errors.New("recorded Codex commands disagree on the CLI path"))
+		}
+		return nil, diagnosticError("cli_path_changed", errors.New("recorded CLI path differs from current executable"))
+	}
+	return expected, nil
+}
+
+func recursiveNotify(argv []string, executable string) bool {
+	for _, arg := range argv {
+		if arg == "--mobterm-chain" || filepath.Base(arg) == "mobterm-cli" || arg == executable {
+			return true
+		}
+	}
+	return false
+}
+
+func codexNotifyBlock(argv []string) string {
+	encoded, _ := json.Marshal(argv)
+	return "# mobterm-cli managed notify v1\nnotify = " + string(encoded) + "\n# end mobterm-cli managed notify\n"
+}
+
+func restoreCodexNotify(data []byte, start, end int, r HookRecord) ([]byte, error) {
+	replacement := []byte(r.Original)
+	fragment := data[start:end]
+	var parser unstable.Parser
+	parser.KeepComments = true
+	parser.Reset(fragment)
+	// Preserve comments inside a reformatted argv or after the assignment.
+	var comments []byte
+	var collect func(*unstable.Node)
+	collect = func(n *unstable.Node) {
+		for ; n.Valid(); n = n.Next() {
+			if n.Kind == unstable.Comment {
+				comments = append(comments, parser.Raw(n.Raw)...)
+				if bytes.HasPrefix(fragment[int(n.Raw.Offset+n.Raw.Length):], []byte("\r\n")) {
+					comments = append(comments, '\r')
+				}
+				comments = append(comments, '\n')
 			}
-			return bytes.Replace(data, []byte(r.Managed), []byte(r.Original), 1), r, nil
+			collect(n.Child())
 		}
-		if action == "uninstall" || strings.Contains(string(data), "# mobterm-cli managed notify") && !(action == "install" && parseErr == nil && len(actual) == 0) {
-			return nil, r, errors.New("managed notify was edited; config left unchanged")
+	}
+	for parser.NextExpression() {
+		collect(parser.Expression())
+	}
+	// Strip only exact generated marker lines adjacent to this root key.
+	for _, newline := range []string{"\r\n", "\n"} {
+		open := "# mobterm-cli managed notify v1" + newline
+		if at := start - len(open); at >= 0 && (at == 0 || data[at-1] == '\n') && string(data[at:start]) == open {
+			start = at
+			break
 		}
+	}
+	for _, newline := range []string{"\r\n", "\n"} {
+		close := "# end mobterm-cli managed notify" + newline
+		if bytes.HasPrefix(data[end:], []byte(close)) {
+			end += len(close)
+			break
+		}
+	}
+	if len(replacement) > 0 && replacement[len(replacement)-1] != '\n' && (len(comments) > 0 || end < len(data)) {
+		replacement = append(replacement, '\n')
+	}
+	out := append(append([]byte{}, data[:start]...), replacement...)
+	out = append(out, comments...)
+	out = append(out, data[end:]...)
+	var before, after map[string]any
+	if toml.Unmarshal(data, &before) != nil || toml.Unmarshal(out, &after) != nil {
+		return nil, errCodexSpan
+	}
+	delete(before, "notify")
+	if len(r.Chain) > 0 {
+		before["notify"] = after["notify"]
+	}
+	_, _, restored, err := rootNotify(out)
+	if err != nil || !reflect.DeepEqual(restored, r.Chain) || !maps.EqualFunc(before, after, reflect.DeepEqual) {
+		return nil, errCodexSpan
+	}
+	return out, nil
+}
+
+func editCodex(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, error) {
+	start, end, chain, err := rootNotify(data)
+	if err != nil {
+		return nil, r, diagnosticError("config_parse_failed", err)
+	}
+	if r.Managed != "" {
+		expected, err := codexNotifyRecord(r, executable)
+		if err != nil {
+			return nil, r, err
+		}
+		if reflect.DeepEqual(chain, expected) {
+			if action == "uninstall" {
+				out, err := restoreCodexNotify(data, start, end, r)
+				return out, r, err
+			}
+			return data, r, nil
+		}
+		if start >= 0 || action != "install" {
+			return nil, r, diagnosticError("managed_semantics_changed", errors.New("managed Codex notify changed; configuration unchanged"))
+		}
+		chain = r.Chain // explicit install may restore a deleted wrapper
 	}
 	if action == "uninstall" {
 		return data, r, nil
 	}
-	start, end, chain, err := rootNotify(data)
-	if err != nil {
-		return nil, r, err
+	if recursiveNotify(chain, executable) {
+		return nil, r, errors.New("refusing recursive notify wrapper")
 	}
-	for _, arg := range chain {
-		if arg == "--mobterm-chain" || filepath.Base(arg) == "mobterm-cli" {
-			return nil, r, errors.New("refusing recursive notify wrapper")
-		}
-	}
-	if r.Managed != "" {
-		if len(chain) > 0 {
-			return nil, r, errors.New("managed notify was replaced; config unchanged")
-		}
-		chain = r.Chain
-	}
-	args := []string{executable, "notify", "--source", "codex", "--mobterm-chain"}
-	encoded, _ := json.Marshal(args)
-	managed := "# mobterm-cli managed notify v1\nnotify = " + string(encoded) + "\n# end mobterm-cli managed notify\n"
-	original := r.Original
-	r = HookRecord{Agent: "codex", Path: path, Managed: managed, Chain: chain, Original: original}
+	managed := codexNotifyBlock([]string{executable, "notify", "--source", "codex", "--mobterm-chain"})
+	r = HookRecord{Agent: "codex", Path: path, Managed: managed, Chain: chain, Original: r.Original}
 	if start >= 0 {
 		r.Original = string(data[start:end])
 		return append(append(append([]byte{}, data[:start]...), managed...), data[end:]...), r, nil
@@ -327,8 +456,77 @@ func editCodex(data []byte, action, path, executable string, r HookRecord) ([]by
 	return append([]byte(managed), data...), r, nil
 }
 
+func claudeHooksSetting(root *jsoncNode) error {
+	for _, key := range []string{"disableAllHooks", "allowManagedHooksOnly"} {
+		if setting := root.keys[key]; setting != nil {
+			switch setting.kind {
+			case 't':
+				return errAdapterDisabled
+			case 'f':
+			default:
+				return errAdapterSettings
+			}
+		}
+	}
+	return nil
+}
+
 func knownClaudeCommand(event, text, command, managedExecutable string) bool {
 	return text == managedExecutable+" interaction wait --source claude" && (event == "PreToolUse" || event == "Elicitation") || text == command && (event == "UserPromptSubmit" || event == "Notification") || text == managedExecutable+" observe --source claude" && (event == "PreToolUse" || event == "PostToolUse" || event == "PostToolUseFailure" || event == "Stop" || event == "Elicitation") || text == managedExecutable+" approval wait --source claude" && event == "PermissionRequest"
+}
+
+func recordedClaudeExecutable(managed string) string {
+	prefix, ok := strings.CutSuffix(managed, " notify --source claude")
+	if !ok || len(prefix) < 2 || prefix[0] != '\'' || prefix[len(prefix)-1] != '\'' {
+		return ""
+	}
+	executable := strings.ReplaceAll(prefix[1:len(prefix)-1], "'\"'\"'", "'")
+	if !filepath.IsAbs(executable) || shellQuote(executable) != prefix {
+		return ""
+	}
+	return executable
+}
+
+// Historical templates can use an earlier verb or timeout. Only accept
+// the shapes emitted by this integration before trusting an ownership record.
+func recordedClaudeCommand(recorded, event, managed, prefix string) (string, bool) {
+	raw := []byte(recorded)
+	root, err := parseJSONC(raw)
+	if err != nil || !json.Valid(raw) {
+		return "", false
+	}
+	expectedKeys := 1
+	if event == "Notification" {
+		matcher := root.keys["matcher"]
+		if matcher == nil || matcher.kind != '"' || matcher.text != "^(permission_prompt|elicitation_dialog|idle_prompt)$" {
+			return "", false
+		}
+		expectedKeys++
+	}
+	handlers := root.keys["hooks"]
+	if len(root.keys) != expectedKeys || handlers == nil || handlers.kind != '[' || len(handlers.children) != 1 {
+		return "", false
+	}
+	handler := handlers.children[0]
+	kind, command, timeout := handler.keys["type"], handler.keys["command"], handler.keys["timeout"]
+	if len(handler.keys) != 3 || kind == nil || kind.text != "command" || command == nil || timeout == nil {
+		return "", false
+	}
+	var seconds int
+	return command.text, json.Unmarshal(raw[timeout.start:timeout.end], &seconds) == nil && seconds > 0 &&
+		knownClaudeCommand(event, command.text, managed, prefix)
+}
+
+// A user may add unrelated handlers to the same group. Compare all group
+// properties and the complete individual handler against the stored entry.
+func matchesClaudeEntry(entry, cmd map[string]json.RawMessage, recorded string) bool {
+	candidate := make(map[string]json.RawMessage, len(entry))
+	for key, value := range entry {
+		candidate[key] = value
+	}
+	candidate["hooks"], _ = json.Marshal([]map[string]json.RawMessage{cmd})
+	actual, _ := json.Marshal(candidate)
+	return equalHookJSON(actual, []byte(recorded))
 }
 
 var errClaudeHookMissing = errors.New("managed Claude hook was edited or removed; config left unchanged")
@@ -337,28 +535,36 @@ func editClaude(data []byte, action, path, executable string, r HookRecord) ([]b
 	return editClaudeWithNative(data, action, path, executable, r, true)
 }
 func editClaudeWithNative(data []byte, action, path, executable string, r HookRecord, native bool) ([]byte, HookRecord, error) {
+	if r.Managed == "" && len(r.ClaudeOwned) != 0 {
+		return nil, r, diagnosticError("record_invalid", errors.New("Claude ownership command missing"))
+	}
 	if r.Managed != "" && r.ClaudeOwned == nil {
 		return nil, r, errors.New("legacy Claude hook ownership is unknown; manually review hooks before reinstalling or removing; config left unchanged")
 	}
 	var root map[string]json.RawMessage
+	if len(data) > 0 {
+		if _, err := parseJSONC(data); err != nil {
+			return nil, r, diagnosticError("config_parse_failed", err)
+		}
+	}
 	if len(data) == 0 {
 		root = map[string]json.RawMessage{}
 	} else if json.Unmarshal(data, &root) != nil || root == nil {
-		return nil, r, errors.New("invalid Claude JSON; config unchanged")
+		return nil, r, diagnosticError("config_parse_failed", errors.New("invalid Claude JSON; config unchanged"))
 	}
 	hooks := map[string][]map[string]json.RawMessage{}
 	if raw, ok := root["hooks"]; ok {
 		if json.Unmarshal(raw, &hooks) != nil || hooks == nil {
-			return nil, r, errors.New("unsupported Claude hook shape")
+			return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook shape"))
 		}
 	}
 	for _, entries := range hooks {
 		if entries == nil {
-			return nil, r, errors.New("unsupported Claude hook shape")
+			return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook shape"))
 		}
 		for _, entry := range entries {
 			if entry == nil {
-				return nil, r, errors.New("unsupported Claude hook entry")
+				return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook entry"))
 			}
 		}
 	}
@@ -368,6 +574,9 @@ func editClaudeWithNative(data []byte, action, path, executable string, r HookRe
 	}
 	command := shellQuote(executable) + " notify --source claude"
 	if r.Managed != "" {
+		if recordedClaudeExecutable(r.Managed) == "" {
+			return nil, r, diagnosticError("record_invalid", errors.New("invalid Claude ownership command"))
+		}
 		command = r.Managed
 	}
 	// Preserve the owned executable on repeat installs, just as the original
@@ -390,10 +599,10 @@ func editClaudeWithNative(data []byte, action, path, executable string, r HookRe
 					_ = json.Unmarshal(cmd["command"], &text)
 					validManaged := knownClaudeCommand(event, text, command, managedExecutable)
 					if action == "reconcile" && validManaged && r.ClaudeOwned[event] == "" {
-						return nil, r, errors.New("Claude hook command has no ownership")
+						return nil, r, diagnosticError("ownership_ambiguous", errors.New("Claude hook command has no ownership"))
 					}
 					if !validManaged && looksManagedClaude(text, command) {
-						return nil, r, errors.New("managed Claude command was moved or modified; config unchanged")
+						return nil, r, diagnosticError("managed_semantics_changed", errors.New("managed Claude command was moved or modified; config unchanged"))
 					}
 				}
 			}
@@ -403,7 +612,7 @@ func editClaudeWithNative(data []byte, action, path, executable string, r HookRe
 	for event, entry := range r.ClaudeOwned {
 		owned[event] = entry
 	}
-	changed := false
+	var edits []hookJSONEdit
 	for _, event := range events {
 		// A historical record need not own every event. Only an explicit install
 		// may add an unowned event (including one subsequently removed by hand).
@@ -428,114 +637,77 @@ func editClaudeWithNative(data []byte, action, path, executable string, r HookRe
 			managedEntry["matcher"], _ = json.Marshal(event.matcher)
 		}
 		encodedEntry, _ := json.Marshal(managedEntry)
-		var expected map[string]json.RawMessage
-		if encoded, ok := owned[event.name]; ok {
-			if json.Unmarshal([]byte(encoded), &expected) != nil || expected == nil {
-				return nil, r, errors.New("invalid Claude hook ownership record")
-			}
-		}
+		recorded, hasRecord := owned[event.name]
 		expectedCommand := ""
-		if expected != nil {
-			var commands []struct {
-				Command string `json:"command"`
-			}
-			if json.Unmarshal(expected["hooks"], &commands) != nil || len(commands) != 1 {
-				return nil, r, errors.New("invalid owned command")
-			}
-			expectedCommand = commands[0].Command
-			if action == "reconcile" && !knownClaudeCommand(event.name, expectedCommand, command, managedExecutable) {
-				return nil, r, errors.New("unrecognized Claude hook ownership")
+		if hasRecord {
+			var ok bool
+			expectedCommand, ok = recordedClaudeCommand(recorded, event.name, command, managedExecutable)
+			if !ok {
+				return nil, r, diagnosticError("record_invalid", errors.New("invalid Claude hook ownership record"))
 			}
 		}
 		entries := hooks[event.name]
 		found := false
 		ownedMatches := 0
-		out := make([]map[string]json.RawMessage, 0, len(entries))
-		for _, entry := range entries {
+		for groupIndex, entry := range entries {
 			var commands []map[string]json.RawMessage
 			if json.Unmarshal(entry["hooks"], &commands) != nil || commands == nil {
-				return nil, r, errors.New("unsupported Claude hook entry")
+				return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook entry"))
 			}
-			kept := make([]map[string]json.RawMessage, 0, len(commands))
-			for _, cmd := range commands {
+			for handlerIndex, cmd := range commands {
 				if cmd == nil {
-					return nil, r, errors.New("unsupported Claude hook command")
+					return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook command"))
 				}
 				var text string
 				_ = json.Unmarshal(cmd["command"], &text)
 				if text == eventCommand || expectedCommand != "" && text == expectedCommand {
 					found = true
-					if expected != nil {
+					if hasRecord {
 						ownedMatches++
 						encodedCommand, _ := json.Marshal(cmd)
-						candidate := make(map[string]json.RawMessage, len(entry))
-						for key, value := range entry {
-							candidate[key] = value
+						if ownedMatches > 1 {
+							return nil, r, diagnosticError("ownership_ambiguous", errors.New("duplicate managed Claude hook"))
 						}
-						candidate["hooks"] = json.RawMessage("[" + string(encodedCommand) + "]")
-						actualEntry, _ := json.Marshal(candidate)
-						expectedEntry, _ := json.Marshal(expected)
-						if !bytes.Equal(actualEntry, expectedEntry) || ownedMatches > 1 {
-							return nil, r, errors.New("managed Claude hook was edited or duplicated; config left unchanged")
+						if !matchesClaudeEntry(entry, cmd, recorded) {
+							return nil, r, diagnosticError("managed_semantics_changed", errors.New("managed Claude hook was edited"))
 						}
+						edit := hookJSONEdit{event: event.name, group: groupIndex, handler: handlerIndex}
 						if action == "uninstall" {
-							changed = true
-							continue
-						}
-						if !bytes.Equal(encodedCommand, managedCommand) {
-							if json.Unmarshal(managedCommand, &cmd) != nil {
-								return nil, r, errors.New("invalid managed hook migration")
-							}
+							edits = append(edits, edit)
+						} else if !equalHookJSON(encodedCommand, managedCommand) {
+							edit.value = managedCommand
+							edits = append(edits, edit)
 							owned[event.name] = string(encodedEntry)
-							changed = true
-							entry["hooks"] = nil
 						}
 					}
 				}
-				kept = append(kept, cmd)
 			}
-			if len(kept) == 0 && len(commands) > 0 {
-				continue
-			}
-			if len(kept) != len(commands) || entry["hooks"] == nil {
-				entry["hooks"], _ = json.Marshal(kept)
-			}
-			out = append(out, entry)
 		}
-		if expected != nil && ownedMatches == 0 && action == "install" {
+		if hasRecord && ownedMatches == 0 {
 			for _, entry := range entries {
-				var actualMatcher, wantMatcher string
+				var actualMatcher string
 				_ = json.Unmarshal(entry["matcher"], &actualMatcher)
-				_ = json.Unmarshal(expected["matcher"], &wantMatcher)
-				if actualMatcher == wantMatcher {
-					return nil, r, errors.New("managed Claude entry may have been replaced; config unchanged")
+				if actualMatcher == event.matcher {
+					return nil, r, diagnosticError("ownership_ambiguous", errors.New("managed Claude entry may have been replaced; config unchanged"))
 				}
 			}
 		}
-		if expected != nil && ownedMatches == 0 && action != "install" {
+		if hasRecord && ownedMatches == 0 && action != "install" {
 			return nil, r, errClaudeHookMissing
 		}
 		if action == "install" && !found {
-			out = append(out, managedEntry)
+			edits = append(edits, hookJSONEdit{event: event.name, group: -1, handler: -1, value: encodedEntry})
 			owned[event.name] = string(encodedEntry)
-			changed = true
-		}
-		if len(out) == 0 {
-			delete(hooks, event.name)
-		} else {
-			hooks[event.name] = out
 		}
 	}
-	if !changed {
+	if len(edits) == 0 {
 		return data, r, nil
 	}
-	if len(hooks) == 0 {
-		delete(root, "hooks")
-	} else {
-		root["hooks"], _ = json.Marshal(hooks)
+	result, err := editHookJSON(data, edits, true)
+	if err != nil {
+		return nil, r, diagnosticError("edit_span_unavailable", err)
 	}
-	result, err := json.MarshalIndent(root, "", "  ")
-	return append(result, '\n'), HookRecord{Agent: "claude", Path: path, Managed: command, ClaudeOwned: owned}, err
+	return result, HookRecord{Agent: "claude", Path: path, Managed: command, ClaudeOwned: owned}, nil
 }
 func hooksContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 10*time.Second)

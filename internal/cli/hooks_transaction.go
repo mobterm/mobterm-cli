@@ -91,7 +91,7 @@ func readHookTransaction(s Store, agent string) (hookTransaction, error) {
 	if err != nil {
 		return tx, err
 	}
-	if json.Unmarshal(b, &tx) != nil || (tx.V < 1 || tx.V > 3) || tx.Agent != agent || (tx.Action != "install" && tx.Action != "uninstall") || !filepath.IsAbs(tx.Path) || len(tx.After) > 2*1024*1024 || len(tx.BeforeSHA) != 64 || tx.AfterSHA != digest(string(tx.After)) || tx.BeforeRecordSHA != hookRecordDigest(tx.BeforeRecord) || tx.AfterRecordSHA != hookRecordDigest(tx.AfterRecord) || tx.Mode&^0777 != 0 || tx.Action == "install" && tx.AfterRecord == nil || tx.Action == "uninstall" && tx.AfterRecord != nil {
+	if decodeIntegrationRecord(b, &tx) != nil || (tx.V < 1 || tx.V > 3) || tx.Agent != agent || (tx.Action != "install" && tx.Action != "uninstall") || !filepath.IsAbs(tx.Path) || len(tx.After) > 2*1024*1024 || len(tx.BeforeSHA) != 64 || tx.AfterSHA != digest(string(tx.After)) || tx.BeforeRecordSHA != hookRecordDigest(tx.BeforeRecord) || tx.AfterRecordSHA != hookRecordDigest(tx.AfterRecord) || tx.Mode&^0777 != 0 || tx.Action == "install" && tx.AfterRecord == nil || tx.Action == "uninstall" && tx.AfterRecord != nil {
 		return tx, errors.New("hook recovery journal invalid; configuration unchanged")
 	}
 	// V3 is reserved for reconciliation. Earlier binaries reject these

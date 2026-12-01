@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -253,6 +254,10 @@ func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
 	if data, _ := os.ReadFile(path); string(data) != "notify = [\"my-replacement\"]\n" {
 		t.Fatal("edited hook changed")
 	}
+	// The preview and confirmed removal must both recognize a reformatted
+	// wrapper and preserve the unrelated setting added after installation.
+	managed = bytes.ReplaceAll(managed, []byte("\n"), []byte("\r\n"))
+	managed = append(managed, []byte("model = 'after-install'\r\n")...)
 	if e = os.WriteFile(path, managed, 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -262,9 +267,11 @@ func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
 	if r.State != "standard_removed" {
 		t.Fatal(r)
 	}
-	if raw, e := os.ReadFile(path); e != nil || string(raw) != string(original) {
-		t.Fatal("original config not preserved", e)
+	expected := "# user comment\r\nnotify = [\"original\", \"argument\"]\nmodel = 'after-install'\r\n"
+	if raw, e := os.ReadFile(path); e != nil || string(raw) != expected {
+		t.Fatalf("original config not preserved: %q (%v)", raw, e)
 	}
+
 	if _, e = os.Lstat(os.Getenv("CODEX_HOME")); !os.IsNotExist(e) {
 		t.Fatal("unrelated profile changed")
 	}

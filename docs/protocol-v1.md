@@ -218,6 +218,44 @@ from activation. Exit 0 has a complete result, including a check with available
 updates. Exit 2 carries a full attention result. Exit 1 means the operation
 could not supply a migration receipt. Parse the bounded receipt even on exit 2.
 
+An attention component may carry one optional `diagnostic`. For example:
+
+```json
+{"component":"hooks","status":"attention","reason":"ownership_conflict","activation":"unknown","diagnostic":{"v":1,"code":"config_parse_failed","subject":"agent_config","action":"inspect_config"}}
+```
+
+In diagnostic v1 each string is an ASCII code of at most 64 bytes. The
+`subject` identifies the affected category: `agent_config`, `hooks_file`,
+`ownership_record`, `owned_asset`, `installation`, `transaction`, or
+`agent_settings`. No configuration contents or actual paths are included.
+Use the following combinations to select local guidance:
+
+| Core reason | Diagnostic code | Action |
+| --- | --- | --- |
+| ownership_conflict | managed_semantics_changed / record_read_failed / record_invalid | run_doctor |
+| ownership_conflict | ownership_ambiguous | review_ownership |
+| ownership_conflict | hook_sources_mixed / config_source_changed / config_read_failed / config_parse_failed / config_too_large / edit_span_unavailable | inspect_config |
+| ownership_conflict | config_root_changed / cli_path_changed | verify_paths |
+| ownership_conflict | unsafe_owner / unsafe_permissions / unsafe_file_type | inspect_file_safety |
+| ownership_conflict | enablement_unconfirmed | review_agent_settings |
+| disabled | user_disabled / managed_component_removed | review_agent_settings |
+| pending_conflict | pending_operation_conflict | inspect_pending_operation |
+| write_failed | maintenance_in_progress | retry_after_maintenance |
+
+`write_failed` means a requested component write could not complete, including
+when the maintenance fence blocks it before writing. Older producers may emit
+`maintenance_in_progress` as the core reason on an attention component of a
+reconcile operation, with unknown activation. A top-level admission refusal
+before component inspection returns exit 1 and supplies no migration receipt.
+
+Clients that only support core v1 ignore the optional field. If the optional
+object has an unknown version, code, subject, action, type or incompatible
+core reason, discard that detail and keep the core result. Validate the
+receipt identity, core enums, component set, summary and process exit as
+usual. The action describes a manual next step and conveys no write authority.
+Without specific evidence, `ownership_conflict` means ownership could not be
+confirmed.
+
 For a combined upgrade, JSON records binary replacement (`upgraded`), version
 readback (`verified`), `integration_state` and an optional `integrations`
 receipt. Exit 2 preserves the fact of replacement even if readback failed,
