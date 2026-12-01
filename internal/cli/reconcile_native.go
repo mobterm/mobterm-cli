@@ -55,8 +55,8 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 		return result
 	}
 
-	if err := checkMigrationLocks(s, path); err != nil {
-		return nativeComponent("attention", "ownership_conflict").withError(err, "installation", "")
+	if subject, err := checkMigrationLocks(s, path); err != nil {
+		return nativeComponent("attention", "ownership_conflict").withError(err, subject, "")
 	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -297,8 +297,8 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 		}
 	}
 	if changed {
-		if err := checkMigrationLocks(s, path); err != nil {
-			return p, conflict.withError(err, "installation", "")
+		if subject, err := checkMigrationLocks(s, path); err != nil {
+			return p, conflict.withError(err, subject, "")
 		}
 		return p, nativeComponent("available", "template_changed")
 	}

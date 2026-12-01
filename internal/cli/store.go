@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -276,10 +278,41 @@ func (s Store) readJSON(name string, v any) error {
 
 // Ownership and recovery require an unambiguous object at every level.
 func decodeIntegrationRecord(data []byte, target any) error {
-	if _, err := parseJSONC(data); err != nil || json.Unmarshal(data, target) != nil {
+	root, err := parseJSONC(data)
+	if err != nil || ambiguousRecordFields(root, reflect.TypeOf(target).Elem()) || json.Unmarshal(data, target) != nil {
 		return diagnosticError("record_invalid", errors.New("invalid integration record"))
 	}
 	return nil
+}
+
+// encoding/json matches tagged struct fields case-insensitively, while map
+// keys (such as event names and asset paths) retain their exact spelling.
+func ambiguousRecordFields(node *jsoncNode, schema reflect.Type) bool {
+	switch schema.Kind() {
+	case reflect.Pointer:
+		return ambiguousRecordFields(node, schema.Elem())
+	case reflect.Struct:
+		for field := range schema.Fields() {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			found := false
+			for key, child := range node.keys {
+				if !strings.EqualFold(key, name) {
+					continue
+				}
+				if found || ambiguousRecordFields(child, field.Type) {
+					return true
+				}
+				found = true
+			}
+		}
+	case reflect.Map:
+		for _, child := range node.keys {
+			if ambiguousRecordFields(child, schema.Elem()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s Store) writeJSON(name string, v any) error {

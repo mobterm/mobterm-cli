@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mobterm/mobterm-cli/internal/doctor"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -228,5 +232,120 @@ func TestCodexNativeAddsMissingHistoricalEvent(t *testing.T) {
 	got, err := editNativeTOML(input, old, target, exe)
 	if err != nil || !bytes.HasPrefix(got, input) || !bytes.HasSuffix(got, []byte(codexNativeGroup(exe, "Interrupt"))) {
 		t.Fatal("could not append a new managed event in its own scope", err)
+	}
+}
+
+func TestCodexMovedHookSourceStaysReadOnly(t *testing.T) {
+	for _, source := range []string{"json", "toml"} {
+		t.Run(source, func(t *testing.T) {
+			s, path, exe := codexLayoutEnvironment(t)
+			jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
+			oldPath := jsonPath
+			if source == "toml" {
+				oldPath = path
+				writeLayoutFile(t, path, []byte(userCodexTOML), 0600)
+			}
+			if err := changeHooks(context.Background(), s, "codex", "install", path, exe, true); err != nil {
+				t.Fatal(err)
+			}
+			var record HookRecord
+			if err := s.readJSON("hooks-codex.json", &record); err != nil {
+				t.Fatal(err)
+			}
+			config, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := "\n[hooks.state.\"" + oldPath + ":permission_request:0:0\"]\nenabled=false\ntrusted_hash='preserve'\n"
+			if source == "json" {
+				if record.CodexJSON == "" {
+					t.Fatal("expected JSON ownership")
+				}
+				writeLayoutFile(t, jsonPath, []byte(userCodexJSON), 0600)
+				config = append(config, []byte(codexNativeBlock(exe))...)
+			} else {
+				if record.CodexNative == "" {
+					t.Fatal("expected TOML ownership")
+				}
+				config = bytes.Replace(config, []byte(record.CodexNative), nil, 1)
+				writeLayoutFile(t, jsonPath, []byte(`{"hooks":`+codexJSONBlock(exe)+`}`), 0600)
+			}
+			writeLayoutFile(t, path, append(config, state...), 0600)
+			storeBefore := providerSnapshot(t, s.Dir)
+			configBefore := providerSnapshot(t, filepath.Dir(path))
+			command := func(want int, args ...string) []byte {
+				t.Helper()
+				var out, diag bytes.Buffer
+				exit := run(args, strings.NewReader(""), &out, &diag)
+				if exit != want {
+					t.Fatalf("%v: expected exit %d got %d: %s", args, want, exit, diag.String())
+				}
+				return out.Bytes()
+			}
+			var status struct {
+				Health map[string]agentHealth `json:"health"`
+			}
+			if json.Unmarshal(command(0, "status", "--agents-json"), &status) != nil {
+				t.Fatal("invalid status")
+			}
+			issues := status.Health["codex"].Issues
+			if !slices.ContainsFunc(issues, func(issue healthIssue) bool { return issue.Code == "config_source_changed" }) {
+				t.Fatalf("incorrect status: %+v", issues)
+			}
+			for _, args := range [][]string{{"hooks", "reconcile", "--check", "--json"}, {"hooks", "reconcile", "--json"}} {
+				var rr reconcileReceipt
+				if json.Unmarshal(command(2, args...), &rr) != nil {
+					t.Fatal("invalid reconcile receipt")
+				}
+				c := rr.Agents[0].Components[0]
+				if c.Status != "attention" || c.Reason != "ownership_conflict" || c.Diagnostic == nil || c.Diagnostic.Code != "config_source_changed" {
+					t.Fatalf("incorrect reconcile: %+v", c)
+				}
+			}
+			var report doctor.Report
+			if err := json.Unmarshal(command(2, "doctor", "--scope", "agent", "--agent", "codex", "--json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			row := providerFinding(t, report, "agent.integration", "codex.hooks")
+			if len(report.Actions) != 0 || row.Reason != "ownership_conflict" || row.Details["diagnostic_code"] != "config_source_changed" {
+				t.Fatal("incorrect Doctor result", row, report.Actions)
+			}
+			if !maps.Equal(storeBefore, providerSnapshot(t, s.Dir)) || !maps.Equal(configBefore, providerSnapshot(t, filepath.Dir(path))) {
+				t.Fatal("changed configuration, record, trust state or filesystem metadata")
+			}
+		})
+	}
+}
+
+func TestCodexMovedSourceRequiresUniqueHistoricalGroups(t *testing.T) {
+	const exe = "/bin/mobterm-cli"
+	original := strings.Replace(codexJSONBlock(exe), `"timeout":130`, `"timeout":99`, 1)
+	r := HookRecord{CodexJSON: original}
+	whole := strings.Replace(codexNativeBlock(exe), "timeout = 130", "timeout = 99", 1)
+	event := codexNativeGroup(exe, "Interrupt")
+	var events map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(original), &events); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, toml, json, code string }{
+		{"historical", whole, "", "config_source_changed"},
+		{"new_template", codexNativeBlock(exe), "", "ownership_ambiguous"},
+		{"partial", event, "", "ownership_ambiguous"},
+		{"duplicate", whole + event, "", "ownership_ambiguous"},
+		{"absent", "", userCodexJSON, "managed_component_removed"},
+		{"split", strings.Replace(whole, event, "", 1), `{"hooks":{"Interrupt":` + string(events["Interrupt"]) + `}}`, "hook_sources_mixed"},
+		{"invalid_number", strings.Replace(whole, "timeout = 99", "timeout = 99.0", 1), "", "ownership_ambiguous"},
+		{"removed", "", "", "managed_component_removed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var jsonData []byte
+			if tc.json != "" {
+				jsonData = []byte(tc.json)
+			}
+			_, _, err := codexHookRemainders([]byte(tc.toml), jsonData, r, exe)
+			if d, ok := errors.AsType[*integrationError](err); !ok || d.code != tc.code {
+				t.Fatalf("want %s; got %v", tc.code, err)
+			}
+		})
 	}
 }

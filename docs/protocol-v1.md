@@ -256,6 +256,13 @@ usual. The action describes a manual next step and conveys no write authority.
 Without specific evidence, `ownership_conflict` means ownership could not be
 confirmed.
 
+A complete set of recorded Codex event groups found only in the other source
+reports `config_source_changed`; split or ambiguous groups require manual
+review. An ownership record or recovery journal with two spellings of the same
+structured field is invalid. Event names and asset paths remain case-sensitive.
+Before offering an update or Doctor repair, the CLI checks the existing store
+and configuration locks for unsafe types, ownership or permissions.
+
 For a combined upgrade, JSON records binary replacement (`upgraded`), version
 readback (`verified`), `integration_state` and an optional `integrations`
 receipt. Exit 2 preserves the fact of replacement even if readback failed,

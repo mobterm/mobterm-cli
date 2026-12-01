@@ -209,6 +209,33 @@ func codexRecordEvents(r HookRecord) (map[string]any, bool) {
 	return events, len(events) > 0
 }
 
+// Complete generated groups have one command and an integer timeout. Decode
+// only that shape; JSON numbers and TOML integers have different Go types.
+type codexManagedCommand struct {
+	command string
+	timeout int64
+}
+
+func codexManagedGroup(raw any) (codexManagedCommand, bool) {
+	group, _ := raw.(map[string]any)
+	handlers, _ := group["hooks"].([]any)
+	if len(group) != 1 || len(handlers) != 1 {
+		return codexManagedCommand{}, false
+	}
+	handler, _ := handlers[0].(map[string]any)
+	command, _ := handler["command"].(string)
+	timeout, _ := handler["timeout"].(int64)
+	if number, ok := handler["timeout"].(json.Number); ok {
+		var err error
+		timeout, err = number.Int64()
+		if err != nil {
+			return codexManagedCommand{}, false
+		}
+	}
+	ok := len(handler) == 3 && handler["type"] == "command" && command != "" && timeout > 0
+	return codexManagedCommand{command, timeout}, ok
+}
+
 // Historical templates can have an earlier timeout and event set. Only this
 // install's complete, known handler shapes may confer ownership.
 func codexOwnedCommands(r HookRecord, executable string) bool {
@@ -224,29 +251,39 @@ func codexOwnedCommands(r HookRecord, executable string) bool {
 		if !slices.Contains(codexNativeEvents, event) || len(groups) != 1 {
 			return false
 		}
-		group, _ := groups[0].(map[string]any)
-		handlers, _ := group["hooks"].([]any)
-		if len(group) != 1 || len(handlers) != 1 {
-			return false
-		}
-		handler, _ := handlers[0].(map[string]any)
+		actual, ok := codexManagedGroup(groups[0])
 		want := shellQuote(executable) + " observe --source codex"
 		if event == "PermissionRequest" {
 			want = shellQuote(executable) + " approval wait --source codex"
 		}
-		timeout, _ := handler["timeout"].(int64)
-		if number, ok := handler["timeout"].(json.Number); ok {
-			var err error
-			timeout, err = number.Int64()
-			if err != nil {
-				return false
-			}
-		}
-		if len(handler) != 3 || handler["type"] != "command" || handler["command"] != want || timeout <= 0 {
+		if !ok || actual.command != want {
 			return false
 		}
 	}
 	return len(events) > 0
+}
+
+// Health and reconciliation use the same evidence for the installation path
+// and the effective settings that govern a personal hook.
+func claudeHookBlocker(r HookRecord, executable string, data []byte) reconcileComponent {
+	recorded := recordedClaudeExecutable(r.Managed)
+	if r.Agent != "claude" || recorded == "" || len(r.ClaudeOwned) == 0 {
+		return classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
+	}
+	if recorded != executable {
+		return classicAttention("ownership_conflict").withDiagnostic("cli_path_changed", "installation")
+	}
+	root, parseErr := parseJSONC(data)
+	if parseErr != nil || !json.Valid(data) {
+		return classicAttention("ownership_conflict").withDiagnostic("config_parse_failed", "agent_config")
+	}
+	if setting := claudeHooksSetting(root); setting != nil {
+		if errors.Is(setting, errAdapterDisabled) {
+			return classicAttention("disabled").withDiagnostic("user_disabled", "agent_settings")
+		}
+		return classicAttention("ownership_conflict").withDiagnostic("enablement_unconfirmed", "agent_settings")
+	}
+	return reconcileComponent{}
 }
 
 // Planning operates on a pair of snapshots, so recovery can validate the
@@ -305,22 +342,8 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 		}
 		activation = "native_review_required"
 	case "claude":
-		recorded := recordedClaudeExecutable(r.Managed)
-		if recorded == "" || len(r.ClaudeOwned) == 0 {
-			return tx, classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
-		}
-		if recorded != executable {
-			return tx, classicAttention("ownership_conflict").withDiagnostic("cli_path_changed", "installation")
-		}
-		root, parseErr := parseJSONC(data)
-		if parseErr != nil || !json.Valid(data) {
-			return tx, classicAttention("ownership_conflict").withDiagnostic("config_parse_failed", "agent_config")
-		}
-		if setting := claudeHooksSetting(root); setting != nil {
-			if errors.Is(setting, errAdapterDisabled) {
-				return tx, classicAttention("disabled").withDiagnostic("user_disabled", "agent_settings")
-			}
-			return tx, classicAttention("ownership_conflict").withDiagnostic("enablement_unconfirmed", "agent_settings")
+		if blocked := claudeHookBlocker(r, executable, data); blocked.Status != "" {
+			return tx, blocked
 		}
 		policy := agentCompatibilities["claude"]
 		policy.minimum = stableVersion{2, 1, 301}
@@ -388,9 +411,6 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if check || planned.Status != "available" {
 		return planned
 	}
-	if err := checkMigrationLocks(s, path); err != nil {
-		return classicAttention("ownership_conflict").withError(err, "installation", "")
-	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return classicAttention("write_failed")
@@ -435,6 +455,15 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 		}
 	}
 	return classicResult("updated", "updated", planned.Activation)
+}
+
+func classicWritablePlan(s Store, path string, row reconcileComponent) reconcileComponent {
+	if row.Status == "available" {
+		if subject, err := checkMigrationLocks(s, path); err != nil {
+			return classicAttention("ownership_conflict").withError(err, subject, "")
+		}
+	}
+	return row
 }
 
 func planClassicReconcile(s Store, agent, path, executable string, probe agentProbe) (hookTransaction, bool, reconcileComponent) {
@@ -502,7 +531,7 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 		if agent == "codex" && (tx.AfterRecord.CodexNative != "" || tx.AfterRecord.CodexJSON != "") {
 			activation = "native_review_required"
 		}
-		return tx, true, classicResult("available", "template_changed", activation)
+		return tx, true, classicWritablePlan(s, path, classicResult("available", "template_changed", activation))
 	}
 	data, primary, err := readHookFile(path)
 	if err != nil {
@@ -513,5 +542,5 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 	}
 	tx, planned = planClassic(record, executable, probe, data, jsonData, file)
 	tx.Mode = primary.Mode
-	return tx, false, planned
+	return tx, false, classicWritablePlan(s, path, planned)
 }

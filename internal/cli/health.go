@@ -232,19 +232,31 @@ func inspectHook(s Store, agent string) agentHealth {
 		}
 		return h
 	}
-	executable := recordedClaudeExecutable(r.Managed)
-	if executable == "" {
-		h.issue("conflict", "command_entry_invalid", "all", "all")
-	} else if !executableAvailable(executable) {
-		h.issue("partial", "cli_entry_unavailable", "all", "all")
-	}
-	if r.ClaudeOwned == nil {
-		h.issue("conflict", "ownership_unknown", "all", "all")
+	executable, err := os.Executable()
+	if err != nil {
+		h.issue("unknown", "cli_entry_unavailable", "all", "all")
 		return h
+	}
+	if blocked := claudeHookBlocker(r, executable, data); blocked.Diagnostic != nil {
+		code, state := blocked.Diagnostic.Code, "conflict"
+		switch code {
+		case "user_disabled":
+			state = "partial"
+			h.RunState, h.MobileApproval = "disabled_by_configuration", "disabled_by_configuration"
+		case "enablement_unconfirmed":
+			state = "unknown"
+		case "config_parse_failed":
+			state = "modified"
+		}
+		h.issue(state, code, "all", "all")
+		return h
+	}
+	if !executableAvailable(executable) {
+		h.issue("partial", "cli_entry_unavailable", "all", "all")
 	}
 	var root map[string]json.RawMessage
 	var hooks map[string][]map[string]json.RawMessage
-	if _, err := parseJSONC(data); err != nil || json.Unmarshal(data, &root) != nil || json.Unmarshal(root["hooks"], &hooks) != nil || hooks == nil {
+	if json.Unmarshal(data, &root) != nil || json.Unmarshal(root["hooks"], &hooks) != nil || hooks == nil {
 		h.issue("modified", "hooks_shape_invalid", "all", "all")
 		return h
 	}

@@ -103,11 +103,11 @@ func (c *reconcileComponent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func checkMigrationLocks(s Store, path string) error {
+func checkMigrationLocks(s Store, path string) (string, error) {
 	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true); err != nil {
-		return err
+		return "installation", err
 	}
-	return nativeMigrationNode(path+".mobterm-lock", true)
+	return "agent_config", nativeMigrationNode(path+".mobterm-lock", true)
 }
 
 func settingsReadError(err error) error {

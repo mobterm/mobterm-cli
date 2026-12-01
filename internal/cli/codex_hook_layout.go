@@ -181,19 +181,87 @@ func selectCodexHookLayout(remaining map[string]any, cleanJSON []byte, previous 
 	return "json", nil
 }
 
+// Only refine a failed ownership lookup. A match in a different file is
+// diagnostic evidence: never pass those coordinates to an editor or trust key.
+func codexSourceLookupError(lookupErr error, data, jsonData []byte, r HookRecord, executable string) error {
+	d, ok := errors.AsType[*integrationError](lookupErr)
+	if !ok || (d.code != "managed_component_removed" && d.code != "managed_semantics_changed") {
+		return lookupErr
+	}
+	tomlRoot, _, err := codexNativeRemainder(data, "")
+	if err != nil {
+		return err
+	}
+	if _, _, err := parseCodexJSON(jsonData); err != nil {
+		return diagnosticError("config_parse_failed", err)
+	}
+	var jsonRoot map[string]any
+	if jsonData != nil {
+		decoder := json.NewDecoder(bytes.NewReader(jsonData))
+		decoder.UseNumber()
+		if err := decoder.Decode(&jsonRoot); err != nil {
+			return diagnosticError("config_parse_failed", err)
+		}
+	}
+	origin, alternate := tomlRoot, jsonRoot
+	if r.CodexJSON != "" {
+		origin, alternate = jsonRoot, tomlRoot
+	}
+	originCount := 0
+	if err := visitCodexNativeCommands(origin, executable, func(string, any) { originCount++ }); err != nil {
+		return err
+	}
+	expected, _ := codexRecordEvents(r) // caller verified the record against the executable
+	matched := map[string]bool{}
+	alternateCount := 0
+	err = visitCodexNativeCommands(alternate, executable, func(event string, group any) {
+		alternateCount++
+		groups, _ := expected[event].([]any)
+		if len(groups) != 1 {
+			return
+		}
+		want, _ := codexManagedGroup(groups[0])
+		actual, ok := codexManagedGroup(group)
+		if ok && actual == want {
+			matched[event] = true
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if alternateCount > 0 && originCount > 0 {
+		return diagnosticError("hook_sources_mixed", errCodexMixedHooks)
+	}
+	if alternateCount > 0 && alternateCount == len(expected) && len(matched) == len(expected) {
+		return diagnosticError("config_source_changed", errors.New("recorded Codex hook groups are in a different source"))
+	}
+	if alternateCount > 0 || (originCount > 0 && d.code == "managed_component_removed") {
+		return diagnosticError("ownership_ambiguous", errors.New("cannot uniquely locate all recorded Codex hook groups"))
+	}
+	return lookupErr
+}
+
+func codexHookRemainders(data, jsonData []byte, r HookRecord, executable string) (map[string]any, []byte, error) {
+	remaining, _, err := codexNativeRemainder(data, r.CodexNative)
+	if err != nil {
+		return nil, nil, codexSourceLookupError(err, data, jsonData, r, executable)
+	}
+	cleanJSON, err := stripCodexJSON(jsonData, r.CodexJSON)
+	if err != nil {
+		return nil, nil, codexSourceLookupError(err, data, jsonData, r, executable)
+	}
+	return remaining, cleanJSON, nil
+}
+
 func inspectCodexLayout(data []byte, r HookRecord, executable string) (string, string, error) {
 	if !codexOwnedCommands(r, executable) {
 		return "", "", diagnosticError("record_invalid", errors.New("invalid Codex native ownership"))
-	}
-	remaining, _, err := codexNativeRemainder(data, r.CodexNative)
-	if err != nil {
-		return "", "", err
 	}
 	jsonData, _, err := readHookFile(filepath.Join(filepath.Dir(r.Path), "hooks.json"))
 	if err != nil {
 		return "", "", err
 	}
-	cleanJSON, err := stripCodexJSON(jsonData, r.CodexJSON)
+	remaining, cleanJSON, err := codexHookRemainders(data, jsonData, r, executable)
 	if err != nil {
 		return "", "", err
 	}
@@ -219,15 +287,8 @@ func renderCodexLayout(data, jsonData []byte, file hookFileChange, action, path,
 	if !codexOwnedCommands(r, executable) {
 		return nil, r, nil, diagnosticError("record_invalid", errors.New("invalid Codex native ownership"))
 	}
-	remaining, _, err := codexNativeRemainder(data, r.CodexNative)
+	remaining, cleanJSON, err := codexHookRemainders(data, jsonData, r, executable)
 	if err != nil {
-		return nil, r, nil, err
-	}
-	cleanJSON, err := stripCodexJSON(jsonData, r.CodexJSON)
-	if err != nil {
-		if _, typed := errors.AsType[*integrationError](err); !typed {
-			err = diagnosticError("config_parse_failed", err)
-		}
 		return nil, r, nil, err
 	}
 	layout := ""

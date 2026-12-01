@@ -29,6 +29,7 @@ Run the focused ownership checks from the repository root:
 
 ```sh
 go test ./internal/cli -run 'Test(CodexOwnershipAfterFormatting|CodexTOMLUpgradePreservesSourceAndOrder|CodexHandlerExecutionScopeAndTrust|CodexJSONUpdatesOnlyOwnedGroup|ClaudeEquivalentEncodingKeepsUserBytes|CurrentAdapterPreservesPostInstallSettings|UninstallHookOwnershipAndCapturedRoot)$'
+go test -race ./internal/cli -run 'Test(CodexMoved|OwnershipRecordFieldAliases|ClaudeStatusAndCheck|ClassicPlanChecksExistingLocks)'
 ```
 
 These fixtures install in temporary configuration directories, modify settings

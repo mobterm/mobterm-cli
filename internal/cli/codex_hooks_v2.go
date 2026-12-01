@@ -316,6 +316,18 @@ func codexExecutableHandler(value any, executable string) bool {
 }
 
 func checkCodexNativeCommands(root map[string]any, executable string) error {
+	found := false
+	err := visitCodexNativeCommands(root, executable, func(string, any) { found = true })
+	if err != nil {
+		return err
+	}
+	if found {
+		return diagnosticError("ownership_ambiguous", errors.New("unowned Codex native command"))
+	}
+	return nil
+}
+
+func visitCodexNativeCommands(root map[string]any, executable string, visit func(event string, group any)) error {
 	bad := diagnosticError("config_parse_failed", errors.New("unrecognized Codex hook definition"))
 	hooks, ok := root["hooks"].(map[string]any)
 	if !ok && root["hooks"] != nil {
@@ -352,7 +364,7 @@ func checkCodexNativeCommands(root map[string]any, executable string) error {
 						return bad
 					}
 					if codexExecutableHandler(h, executable) {
-						return diagnosticError("ownership_ambiguous", errors.New("unowned Codex native command"))
+						visit(event, group)
 					}
 				case "mcp_tool", "prompt", "agent": // Only command handlers execute the command field.
 				default:
