@@ -31,7 +31,7 @@ type RunCapabilities struct {
 
 func runCapabilities(ctx context.Context, s Store, a API, p Pair) (RunCapabilities, error) {
 	var c RunCapabilities
-	m, err := a.pairQuery(ctx, s, p, "GET", "/v2/pairs/"+p.PairID+"/capabilities", nil)
+	m, err := a.pairQuery(ctx, s, p, "GET", accessQuery(s, p, "/v2/pairs/"+p.PairID+"/capabilities"), nil)
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Status == 404 {
@@ -532,6 +532,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 			payload.Approval = a.Approval
 			payload.Interaction = a.Interaction
 		}
+		projectOpenCodeApproval(s, pid, &payload)
 		payload = fitRunDisplayBudget(payload)
 		var body *bodyRef
 		if kind == "turn_completed" {
@@ -723,7 +724,7 @@ func enqueueRunReminder(ctx context.Context, s Store, intent RunIntent) (deliver
 	}
 	old := cloneShard(sh)
 	raw, _ := json.Marshal(intent.Payload.Locator)
-	d := delivery{Navigation: intent.Navigation, Reply: bindReply(intent.Reply, e), Body: bindBody(intent.Body, e), PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: digest(string(raw)), Created: intent.Payload.OccurredAt, Expires: e.ExpiresAt, State: "pending", Envelope: &e, Approval: intent.Payload.Approval}
+	d := delivery{Navigation: intent.Navigation, Reply: bindReply(intent.Reply, e), Body: bindBody(intent.Body, e), PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: digest(string(raw)), Created: intent.Payload.OccurredAt, Expires: e.ExpiresAt, State: "pending", Envelope: &e, Approval: intent.Payload.Approval, Interaction: intent.Payload.Interaction, InteractionChecked: e.V == 2 && e.Kind == "needs_input"}
 	if intent.Payload.Source != nil {
 		d.VisibleSession = intent.Payload.Source.Session
 	}
@@ -872,7 +873,7 @@ func flushRunIntents(ctx context.Context, s Store, api API, states bool) error {
 				request, readErr := interactionRead(s, hint.RequestID)
 				if readErr == nil && request.Digest == hint.Digest && request.Kind == hint.Kind && request.Pairs[p.PairID] == c.PolicyGeneration {
 					grant, grantErr := interactionCapabilities(ctx, s, api, p)
-					interactionAllowed = grantErr == nil && grant.Enabled && grant.PolicyGeneration == c.PolicyGeneration && grant.Interactions[request.Agent][request.Kind]
+					interactionAllowed = grantErr == nil && grant.Enabled && grant.PolicyGeneration == c.PolicyGeneration && grant.Interactions[request.Agent][request.Kind] && (request.State == "unavailable" || interactionNotificationValid(s, hint, p.PairID))
 				}
 				if !interactionAllowed && !(readErr == nil && request.State == "unavailable" && request.Locator.InstallationID == p.InstallationID) {
 					intent.Payload.Interaction = nil

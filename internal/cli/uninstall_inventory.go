@@ -269,6 +269,10 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				}
 			}
 			continue
+		case name == accessFile:
+			if _, err := readAccess(s); err != nil {
+				return err
+			}
 		case name == "reply-activations-v1.json":
 			if _, e := localReplyActivations(s); e != nil {
 				return e

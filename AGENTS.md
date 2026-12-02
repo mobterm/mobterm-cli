@@ -31,7 +31,7 @@ This repository owns [v1 pairing and targets](docs/protocol-v1.md), [v2 state/in
 - For changes to SSH stdin frames, CLI JSON, REST authorization or state (including `token_generation`), envelopes/AAD, target identities, or APNs fields, trace the affected writer and reader against the published contracts. Check old/new combinations. Document the supported versions and upgrade order for breaking changes.
 - Keep pairing, notifications, revocation and navigation working. Update affected code, docs and regression tests together. For encryption changes check the [public protocol vectors](testdata/) and exercise the notification and target-verification paths.
 - Report which delivery stages you observed. Distinguish API acceptance, APNs acceptance, phone display, and navigation. Identify any unavailable client or environment when reporting compatibility or delivery.
-- Keep per-Agent/kind grants disabled by default. Bind cancellation and late results to the original request, target, and owner. Notification envelope versions, approval command wire v3, and interaction wire v1 evolve independently. Preserve HMAC purposes and fixture names, including `mobterm/approval/2` and `approval-v2.json`.
+- Keep grants default-off. A migrated Pair may activate reviewed standard scopes together after explicit consent using [remote access v1](docs/remote-access-v1.md). Pi’s extra execution gate requires separate consent. Legacy Pairs retain per-Agent/kind grants. Bind cancellation and late results to the original request, target, and owner. Notification envelope versions, approval command wire v3, and interaction wire v1 evolve independently. Preserve HMAC purposes and fixture names, including `mobterm/approval/2` and `approval-v2.json`.
 
 ## Documentation maintenance
 

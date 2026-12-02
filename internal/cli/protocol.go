@@ -222,34 +222,45 @@ func openEnvelope(key []byte, e Envelope, now time.Time) (Locator, error) {
 // never navigation or dispatch; the stored original expiry remains unchanged.
 func authenticateEnvelope(key []byte, e Envelope) (Locator, error) {
 	var l Locator
-	if _, err := decode64(e.Nonce, 12); err != nil {
-		return l, err
-	}
-	c, err := base64.StdEncoding.Strict().DecodeString(e.Ciphertext)
-	if err != nil || len(c) < 16 || len(c) > maxCiphertext {
-		return l, errors.New("invalid ciphertext")
-	}
-	if len(key) != 32 {
-		return l, errors.New("invalid key")
-	}
-	b, err := aes.NewCipher(key)
+	p, err := authenticatePayload(key, e)
 	if err != nil {
 		return l, err
-	}
-	g, err := cipher.NewGCM(b)
-	if err != nil {
-		return l, err
-	}
-	n, _ := decode64(e.Nonce, 12)
-	p, err := g.Open(nil, n, c, e.aad())
-	if err != nil {
-		return l, errors.New("authentication failed")
 	}
 	if err = json.Unmarshal(p, &l); err != nil {
 		return l, err
 	}
 	return l, l.validate()
 }
+
+// A retried notification may predate local projection metadata. Authenticate
+// its original envelope before deriving any local notification requirement.
+func authenticatePayload(key []byte, e Envelope) ([]byte, error) {
+	if _, err := decode64(e.Nonce, 12); err != nil {
+		return nil, err
+	}
+	c, err := base64.StdEncoding.Strict().DecodeString(e.Ciphertext)
+	if err != nil || len(c) < 16 || len(c) > maxCiphertext {
+		return nil, errors.New("invalid ciphertext")
+	}
+	if len(key) != 32 {
+		return nil, errors.New("invalid key")
+	}
+	b, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	g, err := cipher.NewGCM(b)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := decode64(e.Nonce, 12)
+	plain, err := g.Open(nil, n, c, e.aad())
+	if err != nil {
+		return nil, errors.New("authentication failed")
+	}
+	return plain, nil
+}
+
 func readFrame(r io.Reader, v any) error {
 	var h [4]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {

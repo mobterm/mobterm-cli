@@ -18,25 +18,27 @@ const outboxByteLimit = 80 * 1024 * 1024
 const outboxShardLimit = 2 * 1024 * 1024
 
 type delivery struct {
-	Navigation     *navigationOwner `json:"navigation,omitempty"`
-	VisibleSession string           `json:"visible_session,omitempty"`
-	Reply          *replyBinding    `json:"reply,omitempty"`
-	Body           *bodyBinding     `json:"message_body,omitempty"`
-	Approval       *ApprovalHint    `json:"approval,omitempty"`
-	PairID         string           `json:"pair_id"`
-	EventID        string           `json:"event_id"`
-	Kind           string           `json:"kind"`
-	LocatorHash    string           `json:"locator_hash,omitempty"`
-	CompletionHash string           `json:"completion_hash,omitempty"`
-	Created        int64            `json:"created"`
-	Expires        int64            `json:"expires_at"`
-	State          string           `json:"state"`
-	Error          string           `json:"error,omitempty"`
-	Next           int64            `json:"next_attempt_at,omitempty"`
-	Posts          int              `json:"posts"`
-	Owner          string           `json:"owner,omitempty"`
-	Lease          int64            `json:"lease_until,omitempty"`
-	Envelope       *Envelope        `json:"envelope,omitempty"`
+	Navigation         *navigationOwner `json:"navigation,omitempty"`
+	VisibleSession     string           `json:"visible_session,omitempty"`
+	Reply              *replyBinding    `json:"reply,omitempty"`
+	Body               *bodyBinding     `json:"message_body,omitempty"`
+	Interaction        *InteractionHint `json:"interaction,omitempty"`
+	InteractionChecked bool             `json:"interaction_checked,omitempty"`
+	Approval           *ApprovalHint    `json:"approval,omitempty"`
+	PairID             string           `json:"pair_id"`
+	EventID            string           `json:"event_id"`
+	Kind               string           `json:"kind"`
+	LocatorHash        string           `json:"locator_hash,omitempty"`
+	CompletionHash     string           `json:"completion_hash,omitempty"`
+	Created            int64            `json:"created"`
+	Expires            int64            `json:"expires_at"`
+	State              string           `json:"state"`
+	Error              string           `json:"error,omitempty"`
+	Next               int64            `json:"next_attempt_at,omitempty"`
+	Posts              int              `json:"posts"`
+	Owner              string           `json:"owner,omitempty"`
+	Lease              int64            `json:"lease_until,omitempty"`
+	Envelope           *Envelope        `json:"envelope,omitempty"`
 }
 type outboxCount struct {
 	Records    int `json:"records"`
@@ -501,6 +503,14 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 		if current.State != "pending" || current.Next > now || current.Lease > now {
 			return errors.New("outbox_not_due")
 		}
+		if e := restoreInteractionHint(s, current); e != nil {
+			return e
+		}
+		if h := current.Interaction; h != nil && h.UnavailableReason == "" && !interactionNotificationValid(s, h, current.PairID) {
+			current.State, current.Error = "disabled", "interaction_resolved"
+			current.Envelope = nil
+			return nil
+		}
 		if current.Approval != nil && !approvalNotificationValid(s, current.Approval, current.PairID) {
 			current.State, current.Error = "disabled", "approval_resolved"
 			current.Envelope = nil
@@ -550,6 +560,9 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 	if !ok || p.Status != "active" {
 		err = errors.New("pair_not_active")
 	} else {
+		if h := claimed.Interaction; h != nil && h.UnavailableReason == "" {
+			err = interactionNotificationEligible(ctx, s, a, p, h)
+		}
 		if claimed.Approval != nil {
 			request, readErr := approvalRead(s, claimed.Approval.RequestID)
 			if readErr != nil || !approvalNotificationValid(s, claimed.Approval, p.PairID) {
@@ -619,7 +632,7 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 			current.Envelope = nil
 			return nil
 		}
-		if requestErr != nil && (requestErr.Error() == "approval_resolved" || requestErr.Error() == "approval_disabled") {
+		if requestErr != nil && (requestErr.Error() == "approval_resolved" || requestErr.Error() == "approval_disabled" || requestErr.Error() == "interaction_resolved" || requestErr.Error() == "interaction_disabled") {
 			current.State, current.Error = "disabled", requestErr.Error()
 			current.Envelope = nil
 			return nil

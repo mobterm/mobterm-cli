@@ -7,6 +7,7 @@ CLI's advertised capabilities.
 
 | Task | Commands and further reading |
 | --- | --- |
+| Read or apply a Pair remote interaction grant | `access configuration\|apply --stdin-frame --json` over trusted SSH. See [remote access v1](remote-access-v1.md). |
 | Identify the installed build | `version` prints the version, revision and platform. |
 | Inspect configuration and delivery | `status`, `doctor`, `test` and `outbox`. See [usage and diagnosis](usage.md). |
 | Manage an Agent integration or binary | `hooks` and `upgrade`. See [installation](install.md). |

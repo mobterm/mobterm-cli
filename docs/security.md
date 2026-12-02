@@ -186,8 +186,11 @@ A historical read does not grant an approval, answer or navigation right.
 
 ## Latest-source ordinary replies
 
-Ordinary replies require an explicit local activation for the Pair/Agent and
-current cloud policy generation. Only the verified current live native adapter receives
+Ordinary replies require an activation bound to this Pair and the current
+cloud policy generation. On a legacy Pair the user enables each action.
+A [unified Pair](remote-access-v1.md) coordinates the standard scopes from
+one explicit consent. Only the verified source holding the associated
+activation token can receive a reply. Only the verified current live native adapter receives
 the decision through the bounded helper. The native runtime version and source
 are checked separately from terminal liveness, discovery and cached message
 content. The adapter never sends reply text to an argv, shell, PTY, terminal

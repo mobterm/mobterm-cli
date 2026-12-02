@@ -580,21 +580,6 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 		if p.Event == "form.created" {
 			spec, err = openCodeFormSpec(object["native_form"], p.SessionID)
 		} else if p.Event == "permission.asked" {
-			configured, e := localInteractions(s)
-			if e != nil {
-				return nil, e
-			}
-			enabled := false
-			for _, agents := range configured {
-				enabled = enabled || agents["opencode"]["approval"] > 0
-			}
-			if !enabled {
-				legacy, e := approvalWait(ctx, s, api, l, a, p)
-				if e != nil || legacy == nil {
-					return nil, e
-				}
-				return map[string]any{"legacy_approval": legacy}, nil
-			}
 			if !approvalInputSupported("opencode", p) {
 				return nil, nil
 			}

@@ -223,6 +223,29 @@ func TestApprovalCASAcrossPairsAndDisableRelease(t *testing.T) {
 	if err != nil || saved.State != "released" || saved.OperationJSON != "" {
 		t.Fatal("disable failed to release and scrub", saved.State, err)
 	}
+	status := frames[winner]
+	status.Action = "status"
+	key, _ := decode64(p.EncryptionKey, 32)
+	status.Proof, _ = approvalMAC(key, status)
+	if err := s.writeJSON("approval-policy-v2.json", map[string]map[string]int64{}); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := approvalCommand(ctx, s, api, "status", bytes.NewReader(framed(status)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := receipt.(map[string]any)
+	if info["state"] != "released" || info["decision_id"] != status.DecisionID || info["operation_json"] != nil {
+		t.Fatal("invalid receipt", info)
+	}
+	if _, err := approvalCommand(ctx, s, api, "decide", bytes.NewReader(framed(status))); err == nil {
+		t.Fatal("receipt frame accepted as mutation")
+	}
+	status.DecisionID = randomID()
+	status.Proof, _ = approvalMAC(key, status)
+	if _, err := approvalCommand(ctx, s, api, "status", bytes.NewReader(framed(status))); err == nil {
+		t.Fatal("cross-decision status accepted")
+	}
 	frames[winner].Proof = "forged"
 	if _, err = approvalCommand(ctx, s, api, "decide", bytes.NewReader(framed(frames[winner]))); err == nil || !strings.Contains(err.Error(), "proof") {
 		t.Fatal("forged proof accepted", err)

@@ -446,7 +446,7 @@ func interactionCodexFollowup(ctx context.Context, s Store, api API, raw []byte)
 	// Check the same live owner and local policy after awaited network/native reads.
 	record, err = interactionRead(s, decision.RequestID)
 	policy, pe := localInteractions(s)
-	if err != nil || pe != nil || record.State != "dispatching" || record.Frame == nil || !interactionAlive(record) || time.Now().Unix() >= decision.ExpiresAt || policy[pair.PairID]["codex"]["followupMessage"] <= 0 {
+	if err != nil || pe != nil || record.State != "dispatching" || record.Frame == nil || !interactionAlive(record) || time.Now().Unix() >= decision.ExpiresAt || policy[pair.PairID]["codex"]["followupMessage"] <= 0 || !accessGenerationCurrent(s, pair.PairID, record.Pairs[pair.PairID]) {
 		return nil, errors.New("codex_followup_authorization_changed")
 	}
 	var response struct {

@@ -27,6 +27,10 @@ func interactionTestGrant(p Pair) InteractionCapabilities {
 }
 func interactionTestSetup(t *testing.T) (Store, API, []Pair, InteractionRecord) {
 	t.Helper()
+	return interactionTestSetupWithApprovals(t, false)
+}
+func interactionTestSetupWithApprovals(t *testing.T, openCodeAllowed bool) (Store, API, []Pair, InteractionRecord) {
+	t.Helper()
 	claudeNotifyEnvironment(t)
 	s := testStore(t)
 	id, e := s.installation()
@@ -50,7 +54,9 @@ func interactionTestSetup(t *testing.T) (Store, API, []Pair, InteractionRecord) 
 			printJSON(w, interactionTestGrant(pair))
 			return
 		}
-		printJSON(w, activityCaps(pair))
+		c := activityCaps(pair)
+		c["approvals"].(map[string]any)["opencode"] = openCodeAllowed
+		printJSON(w, c)
 	}))
 	t.Cleanup(server.Close)
 	policy := InteractionPolicy{}
@@ -563,6 +569,13 @@ func TestInteractionNewGrantDoesNotLoseHintToOldCapabilityCache(t *testing.T) {
 	l := fixtureLocator()
 	l.InstallationID = id
 	r := InteractionRecord{V: 1, RequestID: randomID(), Digest: digest("{}"), Kind: "question", Agent: "claude", RequestJSON: "{}", Locator: l, State: "pending", ExpiresAt: time.Now().Unix() + 120, Pairs: map[string]int64{p.PairID: 3}}
+	// A fresh actionable reminder requires its actual local grant and live waiter.
+	r.PID, r.ParentPID = os.Getpid(), os.Getppid()
+	r.Birth, _ = processIdentity(r.PID)
+	r.ParentBirth, _ = processIdentity(r.ParentPID)
+	if err := s.writeJSON("interaction-policy-v1.json", InteractionPolicy{p.PairID: {"claude": {"question": 3}}}); err != nil {
+		t.Fatal(err)
+	}
 	s.writeJSON("interaction-"+r.RequestID+".json", r)
 	a := Activity{Agent: "claude", Session: "s", Run: "r", Instance: "i", Occurrence: "fresh-grant", RequestID: "native-one", State: "waiting_input", Reminder: "needs_input", Interaction: &InteractionHint{V: 1, RequestID: r.RequestID, Digest: r.Digest, Kind: r.Kind, ExpiresAt: r.ExpiresAt}}
 	if e := publishActivity(context.Background(), s, API{server.Client()}, l, a); e != nil {

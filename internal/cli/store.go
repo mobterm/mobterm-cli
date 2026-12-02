@@ -450,6 +450,11 @@ func (s Store) savePairLocked(p Pair) error {
 		return errors.New("active_pair_limit")
 	}
 
+	if old, ok := v[p.PairID]; ok && old.Status == "active" && p.Status != "active" {
+		if err := invalidateAccessLocked(s, p.PairID, false); err != nil {
+			return err
+		}
+	}
 	v[p.PairID] = p
 	return s.writeJSON("pairs.json", v)
 }

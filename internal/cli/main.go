@@ -26,6 +26,8 @@ func flags(name string, args []string, defs func(*flag.FlagSet)) (*flag.FlagSet,
 }
 func installationStatus(id string) map[string]any {
 	r := map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}, "uninstall_cancel_protocols": []int{1}, "uninstall_protocols": []int{1}, "runtime_lifecycle_protocols": []int{1}, "runtime_supervision_protocols": []int{1}, "runtime_business_protocols": []int{1}, "runtime_capabilities": runtimeBusinessCapabilities}
+	r["remote_access_protocols"] = []int{1}
+	r["approval_receipt_protocols"] = []int{1}
 	addInstallGeneration(r)
 	return r
 }
@@ -388,6 +390,12 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		} else {
 			value, err = approvalCommand(ctx, s, a, args[1], in)
 		}
+	case "access":
+		if (len(args) == 3 || len(args) == 4 && args[3] == "--json") && args[2] == "--stdin-frame" {
+			value, err = accessCommand(ctx, s, a, args[1], in)
+		} else {
+			err = errors.New("access_requires_frame")
+		}
 	case "reply":
 		if len(args) == 4 && args[1] == "wait" && args[2] == "--source" {
 			value, err = replyWait(ctx, s, a, args[3], in)
@@ -727,7 +735,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			if args[0] == "target" {
 				code = targetErrorCode(err)
 			}
-			if args[0] == "interaction" || args[0] == "reply" || args[0] == "daemon" {
+			if args[0] == "access" || args[0] == "interaction" || args[0] == "reply" || args[0] == "daemon" {
 				code = safeCode(err.Error())
 			}
 			printJSON(out, map[string]any{"v": 1, "ok": false, "error": code})

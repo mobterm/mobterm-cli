@@ -13,6 +13,16 @@ out of command lines, environment variables, URLs, terminals and logs. Each
 phone pairs separately. Use the App to revoke a Pair when you want to stop its
 access. Removing an Agent integration leaves the Pair in place.
 
+New pairings can choose notifications only or confirm full remote interaction.
+Each Pair has its own consent. Full interaction lets you handle supported
+original approvals, questions, forms and replies individually from your phone.
+An existing Pair keeps its previous grants until you confirm migration. Use
+the Pair’s remote interaction setting to stop new actions. Its ordinary
+notifications and original decision receipts stay available. The Pi tool gate
+requires additional consent because it can block tools while waiting for a decision.
+If the cloud setting is saved but the host is unavailable, restore the trusted
+SSH connection and resume the same operation. See [remote access](remote-access-v1.md).
+
 ## Activate your Agent
 
 Run these commands as the Agent user. Discovery works before pairing, leaves

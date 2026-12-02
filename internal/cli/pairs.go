@@ -189,6 +189,9 @@ func retireLocalPair(ctx context.Context, s Store, in io.Reader) (map[string]any
 // Caller holds the Store lock. Markers contain no credentials and are never
 // evicted: an interrupted setup may resume after arbitrarily many later pairs.
 func (s Store) recordRetirementLocked(id, reason, apiURL, installationID string) error {
+	if err := invalidateAccessLocked(s, id, false); err != nil {
+		return err
+	}
 	if err := removeReplyActivationLocked(s, id, ""); err != nil {
 		return err
 	}
@@ -202,12 +205,15 @@ func (s Store) recordRetirementLocked(id, reason, apiURL, installationID string)
 			if h.OriginRef != "" && (h.OriginRef != origin || h.InstallationRef != installation) {
 				return errors.New("retirement_identity_changed")
 			}
-			return nil
+			return invalidateAccessLocked(s, id, true)
 		}
 	}
 	if len(history) >= maxRetiredPairs {
 		return errors.New("retired_pair_capacity_reached")
 	}
 	history = append(history, retiredPair{PairRef: ref, Status: reason, RetiredAt: time.Now().Unix(), OriginRef: origin, InstallationRef: installation})
-	return s.writeJSON("pair-history.json", history)
+	if err := s.writeJSON("pair-history.json", history); err != nil {
+		return err
+	}
+	return invalidateAccessLocked(s, id, true)
 }

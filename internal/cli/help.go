@@ -92,6 +92,10 @@ var helpGroups = []helpGroup{
 			framedHelp("verify", "Verify a target's identity."),
 			{name: "resolve", summary: "Resolve a navigation target.", usage: "--stdin-frame [--read-only]"},
 		}},
+		{name: "access", summary: "Read or apply a signed Pair remote interaction grant.", children: []helpTopic{
+			replyHelp("configuration", "Read local authority and supported capabilities."),
+			replyHelp("apply", "Apply the authorized operation to this Pair."),
+		}},
 		{name: "reply", summary: "Inspect and submit replies.", children: []helpTopic{
 			replyHelp("inspect", "Inspect a reply opportunity."),
 			replyHelp("send", "Submit a reply."),
@@ -111,6 +115,7 @@ var helpGroups = []helpGroup{
 		{name: "approval", summary: "Manage native approval requests.", children: []helpTopic{
 			framedHelp("configure", "Save approval settings."),
 			framedHelp("inspect", "Inspect an approval request."),
+			framedHelp("status", "Read the receipt for the original approval decision."),
 			framedHelp("decide", "Submit an approval decision."),
 			framedHelp("release", "Release an approval request."),
 			{name: "wait", summary: "Wait in an installed Agent hook.", usage: "--source NAME"},

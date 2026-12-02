@@ -20,28 +20,30 @@ import (
 )
 
 type ApprovalRequest struct {
-	LogicalSession string           `json:"logical_session,omitempty"`
-	Session        string           `json:"session,omitempty"`
-	Run            string           `json:"run,omitempty"`
-	Instance       string           `json:"instance,omitempty"`
-	NativeIdentity string           `json:"native_identity,omitempty"`
-	V              int              `json:"v"`
-	RequestID      string           `json:"request_id"`
-	Digest         string           `json:"digest"`
-	Agent          string           `json:"agent"`
-	OperationJSON  string           `json:"operation_json"`
-	Locator        Locator          `json:"locator"`
-	ExpiresAt      int64            `json:"expires_at"`
-	CreatedAt      int64            `json:"created_at"`
-	PID            int              `json:"pid"`
-	Birth          string           `json:"birth"`
-	ParentPID      int              `json:"parent_pid"`
-	ParentBirth    string           `json:"parent_birth"`
-	State          string           `json:"state"`
-	Pairs          map[string]int64 `json:"pairs"`
-	DecisionID     string           `json:"decision_id,omitempty"`
-	Action         string           `json:"action,omitempty"`
-	DecidingPair   string           `json:"deciding_pair,omitempty"`
+	SharedInteraction  bool             `json:"-"`
+	DecisionGeneration int64            `json:"decision_generation,omitempty"`
+	LogicalSession     string           `json:"logical_session,omitempty"`
+	Session            string           `json:"session,omitempty"`
+	Run                string           `json:"run,omitempty"`
+	Instance           string           `json:"instance,omitempty"`
+	NativeIdentity     string           `json:"native_identity,omitempty"`
+	V                  int              `json:"v"`
+	RequestID          string           `json:"request_id"`
+	Digest             string           `json:"digest"`
+	Agent              string           `json:"agent"`
+	OperationJSON      string           `json:"operation_json"`
+	Locator            Locator          `json:"locator"`
+	ExpiresAt          int64            `json:"expires_at"`
+	CreatedAt          int64            `json:"created_at"`
+	PID                int              `json:"pid"`
+	Birth              string           `json:"birth"`
+	ParentPID          int              `json:"parent_pid"`
+	ParentBirth        string           `json:"parent_birth"`
+	State              string           `json:"state"`
+	Pairs              map[string]int64 `json:"pairs"`
+	DecisionID         string           `json:"decision_id,omitempty"`
+	Action             string           `json:"action,omitempty"`
+	DecidingPair       string           `json:"deciding_pair,omitempty"`
 }
 type ApprovalFrame struct {
 	V                int    `json:"v"`
@@ -77,6 +79,12 @@ func approvalRead(s Store, id string) (ApprovalRequest, error) {
 		return r, errors.New("invalid_request")
 	}
 	err := s.readJSON("approval-"+id+".json", &r)
+	if errors.Is(err, os.ErrNotExist) {
+		shared, readErr := interactionRead(s, id)
+		if readErr == nil && shared.LegacyApproval != nil {
+			return shared.legacyApprovalView()
+		}
+	}
 	if err == nil && ((r.V != 2 && r.V != 3) || r.RequestID != id || r.OperationJSON != "" && digest(r.OperationJSON) != r.Digest || (r.State == "pending" || r.State == "decision_recorded") && r.OperationJSON == "" || len(r.OperationJSON) > 8192) {
 		err = errors.New("invalid_request")
 	}
@@ -97,17 +105,6 @@ func approvalTarget(ctx context.Context, s Store, l Locator) error {
 	buf.Write(raw)
 	_, err := resolveTarget(ctx, s, buf)
 	return err
-}
-func localApprovals(s Store) (map[string]map[string]int64, error) {
-	m := map[string]map[string]int64{}
-	err := s.readJSON("approval-policy-v2.json", &m)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	if m == nil {
-		return nil, errors.New("invalid_approval_policy")
-	}
-	return m, err
 }
 func approvalEligible(ctx context.Context, s Store, api API, p Pair, r ApprovalRequest, generation int64) error {
 	if p.Status != "active" || p.InstallationID != r.Locator.InstallationID {
@@ -143,6 +140,9 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 		if !ok || p.Status != "active" {
 			return nil, errors.New("pair_not_active")
 		}
+		if err := legacyWriterAllowed(s, f.PairID); err != nil {
+			return nil, err
+		}
 		if f.Enabled {
 			c, err := runCapabilities(ctx, s, api, p)
 			if err != nil {
@@ -162,7 +162,10 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 				startActivityFlush(s)
 			}
 		}()
-		m, err := localApprovals(s)
+		if err := legacyWriterAllowed(s, f.PairID); err != nil {
+			return nil, err
+		}
+		m, err := readPairMap[map[string]int64](s, "approval-policy-v2.json")
 		if err != nil {
 			return nil, err
 		}
@@ -179,7 +182,7 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 		}
 		return map[string]any{"v": 2, "enabled": f.Enabled, "configuration_saved": err == nil, "loaded": "unknown", "trust": "native_review_required"}, err
 	}
-	if command != "inspect" && command != "decide" && command != "release" {
+	if command != "inspect" && command != "decide" && command != "release" && command != "status" {
 		return nil, errors.New("invalid_approval_command")
 	}
 	var f ApprovalFrame
@@ -203,6 +206,9 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	}
 	if r.V != 3 {
 		return nil, errors.New("approval_context_upgrade_required")
+	}
+	if command == "status" {
+		return approvalStatus(ctx, s, api, p, r, f)
 	}
 	generation, ok := r.Pairs[f.PairID]
 	if !ok {
@@ -250,6 +256,9 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	if err != nil {
 		return nil, err
 	}
+	if r.Pairs[f.PairID] != generation || !accessGenerationCurrent(s, f.PairID, generation) || !approvalLocalAuthority(s, p, r.Agent) {
+		return nil, errors.New("approval_disabled")
+	}
 	if command != "inspect" && r.DecisionID == f.DecisionID && r.Action == f.Action && r.DecidingPair == f.PairID {
 		return approvalResult(r, f.PairID, generation, false), nil
 	}
@@ -265,6 +274,10 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	if command == "decide" && !nativeRequestCurrent(s, r.Agent, r.Session, r.RequestID, r.Locator, r.LogicalSession) {
 		return nil, errors.New("approval_source_changed")
 	}
+	if r.SharedInteraction {
+		return recordLegacyInteractionLocked(s, r, f)
+	}
+	r.DecisionGeneration = generation
 	r.DecisionID = f.DecisionID
 	r.Action = f.Action
 	r.DecidingPair = f.PairID
@@ -620,7 +633,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			return nil, e
 		}
 		again, e := approvalRead(s, id)
-		if e == nil && again.State == "decision_recorded" && again.DecisionID == current.DecisionID && time.Now().Unix() < expires && approvalAlive(again) && approvalRunWaiting(s, again) && nativeRequestCurrent(s, again.Agent, again.Session, again.RequestID, again.Locator, again.LogicalSession) {
+		if e == nil && accessGenerationCurrent(s, p.PairID, again.Pairs[p.PairID]) && approvalLocalAuthority(s, p, again.Agent) && again.State == "decision_recorded" && again.DecisionID == current.DecisionID && time.Now().Unix() < expires && approvalAlive(again) && approvalRunWaiting(s, again) && nativeRequestCurrent(s, again.Agent, again.Session, again.RequestID, again.Locator, again.LogicalSession) {
 			again.State = "consumed"
 			again.OperationJSON = ""
 			e = s.writeJSON("approval-"+id+".json", again)
@@ -662,6 +675,17 @@ func finishApproval(s Store, id, state string) error {
 	r, err := approvalRead(s, id)
 	if err != nil {
 		return err
+	}
+	if r.SharedInteraction {
+		shared, err := interactionRead(s, id)
+		if err != nil {
+			return err
+		}
+		if shared.State != "pending" && shared.State != "decision_recorded" {
+			return nil
+		}
+		shared.State, shared.RequestJSON = "native_cancelled", ""
+		return saveInteractionTransitionLocked(s, shared)
 	}
 	if r.State == "pending" || r.State == "decision_recorded" {
 		r.State = state
@@ -729,7 +753,7 @@ func approvalNotificationValid(s Store, hint *ApprovalHint, pair string) bool {
 		return false
 	}
 	configured, err := localApprovals(s)
-	return err == nil && configured[pair][r.Agent] > 0
+	return err == nil && configured[pair][r.Agent] > 0 && accessGenerationCurrent(s, pair, r.Pairs[pair])
 }
 
 func reconcileApprovalHint(s Store, hint *ApprovalHint) error {
@@ -737,6 +761,9 @@ func reconcileApprovalHint(s Store, hint *ApprovalHint) error {
 	if err != nil {
 		return nil // Unknown legacy provenance is not permission to rewrite runs.
 	}
+	if r.SharedInteraction {
+		return nil
+	} // The single native waiter owns reconciliation.
 	if r.State != "pending" && r.State != "decision_recorded" {
 		return finishApproval(s, r.RequestID, r.State)
 	}
@@ -772,6 +799,9 @@ func revokeApprovalPair(s Store, id, pair string) error {
 	if err != nil {
 		return err
 	}
+	if r.SharedInteraction {
+		return nil
+	} // The waiter rechecks both audiences before dispatch.
 	if r.State != "pending" && r.State != "decision_recorded" {
 		return resolveApprovalActivityLocked(s, r)
 	}
@@ -789,6 +819,10 @@ func revokeApprovalPair(s Store, id, pair string) error {
 }
 
 func approvalRunWaiting(s Store, r ApprovalRequest) bool {
+	if r.SharedInteraction {
+		shared, err := interactionRead(s, r.RequestID)
+		return err == nil && shared.State == r.State && interactionSourceCurrent(s, shared)
+	}
 	if r.Session == "" || r.Run == "" || r.Instance == "" {
 		return true // Historical records lack sufficient attribution to guess.
 	}

@@ -189,6 +189,19 @@ func doctorInteractions(ctx context.Context, s Store, p Pair, o doctorOptions) d
 	if policies == nil || approvals == nil || replies == nil {
 		return doctorFact("fail", "interaction_policy_invalid", "filesystem")
 	}
+	var checked accessRows
+	if err := doctorReadJSON(filepath.Join(s.Dir, accessFile), 2<<20, &checked); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return doctorFact("fail", "interaction_policy_invalid", "filesystem")
+	}
+	if _, ok := checked[p.PairID]; ok {
+		var e1, e2, e3 error
+		policies, e1 = localInteractions(s)
+		approvals, e2 = localApprovals(s)
+		replies, e3 = localReplyActivations(s)
+		if e1 != nil || e2 != nil || e3 != nil {
+			return doctorFact("fail", "interaction_policy_invalid", "filesystem")
+		}
+	}
 	r.Counts = map[string]int{"interaction_wire": 1, "approval_wire": 3, "reply_wire": 2}
 	r.Details = map[string]string{}
 	features := map[string]bool{"approval": false, "question": false, "reply": false, "form": false, "elicitation": false, "planApproval": false, "followupMessage": false}

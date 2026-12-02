@@ -56,33 +56,34 @@ type InteractionOutput struct {
 	RequestID string
 }
 type InteractionRecord struct {
-	PermissionGroup      string            `json:"permission_group,omitempty"`
-	LogicalSession       string            `json:"logical_session,omitempty"`
-	ChildRunKey          string            `json:"claude_child_run_key,omitempty"`
-	ExpectedNativeID     string            `json:"expected_native_id,omitempty"`
-	ExpectedSession      string            `json:"expected_session,omitempty"`
-	ExpectedAnswerDigest string            `json:"expected_answer_digest,omitempty"`
-	UnavailableReason    string            `json:"unavailable_reason,omitempty"`
-	V                    int               `json:"v"`
-	RequestID            string            `json:"request_id"`
-	Digest               string            `json:"digest"`
-	Kind                 string            `json:"kind"`
-	Agent                string            `json:"agent"`
-	RequestJSON          string            `json:"request_json,omitempty"`
-	Locator              Locator           `json:"locator"`
-	NativeIdentity       string            `json:"native_identity"`
-	PID                  int               `json:"pid"`
-	Birth                string            `json:"birth"`
-	ParentPID            int               `json:"parent_pid"`
-	ParentBirth          string            `json:"parent_birth"`
-	ExpiresAt            int64             `json:"expires_at"`
-	CreatedAt            int64             `json:"created_at"`
-	Revision             int64             `json:"request_revision"`
-	State                string            `json:"state"`
-	Pairs                map[string]int64  `json:"pairs"`
-	Frame                *InteractionFrame `json:"frame,omitempty"`
-	OwnerToken           string            `json:"owner_token"`
-	Evidence             string            `json:"evidence,omitempty"`
+	LegacyApproval       *openCodeLegacyApproval `json:"legacy_approval,omitempty"`
+	PermissionGroup      string                  `json:"permission_group,omitempty"`
+	LogicalSession       string                  `json:"logical_session,omitempty"`
+	ChildRunKey          string                  `json:"claude_child_run_key,omitempty"`
+	ExpectedNativeID     string                  `json:"expected_native_id,omitempty"`
+	ExpectedSession      string                  `json:"expected_session,omitempty"`
+	ExpectedAnswerDigest string                  `json:"expected_answer_digest,omitempty"`
+	UnavailableReason    string                  `json:"unavailable_reason,omitempty"`
+	V                    int                     `json:"v"`
+	RequestID            string                  `json:"request_id"`
+	Digest               string                  `json:"digest"`
+	Kind                 string                  `json:"kind"`
+	Agent                string                  `json:"agent"`
+	RequestJSON          string                  `json:"request_json,omitempty"`
+	Locator              Locator                 `json:"locator"`
+	NativeIdentity       string                  `json:"native_identity"`
+	PID                  int                     `json:"pid"`
+	Birth                string                  `json:"birth"`
+	ParentPID            int                     `json:"parent_pid"`
+	ParentBirth          string                  `json:"parent_birth"`
+	ExpiresAt            int64                   `json:"expires_at"`
+	CreatedAt            int64                   `json:"created_at"`
+	Revision             int64                   `json:"request_revision"`
+	State                string                  `json:"state"`
+	Pairs                map[string]int64        `json:"pairs"`
+	Frame                *InteractionFrame       `json:"frame,omitempty"`
+	OwnerToken           string                  `json:"owner_token"`
+	Evidence             string                  `json:"evidence,omitempty"`
 }
 type InteractionCapabilities struct {
 	V                    int                        `json:"v"`
@@ -147,7 +148,7 @@ func readStrictFrame(ctx context.Context, in io.Reader, v any, limit uint32) err
 }
 func interactionCapabilities(ctx context.Context, s Store, api API, p Pair) (InteractionCapabilities, error) {
 	var c InteractionCapabilities
-	m, e := api.pairQuery(ctx, s, p, "GET", "/v2/pairs/"+p.PairID+"/interaction-capabilities", nil)
+	m, e := api.pairQuery(ctx, s, p, "GET", accessQuery(s, p, "/v2/pairs/"+p.PairID+"/interaction-capabilities"), nil)
 	if e != nil {
 		return c, e
 	}
@@ -196,17 +197,6 @@ func parseInteractionCapabilityEvidence(m map[string]any, p Pair) (InteractionCa
 		}
 	}
 	return c, nil
-}
-func localInteractions(s Store) (InteractionPolicy, error) {
-	m := InteractionPolicy{}
-	e := s.readJSON("interaction-policy-v1.json", &m)
-	if errors.Is(e, os.ErrNotExist) {
-		e = nil
-	}
-	if m == nil {
-		return nil, errors.New("invalid_interaction_policy")
-	}
-	return m, e
 }
 func interactionRead(s Store, id string) (InteractionRecord, error) {
 	var r InteractionRecord
@@ -301,6 +291,9 @@ func interactionConfigure(ctx context.Context, s Store, api API, in io.Reader) (
 	if !ok || p.Status != "active" {
 		return nil, errors.New("pair_not_active")
 	}
+	if err := legacyWriterAllowed(s, f.PairID); err != nil {
+		return nil, err
+	}
 	if f.Enabled {
 		c, e := interactionCapabilities(ctx, s, api, p)
 		if e != nil {
@@ -315,7 +308,10 @@ func interactionConfigure(ctx context.Context, s Store, api API, in io.Reader) (
 		return nil, e
 	}
 	defer unlock()
-	m, e := localInteractions(s)
+	if err := legacyWriterAllowed(s, f.PairID); err != nil {
+		return nil, err
+	}
+	m, e := readPairMap[map[string]map[string]int64](s, "interaction-policy-v1.json")
 	if e != nil {
 		return nil, e
 	}
@@ -351,11 +347,7 @@ func interactionConfigure(ctx context.Context, s Store, api API, in io.Reader) (
 				if r.Agent != f.Agent || r.Kind != f.Kind || r.State != "pending" && r.State != "decision_recorded" {
 					continue
 				}
-				anyEnabled := false
-				for pairID := range r.Pairs {
-					anyEnabled = anyEnabled || m[pairID][r.Agent][r.Kind] > 0
-				}
-				if !anyEnabled || r.Frame != nil && r.Frame.PairID == f.PairID {
+				if !r.hasLocalParticipant(s, m) || r.Frame != nil && r.Frame.PairID == f.PairID && r.Pairs[f.PairID] > 0 {
 					r.State = "native_cancelled"
 					r.RequestJSON = ""
 					if r.Frame != nil {
@@ -440,7 +432,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 				}
 				return interactionResult(r, f.PairID, false), nil
 			}
-			if r.Frame.DecisionID == f.DecisionID || command != "release" || r.State != "decision_recorded" {
+			if r.Frame.DecisionID == f.DecisionID || command != "release" || r.State != "decision_recorded" || r.LegacyApproval != nil {
 				return nil, errors.New("interaction_conflict")
 			}
 		}
@@ -466,7 +458,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if mutation && r.Frame != nil && r.Frame.DecisionID == f.DecisionID {
 		return nil, errors.New("interaction_conflict")
 	}
-	if r.State != "pending" && !(command == "release" && r.State == "decision_recorded") {
+	if r.State != "pending" && !(command == "release" && r.State == "decision_recorded" && r.LegacyApproval == nil) {
 		return nil, errors.New("interaction_conflict")
 	}
 	if time.Now().Unix() >= r.ExpiresAt || !interactionAlive(r) {
@@ -479,7 +471,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	}
 	// Recheck local cancellation after network checks and before durable CAS.
 	m, e := localInteractions(s)
-	if e != nil || m[f.PairID][r.Agent][r.Kind] <= 0 || !interactionCurrentPair(s, p) {
+	if e != nil || m[f.PairID][r.Agent][r.Kind] <= 0 || !accessGenerationCurrent(s, f.PairID, g) || !interactionCurrentPair(s, p) {
 		return nil, errors.New("interaction_disabled")
 	}
 	if command == "respond" && !interactionSourceCurrent(s, r) {
@@ -614,6 +606,15 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	for _, agents := range configured {
 		enabled = enabled || agents[a.Agent][spec.Kind] > 0
 	}
+	if !enabled && a.Agent == "opencode" && spec.Kind == "approval" {
+		legacy, err := localApprovals(s)
+		if err != nil {
+			return nil, err
+		}
+		for _, agents := range legacy {
+			enabled = enabled || agents["opencode"] > 0
+		}
+	}
 	if !enabled {
 		_, _, _, err := applyActivity(ctx, s, l, a)
 		if err == nil {
@@ -726,7 +727,10 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 			r.Pairs[id] = c.PolicyGeneration
 		}
 	}
-	if len(r.Pairs) == 0 {
+	if e := r.addLegacyApprovalAudience(ctx, s, api, spec, pairs); e != nil {
+		return nil, e
+	}
+	if len(r.Pairs) == 0 && r.LegacyApproval == nil {
 		_, _, _, err := applyActivity(ctx, s, l, a)
 		if err == nil {
 			startActivityFlush(s)
@@ -855,11 +859,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		if e != nil {
 			return nil, e
 		}
-		anyEnabled := false
-		for id := range current.Pairs {
-			anyEnabled = anyEnabled || policy[id][a.Agent][spec.Kind] > 0
-		}
-		if !anyEnabled {
+		if !current.hasLocalParticipant(s, policy) {
 			_ = interactionComplete(s, r.RequestID, "native_cancelled")
 			return nil, errors.New("interaction_disabled")
 		}
@@ -875,7 +875,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 			return nil, errors.New("pair_not_active")
 		}
 		check, cancel := context.WithTimeout(ctx, 2*time.Second)
-		e = interactionEligible(check, s, api, p, current, current.Pairs[f.PairID])
+		e = interactionDispatchEligible(check, s, api, p, current)
 		if e == nil {
 			e = approvalTarget(check, s, l)
 		}
@@ -890,7 +890,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		}
 		again, e := interactionRead(s, r.RequestID)
 		policy, policyErr := localInteractions(s)
-		if e == nil && policyErr == nil && policy[f.PairID][a.Agent][spec.Kind] > 0 && interactionCurrentPair(s, p) && interactionSourceCurrent(s, again) && again.State == "decision_recorded" && again.Frame != nil && again.Frame.DecisionID == f.DecisionID && time.Now().Unix() < expires && interactionAlive(again) {
+		if e == nil && policyErr == nil && again.locallyAllowed(s, policy, f.PairID) && interactionCurrentPair(s, p) && interactionSourceCurrent(s, again) && again.State == "decision_recorded" && again.Frame != nil && again.Frame.DecisionID == f.DecisionID && time.Now().Unix() < expires && interactionAlive(again) {
 			again.State = "dispatching"
 			e = s.writeJSON("interaction-"+r.RequestID+".json", again)
 		} else {
@@ -1262,7 +1262,7 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 			allowed = false
 		} else {
 			check, cancel := context.WithTimeout(ctx, 2*time.Second)
-			e = interactionEligible(check, s, api, p, r, r.Pairs[p.PairID])
+			e = interactionDispatchEligible(check, s, api, p, r)
 			if e == nil {
 				e = approvalTarget(check, s, r.Locator)
 			}
@@ -1281,7 +1281,7 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 	if allowed {
 		current, err := interactionRead(s, r.RequestID)
 		policy, pe := localInteractions(s)
-		allowed = err == nil && pe == nil && interactionSourceCurrent(s, current) && current.State == "dispatching" && time.Now().Unix() < r.ExpiresAt && policy[r.Frame.PairID][r.Agent][r.Kind] > 0
+		allowed = err == nil && pe == nil && interactionSourceCurrent(s, current) && current.State == "dispatching" && time.Now().Unix() < r.ExpiresAt && current.locallyAllowed(s, policy, r.Frame.PairID) && current.Frame != nil && current.Frame.DecisionID == r.Frame.DecisionID
 	}
 	return map[string]any{"v": 1, "allowed": allowed}, nil
 }
@@ -1326,7 +1326,7 @@ func interactionAuthorizeApproval(ctx context.Context, s Store, api API, in io.R
 	}
 	if allowed {
 		policy, e := localApprovals(s)
-		allowed = e == nil && policy[r.DecidingPair][r.Agent] > 0 && time.Now().Unix() < r.ExpiresAt && nativeRequestCurrent(s, r.Agent, r.Session, r.RequestID, r.Locator, r.LogicalSession)
+		allowed = e == nil && policy[r.DecidingPair][r.Agent] > 0 && accessGenerationCurrent(s, r.DecidingPair, r.Pairs[r.DecidingPair]) && time.Now().Unix() < r.ExpiresAt && nativeRequestCurrent(s, r.Agent, r.Session, r.RequestID, r.Locator, r.LogicalSession)
 	}
 	return map[string]any{"v": 1, "allowed": allowed}, nil
 }

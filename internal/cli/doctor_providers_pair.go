@@ -367,7 +367,7 @@ func doctorCapabilities(ctx context.Context, s Store, a API, p Pair, check, sele
 	if check == "interaction.service" {
 		suffix = "interaction-capabilities"
 	}
-	m, err := doctorPairGET(ctx, s, a, p, "/v2/pairs/"+url.PathEscape(p.PairID)+"/"+suffix)
+	m, err := doctorPairGET(ctx, s, a, p, accessQuery(s, p, "/v2/pairs/"+url.PathEscape(p.PairID)+"/"+suffix))
 	if errors.Is(err, errDoctorPairChanged) {
 		return doctorFact("unknown", "pair_changed", "configuration")
 	}

@@ -24,6 +24,7 @@ interactions and replies negotiate their versions independently.
 | Receive an asynchronous Quick Command completion | [Notification envelope v3](notification-v3.md) |
 | Submit a Quick Command or read its result | [Job control](quick-command-job-v1.md) and [result receipt](quick-command-result-v1.md) |
 | Discover workspaces over SSH | [Workspace discovery](workspace-discovery.md) |
+| Configure remote interactions for one Pair | [Remote access v1](remote-access-v1.md) |
 | Answer a native request | [Interaction wire v1](interaction-v1.md) |
 | Reply to a running Agent or append to a verified Codex thread | [Ordinary replies v1](reply-v1.md) and [Codex thread append v2](reply-v2.md) |
 | Authenticate optional runtime presence | [Presence v1](runtime-presence-v1.md) and [local lifecycle](cli-reference.md#local-remote-runtime-management) |

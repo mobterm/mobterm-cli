@@ -17,7 +17,7 @@ The local writer lock serializes all audience claims. A private atomic record st
 
 ## Discovery, authorization and configuration
 
-Use `status --installation-json --read-only` over the verified SSH path. A compatible CLI advertises `reply_protocols:[1,2]` and `reply_modes:["thread_append"]`. This capability uses the existing cloud `codex/followupMessage` grant and an independent, explicitly enabled local Pair scope. Authorizing async follow-up alone grants no append access.
+Use `status --installation-json --read-only` over the verified SSH path. A compatible CLI advertises `reply_protocols:[1,2]` and `reply_modes:["thread_append"]`. On a legacy Pair this capability uses the existing cloud `codex/followupMessage` grant and an independent, explicitly enabled local Pair scope. Authorizing async follow-up alone grants no append access. On a [unified Pair](remote-access-v1.md) one explicit standard grant activates both local scopes. The individual source and lease checks still apply.
 
 The SSH commands use one big-endian uint32 length followed by strict UTF-8 JSON and EOF, with a 128 KiB frame limit. Operate on the current authenticated Pair. `reply configuration --stdin-frame` takes `v:2,mode:"thread_append",pair_id`. The response echoes those fields and the installation ID, with `activations` and `revisions` for the Codex append scope and `async_enabled` for the existing local async scope. The v1 command keeps its own Agent map.
 

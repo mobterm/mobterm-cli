@@ -20,7 +20,7 @@ network failure are unavailable, not permission to downgrade. An explicit old-AP
 404 or a complete disabled receipt permits v1 selection before admission. API
 admission and delivery check the current capability generation again.
 
-`PATCH /v2/pairs/:pair/policy` is management-only and requires all policy and
+For legacy Pairs, `PATCH /v2/pairs/:pair/policy` is management-only and requires all policy and
 approval fields plus the expected `policy_generation`. Abnormal end reminders
 and mobile approval default off. Enabling one Agent's approval does not enable
 generic needs-input reminders or another Agent. Since Agent identity is encrypted,
@@ -223,7 +223,7 @@ single-origin count; instantaneous lock-screen consistency is not promised.
 
 ## Native approval over SSH
 
-Default-off local per-Agent opt-in accompanies remote policy. After an explicit
+On a legacy Pair, default-off local per-Agent opt-in accompanies remote policy. Unified Pairs use the [Pair-level remote-access profile](remote-access-v1.md) and its local commit. After an explicit
 App change, `approval configure --stdin-frame` accepts
 `{v:2,pair_id,agent,enabled,policy_generation}` and verifies the current remote
 receipt before enabling. Local opt-in survives unrelated Pair policy updates;
@@ -313,6 +313,22 @@ eligible Pair releases the waiter. Consumption rechecks target, live process,
 deadline and current authenticated eligibility; an ambiguous consumed allow is
 never replayed. API revocation and native consumption are not a cross-system
 atomic transaction and cannot recall a decision already handed to the host.
+
+A CLI advertising `approval_receipt_protocols:[1]` supports
+`approval status --stdin-frame`. Sign the original v3 Pair, request, digest,
+decision ID, policy generation and expiry with the separate action `status`.
+Only the Pair that recorded this exact decision may query it. The response
+echoes those identifiers, original action and state without the operation body.
+The Pair must still authenticate at the server. The request need not remain
+pending or eligible for a new decision. A missing or mismatched receipt leaves
+delivery unknown and never permits a resend.
+
+For OpenCode, each native permission produces one held interaction. A Pair
+eligible for interaction approval receives its interaction hint. A Pair eligible
+only for legacy approval receives the v3 projection of the same request, with
+its own digest and only allow-once or release. Either wire claims the same
+private record under the same lock. Final native authorization checks the
+original deciding Pair's grant and the adapter rechecks the native permission.
 
 Full operation JSON is scrubbed at terminal transitions; expired records are
 scrubbed on next cleanup and receipts retained up to one hour after expiry for

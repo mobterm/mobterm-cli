@@ -37,7 +37,7 @@ for decisions without an answer. The bytes and decision ID are frozen at the
 first explicit submission. A same-ID/different-body request is a conflict.
 Release uses action `release` and competes with dispatch under the same lock.
 
-`configure` accepts `{v:1,pair_id,agent,kind,enabled,policy_generation}`. Enabling
+[Unified Pair consent](remote-access-v1.md) activates the reviewed standard kinds together. On legacy Pairs, `configure` accepts `{v:1,pair_id,agent,kind,enabled,policy_generation}`. Enabling
 requires a fresh remote grant and records local explicit opt-in. Old approvals
 cannot authorize a new kind. Disabling prevents dispatch and cancels an existing
 decision from that pairing; other original participating pairings retain their
@@ -196,7 +196,7 @@ expires_at,unavailable_reason?}`; it never includes full questions or answers.
 Each reminder freezes its own hint instead of selecting the run's newest request.
 Ciphertext/APNs limits and AAD stay unchanged. Old clients ignore the optional
 hint and retain Jump to; new clients against an old API/CLI keep old functionality
-and cannot enable new actions. Old policy writes preserve the new matrix but
+and cannot enable new actions. On legacy Pairs, old policy writes preserve the new matrix but
 advance shared generation. Read-only unsupported hints never bypass the ordinary
 needs_input notification policy. Revocation/disable invalidates not-yet-delivered
 actions; already delivered actions cannot be recalled.

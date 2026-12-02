@@ -64,19 +64,8 @@ type replyActivation struct {
 }
 type replyActivations map[string]map[string]replyActivation
 
-func localReplyActivations(s Store) (replyActivations, error) {
-	m := replyActivations{}
-	err := s.readJSON("reply-activations-v1.json", &m)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	if m == nil {
-		return nil, errors.New("invalid_reply_configuration")
-	}
-	return m, err
-}
 func removeReplyActivationLocked(s Store, pair, agent string) error {
-	m, err := localReplyActivations(s)
+	m, err := readPairMap[map[string]replyActivation](s, "reply-activations-v1.json")
 	if err != nil {
 		return err
 	}
@@ -212,6 +201,9 @@ func replyConfiguration(ctx context.Context, s Store, api API, op string, in io.
 	if err != nil || !hmac.Equal([]byte(proof), []byte(f.Proof)) {
 		return nil, errors.New("reply_proof_mismatch")
 	}
+	if err := legacyWriterAllowed(s, f.Pair); err != nil {
+		return nil, err
+	}
 	if *f.Enabled {
 		grant, err := interactionCapabilities(ctx, s, api, p)
 		if err != nil {
@@ -230,7 +222,10 @@ func replyConfiguration(ctx context.Context, s Store, api API, op string, in io.
 	if err != nil || current != p {
 		return nil, errors.New("pair_changed")
 	}
-	m, err := localReplyActivations(s)
+	if err := legacyWriterAllowed(s, f.Pair); err != nil {
+		return nil, err
+	}
+	m, err := readPairMap[map[string]replyActivation](s, "reply-activations-v1.json")
 	if err != nil {
 		return nil, err
 	}

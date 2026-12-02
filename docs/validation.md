@@ -23,6 +23,14 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Pair remote interaction consent
+
+Run `go test -race ./internal/cli -run TestRemoteAccess -count=1` for signed
+SSH frames against a local TLS service fixture. The tests cover legacy reads,
+atomic activation, other-Pair isolation, operation replay, proof checks,
+interrupted cleanup, offline deny and retirement. The [protocol](remote-access-v1.md)
+describes the separate evidence needed for a live native action.
+
 ## Agent integration ownership
 
 Run the focused ownership checks from the repository root:
@@ -146,8 +154,11 @@ python3 tests/select_agent_samples_test.py
 python3 tests/darwin_codex_test.py
 npm ci --prefix scripts/native-adapter-tests --ignore-scripts --no-audit --no-fund
 node scripts/test-native-adapters.mjs
-node scripts/test-native-reply.mjs
 ```
+
+The adapter runner invokes the source-bound native reply suite first. To
+run just that suite, use
+`node --input-type=module -e "import { testNativeReply } from './scripts/test-native-reply.mjs'; await testNativeReply()"`.
 
 For the real Codex TUI and shared daemon, supply the verified standalone
 Codex 0.171.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness

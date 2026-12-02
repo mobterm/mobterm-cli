@@ -12,7 +12,7 @@ action API, host mode and source binding.
 | OpenCode V2 | 2.2.5 TUI plugin | 2.2.5, current root session, execution and location |
 | Pi | 1.4.0 extension-owned gate | 1.5.1, idle extension in the verified session and settled run |
 
-Codex append uses a verified completion notification and its own default-off local grant. It can queue behind active work, a Question or approval, or wait for the user to restore an unloaded thread. See [reply v2](reply-v2.md).
+[Pair remote access](remote-access-v1.md) coordinates these native scopes after explicit consent. The optional Pi tool gate requires a separate decision. Codex append uses a verified completion notification and its own default-off local grant. It can queue behind active work, a Question or approval, or wait for the user to restore an unloaded thread. See [reply v2](reply-v2.md).
 
 For Claude, OpenCode and Pi follow [reply wire v1](reply-v1.md). A real host event
 registers one source. After its initial helper exits, an authorized inspection

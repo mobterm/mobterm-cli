@@ -1,5 +1,7 @@
 # Agent and terminal compatibility
 
+The [Pair remote access profile](remote-access-v1.md) lists supported actions and their independent local activation, session and native-load requirements.
+
 ## Reading scope
 
 The table records fixed notification references as of November 23, 2026.
