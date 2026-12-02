@@ -3,7 +3,7 @@
 ## Reading scope
 
 The table records fixed notification references as of November 23, 2026.
-Each action also checks its runtime capabilities.
+Each action also checks its runtime capabilities. The [minimum-version evidence](#minimum-version-evidence) records the source and package investigations behind the floors. Dated mixed-version and ownership sections still apply to the combinations they describe.
 For current v2 observation and legacy approval behavior, see
 [negotiated state and approval](#negotiated-state-and-approval-2026-10-31); for
 new request/answer actions, use the per-action minimum versions and runtime schemas in
@@ -134,96 +134,6 @@ alone still does not prove either completion or an actionable human wait.
 | tmux ≥3.2 | Client `-V` and server `#{version}` in structured `list-panes` | Exact socket/server/session/window/pane; linked membership ambiguity rejected |
 
 tmux release suffixes such as `3.2a` are patch revisions. Herdr prereleases sort below the corresponding release. A malformed version is reported separately from a version below the minimum. Both policies include future major releases.
-
-## Minimum-version evidence
-
-### Codex: resume-safe native notify identity
-
-The field boundary alone is insufficient: 0.46.0 lacks `thread-id`; 0.47.0 has
-thread/turn fields but reuses process-local submission counters after restart.
-The adjacent rejected version 0.99.0 still initializes `next_id` to zero,
-`submit` increments it, resume preserves `conversation_id`, and the native final
-notification uses that submission ID. A different turn after resuming the same
-thread can therefore collide with a prior cached Mobterm event.
-
-Official commit
-[`641d5268fa581bbdff401e5e8e8cc346976b92fd`](https://github.com/openai/codex/commit/641d5268fa581bbdff401e5e8e8cc346976b92fd)
-replaces that counter with UUID v7 per live submission. `git tag --contains` with
-numeric stable-tag sorting establishes **rust-v0.100.0** as the first containing
-stable tag. Tag names and commit IDs are distinct:
-
-- [0.99.0 / `ec9f76ce4f854c7d4f3c78c9b1bacbe128df286e`](https://github.com/openai/codex/blob/ec9f76ce4f854c7d4f3c78c9b1bacbe128df286e/codex-rs/core/src/codex.rs):
-  `Codex::spawn/submit`, `Session::new` and `InitialHistory::Resumed` show the old boundary.
-- [0.100.0 / `8272f9a71ee7364d8de992418103628f8a17eb6f`](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/core/src/codex.rs):
-  `submit` uses a fresh UUID; resumed history preserves the thread, not the ID of
-  a new submission. At final sampling (`!needs_follow_up`), `run_turn` dispatches
-  `AfterAgent` using that same `turn_context.sub_id`.
-- [0.100.0 native serializer/command](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/hooks/src/user_notification.rs)
-  maps AfterAgent to `agent-turn-complete` with `thread-id` / `turn-id`, then
-  appends exactly one JSON argv to the configured `notify` argv. The configuration
-  maps `config.notify` into `HooksConfig.legacy_notify_argv`.
-- [0.163.0 / `83086188ae0614bd882818ff1aa23f3194962012`](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/session/turn.rs)
-  calls `run_legacy_after_agent_hook` after final sampling/Stop continuation checks.
-  [hook_runtime.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/hook_runtime.rs)
-  sends the thread and `turn_context.sub_id` to
-  [legacy_notify.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/hooks/src/legacy_notify.rs).
-  `SessionIo` in `core/src/session/mod.rs` uses `new_submission_id()` (UUID v7)
-  for new input; recovery can preserve an existing turn ID for the same turn.
-
-This is evidence for the actual native notify chain, not an app-server type.
-Mobterm keeps IDs opaque; it neither enforces UUID spelling nor fabricates IDs,
-reads transcripts, resets caches or adds a time window. Reentry of the same source
-thread/turn retains the encrypted envelope; a new turn after resume has a new
-source identity. Tests model that boundary; they are not real upstream resume runs.
-
-### Claude Code: versioned package dispatch, not changelog inference
-
-Official npm packages were downloaded with their registry SHA-512 integrity
-verified. The full executable source in `package/cli.js` was inspected through
-construction, matching, command dispatch, idle scheduling, human-wait UI and
-prompt submission. The changelog's 2.0.37 matcher announcement is later than the
-actual package boundary. Current documentation alone does not establish old behavior.
-
-| Official package | Tarball SHA-256 | cli.js SHA-256 |
-| --- | --- | --- |
-| [2.0.35](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.0.35.tgz) | `5936d45befa5d19c9f0f939333dd1efa5288580182609eef0e60c15cdd13b4ec` | `527e5613e9f98ec45b31b93787ba8c3c575beeaba917f3e9e858e262bca7ff24` |
-| [2.0.36](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.0.36.tgz) | `42095aacc8e39d8b7d5c0162fb44d873a1cc39430681269bac492c004cfd0e13` | `d92ccfd43b894d8328b94f74011ad4a8a9efd94066650fc5725e1c10322ff869` |
-
-Locations below are zero-based character offsets in that exact 2.0.36 `cli.js`
-(UTF-8 decoded); names are minifier-local, not a supported API:
-
-- `ER` (9933189) supplies the current `session_id`; `Mp1` (9948282) constructs
-  `hook_event_name: Notification` and copies the caller's `notificationType` to
-  `notification_type`. In 2.0.35, `Kp1` (9937104) constructs only message/title:
-  it cannot satisfy this adapter and is the adjacent rejected version.
-- `cB0` (9939906) selects Notification matchers using the input's
-  `notification_type`; `pB0` (9945690) serializes it and calls `dB0` / `V2I`
-  (9937142 / 9937330), which spawns the configured command and writes JSON stdin.
-  This checks actual control/data flow rather than the mere presence of strings.
-- `Ye1` (9948677) adds `UserPromptSubmit` using the same `ER` session identity;
-  the prompt flow iterates it before the model query (9089223).
-- The idle UI sends `idle_prompt` when no active response/background work requires
-  attention and the native inactivity threshold has elapsed (9206611); the default
-  threshold is 60000 ms. The permission UI passes `permission_prompt` (8006310)
-  and the MCP form UI passes `elicitation_dialog` (8009907) to `qoA` (7694990).
-  Its one-shot inactivity polling uses 6000 ms and calls `Tr` → `Mp1`.
-
-An isolated probe evaluated the unmodified extracted `ER`, `Mp1`, `cB0` functions
-with controlled session/settings/process boundaries. Only the three configured
-notification types reached a child process; its allowlisted JSON had the same
-session and Notification event name. This is controlled function evidence,
-**not** an authenticated interactive Claude lifecycle observation. Samples retained
-only `session_id`, `hook_event_name`, `notification_type`; messages and transcripts
-were discarded. The allowlisted contract is:
-
-```json
-{"session_id":"controlled-session","hook_event_name":"Notification","notification_type":"permission_prompt"}
-```
-
-All three supported types already exist at this minimum; no completion or human
-wait is fabricated to emulate a missing native capability. Later optional types,
-including URL elicitation and background agent-view notifications, remain outside
-the adapter. A future type is ignored, never inferred from message text.
 
 ## Verification scope
 
@@ -738,3 +648,93 @@ The base activity budget remains 4096 bytes, with up to eight queued events,
 one notification process and the existing child deadline. Only completion adds
 bounded base64 assistant text or the explicit over-limit marker. The whole
 local packet stays within 1 MiB. No change to remote grants, envelope or APNs.
+
+## Minimum-version evidence
+
+### Codex: resume-safe native notify identity
+
+The field boundary alone is insufficient: 0.46.0 lacks `thread-id`; 0.47.0 has
+thread/turn fields but reuses process-local submission counters after restart.
+The adjacent rejected version 0.99.0 still initializes `next_id` to zero,
+`submit` increments it, resume preserves `conversation_id`, and the native final
+notification uses that submission ID. A different turn after resuming the same
+thread can therefore collide with a prior cached Mobterm event.
+
+Official commit
+[`641d5268fa581bbdff401e5e8e8cc346976b92fd`](https://github.com/openai/codex/commit/641d5268fa581bbdff401e5e8e8cc346976b92fd)
+replaces that counter with UUID v7 per live submission. `git tag --contains` with
+numeric stable-tag sorting establishes **rust-v0.100.0** as the first containing
+stable tag. Tag names and commit IDs are distinct:
+
+- [0.99.0 / `ec9f76ce4f854c7d4f3c78c9b1bacbe128df286e`](https://github.com/openai/codex/blob/ec9f76ce4f854c7d4f3c78c9b1bacbe128df286e/codex-rs/core/src/codex.rs):
+  `Codex::spawn/submit`, `Session::new` and `InitialHistory::Resumed` show the old boundary.
+- [0.100.0 / `8272f9a71ee7364d8de992418103628f8a17eb6f`](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/core/src/codex.rs):
+  `submit` uses a fresh UUID; resumed history preserves the thread, not the ID of
+  a new submission. At final sampling (`!needs_follow_up`), `run_turn` dispatches
+  `AfterAgent` using that same `turn_context.sub_id`.
+- [0.100.0 native serializer/command](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/hooks/src/user_notification.rs)
+  maps AfterAgent to `agent-turn-complete` with `thread-id` / `turn-id`, then
+  appends exactly one JSON argv to the configured `notify` argv. The configuration
+  maps `config.notify` into `HooksConfig.legacy_notify_argv`.
+- [0.163.0 / `83086188ae0614bd882818ff1aa23f3194962012`](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/session/turn.rs)
+  calls `run_legacy_after_agent_hook` after final sampling/Stop continuation checks.
+  [hook_runtime.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/hook_runtime.rs)
+  sends the thread and `turn_context.sub_id` to
+  [legacy_notify.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/hooks/src/legacy_notify.rs).
+  `SessionIo` in `core/src/session/mod.rs` uses `new_submission_id()` (UUID v7)
+  for new input; recovery can preserve an existing turn ID for the same turn.
+
+This is evidence for the actual native notify chain, not an app-server type.
+Mobterm keeps IDs opaque; it neither enforces UUID spelling nor fabricates IDs,
+reads transcripts, resets caches or adds a time window. Reentry of the same source
+thread/turn retains the encrypted envelope; a new turn after resume has a new
+source identity. Tests model that boundary; they are not real upstream resume runs.
+
+### Claude Code: versioned package dispatch, not changelog inference
+
+Official npm packages were downloaded with their registry SHA-512 integrity
+verified. The full executable source in `package/cli.js` was inspected through
+construction, matching, command dispatch, idle scheduling, human-wait UI and
+prompt submission. The changelog's 2.0.37 matcher announcement is later than the
+actual package boundary. Current documentation alone does not establish old behavior.
+
+| Official package | Tarball SHA-256 | cli.js SHA-256 |
+| --- | --- | --- |
+| [2.0.35](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.0.35.tgz) | `5936d45befa5d19c9f0f939333dd1efa5288580182609eef0e60c15cdd13b4ec` | `527e5613e9f98ec45b31b93787ba8c3c575beeaba917f3e9e858e262bca7ff24` |
+| [2.0.36](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.0.36.tgz) | `42095aacc8e39d8b7d5c0162fb44d873a1cc39430681269bac492c004cfd0e13` | `d92ccfd43b894d8328b94f74011ad4a8a9efd94066650fc5725e1c10322ff869` |
+
+Locations below are zero-based character offsets in that exact 2.0.36 `cli.js`
+(UTF-8 decoded); names are minifier-local, not a supported API:
+
+- `ER` (9933189) supplies the current `session_id`; `Mp1` (9948282) constructs
+  `hook_event_name: Notification` and copies the caller's `notificationType` to
+  `notification_type`. In 2.0.35, `Kp1` (9937104) constructs only message/title:
+  it cannot satisfy this adapter and is the adjacent rejected version.
+- `cB0` (9939906) selects Notification matchers using the input's
+  `notification_type`; `pB0` (9945690) serializes it and calls `dB0` / `V2I`
+  (9937142 / 9937330), which spawns the configured command and writes JSON stdin.
+  This checks actual control/data flow rather than the mere presence of strings.
+- `Ye1` (9948677) adds `UserPromptSubmit` using the same `ER` session identity;
+  the prompt flow iterates it before the model query (9089223).
+- The idle UI sends `idle_prompt` when no active response/background work requires
+  attention and the native inactivity threshold has elapsed (9206611); the default
+  threshold is 60000 ms. The permission UI passes `permission_prompt` (8006310)
+  and the MCP form UI passes `elicitation_dialog` (8009907) to `qoA` (7694990).
+  Its one-shot inactivity polling uses 6000 ms and calls `Tr` → `Mp1`.
+
+An isolated probe evaluated the unmodified extracted `ER`, `Mp1`, `cB0` functions
+with controlled session/settings/process boundaries. Only the three configured
+notification types reached a child process; its allowlisted JSON had the same
+session and Notification event name. This is controlled function evidence,
+**not** an authenticated interactive Claude lifecycle observation. Samples retained
+only `session_id`, `hook_event_name`, `notification_type`; messages and transcripts
+were discarded. The allowlisted contract is:
+
+```json
+{"session_id":"controlled-session","hook_event_name":"Notification","notification_type":"permission_prompt"}
+```
+
+All three supported types already exist at this minimum; no completion or human
+wait is fabricated to emulate a missing native capability. Later optional types,
+including URL elicitation and background agent-view notifications, remain outside
+the adapter. A future type is ignored, never inferred from message text.

@@ -141,6 +141,8 @@ and `cooldown_until` (Unix seconds). A held lifetime lock and unconfirmed IPC pr
 `health=ready` while the relay is offline. Only fresh signed Pair evidence verifies
 that a business route is available.
 
+**Current supervision policy.** The following timings bound local work and automatic recovery. Any tuning must still honor manual stop, verify the service identity on each admission and prevent restart storms.
+
 While the configuration store is busy, a session-managed process retries admission
 locally. Each lock wait has a three-second budget. The process releases its
 lifecycle locks between attempts, backs off from 250 ms to five seconds and

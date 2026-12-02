@@ -64,4 +64,8 @@ The [wire fixture](../testdata/reply-v2.json) supplies the full message/configur
 
 Receipts echo the notification identity, mode and operation nonce. The winning receipt includes the decision ID, client ID, digest, activation revision, generation and lease. `ack_confirmed` records a verified add ACK, and `queue_id` records a positively observed item. A failed current lookup preserves prior evidence and can return `current_state_unconfirmed`. A queue disappearance supplies no proof of admission or completion.
 
-The CLI uses metadata-only thread/read and same-thread queue/list discovery. Status examines at most four pages each of queue/list (100 records/page) and thread/items/list (16 records/page), within a three-second search budget, a 2 MiB per-frame cap, a 4 MiB connection read budget and the command deadline. Query responses expose only the matching decision’s evidence. No endpoint, native history or reply body is sent to the Worker or APNs. Daemon restarts preserve the local receipt and preclude further observation through the replacement instance. The helper never starts or resumes a thread, steers a turn, injects terminal keys or retries an add.
+Query responses expose only the matching decision’s evidence. No endpoint, native history or reply body is sent to the Worker or APNs. Daemon restarts preserve the local receipt and preclude further observation through the replacement instance. The helper never starts or resumes a thread, steers a turn, injects terminal keys or retries an add.
+
+### Current native lookup budget
+
+The CLI uses metadata-only thread/read and same-thread queue/list discovery. Status examines at most four pages each of queue/list (100 records/page) and thread/items/list (16 records/page), within a three-second search budget, a 2 MiB per-frame cap, a 4 MiB connection read budget and the command deadline. Search exhaustion leaves unobserved native state unconfirmed.
