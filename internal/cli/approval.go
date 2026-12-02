@@ -178,7 +178,7 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 		}
 		err = s.writeJSON("approval-policy-v2.json", m)
 		if err == nil && !f.Enabled {
-			err = releaseDisabledApprovalsLocked(s, m)
+			err = settleDisabledRequestsLocked(s, f.PairID, f.Agent, "")
 		}
 		return map[string]any{"v": 2, "enabled": f.Enabled, "configuration_saved": err == nil, "loaded": "unknown", "trust": "native_review_required"}, err
 	}
@@ -695,44 +695,6 @@ func finishApproval(s Store, id, state string) error {
 		}
 	}
 	return resolveApprovalActivityLocked(s, r)
-}
-
-// Caller owns Store.lock. The configuration write precedes this sweep; waiters
-// also recheck that durable policy, so a crash cannot preserve old authority.
-func releaseDisabledApprovalsLocked(s Store, configured map[string]map[string]int64) error {
-	entries, err := os.ReadDir(s.Dir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !stringsHasApproval(entry.Name()) {
-			continue
-		}
-		r, err := approvalRead(s, entry.Name()[9:len(entry.Name())-5])
-		if err != nil {
-			return err
-		}
-		if r.State != "pending" && r.State != "decision_recorded" {
-			continue
-		}
-		enabled := false
-		for pid := range r.Pairs {
-			if configured[pid][r.Agent] > 0 {
-				enabled = true
-			}
-		}
-		if !enabled {
-			r.State = "released"
-			r.OperationJSON = ""
-			if err = s.writeJSON(entry.Name(), r); err != nil {
-				return err
-			}
-			if err = resolveApprovalActivityLocked(s, r); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // New requests carry exact run attribution. Legacy records without it cannot

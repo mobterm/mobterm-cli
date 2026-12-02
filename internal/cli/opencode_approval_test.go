@@ -10,7 +10,7 @@ import (
 )
 
 func TestOpenCodeLegacyAndInteractionShareNativeDecision(t *testing.T) {
-	for _, winner := range []string{"legacy", "interaction", "race", "legacy-release"} {
+	for _, winner := range []string{"legacy", "interaction", "race", "legacy-release", "modern-after-legacy-off", "legacy-after-interaction-off", "last-legacy-off"} {
 		t.Run(winner, func(t *testing.T) {
 			s, api, pairs, seed := interactionTestSetupWithApprovals(t, true)
 			if err := os.Remove(s.Dir + "/interaction-" + seed.RequestID + ".json"); err != nil {
@@ -22,9 +22,15 @@ func TestOpenCodeLegacyAndInteractionShareNativeDecision(t *testing.T) {
 			if err := s.writeJSON("approval-policy-v2.json", map[string]map[string]int64{legacy.PairID: {"opencode": 3}}); err != nil {
 				t.Fatal(err)
 			}
-			grant := localAccess{Binding: accessBinding(modern), Operation: randomID(), Revision: 1, Generation: 3, Enabled: true, Token: randomID()}
-			if err := s.writeJSON(accessFile, accessRows{modern.PairID: grant}); err != nil {
-				t.Fatal(err)
+			if winner == "legacy-after-interaction-off" || winner == "last-legacy-off" {
+				if err := s.writeJSON("interaction-policy-v1.json", InteractionPolicy{modern.PairID: {"opencode": {"approval": 1}}}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				grant := localAccess{Binding: accessBinding(modern), Operation: randomID(), Revision: 1, Generation: 3, Enabled: true, Token: randomID()}
+				if err := s.writeJSON(accessFile, accessRows{modern.PairID: grant}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			raw := json.RawMessage(`{"id":"perm-1","sessionID":"session","action":"edit","resources":["file"]}`)
 			spec := InteractionSpec{Kind: "approval", NativeID: "perm-1", AgentVersion: "2.2.5", ToolName: "permission", NativeInput: raw, ToolInput: raw, SupportedActions: []string{"allow_once", "release"}}
@@ -94,9 +100,26 @@ func TestOpenCodeLegacyAndInteractionShareNativeDecision(t *testing.T) {
 				_, e := interactionCommand(ctx, s, api, "respond", bytes.NewReader(interactionFrameBytes(mf)))
 				return e
 			}
+			switch winner {
+			case "modern-after-legacy-off":
+				revokeTestScope(t, s, legacy.PairID, "opencode", "")
+			case "legacy-after-interaction-off", "last-legacy-off":
+				revokeTestScope(t, s, modern.PairID, "opencode", "approval")
+				if winner == "last-legacy-off" {
+					revokeTestScope(t, s, legacy.PairID, "opencode", "")
+					final, err := interactionRead(s, r.RequestID)
+					if err != nil || final.State != "native_cancelled" || final.OwnerToken != r.OwnerToken || final.Frame != nil || final.RequestJSON != "" {
+						t.Fatal("last original OpenCode recipient did not cancel", final.State, err)
+					}
+					if callModern() == nil || callLegacy("allow_once") == nil {
+						t.Fatal("revoked audience claimed the shared permission")
+					}
+					return
+				}
+			}
 			want := "allow_once"
 			switch winner {
-			case "legacy", "legacy-release":
+			case "legacy", "legacy-release", "legacy-after-interaction-off":
 				if winner == "legacy-release" {
 					want = "release"
 				}
@@ -106,7 +129,7 @@ func TestOpenCodeLegacyAndInteractionShareNativeDecision(t *testing.T) {
 				if callModern() == nil {
 					t.Fatal("second protocol won")
 				}
-			case "interaction":
+			case "interaction", "modern-after-legacy-off":
 				if e := callModern(); e != nil {
 					t.Fatal(e)
 				}

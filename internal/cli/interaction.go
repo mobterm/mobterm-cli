@@ -334,30 +334,8 @@ func interactionConfigure(ctx context.Context, s Store, api API, in io.Reader) (
 				return nil, e
 			}
 		}
-		entries, e := os.ReadDir(s.Dir)
-		if e != nil {
-			return nil, e
-		}
-		for _, entry := range entries {
-			if id, ok := interactionFileID(entry.Name()); ok {
-				r, e := interactionRead(s, id)
-				if e != nil {
-					return nil, e
-				}
-				if r.Agent != f.Agent || r.Kind != f.Kind || r.State != "pending" && r.State != "decision_recorded" {
-					continue
-				}
-				if !r.hasLocalParticipant(s, m) || r.Frame != nil && r.Frame.PairID == f.PairID && r.Pairs[f.PairID] > 0 {
-					r.State = "native_cancelled"
-					r.RequestJSON = ""
-					if r.Frame != nil {
-						r.Frame.ResponseJSON = ""
-					}
-				}
-				if e = saveInteractionTransitionLocked(s, r); e != nil {
-					return nil, e
-				}
-			}
+		if err := settleDisabledRequestsLocked(s, f.PairID, f.Agent, f.Kind); err != nil {
+			return nil, err
 		}
 	}
 	return map[string]any{"v": 1, "enabled": f.Enabled, "configuration_saved": true, "loaded": "unknown"}, nil

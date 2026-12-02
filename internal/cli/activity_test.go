@@ -213,12 +213,7 @@ func TestApprovalCASAcrossPairsAndDisableRelease(t *testing.T) {
 	if _, err = approvalCommand(ctx, s, api, "decide", bytes.NewReader(framed(frames[winner]))); err != nil {
 		t.Fatal("idempotent decision failed", err)
 	}
-	unlock, _ := s.lock(ctx)
-	err = releaseDisabledApprovalsLocked(s, map[string]map[string]int64{})
-	unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	revokeTestScope(t, s, frames[winner].PairID, "codex", "")
 	saved, err := approvalRead(s, request.RequestID)
 	if err != nil || saved.State != "released" || saved.OperationJSON != "" {
 		t.Fatal("disable failed to release and scrub", saved.State, err)

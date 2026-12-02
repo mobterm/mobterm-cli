@@ -93,6 +93,11 @@ to the two existing approval/interaction capability GETs. The negotiated
 projection requires an exact match. Old senders and a host still waiting for
 local apply receive no migrated business rights. Pure notification preference
 updates have an independent service revision and preserve pending requests.
+Revoking a legacy scope removes that Pair's authority. A pending request stays
+available to its other original, still-authorized recipients, including either
+wire audience of a shared OpenCode permission. When its last recipient loses
+access, the host releases or cancels the request. An already recorded choice
+remains bound to its original winner.
 Changing access, retiring the Pair or replacing the installation invalidates
 outstanding authority. Before each new POST of an actionable reminder, the outbox checks the original
 request, current local and cloud authority, live source and expiry. A queued
