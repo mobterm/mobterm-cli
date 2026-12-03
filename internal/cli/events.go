@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 type hookInput struct {
@@ -78,13 +77,6 @@ func parseEvent(ctx context.Context, s Store, source string, payload []byte) (ki
 		}
 		if strings.IndexFunc(p.ThreadID, unicode.IsControl) >= 0 || strings.IndexFunc(p.TurnID, unicode.IsControl) >= 0 {
 			return "", "", errors.New("invalid_codex_identity")
-		}
-		origin := codexCompletionOrigin(ctx, p.ThreadID)
-		if ctx.Err() != nil {
-			return "", "", ctx.Err()
-		}
-		if origin != codexOriginRoot {
-			return "", "", codexOriginError(origin)
 		}
 		return "turn_completed", digest("codex\x00" + p.ThreadID + "\x00" + p.TurnID), nil
 	case "claude":
@@ -204,15 +196,23 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 			return nil, nil
 		}
 	}
+	var completion Activity
 	l := Locator{V: 1, InstallationID: id, Backend: "test"}
 	if !test {
 		l, err = captureHookTarget(ctx, id, source, false)
-		if err != nil && source == "codex" && kind == "turn_completed" {
-			activity, _, parseErr := parseActivity(ctx, s, source, payload)
+		if source == "codex" && kind == "turn_completed" {
+			var input activityInput
+			var parseErr error
+			completion, input, parseErr = parseActivity(ctx, s, source, payload)
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			return nil, publishUnboundCodexCompletion(ctx, s, a, id, activity, err)
+			if err != nil {
+				return nil, publishUnboundCodexCompletion(ctx, s, a, id, completion, err)
+			}
+			if ok, gateErr := admitCodexActivity(ctx, s, l, &completion, input); !ok || gateErr != nil {
+				return nil, gateErr
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -229,26 +229,18 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 	}
 	summary := ""
 	var body *assistantBody
-	if kind == "turn_completed" {
+	if completion.Reminder == "turn_completed" {
+		summary, body = completion.Summary, &completion.Body
+	}
+	if source == "claude" && kind == "turn_completed" {
 		var input hookInput
 		_ = json.Unmarshal(payload, &input)
-		if source == "codex" {
-			summary = cleanMessageSummary(input.LastAssistantMessage)
-			current := assistantBody{}
-			if utf8.Valid(payload) {
-				current = newAssistantBody(input.LastAssistantMessage)
-			}
-			body = &current
+		cycle, _, candidate, e := claudeCycleEvent(ctx, s, input.SessionID, input.TranscriptPath, "read", "", input.PromptID)
+		if e != nil {
+			return nil, e
 		}
-		if source == "claude" {
-			cycle, _, candidate, e := claudeCycleEvent(ctx, s, input.SessionID, input.TranscriptPath, "read", "", input.PromptID)
-			err = e
-			if digest("claude\x00"+digest(input.SessionID)+"\x00"+cycle+"\x00completed") == identity {
-				summary = candidate
-			}
-			if err != nil {
-				return nil, err
-			}
+		if digest("claude\x00"+digest(input.SessionID)+"\x00"+cycle+"\x00completed") == identity {
+			summary = candidate
 		}
 	}
 	if source == "opencode" || source == "pi" {
@@ -270,13 +262,7 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 			continue
 		}
 
-		var reply *replyBinding
-		if source == "codex" && kind == "turn_completed" {
-			var input hookInput
-			if json.Unmarshal(payload, &input) == nil {
-				reply = replyIntentBinding(Activity{Agent: source, Session: input.ThreadID, Run: input.TurnID, Instance: input.ThreadID, Occurrence: identity, Reminder: kind}, l, p, "")
-			}
-		}
+		reply := replyIntentBinding(completion, l, p, "")
 		d, e := enqueueBoundDelivery(ctx, s, p, kind, identity, l, source, summary, nil, body, reply, nativeSource)
 		if e != nil {
 			lastErr = e

@@ -44,7 +44,7 @@ func currentNotificationRequest(s Store, h *InteractionHint, pair string) (Inter
 	if err != nil || r.Digest != h.Digest || r.Kind != h.Kind || r.ExpiresAt != h.ExpiresAt || r.ExpiresAt <= time.Now().Unix() || r.State != "pending" || r.Pairs[pair] <= 0 || !interactionAlive(r) || !interactionSourceCurrent(s, r) {
 		return r, false
 	}
-	m, err := localInteractions(s)
+	m, err := localInteractions(s, pair)
 	return r, err == nil && m[pair][r.Agent][r.Kind] > 0 && accessGenerationCurrent(s, pair, r.Pairs[pair])
 }
 func interactionNotificationValid(s Store, h *InteractionHint, pair string) bool {

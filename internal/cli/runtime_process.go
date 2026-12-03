@@ -290,6 +290,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	runCtx, cancel := context.WithCancel(ctx)
 	journalDone := make(chan struct{})
 	go func() { defer close(journalDone); runRuntimeJournalCleanup(runCtx, s, key) }()
+	quickDone := make(chan struct{})
+	go func() { defer close(quickDone); runRuntimeQuickCompletions(runCtx, s, r) }()
 	var networkDone chan struct{}
 	var closeNetwork context.CancelFunc
 	var networkCredential string
@@ -334,7 +336,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		cancel()
 		// This loop is the daemon's process entry. A worker that cannot drain
 		// after cancellation must not keep a stuck service alive indefinitely.
-		if !waitForDrain(journalDone) || closeNetwork != nil && !waitForDrain(networkDone) {
+		if !waitForDrain(journalDone) || !waitForDrain(quickDone) || closeNetwork != nil && !waitForDrain(networkDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 	}()

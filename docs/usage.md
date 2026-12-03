@@ -109,7 +109,9 @@ account shell and compatible App, CLI and service with an eligible notification
 registration for that exact paired installation. The one-shot worker captures
 bounded output from the command itself. The completion notice and the
 [encrypted result](quick-command-result-v1.md) have separate roles.
-See [job submission and recovery](quick-command-job-v1.md).
+After a transient notification failure, use `mobterm-cli outbox flush --json`
+or let an already running Remote Runtime handle recovery in the original
+scope. See [job submission and recovery](quick-command-job-v1.md).
 
 The App can list tmux sessions and Herdr workspaces through the CLI over SSH.
 [Workspace discovery](workspace-discovery.md) reads the available structure

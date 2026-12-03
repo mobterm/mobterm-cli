@@ -44,12 +44,12 @@ func settleDisabledRequestsLocked(s Store, pair, agent, kind string) error {
 	}
 	shared := agent == "opencode" && (kind == "" || kind == "approval")
 	if kind == "" || shared {
-		if g.approvals, err = localApprovals(s); err != nil {
+		if g.approvals, err = localApprovals(s, ""); err != nil {
 			return err
 		}
 	}
 	if kind != "" || shared {
-		if g.interactions, err = localInteractions(s); err != nil {
+		if g.interactions, err = localInteractions(s, ""); err != nil {
 			return err
 		}
 	}

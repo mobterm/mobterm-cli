@@ -88,6 +88,12 @@ independent evidence.
    application preserves the source token. New grants and queryable prior
    decisions retain separate lifetimes.
 
+On the host, a migrated Pair derives its effective approvals, interactions and
+reply activations from its bound unified record even if a legacy policy file
+becomes unreadable. Affected legacy Pairs cannot use those grants. Doctor
+reports the damaged configuration when inspecting an affected legacy Pair.
+A damaged unified record prevents fallback to previous grants.
+
 A migrated sender attaches `?access_generation=<its committed policy_generation>`
 to the two existing approval/interaction capability GETs. The negotiated
 projection requires an exact match. Old senders and a host still waiting for

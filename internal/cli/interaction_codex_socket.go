@@ -25,6 +25,7 @@ type codexRPC struct {
 	next          int
 	peerPID       int
 	peerBirth     string
+	socket        string
 	version       string
 	home          string
 	frameLimit    int

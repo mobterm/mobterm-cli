@@ -7,7 +7,7 @@ import (
 )
 
 func approvalLocalAuthority(s Store, p Pair, agent string) bool {
-	m, err := localApprovals(s)
+	m, err := localApprovals(s, p.PairID)
 	return err == nil && m[p.PairID][agent] > 0 && interactionCurrentPair(s, p)
 }
 

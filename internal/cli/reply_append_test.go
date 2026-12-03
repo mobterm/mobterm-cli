@@ -182,7 +182,7 @@ func TestAppendNotificationClaimAndQuery(t *testing.T) {
 	}
 	p := fx.pairs[0]
 	setConfig(p, 1, false)
-	async, err := localInteractions(fx.s)
+	async, err := localInteractions(fx.s, "")
 	if err != nil || async[p.PairID]["codex"]["followupMessage"] != 3 {
 		t.Fatal("append disable revoked async scope", err)
 	}

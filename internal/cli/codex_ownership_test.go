@@ -48,37 +48,19 @@ func writeCodexMetadata(t *testing.T, root, thread string, fields map[string]any
 	return path
 }
 func TestCodexCompletionRequiresRootSource(t *testing.T) {
-	for _, rich := range []bool{false, true} {
-		t.Run(map[bool]string{false: "legacy", true: "rich"}[rich], func(t *testing.T) {
-			s := testStore(t)
-			codexMetadataFixture(t, "root", nil)
-			writeCodexMetadata(t, os.Getenv("CODEX_HOME"), "child", map[string]any{"source": map[string]any{"subagent": map[string]any{"thread_spawn": map[string]any{"parent_thread_id": "root", "depth": 1}}}})
-			for _, thread := range []string{"hidden", "child", "root"} {
-				raw, _ := json.Marshal(map[string]string{"type": "agent-turn-complete", "thread-id": thread, "turn-id": "turn"})
-				var kind string
-				var err error
-				if rich {
-					a, input, e := parseActivity(context.Background(), s, "codex", raw)
-					if e == nil {
-						allowed, gateErr := admitCodexActivity(context.Background(), s, fixtureLocator(), &a, input)
-						e = gateErr
-						if !allowed {
-							a.Reminder = ""
-						}
-					}
-					kind, err = a.Reminder, e
-				} else {
-					kind, _, err = parseEvent(context.Background(), s, "codex", raw)
-				}
-				if thread == "root" {
-					if err != nil || kind != "turn_completed" {
-						t.Fatal(thread, kind, err)
-					}
-				} else if kind != "" {
-					t.Fatal("non-root completion accepted", thread)
-				}
-			}
-		})
+	s := testStore(t)
+	codexMetadataFixture(t, "root", nil)
+	writeCodexMetadata(t, os.Getenv("CODEX_HOME"), "child", map[string]any{"source": map[string]any{"subagent": map[string]any{"thread_spawn": map[string]any{"parent_thread_id": "root", "depth": 1}}}})
+	for _, thread := range []string{"hidden", "child", "root"} {
+		raw, _ := json.Marshal(map[string]string{"type": "agent-turn-complete", "thread-id": thread, "turn-id": "turn"})
+		activity, input, err := parseActivity(t.Context(), s, "codex", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed, err := admitCodexActivity(t.Context(), s, fixtureLocator(), &activity, input)
+		if allowed != (thread == "root") || activity.CodexRoot != allowed || (err != nil) != (thread == "hidden") {
+			t.Fatalf("terminal callback %s: allowed=%t, err=%v", thread, allowed, err)
+		}
 	}
 }
 func TestClaudeSubagentCannotReplaceRootCycle(t *testing.T) {
@@ -524,6 +506,7 @@ func TestClaudeChildQuestionKeepsNativeConfirmation(t *testing.T) {
 
 func TestUnknownCodexOriginPreservesNotifyChain(t *testing.T) {
 	versionEnvironment(t)
+	claudeNotifyEnvironment(t)
 	t.Setenv("FIXTURE_VERSION", "codex-cli 0.169.0")
 	codexMetadataFixture(t, "unrelated", nil)
 	s := testStore(t)

@@ -1,16 +1,21 @@
 # QuickCommand completion notification v3
 
-The [one-shot job worker](quick-command-job-v1.md) commits its encrypted result and terminal fact before checking the submitting Pair's current completion policy. It seals one event and hands its durable outbox record to the regular delivery path. The worker's delivery budget is 35 seconds. Policy denial or an unavailable policy at completion cannot authorize a later re-seal. A frozen, unacknowledged outbox entry retains its identity for a subsequent explicit flush within its TTL.
+The [one-shot job worker](quick-command-job-v1.md) commits its encrypted
+result and original completion fact before attempting delivery. It retains
+the submitting Pair identity, API origin and the two eligible QuickCommand
+generations. The initial delivery budget is 35 seconds.
 
 ## Pair policy and identity
 
-The sender needs the submitting job's completion-notification intent and exact
-Pair, event, installation, job and command identities. At termination it must
-read the original Pair's current `GET /v2/pairs/:id/capabilities` receipt.
-The v3 sealer validates its version, Pair, installation, and expiry before using the active Pair key. Eligibility requires
-`notifications_enabled`, `enabled`, `inbox`, `quick_command_v3` and
-`quick_command_completed`. Both QC generations must be positive JSON-safe
-integers. Missing fields or a failed read leave permission unconfirmed.
+The sender uses the original Pair, event, installation, job and command.
+Before sealing it obtains a fresh `GET /v2/pairs/:id/capabilities` receipt
+for that same Pair. Eligibility requires `notifications_enabled`, `enabled`,
+`inbox`, `quick_command_v3` and `quick_command_completed`. The receipt
+must match the original installation, Pair and both positive, JSON-safe
+QuickCommand generations. An explicit denial, retirement or
+different generation ends that intent. Failed reads leave the original
+intent available for a later bounded check until the completion expires.
+Once an envelope enters the outbox, every retry uses its frozen bytes.
 
 ## Authenticated payload
 

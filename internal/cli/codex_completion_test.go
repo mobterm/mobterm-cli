@@ -3,15 +3,19 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestCodexCompletionMetadata(t *testing.T) {
-	for _, mode := range []string{"valid", "child", "background", "not-loaded", "different-thread", "later-turn", "in-progress"} {
+	for _, mode := range []string{"valid", "child", "missing-parent", "internal", "subagent-source", "unknown-source", "different-session", "ephemeral", "background", "not-loaded", "different-thread", "later-turn", "in-progress"} {
 		t.Run(mode, func(t *testing.T) {
+			var calls atomic.Int32
 			client := codexTestRPC(t, func(req map[string]json.RawMessage) (any, bool) {
+				calls.Add(1)
 				var method string
 				var params map[string]any
 				if json.Unmarshal(req["method"], &method) != nil || json.Unmarshal(req["params"], &params) != nil || params["threadId"] != "thread" {
@@ -22,10 +26,22 @@ func TestCodexCompletionMetadata(t *testing.T) {
 					if params["includeTurns"] != false {
 						t.Error("unexpected transcript request")
 					}
-					thread := map[string]any{"id": "thread", "threadSource": "user", "parentThreadId": nil, "originator": "codex-tui", "ephemeral": false, "status": map[string]any{"type": "idle"}}
+					thread := map[string]any{"id": "thread", "sessionId": "thread", "source": "cli", "threadSource": "user", "parentThreadId": nil, "originator": "codex-tui", "ephemeral": false, "status": map[string]any{"type": "idle"}}
 					switch mode {
 					case "child":
 						thread["parentThreadId"] = "parent"
+					case "subagent-source":
+						thread["source"] = map[string]any{"subAgent": "review"}
+					case "unknown-source":
+						thread["source"] = "unknown"
+					case "different-session":
+						thread["sessionId"] = "another-tree"
+					case "missing-parent":
+						delete(thread, "parentThreadId")
+					case "ephemeral":
+						thread["ephemeral"] = true
+					case "internal":
+						thread["threadSource"] = "subagent"
 					case "background":
 						thread["originator"] = "codex-exec"
 					case "not-loaded":
@@ -52,10 +68,40 @@ func TestCodexCompletionMetadata(t *testing.T) {
 				}
 			})
 			err := client.confirmCompletion(context.Background(), "thread", "turn")
+			if mode == "valid" && calls.Load() != 2 {
+				t.Fatalf("native metadata requests: %d", calls.Load())
+			}
 			if (err == nil) != (mode == "valid") {
 				t.Fatalf("mode %s: %v", mode, err)
 			}
 		})
+	}
+}
+
+func TestCodexCompletionRequiresCurrentParentAndHome(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentBirth, err := processIdentity(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := codexRPC{home: home, peerPID: os.Getppid(), peerBirth: parentBirth}
+	if !client.currentCompletionParent() {
+		t.Fatal("could not verify the current direct parent")
+	}
+	if _, err := client.completionSource(t.Context(), randomID(), t.TempDir()); err == nil || err.Error() != "codex_home_mismatch" {
+		t.Fatal("wrong configured home", err)
+	}
+	client.peerBirth = "stale"
+	if _, err := client.completionSource(t.Context(), randomID(), home); err == nil || err.Error() != "codex_notification_owner_mismatch" {
+		t.Fatal("stale parent birth", err)
+	}
+	client.peerPID = os.Getpid()
+	client.peerBirth, err = processIdentity(client.peerPID)
+	if err != nil || client.currentCompletionParent() {
+		t.Fatal("a matching live PID and birth were accepted outside the direct parent", err)
 	}
 }
 
@@ -107,7 +153,7 @@ func TestCodexCompletionFirstRegistrationOrder(t *testing.T) {
 	serve := func(req map[string]json.RawMessage) (any, bool) {
 		switch string(req["method"]) {
 		case `"thread/read"`:
-			return map[string]any{"thread": map[string]any{"id": thread, "originator": "codex-tui", "threadSource": "user", "ephemeral": false, "status": map[string]string{"type": "idle"}}}, true
+			return map[string]any{"thread": map[string]any{"id": thread, "sessionId": thread, "source": "cli", "parentThreadId": nil, "originator": "codex-tui", "threadSource": "user", "ephemeral": false, "status": map[string]string{"type": "idle"}}}, true
 		case `"thread/turns/list"`:
 			return map[string]any{"data": []any{map[string]any{"id": latest.Load(), "status": "completed"}}}, true
 		default:

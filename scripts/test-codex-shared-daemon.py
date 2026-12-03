@@ -102,6 +102,12 @@ fixture.configure_notify()
 gate = None
 gate_path = root / "first-notify.sock"
 if args.first_registration:
+    # The native callback must succeed even when the legacy rollout search
+    # would exhaust its entire directory budget before establishing root.
+    archive = profile / "archived_sessions"
+    archive.mkdir(exist_ok=True)
+    for index in range(4097):
+        (archive / f"history-{index}").touch()
     gate = socket.socket(socket.AF_UNIX)
     gate.bind(str(gate_path))
     gate.listen(1)

@@ -484,7 +484,7 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 	// A disabled Pi gate leaves the existing tool chain untouched. Once locally
 	// opted in, every target/schema/network error must block this invocation.
 	if source == "pi" {
-		configured, e := localInteractions(s)
+		configured, e := localInteractions(s, "")
 		enabled := false
 		for _, agents := range configured {
 			enabled = enabled || agents["pi"]["approval"] > 0

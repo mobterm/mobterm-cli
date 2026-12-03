@@ -23,8 +23,8 @@ func (r *InteractionRecord) addLegacyApprovalAudience(ctx context.Context, s Sto
 	if r.Agent != "opencode" || r.Kind != "approval" {
 		return nil
 	}
-	configured, err := localApprovals(s)
-	if err != nil {
+	configured, err := localApprovals(s, "")
+	if err != nil && len(configured) == 0 {
 		return err
 	}
 	raw, err := legacyOpenCodeOperation(spec)
@@ -116,7 +116,7 @@ func interactionDispatchEligible(ctx context.Context, s Store, api API, p Pair, 
 
 func (r InteractionRecord) locallyAllowed(s Store, m InteractionPolicy, id string) bool {
 	if r.LegacyApproval != nil && r.LegacyApproval.Pairs[id] > 0 {
-		legacy, err := localApprovals(s)
+		legacy, err := localApprovals(s, id)
 		return err == nil && legacy[id][r.Agent] > 0 && accessGenerationCurrent(s, id, r.LegacyApproval.Pairs[id])
 	}
 	return r.Pairs[id] > 0 && m[id][r.Agent][r.Kind] > 0 && accessGenerationCurrent(s, id, r.Pairs[id])
@@ -129,8 +129,8 @@ func (r InteractionRecord) hasLocalParticipant(s Store, m InteractionPolicy) boo
 		}
 	}
 	if r.LegacyApproval != nil {
-		legacy, err := localApprovals(s)
-		if err == nil {
+		legacy, err := localApprovals(s, "")
+		if err == nil || len(legacy) > 0 {
 			for id := range r.LegacyApproval.Pairs {
 				if legacy[id][r.Agent] > 0 && accessGenerationCurrent(s, id, r.LegacyApproval.Pairs[id]) {
 					return true

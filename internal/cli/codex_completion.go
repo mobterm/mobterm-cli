@@ -23,52 +23,33 @@ func publishUnboundCodexCompletion(ctx context.Context, s Store, api API, instal
 	if activity.Reminder != "turn_completed" || !codexRolloutUUID.MatchString(activity.Session) || !codexRolloutUUID.MatchString(activity.Run) {
 		return targetErr
 	}
-	origin := codexCompletionOrigin(ctx, activity.Session)
-	if origin != codexOriginRoot {
-		return codexOriginError(origin)
-	}
 	client, err := codexConnect(ctx)
 	if err != nil {
 		return targetErr
 	}
 	defer client.conn.Close()
-	// notify is directly spawned by Codex. A shell command that happens to
-	// descend from the daemon cannot author a completion by supplying IDs.
-	if client.peerPID != os.Getppid() || !codexDaemonImage(ctx, client.peerPID) {
-		return errors.New("codex_notification_owner_mismatch")
-	}
 	config, err := configPath("codex")
 	if err != nil {
 		return err
 	}
 	home := filepath.Dir(config)
-	physical, err := codexVerifiedSocket(home)
+	source, err := client.completionSource(ctx, installation, home)
 	if err != nil {
 		return err
 	}
 	activity.CodexRoot = true
-	activity.CodexRuntime = &codexRuntimeSource{
-		Installation: installation, Home: home, Socket: physical,
-		UID: os.Geteuid(), PeerPID: client.peerPID, PeerBirth: client.peerBirth,
-	}
-	// A different CODEX_HOME may have its own copy of the same persistent
-	// thread and turn. Distinguish the sources before store/outbox deduplication.
+	activity.CodexRuntime = source
+	// Preserve the original notification identity, including a configured
+	// home alias. Append groups use the canonical home proved by initialize.
 	activity.Instance = digest(home + "\x00" + activity.Session)
 	activity.Occurrence = digest(home + "\x00" + activity.Occurrence)
-	// Normalize only the append collision domain. Preserve the notification's
-	// existing logical identity even when its config entry used a symlink.
-	realHome, homeErr := filepath.EvalSymlinks(home)
 	var completedAt int64
-	if homeErr == nil && realHome == client.home {
-		activity.CodexRuntime.Home = realHome
-		activity.appendCreated = &completedAt
-	}
+	activity.appendCreated = &completedAt
 	confirm := func() error {
 		if err := client.confirmCompletionTime(ctx, activity.Session, activity.Run, &completedAt); err != nil {
 			return err
 		}
-		birth, err := processIdentity(client.peerPID)
-		if err != nil || birth != client.peerBirth || client.peerPID != os.Getppid() {
+		if !client.currentCompletionParent() {
 			return errors.New("codex_notification_owner_changed")
 		}
 		return nil
@@ -76,6 +57,30 @@ func publishUnboundCodexCompletion(ctx context.Context, s Store, api API, instal
 	return publishRegisteredActivity(ctx, s, api, func() error {
 		return registerCodexCompletion(ctx, s, activity, confirm)
 	})
+}
+
+func (c *codexRPC) completionSource(ctx context.Context, installation, home string) (*codexRuntimeSource, error) {
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil || realHome != c.home {
+		return nil, errors.New("codex_home_mismatch")
+	}
+	// Codex directly spawns notify. An indirect descendant cannot author a
+	// completion by supplying an otherwise valid thread and turn.
+	if !c.currentCompletionParent() || !codexDaemonImage(ctx, c.peerPID) {
+		return nil, errors.New("codex_notification_owner_mismatch")
+	}
+	return &codexRuntimeSource{
+		Installation: installation, Home: realHome, Socket: c.socket,
+		UID: os.Geteuid(), PeerPID: c.peerPID, PeerBirth: c.peerBirth,
+	}, nil
+}
+
+func (c *codexRPC) currentCompletionParent() bool {
+	if c.peerPID != os.Getppid() {
+		return false
+	}
+	birth, err := processIdentity(c.peerPID)
+	return err == nil && birth == c.peerBirth
 }
 
 func registerCodexCompletion(ctx context.Context, s Store, activity Activity, confirm func() error) error {
@@ -110,19 +115,29 @@ func (c *codexRPC) confirmCompletionTime(ctx context.Context, thread, turn strin
 	}
 	var metadata struct {
 		Thread struct {
-			ID             string  `json:"id"`
-			ParentThreadID *string `json:"parentThreadId"`
-			ThreadSource   string  `json:"threadSource"`
-			Originator     string  `json:"originator"`
-			Ephemeral      *bool   `json:"ephemeral"`
+			SessionID      string          `json:"sessionId"`
+			Source         string          `json:"source"`
+			ID             string          `json:"id"`
+			ParentThreadID json.RawMessage `json:"parentThreadId"`
+			ThreadSource   string          `json:"threadSource"`
+			Originator     string          `json:"originator"`
+			Ephemeral      *bool           `json:"ephemeral"`
 			Status         struct {
 				Type string `json:"type"`
 			} `json:"status"`
 		} `json:"thread"`
 	}
-	if json.Unmarshal(result, &metadata) != nil || metadata.Thread.ID != thread || metadata.Thread.ParentThreadID != nil ||
-		metadata.Thread.ThreadSource != "user" || metadata.Thread.Originator != "codex-tui" || metadata.Thread.Ephemeral == nil || *metadata.Thread.Ephemeral ||
-		(metadata.Thread.Status.Type != "idle" && metadata.Thread.Status.Type != "active") {
+	t := &metadata.Thread
+	if json.Unmarshal(result, &metadata) != nil || t.ID != thread || t.SessionID != thread || string(t.ParentThreadID) != "null" ||
+		t.ThreadSource != "user" || t.Originator != "codex-tui" || t.Ephemeral == nil || *t.Ephemeral ||
+		(t.Status.Type != "idle" && t.Status.Type != "active") {
+		return errors.New("codex_completion_thread_unconfirmed")
+	}
+	// threadSource is an analytics label. source independently identifies
+	// the native creator; unknown/custom and subAgent origins cannot prove root.
+	switch t.Source {
+	case "cli", "vscode", "exec", "appServer":
+	default:
 		return errors.New("codex_completion_thread_unconfirmed")
 	}
 	// Request no items/text. A delayed callback may refer to a past turn;

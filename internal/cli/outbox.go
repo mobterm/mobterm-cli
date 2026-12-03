@@ -765,6 +765,12 @@ func outboxSummary(ctx context.Context, s Store, pair string) (map[string]any, e
 	return result, nil
 }
 func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool) (map[string]any, error) {
+	var recoveryErr error
+	if !refresh {
+		recovery, cancel := context.WithTimeout(ctx, 5*time.Second)
+		recoveryErr = recoverQuickJobs(recovery, s, a, pair, nil)
+		cancel()
+	}
 	records, err := outboxRecords(ctx, s, pair, true)
 	if err != nil {
 		return nil, err
@@ -841,7 +847,7 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 		return nil, err
 	}
 	close(failures)
-	var failure error
+	failure := recoveryErr
 	for e := range failures {
 		if failure == nil {
 			failure = e

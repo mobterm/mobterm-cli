@@ -24,14 +24,15 @@ const quickNativeBackend = "quick_command_native_v1"
 
 type quickStart struct {
 	quickResultIdentity
-	PairID         string `json:"pair_id"`
-	EventID        string `json:"event_id"`
-	CommandName    string `json:"command_name"`
-	CommandB64     string `json:"command_b64"`
-	ResultKey      string `json:"result_key"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
-	SubmitUntil    int64  `json:"submit_until"`
-	Challenge      string `json:"challenge"`
+	NotificationAuthority *quickNotificationAuthority `json:"notification_authority,omitempty"`
+	PairID                string                      `json:"pair_id"`
+	EventID               string                      `json:"event_id"`
+	CommandName           string                      `json:"command_name"`
+	CommandB64            string                      `json:"command_b64"`
+	ResultKey             string                      `json:"result_key"`
+	TimeoutSeconds        int                         `json:"timeout_seconds"`
+	SubmitUntil           int64                       `json:"submit_until"`
+	Challenge             string                      `json:"challenge"`
 }
 
 type quickJobReply struct {
@@ -56,13 +57,18 @@ func quickScript(encoded string) (string, error) {
 	return string(raw), nil
 }
 func (q quickStart) digest() string {
-	return digest(strings.Join([]string{"mobterm/quick-command-start/1", q.InstallationID, q.JobID, q.CommandID, q.PairID, q.EventID,
-		base64.StdEncoding.EncodeToString([]byte(q.CommandName)), strconv.Itoa(q.TimeoutSeconds), q.CommandB64}, "\n"))
+	parts := []string{"mobterm/quick-command-start/1", q.InstallationID, q.JobID, q.CommandID, q.PairID, q.EventID,
+		base64.StdEncoding.EncodeToString([]byte(q.CommandName)), strconv.Itoa(q.TimeoutSeconds), q.CommandB64}
+	if a := q.NotificationAuthority; a != nil {
+		parts = append(parts, a.Origin, strconv.FormatInt(a.CapabilityGeneration, 10), strconv.FormatInt(a.PolicyGeneration, 10))
+	}
+	return digest(strings.Join(parts, "\n"))
 }
 
 func (q quickStart) validate() error {
 
 	if !q.quickResultIdentity.valid() || !validQuickCommandName(q.CommandName) || !opaqueID.MatchString(q.PairID) || !opaqueID.MatchString(q.EventID) ||
+		q.NotificationAuthority != nil && !q.NotificationAuthority.valid() ||
 		q.TimeoutSeconds < 1 || q.TimeoutSeconds > 604800 || q.RequestDigest != q.digest() {
 		return errors.New("invalid_request")
 	}
@@ -179,7 +185,7 @@ func submitQuickJob(ctx context.Context, s Store, in io.Reader, out io.Writer) (
 	}
 	now := time.Now().Unix()
 	until, challenge := now+120, randomID()
-	if err := json.NewEncoder(out).Encode(map[string]any{"v": 1, "state": "prepared", "installation_id": id,
+	if err := json.NewEncoder(out).Encode(map[string]any{"v": 1, "state": "prepared", "installation_id": id, "quick_command_policy_binding": true,
 		"server_time": now, "submit_until": until, "challenge": challenge}); err != nil {
 		return nil, errors.New("prepare_failed")
 	}

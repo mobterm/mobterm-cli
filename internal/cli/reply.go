@@ -157,7 +157,7 @@ func replyConfiguration(ctx context.Context, s Store, api API, op string, in io.
 		if err != nil {
 			return nil, err
 		}
-		m, err := localReplyActivations(s)
+		m, err := localReplyActivations(s, f.Pair)
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +362,7 @@ func unusedReplyDecision(s Store, id, source string) error {
 }
 
 func replyGrantReason(s Store, r replyRecord, p Pair, grant InteractionCapabilities) string {
-	m, err := localReplyActivations(s)
+	m, err := localReplyActivations(s, p.PairID)
 	if err != nil {
 		return "policy_unconfirmed"
 	}

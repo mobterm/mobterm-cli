@@ -134,10 +134,10 @@ func doctorJobs(ctx context.Context, s Store, installation string, o doctorOptio
 			r.Counts["finished"]++
 			switch rec.Delivery {
 			case "pending", "outbox_saved", "api_handoff":
-				// The worker persists its last observation once. Later flushes
-				// update the Outbox, even after the worker has exited.
+				// The job records the last observed stage. The frozen
+				// delivery and its current handoff state belong to the outbox.
 				r.Counts["worker_delivery_snapshots"]++
-			case "pair_unavailable", "outbox_unconfirmed", "permanent_failed", "policy_unavailable", "revoked":
+			case "pair_unavailable", "outbox_unconfirmed", "permanent_failed", "policy_unavailable", "disabled", "revoked":
 				r.Counts["notification_unconfirmed"]++
 			}
 			if o.Deep {
@@ -176,29 +176,33 @@ func doctorInteractions(ctx context.Context, s Store, p Pair, o doctorOptions) d
 	policies := InteractionPolicy{}
 	approvals := map[string]map[string]int64{}
 	replies := replyActivations{}
-	for _, entry := range []struct {
-		name string
-		dst  any
-	}{
-		{"interaction-policy-v1.json", &policies}, {"approval-policy-v2.json", &approvals}, {"reply-activations-v1.json", &replies},
-	} {
-		if err := doctorReadJSON(filepath.Join(s.Dir, entry.name), 2<<20, entry.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+	checked := accessRows{}
+	err := doctorReadJSON(filepath.Join(s.Dir, accessFile), 2<<20, &checked)
+	if err != nil && !errors.Is(err, os.ErrNotExist) || checked == nil || validateAccess(checked) != nil {
+		return doctorFact("fail", "interaction_policy_invalid", "filesystem")
+	}
+	if row, migrated := checked[p.PairID]; migrated {
+		id, err := s.existingInstallation()
+		if err != nil {
 			return doctorFact("fail", "interaction_policy_invalid", "filesystem")
 		}
-	}
-	if policies == nil || approvals == nil || replies == nil {
-		return doctorFact("fail", "interaction_policy_invalid", "filesystem")
-	}
-	var checked accessRows
-	if err := doctorReadJSON(filepath.Join(s.Dir, accessFile), 2<<20, &checked); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return doctorFact("fail", "interaction_policy_invalid", "filesystem")
-	}
-	if _, ok := checked[p.PairID]; ok {
-		var e1, e2, e3 error
-		policies, e1 = localInteractions(s)
-		approvals, e2 = localApprovals(s)
-		replies, e3 = localReplyActivations(s)
-		if e1 != nil || e2 != nil || e3 != nil {
+		if row.grants(p, p.PairID, id) && interactionCurrentPair(s, p) {
+			policies[p.PairID] = interactionScopes(row)
+			approvals[p.PairID] = approvalScopes(row)
+			replies[p.PairID] = replyScopes(row)
+		}
+	} else {
+		for _, entry := range []struct {
+			name string
+			dst  any
+		}{
+			{"interaction-policy-v1.json", &policies}, {"approval-policy-v2.json", &approvals}, {"reply-activations-v1.json", &replies},
+		} {
+			if err := doctorReadJSON(filepath.Join(s.Dir, entry.name), 2<<20, entry.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return doctorFact("fail", "interaction_policy_invalid", "filesystem")
+			}
+		}
+		if policies == nil || approvals == nil || replies == nil {
 			return doctorFact("fail", "interaction_policy_invalid", "filesystem")
 		}
 	}

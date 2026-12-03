@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -143,8 +144,11 @@ func quickWorker(s Store, api API) error {
 	if err != nil || len(raw) > quickJobFrameLimit || interactionJSON(raw, &q) != nil || q.validate() != nil {
 		return errors.New("invalid_request")
 	}
+	check, end := context.WithTimeout(context.Background(), 2*time.Second)
+	notification := submissionNotification(check, s, api, q)
+	end()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	r, child, state, code := admitQuickJob(ctx, s, q)
+	r, child, state, code := admitQuickJob(ctx, s, q, notification)
 	cancel()
 	_ = json.NewEncoder(ready).Encode(quickJobReply{quickResultIdentity: q.quickResultIdentity, State: state, Error: code})
 	ready.Close()
@@ -167,7 +171,6 @@ func quickWorker(s Store, api API) error {
 	if err != nil {
 		return err
 	}
-	c := QuickCommandCompletion{1, r.InstallationID, r.JobID, r.CommandID, r.CommandName, result.State, result.ExitCode, result.Signal, result.OccurredAt}
 	finish, done := context.WithTimeout(context.Background(), 10*time.Second)
 	defer done()
 	unlock, err := s.lock(finish)
@@ -187,7 +190,10 @@ func quickWorker(s Store, api API) error {
 			current.Worker = 0
 			current.WorkerBirth = ""
 			current.Stop = false
-			current.Delivery = "pending"
+			current.Delivery = "policy_unavailable"
+			if current.Notification != nil {
+				current.Delivery = "pending"
+			}
 			err = current.save(s)
 		}
 	} else {
@@ -197,27 +203,14 @@ func quickWorker(s Store, api API) error {
 	if err != nil {
 		return err
 	}
-	notify, stop := context.WithTimeout(context.Background(), networkCommandTimeout)
+	notify, stop := context.WithTimeout(withDeliveryRetries(context.Background()), 35*time.Second)
 	defer stop()
-	stage := deliverQuickJobCompletion(notify, s, api, r.PairID, r.EventID, c)
-	update, end := context.WithTimeout(context.Background(), 3*time.Second)
-	defer end()
-	unlock, err = s.lock(update)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	current, err = getQuickJob(s, q.quickResultIdentity)
-	if err != nil || current.Delivery != "pending" {
-		return errors.New("identity_mismatch")
-	}
-	current.Delivery = safeCode(stage)
-	return current.save(s)
+	return recoverQuickCompletion(notify, s, api, current, true)
 }
 
 // Reserve the identity durably before starting the shell. The global lock
 // covers just the transaction and exec acknowledgement, never the execution.
-func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, *quickChild, string, string) {
+func admitQuickJob(ctx context.Context, s Store, q quickStart, notification *quickNotificationAuthority) (quickJobRecord, *quickChild, string, string) {
 	shell, shellErr := quickAccountShell(ctx)
 	birth, birthErr := processIdentity(os.Getpid())
 	command, _ := quickScript(q.CommandB64)
@@ -264,7 +257,10 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, 
 	if err := makeQuickJobRoom(s, q.InstallationID, now); err != nil {
 		return r, nil, "not_started", safeCode(err.Error())
 	}
-	r = quickJobRecord{quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
+	if notification != nil && notification.Origin != strings.TrimSuffix(p.APIURL, "/") {
+		notification = nil
+	}
+	r = quickJobRecord{Notification: notification, quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
 		PairID: q.PairID, EventID: q.EventID, CommandName: q.CommandName,
 		KeyDigest: digest(q.ResultKey), Worker: os.Getpid(), WorkerBirth: birth, SubmitUntil: q.SubmitUntil, Deadline: now + int64(q.TimeoutSeconds)}
 	if err := r.save(s); err != nil {

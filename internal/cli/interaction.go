@@ -226,7 +226,7 @@ func interactionEligible(ctx context.Context, s Store, api API, p Pair, r Intera
 	if !ok || current != p || p.Status != "active" || p.InstallationID != r.Locator.InstallationID {
 		return errors.New("pair_not_active")
 	}
-	m, e := localInteractions(s)
+	m, e := localInteractions(s, p.PairID)
 	if e != nil || m[p.PairID][r.Agent][r.Kind] <= 0 {
 		return errors.New("interaction_disabled")
 	}
@@ -448,7 +448,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 		return nil, errors.New("interaction_expired")
 	}
 	// Recheck local cancellation after network checks and before durable CAS.
-	m, e := localInteractions(s)
+	m, e := localInteractions(s, f.PairID)
 	if e != nil || m[f.PairID][r.Agent][r.Kind] <= 0 || !accessGenerationCurrent(s, f.PairID, g) || !interactionCurrentPair(s, p) {
 		return nil, errors.New("interaction_disabled")
 	}
@@ -576,8 +576,8 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	if !interactionKind(spec.Kind) || !interactionAgent(a.Agent) || interactionSchema(spec.Fields) != nil {
 		return nil, errors.New("unsupported_interaction_schema")
 	}
-	configured, e := localInteractions(s)
-	if e != nil {
+	configured, e := localInteractions(s, "")
+	if e != nil && len(configured) == 0 {
 		return nil, e
 	}
 	enabled := false
@@ -585,8 +585,8 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		enabled = enabled || agents[a.Agent][spec.Kind] > 0
 	}
 	if !enabled && a.Agent == "opencode" && spec.Kind == "approval" {
-		legacy, err := localApprovals(s)
-		if err != nil {
+		legacy, err := localApprovals(s, "")
+		if err != nil && len(legacy) == 0 {
 			return nil, err
 		}
 		for _, agents := range legacy {
@@ -833,8 +833,8 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		if current.State != "pending" && current.State != "decision_recorded" {
 			return nil, errors.New("interaction_cancelled")
 		}
-		policy, e := localInteractions(s)
-		if e != nil {
+		policy, e := localInteractions(s, "")
+		if e != nil && len(policy) == 0 {
 			return nil, e
 		}
 		if !current.hasLocalParticipant(s, policy) {
@@ -867,7 +867,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 			return nil, e
 		}
 		again, e := interactionRead(s, r.RequestID)
-		policy, policyErr := localInteractions(s)
+		policy, policyErr := localInteractions(s, f.PairID)
 		if e == nil && policyErr == nil && again.locallyAllowed(s, policy, f.PairID) && interactionCurrentPair(s, p) && interactionSourceCurrent(s, again) && again.State == "decision_recorded" && again.Frame != nil && again.Frame.DecisionID == f.DecisionID && time.Now().Unix() < expires && interactionAlive(again) {
 			again.State = "dispatching"
 			e = s.writeJSON("interaction-"+r.RequestID+".json", again)
@@ -990,26 +990,26 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 	if e != nil {
 		return e
 	}
+	var configured InteractionPolicy
+	if reason == "interaction_request_too_large" || reason == "complete_context_exceeds_limit" {
+		// The unavailable request has no actions. Its original positive grant
+		// may still authorize a reminder when general needs_input is off.
+		configured, e = localInteractions(s, "")
+		if e != nil && len(configured) == 0 {
+			return e
+		}
+	}
 	for id, p := range pairs {
 		if p.Status != "active" || p.InstallationID != l.InstallationID {
 			continue
 		}
 		r.Pairs[id] = 0 // Read-only observation, never dispatch authority.
-		if reason == "interaction_request_too_large" || reason == "complete_context_exceeds_limit" {
-			// Preserve the enabled interaction's reminder even when the separate
-			// general needs_input policy is off. The unavailable state and empty
-			// actions still prohibit responding; generation only gates notification.
-			configured, err := localInteractions(s)
-			if err != nil {
-				return err
-			}
-			if configured[id][a.Agent][spec.Kind] > 0 {
-				check, cancel := context.WithTimeout(ctx, 2*time.Second)
-				grant, err := interactionCapabilities(check, s, api, p)
-				cancel()
-				if err == nil && grant.Enabled && grant.Interactions[a.Agent][spec.Kind] {
-					r.Pairs[id] = grant.PolicyGeneration
-				}
+		if configured[id][a.Agent][spec.Kind] > 0 {
+			check, cancel := context.WithTimeout(ctx, 2*time.Second)
+			grant, err := interactionCapabilities(check, s, api, p)
+			cancel()
+			if err == nil && grant.Enabled && grant.Interactions[a.Agent][spec.Kind] {
+				r.Pairs[id] = grant.PolicyGeneration
 			}
 		}
 	}
@@ -1258,7 +1258,7 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 	}
 	if allowed {
 		current, err := interactionRead(s, r.RequestID)
-		policy, pe := localInteractions(s)
+		policy, pe := localInteractions(s, r.Frame.PairID)
 		allowed = err == nil && pe == nil && interactionSourceCurrent(s, current) && current.State == "dispatching" && time.Now().Unix() < r.ExpiresAt && current.locallyAllowed(s, policy, r.Frame.PairID) && current.Frame != nil && current.Frame.DecisionID == r.Frame.DecisionID
 	}
 	return map[string]any{"v": 1, "allowed": allowed}, nil
@@ -1303,7 +1303,7 @@ func interactionAuthorizeApproval(ctx context.Context, s Store, api API, in io.R
 		}
 	}
 	if allowed {
-		policy, e := localApprovals(s)
+		policy, e := localApprovals(s, r.DecidingPair)
 		allowed = e == nil && policy[r.DecidingPair][r.Agent] > 0 && accessGenerationCurrent(s, r.DecidingPair, r.Pairs[r.DecidingPair]) && time.Now().Unix() < r.ExpiresAt && nativeRequestCurrent(s, r.Agent, r.Session, r.RequestID, r.Locator, r.LogicalSession)
 	}
 	return map[string]any{"v": 1, "allowed": allowed}, nil

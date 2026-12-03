@@ -677,6 +677,8 @@ mutating operation resumes it. Pair status adds `local_status` and an optional
 action independently of remote `status`.
 
 - `outbox flush --json [--pair ID]`: user-triggered bounded send recovery.
+  Also advances [QuickCommand completion intents](notification-v3.md) awaiting
+  their first frozen envelope. The outbox counts above describe frozen events.
 - `outbox refresh --json [--pair ID]`: at most 32 receipt GETs, never a POST.
 - `pairs reconcile --json [--pair ID]`: authenticate original credentials and
   persist active status or retire explicitly revoked/expired records.

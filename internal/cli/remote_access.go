@@ -36,19 +36,32 @@ func readPairMap[T any](s Store, name string) (map[string]T, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	if m == nil {
 		return nil, errors.New("invalid_pair_configuration")
 	}
-	return m, err
+	return m, nil
 }
 func readAccess(s Store) (accessRows, error) {
 	m, err := readPairMap[localAccess](s, accessFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAccess(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func validateAccess(m accessRows) error {
 	for id, r := range m {
 		if !opaqueID.MatchString(id) || !bodyHashPattern.MatchString(r.Binding) || !opaqueID.MatchString(r.Operation) || r.Expected < 0 || r.Revision <= 0 || r.Revision > maxAccessGeneration || r.Revision-1 != r.Expected || r.Generation < 0 || r.Generation > maxAccessGeneration || r.Enabled && (!opaqueID.MatchString(r.Token) || r.Generation < 1) || !r.Enabled && (r.Token != "" || r.PiGate) {
-			return nil, errors.New("invalid_access_configuration")
+			return errors.New("invalid_access_configuration")
 		}
 	}
-	return m, err
+	return nil
 }
 
 func accessBinding(p Pair) string {
@@ -116,19 +129,34 @@ var accessCatalog = []accessCapability{
 	{"pi.tool-gate", "pi", "", "approval", "", true},
 }
 
-// Discard all legacy rights of a migrated identity, including when its
-// installation, credentials or active pairing can no longer be verified.
-func effectivePairMap[T any](s Store, filename string, project func(localAccess) T) (map[string]T, error) {
-	m, err := readPairMap[T](s, filename)
-	if err != nil {
-		return nil, err
+// A specific migrated Pair needs only its canonical record. For fan-out, a
+// damaged legacy file may return verified migrated recipients alongside its
+// error. No partially decoded legacy data can become authority.
+func effectivePairMap[T any](s Store, filename, pairID string, project func(localAccess) T) (map[string]T, error) {
+	var rows accessRows
+	var err error
+	if pairID != "" {
+		rows, err = readAccess(s)
+		if err != nil {
+			return nil, err
+		}
 	}
-	rows, err := readAccess(s)
-	if err != nil {
-		return nil, err
+	m := map[string]T{}
+	var legacyErr error
+	if _, migrated := rows[pairID]; !migrated {
+		m, legacyErr = readPairMap[T](s, filename)
+		if legacyErr != nil {
+			m = map[string]T{}
+		}
+		// A tombstone may commit while reading the old file. Apply canonical
+		// overrides after the legacy read, as on the locked mutation paths.
+		rows, err = readAccess(s)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(rows) == 0 {
-		return m, nil
+		return m, legacyErr
 	}
 	pairs, err := s.pairs()
 	if err != nil {
@@ -141,49 +169,67 @@ func effectivePairMap[T any](s Store, filename string, project func(localAccess)
 	for id, r := range rows {
 		delete(m, id)
 		p := pairs[id]
-		if r.Enabled && p.Status == "active" && p.PairID == id && p.InstallationID == installation && accessBinding(p) == r.Binding {
+		if (pairID == "" || pairID == id) && r.grants(p, id, installation) {
 			m[id] = project(r)
 		}
 	}
-	return m, nil
+	if legacyErr != nil && pairID == "" {
+		for id, p := range pairs {
+			if _, migrated := rows[id]; !migrated && p.Status == "active" && p.InstallationID == installation {
+				return m, legacyErr
+			}
+		}
+		return m, nil
+	}
+	return m, legacyErr
 }
 
-func localApprovals(s Store) (map[string]map[string]int64, error) {
-	return effectivePairMap(s, "approval-policy-v2.json", func(r localAccess) map[string]int64 {
-		m := map[string]int64{}
-		for _, c := range accessCatalog {
-			if c.approval != "" {
-				m[c.approval] = r.Generation
-			}
-		}
-		return m
-	})
+func (r localAccess) grants(p Pair, id, installation string) bool {
+	return r.Enabled && p.Status == "active" && p.PairID == id && p.InstallationID == installation && accessBinding(p) == r.Binding
 }
-func localInteractions(s Store) (InteractionPolicy, error) {
-	return effectivePairMap(s, "interaction-policy-v1.json", func(r localAccess) map[string]map[string]int64 {
-		m := map[string]map[string]int64{}
-		for _, c := range accessCatalog {
-			if c.interaction == "" || c.special && !r.PiGate {
-				continue
-			}
-			if m[c.agent] == nil {
-				m[c.agent] = map[string]int64{}
-			}
-			m[c.agent][c.interaction] = r.Generation
-		}
-		return m
-	})
+
+func localApprovals(s Store, pairID string) (map[string]map[string]int64, error) {
+	return effectivePairMap(s, "approval-policy-v2.json", pairID, approvalScopes)
 }
-func localReplyActivations(s Store) (replyActivations, error) {
-	return effectivePairMap(s, "reply-activations-v1.json", func(r localAccess) map[string]replyActivation {
-		m := map[string]replyActivation{}
-		for _, c := range accessCatalog {
-			if c.reply != "" {
-				m[c.reply] = replyActivation{Revision: r.Revision, Generation: r.Generation, Token: r.Token}
-			}
+
+func approvalScopes(r localAccess) map[string]int64 {
+	m := map[string]int64{}
+	for _, c := range accessCatalog {
+		if c.approval != "" {
+			m[c.approval] = r.Generation
 		}
-		return m
-	})
+	}
+	return m
+}
+func localInteractions(s Store, pairID string) (InteractionPolicy, error) {
+	return effectivePairMap(s, "interaction-policy-v1.json", pairID, interactionScopes)
+}
+
+func interactionScopes(r localAccess) map[string]map[string]int64 {
+	m := map[string]map[string]int64{}
+	for _, c := range accessCatalog {
+		if c.interaction == "" || c.special && !r.PiGate {
+			continue
+		}
+		if m[c.agent] == nil {
+			m[c.agent] = map[string]int64{}
+		}
+		m[c.agent][c.interaction] = r.Generation
+	}
+	return m
+}
+func localReplyActivations(s Store, pairID string) (replyActivations, error) {
+	return effectivePairMap(s, "reply-activations-v1.json", pairID, replyScopes)
+}
+
+func replyScopes(r localAccess) map[string]replyActivation {
+	m := map[string]replyActivation{}
+	for _, c := range accessCatalog {
+		if c.reply != "" {
+			m[c.reply] = replyActivation{Revision: r.Revision, Generation: r.Generation, Token: r.Token}
+		}
+	}
+	return m
 }
 
 // Legacy per-kind generation values are activation markers. Unified requests

@@ -162,6 +162,11 @@ keep the process running. launchd monitors abnormal exit; it cannot detect a
 process that is entirely frozen.
 Detached mode relies on a later explicit start or eligible ensure after process death.
 
+While running, the Runtime checks due QuickCommand completion intents in
+its installation and API origin. This work uses the original Pair sender
+authorization independently of presence grants. Stopping the Runtime cancels
+the check; explicit `outbox flush --json` remains available.
+
 Runtime status may initialize a private origin-specific local identity for the
 verified installation. Its management commands have a ten-second budget.
 

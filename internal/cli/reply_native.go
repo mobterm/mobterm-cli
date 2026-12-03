@@ -79,8 +79,8 @@ func replyRegistration(s Store, agent string, f replyWaitInput, l Locator, renew
 		return r, errors.New("ordinary_reply_unavailable")
 	}
 	r.SourceID = replySourceID(replyScope(l.InstallationID, r.LogicalSession), r.Run, sourceInstance, r.Cursor, r.ParentBirth)
-	m, err := localReplyActivations(s)
-	if err != nil {
+	m, err := localReplyActivations(s, "")
+	if err != nil && len(m) == 0 {
 		return r, err
 	}
 	pairs, err := s.pairs()

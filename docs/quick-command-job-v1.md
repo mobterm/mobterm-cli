@@ -19,7 +19,8 @@ then an eligible CLI and App before enabling asynchronous execution.
 Run `mobterm-cli job submit --stdin-frame` without a PTY. Its first stdout
 line is a JSON object with `v=1`, `state=prepared`, `installation_id`,
 `server_time`, `submit_until` (Unix seconds, 120 seconds later) and a random
-opaque `challenge` bound to that invocation. Check installation against the
+opaque `challenge` bound to that invocation. A CLI supporting submission-time
+completion policy binding adds `quick_command_policy_binding: true`. Check installation against the
 original active Pair. The App must persist its complete run binding and
 device-only 32-byte result key **before** sending the following request on the
 same stdin. The control request has a 20-second deadline independent of the
@@ -33,6 +34,7 @@ existing control protocols keep their original limits. The object contains:
 | --- | --- |
 | `v`, `installation_id`, `job_id`, `command_id`, `request_digest` | Original [result identity](quick-command-result-v1.md). |
 | `pair_id`, `event_id` | Frozen original Pair and unique event. |
+| `notification_authority` | Optional object with the verified API `origin`, `capability_generation` and `policy_generation` from the submitting client's eligible completion receipt. Send only when advertised in this preparation. |
 | `command_name` | Frozen single-line [notification display name](notification-v3.md). |
 | `command_b64` | Standard padded Base64 of the original nonempty UTF-8 command, 1 MiB maximum and no NUL. |
 | `result_key` | Standard padded Base64 of the per-job 32 random bytes. |
@@ -53,6 +55,11 @@ base64(UTF8(command_name))
 decimal(timeout_seconds)
 command_b64
 ```
+
+When the request includes `notification_authority`, append its exact origin
+and decimal capability and policy generations in that order to the same
+LF-separated digest input. Requests without this extension retain the
+original field set and digest.
 
 The CLI launches its own executable in a separate session with isolated stdio
 and two private inherited descriptors for the request and readiness response.
@@ -83,10 +90,19 @@ in memory with stream ownership and truncation. It maps the actual wait
 status to `succeeded`, `failed`, `signaled`, `timed_out` or `stopped`,
 then commits [result-v1](quick-command-result-v1.md), the original terminal
 identity and notification stage. It releases this job's execution resources
-and leaves user-created files in place. The original Pair's completion
-policy is checked at termination before a [v3 notification](notification-v3.md)
-is frozen for that Pair. An unavailable completion channel leaves the actual
-result intact.
+and leaves user-created files in place. The worker persists the original [completion notification](notification-v3.md)
+intent with the terminal fact. If the client supplied no authority, the worker
+can capture a short-lived eligible receipt before execution. Without verified
+submission eligibility the command can still finish and its result is readable.
+Older job records without that evidence cannot acquire a new grant on recovery.
+
+A temporary policy lookup failure leaves the intent recoverable for one hour
+from the recorded completion. An eligible subsequent event or explicit
+`outbox flush --json [--pair ID]` can recover it. A running Remote Runtime
+also checks a bounded batch within its own installation, account, configuration
+and API origin. This recovery does not start a Runtime. With no running
+Runtime, network connectivity alone does not wake a worker. A user can check
+the original job immediately; no recovery action re-executes the shell.
 
 `job status --stdin-frame` and `job cancel --stdin-frame` take the same
 identity as `job output --stdin-frame`. Both return a bounded reply with

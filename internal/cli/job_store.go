@@ -16,19 +16,21 @@ const quickRecordSize = 4096
 
 type quickJobRecord struct {
 	quickJobReply
-	PairID      string `json:"pair_id"`
-	EventID     string `json:"event_id"`
-	CommandName string `json:"command_name"`
-	Owner       int    `json:"owner"`
-	KeyDigest   string `json:"key_digest"`
-	Worker      int    `json:"worker,omitempty"`
-	WorkerBirth string `json:"worker_birth,omitempty"`
-	Child       int    `json:"child,omitempty"`
-	ChildBirth  string `json:"child_birth,omitempty"`
-	SubmitUntil int64  `json:"submit_until"`
-	Deadline    int64  `json:"deadline"`
-	Stop        bool   `json:"stop,omitempty"`
-	Delivery    string `json:"notification_stage,omitempty"`
+	PairID        string                      `json:"pair_id"`
+	EventID       string                      `json:"event_id"`
+	CommandName   string                      `json:"command_name"`
+	Owner         int                         `json:"owner"`
+	KeyDigest     string                      `json:"key_digest"`
+	Worker        int                         `json:"worker,omitempty"`
+	WorkerBirth   string                      `json:"worker_birth,omitempty"`
+	Child         int                         `json:"child,omitempty"`
+	ChildBirth    string                      `json:"child_birth,omitempty"`
+	SubmitUntil   int64                       `json:"submit_until"`
+	Deadline      int64                       `json:"deadline"`
+	Stop          bool                        `json:"stop,omitempty"`
+	Notification  *quickNotificationAuthority `json:"notification,omitempty"`
+	DeliveryCheck int64                       `json:"notification_check,omitempty"` // Next claim time, including the active sender's lease.
+	Delivery      string                      `json:"notification_stage,omitempty"`
 }
 
 func (r quickJobRecord) filename() string { return "quick-job-" + r.JobID + ".json" }

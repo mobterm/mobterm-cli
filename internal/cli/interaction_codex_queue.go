@@ -221,6 +221,7 @@ func dialCodex(ctx context.Context, home string, source *codexRuntimeSource) (*c
 	if err != nil {
 		return fail(err)
 	}
+	client.socket = physical
 	client.peerPID = pid
 	client.peerBirth = birth
 	result, err := client.request(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "mobterm-interaction", "title": "MobTerm interaction", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true, "mcpServerOpenaiFormElicitation": false}})
@@ -313,8 +314,8 @@ func (c *codexRPC) thread(ctx context.Context, p codexAsyncHook, expected string
 // PostToolUse waits only for bounded identity discovery, never the phone answer.
 // The child owns one 300-second request, no listener or future wake-up schedule.
 func startCodexFollowup(ctx context.Context, s Store, l Locator, raw []byte) error {
-	config, err := localInteractions(s)
-	if err != nil {
+	config, err := localInteractions(s, "")
+	if err != nil && len(config) == 0 {
 		return err
 	}
 	enabled := false
@@ -445,7 +446,7 @@ func interactionCodexFollowup(ctx context.Context, s Store, api API, raw []byte)
 	}
 	// Check the same live owner and local policy after awaited network/native reads.
 	record, err = interactionRead(s, decision.RequestID)
-	policy, pe := localInteractions(s)
+	policy, pe := localInteractions(s, pair.PairID)
 	if err != nil || pe != nil || record.State != "dispatching" || record.Frame == nil || !interactionAlive(record) || time.Now().Unix() >= decision.ExpiresAt || policy[pair.PairID]["codex"]["followupMessage"] <= 0 || !accessGenerationCurrent(s, pair.PairID, record.Pairs[pair.PairID]) {
 		return nil, errors.New("codex_followup_authorization_changed")
 	}

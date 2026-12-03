@@ -78,15 +78,15 @@ func TestRemoteAccessPairMigrationReplayAndDeny(t *testing.T) {
 	if err != nil || state["projection_complete"] != true || state["revision"] != int64(1) {
 		t.Fatal(state, err)
 	}
-	m, err := localInteractions(s)
+	m, err := localInteractions(s, "")
 	if err != nil || m[pair.PairID]["pi"]["approval"] != 0 || m[pair.PairID]["claude"]["question"] != 3 || m[other.PairID]["pi"]["approval"] != 1 {
 		t.Fatal(m, err)
 	}
-	a, err := localApprovals(s)
+	a, err := localApprovals(s, "")
 	if err != nil || a[pair.PairID]["codex"] != 3 || a[pair.PairID]["pi"] != 0 {
 		t.Fatal(a, err)
 	}
-	replies, err := localReplyActivations(s)
+	replies, err := localReplyActivations(s, "")
 	if err != nil || replies[pair.PairID][appendScope].Generation != 3 || replies[pair.PairID]["claude"].Token == "" {
 		t.Fatal("missing activations", err)
 	}
@@ -133,7 +133,7 @@ func TestRemoteAccessPairMigrationReplayAndDeny(t *testing.T) {
 	if accessQuery(s, pair, "caps") != "caps" || accessGenerationCurrent(s, pair.PairID, 3) {
 		t.Fatal("local deny admitted a request")
 	}
-	m, err = localInteractions(s)
+	m, err = localInteractions(s, "")
 	if err != nil || len(m[pair.PairID]) != 0 {
 		t.Fatal(m, err)
 	}
@@ -300,5 +300,69 @@ func TestRemoteAccessFrozenNotificationRevalidatesBeforePOST(t *testing.T) {
 	res, _ := deliverAttempt(t.Context(), s, API{server.Client()}, d)
 	if res["state"] != "disabled" || posts != 0 || grants != 1 {
 		t.Fatalf("stale interaction posted: %v, posts %d, grants %d", res, posts, grants)
+	}
+}
+
+func TestRemoteAccessIsolatesUnreadableLegacyGrants(t *testing.T) {
+	s, api, pairs, r := interactionTestSetup(t)
+	migrated, legacy := pairs[0], pairs[1]
+	row := localAccess{Binding: accessBinding(migrated), Operation: randomID(), Revision: 1, Generation: 3, Enabled: true, Token: randomID()}
+	if err := s.writeJSON(accessFile, accessRows{migrated.PairID: row}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"approval-policy-v2.json", "interaction-policy-v1.json", "reply-activations-v1.json"} {
+		if err := os.WriteFile(filepath.Join(s.Dir, name), []byte("invalid"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hint := ApprovalRequest{Locator: r.Locator, Agent: "codex"}
+	if err := approvalEligible(t.Context(), s, api, migrated, hint, 3); err != nil {
+		t.Fatal("migrated approval", err)
+	}
+	if err := interactionEligible(t.Context(), s, api, migrated, r, 3); err != nil {
+		t.Fatal("migrated interaction", err)
+	}
+	grant := InteractionCapabilities{Enabled: true, PolicyGeneration: 3, Interactions: map[string]map[string]bool{"claude": {"followupMessage": true}}}
+	reply := replyRecord{Agent: "claude", Pairs: map[string]string{migrated.PairID: row.Token, legacy.PairID: row.Token}}
+	if reason := replyGrantReason(s, reply, migrated, grant); reason != "" {
+		t.Fatal("migrated reply", reason)
+	}
+	if err := approvalEligible(t.Context(), s, api, legacy, hint, 3); err == nil {
+		t.Fatal("legacy approval accepted")
+	}
+	if err := interactionEligible(t.Context(), s, api, legacy, r, 3); err == nil {
+		t.Fatal("legacy interaction accepted")
+	}
+	if reason := replyGrantReason(s, reply, legacy, grant); reason != "policy_unconfirmed" {
+		t.Fatal("legacy reply", reason)
+	}
+	if got := doctorInteractions(t.Context(), s, migrated, doctorOptions{}); got.Status != "pass" || got.Details["claude"] == "" {
+		t.Fatal("migrated diagnostics", got)
+	}
+	if got := doctorInteractions(t.Context(), s, legacy, doctorOptions{}); got.Reason != "interaction_policy_invalid" {
+		t.Fatal("legacy diagnostics", got)
+	}
+	recipients, err := localInteractions(s, "")
+	if err == nil || len(recipients) != 1 || recipients[migrated.PairID]["claude"]["question"] != 3 || recipients[migrated.PairID]["pi"]["approval"] != 0 {
+		t.Fatal("mixed audience lost verified scopes or discarded unreadable legacy status", recipients, err)
+	}
+
+	// An ineligible local binding or canonical damage must never restore
+	// permissions left by an older writer.
+	if err := s.writeJSON("approval-policy-v2.json", map[string]map[string]int64{migrated.PairID: {"codex": 3}}); err != nil {
+		t.Fatal(err)
+	}
+	row.Binding = accessBinding(legacy)
+	if err := s.writeJSON(accessFile, accessRows{migrated.PairID: row}); err != nil {
+		t.Fatal(err)
+	}
+	if approvalLocalAuthority(s, migrated, "codex") {
+		t.Fatal("replaced Pair binding admitted a stale approval")
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, accessFile), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if approvalLocalAuthority(s, migrated, "codex") || doctorInteractions(t.Context(), s, migrated, doctorOptions{}).Reason != "interaction_policy_invalid" {
+		t.Fatal("damaged canonical record admitted a legacy grant or skipped diagnosis")
 	}
 }

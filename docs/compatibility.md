@@ -255,12 +255,14 @@ prompts or environment dump are recorded. Herdr process information is bracketed
 snapshots on the same socket generation and occupant. No process command line is
 saved. A detached host cannot borrow its ancestor TUI's target.
 
-For an unbound completion the CLI independently authenticates the private
-daemon endpoint and its directly spawned notify process, the same-user peer and
-process birth, canonical root metadata and an exact native completed turn. A
-user-created main thread from the Codex TUI is required. A conflicting newest
-turn, unverified origin or unavailable runtime fails closed. Successful
-verification publishes the encrypted business notice with no target. It grants
+For a callback without a verified pane, the CLI can authenticate the configured
+shared daemon as the callback's direct parent. It checks the Unix peer, process
+birth, executable and canonical home. On that same connection, metadata-only
+`thread/read` must confirm the exact non-ephemeral user root from the TUI,
+including its native creation source and session tree. `thread/turns/list`
+must confirm its latest completed turn. Both requests exclude conversation
+items and are independent of the size of the rollout directory.
+An unbound notification carries no terminal locator. It grants
 neither mobile writes nor navigation. Other hook types retain their own gates.
 The original notifier still runs. Codex discards notify stderr, so Mobterm
 retains one local timestamp, exposed as `last_terminal_owner_refusal_at` in
@@ -564,8 +566,9 @@ untrusted. Rich root proof is stored only after source validation and bound to
 Agent/session/turn/instance and the captured Locator; ordinary Pre/Post observations
 perform no metadata scan and remain local/durable.
 
-Without exact persisted proof, the CLI resolves `CODEX_HOME` (or the normal
-`~/.codex` root) and reads only the first canonical `session_meta` record. Supported
+Unbound completions use the [shared daemon proof](#codex-terminal-ownership).
+For a verified terminal target without exact persisted proof, the CLI resolves
+`CODEX_HOME` (or the normal `~/.codex` root) and reads only the first canonical `session_meta` record. Supported
 layouts are `sessions/YYYY/MM/DD`, legacy `sessions/`, and `archived_sessions/`.
 `rollout-TIMESTAMP-THREAD_ID.jsonl` identifies an ordinary candidate. After
 a revert, Codex uses `rollout-TIMESTAMP-THREAD_ID_ROLLOUT_ID.jsonl`. The

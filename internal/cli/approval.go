@@ -110,7 +110,7 @@ func approvalEligible(ctx context.Context, s Store, api API, p Pair, r ApprovalR
 	if p.Status != "active" || p.InstallationID != r.Locator.InstallationID {
 		return errors.New("pair_not_active")
 	}
-	m, err := localApprovals(s)
+	m, err := localApprovals(s, p.PairID)
 	if err != nil || m[p.PairID][r.Agent] <= 0 {
 		return errors.New("approval_disabled")
 	}
@@ -389,8 +389,8 @@ func approvalOperation(l Locator, a Activity, input activityInput, id string, cr
 }
 func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, input activityInput) (result any, resultErr error) {
 	// Opt-in is local as well as remote: disabled hooks never wait on an API lookup.
-	configured, err := localApprovals(s)
-	if err != nil {
+	configured, err := localApprovals(s, "")
+	if err != nil && len(configured) == 0 {
 		return nil, err
 	}
 	enabled := false
@@ -482,8 +482,8 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 		return nil, err
 	}
 	// Recheck local authority under the same lock as request registration.
-	configured, err = localApprovals(s)
-	if err != nil {
+	configured, err = localApprovals(s, "")
+	if err != nil && len(configured) == 0 {
 		unlock()
 		return nil, err
 	}
@@ -590,8 +590,8 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 		if !approvalAlive(current) || !approvalRunWaiting(s, current) {
 			return nil, finishApproval(s, id, "cancelled")
 		}
-		configured, e := localApprovals(s)
-		if e != nil {
+		configured, e := localApprovals(s, "")
+		if e != nil && len(configured) == 0 {
 			return nil, finishApproval(s, id, "cancelled")
 		}
 		anyEnabled := false
@@ -714,7 +714,7 @@ func approvalNotificationValid(s Store, hint *ApprovalHint, pair string) bool {
 	if err != nil || r.State != "pending" || r.Digest != hint.Digest || r.ExpiresAt != hint.ExpiresAt || r.ExpiresAt <= time.Now().Unix() || !approvalAlive(r) || r.Pairs[pair] <= 0 || !approvalRunWaiting(s, r) {
 		return false
 	}
-	configured, err := localApprovals(s)
+	configured, err := localApprovals(s, pair)
 	return err == nil && configured[pair][r.Agent] > 0 && accessGenerationCurrent(s, pair, r.Pairs[pair])
 }
 
@@ -735,8 +735,8 @@ func reconcileApprovalHint(s Store, hint *ApprovalHint) error {
 	if !approvalAlive(r) || !approvalRunWaiting(s, r) {
 		return finishApproval(s, r.RequestID, "cancelled")
 	}
-	configured, err := localApprovals(s)
-	if err != nil {
+	configured, err := localApprovals(s, "")
+	if err != nil && len(configured) == 0 {
 		return err
 	}
 	for pid := range r.Pairs {

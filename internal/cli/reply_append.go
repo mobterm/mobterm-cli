@@ -14,7 +14,7 @@ func appendConfiguration(s Store, p Pair, m replyActivations) (any, error) {
 	if a.Token != "" {
 		values["codex"] = a.Generation
 	}
-	async, err := localInteractions(s)
+	async, err := localInteractions(s, p.PairID)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func appendReceipt(result replyResult, r *appendSource, f replyFrame, op string)
 }
 
 func appendAllowed(s Store, p Pair, g InteractionCapabilities) (replyActivation, string) {
-	m, err := localReplyActivations(s)
+	m, err := localReplyActivations(s, p.PairID)
 	if err != nil {
 		return replyActivation{}, "policy_unconfirmed"
 	}

@@ -274,7 +274,7 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				return err
 			}
 		case name == "reply-activations-v1.json":
-			if _, e := localReplyActivations(s); e != nil {
+			if _, e := readPairMap[map[string]replyActivation](s, name); e != nil {
 				return e
 			}
 		case name == "pair-history.json":
@@ -328,7 +328,11 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			if err := doctorReadJSON(path, quickRecordSize, &r); err != nil || !r.quickResultIdentity.valid() || r.filename() != name || r.InstallationID != id {
 				return errors.New("job_unverified")
 			}
-			if quickRunning(r.State) || r.State == "unknown" || r.Delivery == "pending" {
+			// Unqueued notifications still need this installation until their
+			// original one-hour deadline. Frozen ones belong to the outbox.
+			waitingForPolicy := r.OccurredAt > time.Now().Unix()-3600 && (r.Delivery == "pending" ||
+				r.Notification != nil && (r.Delivery == "policy_unavailable" || r.Delivery == "outbox_unconfirmed"))
+			if quickRunning(r.State) || r.State == "unknown" || waitingForPolicy {
 				p.ActiveJobs = append(p.ActiveJobs, r.JobID)
 				p.block("outstanding_job")
 			}
@@ -363,11 +367,11 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				p.block("outstanding_deliveries")
 			}
 		case name == "approval-policy-v2.json":
-			if _, e := localApprovals(s); e != nil {
+			if _, e := readPairMap[map[string]int64](s, name); e != nil {
 				return e
 			}
 		case name == "interaction-policy-v1.json":
-			if _, e := localInteractions(s); e != nil {
+			if _, e := readPairMap[map[string]map[string]int64](s, name); e != nil {
 				return e
 			}
 		case isInteraction, stringsHasApproval(name):
