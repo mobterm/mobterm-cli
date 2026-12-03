@@ -14,6 +14,10 @@ CLI's advertised capabilities.
 | Inspect or recover pairings | `status` and `pairs`. See [pairing and recovery](usage.md). |
 | Implement an App command or Agent callback | Use the relevant [protocol contract](README.md#implementing-a-protocol-client) for frames, receipts and exit status. |
 
+The installed Pi extension uses the local-only `interaction pi-gate` probe
+before submitting a tool request. Success returns a `gate_enabled` boolean.
+An unreadable effective policy returns an error. See [native interactions](native-interactions.md).
+
 ## Terminal output
 
 Help wraps text to fit the terminal width.

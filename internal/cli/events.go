@@ -210,7 +210,7 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 			if err != nil {
 				return nil, publishUnboundCodexCompletion(ctx, s, a, id, completion, err)
 			}
-			if ok, gateErr := admitCodexActivity(ctx, s, l, &completion, input); !ok || gateErr != nil {
+			if ok, gateErr := proveCodexRoot(ctx, s, l, &completion, input); !ok || gateErr != nil {
 				return nil, gateErr
 			}
 		}

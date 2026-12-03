@@ -114,11 +114,16 @@ inputs on hosts that lack an expected-source precondition.
   arrivals within the same scope at execution time. Legacy approval v3
   continues to offer only allow-once. See [request compatibility](interaction-v1.md#opencode-approval-request-contents).
 - Pi adds its own tool_call gate only after explicit local and remote opt-in.
-  Built-in bash/read/write/edit/grep/find/ls expose their complete input and cwd.
+  The installed extension asks the CLI for effective local grants on each built-in
+  bash/read/write/edit/grep/find/ls call. A migrated Pair uses its bound unified
+  grant and separate Pi consent. Other Pairs retain their legacy policy. An
+  unreadable authority blocks when no verified grant can own the request.
+  Enabled requests expose their complete input and cwd.
   Allow returns undefined so later extension gates still decide. Denial, invalid
   identity, failure and timeout block the current enabled invocation. A release
   uses this extension's own bounded confirm and the captured AbortSignal;
-  confirmations are serialized, still consuming the original deadline. Session
+  confirmations are serialized, still consuming the original deadline. The CLI
+  rechecks the releasing Pair and its original grant after local confirmation. Session
   shutdown/reload/fork invalidates captured epochs and settles waiters independently
   of child-close delivery. Native nested IDs may contain slashes. The gate cannot
   prevent other trusted extensions from changing event.input after it returns.

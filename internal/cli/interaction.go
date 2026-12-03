@@ -1229,7 +1229,10 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 	if e != nil || f.V != 1 || os.Getppid() != r.ParentPID || birth != r.ParentBirth || !hmac.Equal([]byte(f.OwnerToken), []byte(r.OwnerToken)) {
 		return nil, errors.New("interaction_owner_mismatch")
 	}
-	allowed := r.State == "dispatching" && r.Frame != nil && time.Now().Unix() < r.ExpiresAt
+	// A released Pi request returns to this extension's own confirmation UI.
+	// It still needs the releasing Pair's original grant when the user confirms.
+	held := r.State == "dispatching" || r.State == "released" && r.Agent == "pi" && r.Frame != nil && r.Frame.Action == "release"
+	allowed := held && r.Frame != nil && time.Now().Unix() < r.ExpiresAt
 	if allowed {
 		pairs, err := s.pairs()
 		if err != nil {
@@ -1259,7 +1262,7 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 	if allowed {
 		current, err := interactionRead(s, r.RequestID)
 		policy, pe := localInteractions(s, r.Frame.PairID)
-		allowed = err == nil && pe == nil && interactionSourceCurrent(s, current) && current.State == "dispatching" && time.Now().Unix() < r.ExpiresAt && current.locallyAllowed(s, policy, r.Frame.PairID) && current.Frame != nil && current.Frame.DecisionID == r.Frame.DecisionID
+		allowed = err == nil && pe == nil && interactionSourceCurrent(s, current) && current.State == r.State && time.Now().Unix() < r.ExpiresAt && current.locallyAllowed(s, policy, r.Frame.PairID) && current.Frame != nil && current.Frame.DecisionID == r.Frame.DecisionID
 	}
 	return map[string]any{"v": 1, "allowed": allowed}, nil
 }

@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 	if cert := os.Getenv("MOBTERM_TEST_RELAY_CERT"); cert != "" {
 		os.Exit(runReboundFixtureCLI(cert))
 	}
-	if len(os.Args) >= 2 && (os.Args[1] == "job" || os.Args[1] == "daemon") {
+	if len(os.Args) >= 2 && (os.Args[1] == "job" || os.Args[1] == "daemon" || os.Args[1] == "outbox") {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) == 3 && os.Args[1] == "activity" && os.Args[2] == "dispatch" {

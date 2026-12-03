@@ -408,7 +408,13 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			err = errors.New(safeCode(err.Error()))
 		}
 	case "interaction":
-		if len(args) == 2 && args[1] == "codex-followup" {
+		if len(args) == 2 && args[1] == "pi-gate" {
+			var enabled bool
+			enabled, err = piGateEnabled(s)
+			if err == nil {
+				value = map[string]bool{"gate_enabled": enabled}
+			}
+		} else if len(args) == 2 && args[1] == "codex-followup" {
 			raw, e := readHook(in)
 			if e != nil {
 				return 1
@@ -517,7 +523,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			if err == nil {
 				err = cleanupErr
 			}
-			if pair == "" {
+			if args[1] == "flush" && pair == "" {
 				if activityErr := flushRunSnapshots(ctx, s, a); err == nil {
 					err = activityErr
 				}

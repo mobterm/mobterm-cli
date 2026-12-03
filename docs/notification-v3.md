@@ -13,7 +13,10 @@ for that same Pair. Eligibility requires `notifications_enabled`, `enabled`,
 `inbox`, `quick_command_v3` and `quick_command_completed`. The receipt
 must match the original installation, Pair and both positive, JSON-safe
 QuickCommand generations. An explicit denial, retirement or
-different generation ends that intent. Failed reads leave the original
+different generation ends that intent. A compatible service advances the
+QC policy generation when the shared Pair gate reopens with QC enabled.
+A job captured before the mute cannot deliver under the reopened grant,
+including from an envelope frozen before the mute. Failed reads leave the original
 intent available for a later bounded check until the completion expires.
 Once an envelope enters the outbox, every retry uses its frozen bytes.
 

@@ -423,21 +423,24 @@ func openCodexRoot(home string) (int, error) {
 }
 
 func admitCodexActivity(ctx context.Context, s Store, l Locator, a *Activity, input activityInput) (bool, error) {
-	if input.AgentID != "" || a.Reminder == "needs_input" || a.ResolveRequest || input.HookEventName == "PermissionRequest" || input.ToolName == "request_user_input_async" {
+	switch input.HookEventName {
+	case "UserPromptSubmit", "NotifyComplete", "Interrupt":
+		return proveCodexRoot(ctx, s, l, a, input)
+	default:
+		// Tool and interaction observations have their own scope in parseActivity.
 		return true, nil
 	}
-	if input.HookEventName != "UserPromptSubmit" && input.HookEventName != "NotifyComplete" && input.HookEventName != "Interrupt" {
-		return true, nil
+}
+
+func proveCodexRoot(ctx context.Context, s Store, l Locator, a *Activity, input activityInput) (bool, error) {
+	if input.AgentID != "" {
+		return false, nil
 	}
 	known, err := codexKnownRoot(ctx, s, l, *a)
 	if err != nil {
 		return false, err
 	}
-	if known {
-		a.CodexRoot = true
-		return true, nil
-	}
-	if input.HookEventName == "UserPromptSubmit" || input.HookEventName == "NotifyComplete" || input.HookEventName == "Interrupt" {
+	if !known {
 		origin := codexCompletionOrigin(ctx, a.Session)
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -445,9 +448,7 @@ func admitCodexActivity(ctx context.Context, s Store, l Locator, a *Activity, in
 		if origin != codexOriginRoot {
 			return false, codexOriginError(origin)
 		}
-		a.CodexRoot = true
 	}
-	// Ordinary observations without a start remain untrusted; they never scan
-	// metadata or turn an old isolated StoredRun into root provenance.
+	a.CodexRoot = true
 	return true, nil
 }

@@ -328,9 +328,9 @@ try {
   disposeApproval();
   // Full form dispatch through an actual bounded helper subprocess. A native
   // HTTP success only records delivery; the originating tool result proves values.
-  const interactionDecider=join(temp,'interaction-decider');
+  const interactionDecider=join(temp,'interaction-decider'), piGrant=join(temp,'fixture-pi-grant');
   const receiptsPath=join(temp,'receipts.jsonl');
-  await writeFile(interactionDecider, `#!${process.execPath}\nconst fs=require('node:fs');const chunks=[];process.stdin.on('data',x=>chunks.push(x));process.stdin.on('end',()=>{const b=Buffer.concat(chunks);if(process.argv.includes('receipt')){fs.appendFileSync(${JSON.stringify(receiptsPath)},b.subarray(4).toString()+'\\n');return;}if(process.argv.includes('authorize')){process.stdout.write(JSON.stringify({allowed:true}));return;}const p=JSON.parse(b);process.stdout.write(JSON.stringify({request_id:'request-local',digest:'digest',owner_token:'owner',request_version:p.pending_permissions&&p.event_id!=='batch-legacy-helper'?2:undefined,expires_at:Math.floor(Date.now()/1000)+60,action:p.event==='tool_gate'?(p.tool_input.command==='release'?'release':'allow_once'):p.event==='permission.asked'?(p.event_id==='fallback-allow_once'?'allow_once':p.event_id==='fallback-release'?'release':'deny'):'answer',response_json:JSON.stringify({answers:{q0:'custom text',q1:['x','y'],zero:0,flag:false}})}));});`);
+  await writeFile(interactionDecider, `#!${process.execPath}\nconst fs=require('node:fs');const chunks=[];process.stdin.on('data',x=>chunks.push(x));process.stdin.on('end',()=>{const b=Buffer.concat(chunks);if(process.argv.includes('pi-gate')){process.stdout.write(JSON.stringify({gate_enabled:fs.existsSync(${JSON.stringify(piGrant)})}));return;}if(process.argv.includes('receipt')){fs.appendFileSync(${JSON.stringify(receiptsPath)},b.subarray(4).toString()+'\\n');return;}if(process.argv.includes('authorize')){const pi=JSON.parse(b.subarray(4)).request_id==='pi-request-local';process.stdout.write(JSON.stringify({allowed:!pi||fs.existsSync(${JSON.stringify(piGrant)})}));return;}const p=JSON.parse(b);process.stdout.write(JSON.stringify({request_id:p.event==='tool_gate'?'pi-request-local':'request-local',digest:'digest',owner_token:'owner',request_version:p.pending_permissions&&p.event_id!=='batch-legacy-helper'?2:undefined,expires_at:Math.floor(Date.now()/1000)+60,action:p.event==='tool_gate'?(p.tool_input.command==='release'?'release':'allow_once'):p.event==='permission.asked'?(p.event_id==='fallback-allow_once'?'allow_once':p.event_id==='fallback-release'?'release':'deny'):'answer',response_json:JSON.stringify({answers:{q0:'custom text',q1:['x','y'],zero:0,flag:false}})}));});`);
   await chmod(interactionDecider,0o700);
   const formPlugin=await load('opencode','1.4.0',interactionDecider),formHost=host();formHost.context.app.version='2.2.5';
   const form={id:'frm_test',sessionID:'root',title:'Question',metadata:{kind:'question',tool:{messageID:'msg',id:'tool'}},fields:[{key:'q0',type:'string',custom:true},{key:'q1',type:'multiselect',options:[{value:'x',label:'X'},{value:'y',label:'Y'}]},{key:'zero',type:'integer'},{key:'flag',type:'boolean'}]};
@@ -501,14 +501,23 @@ process.stdin.on('end',()=>{
   const gateCtx={mode:'tui',cwd:'/fixture',signal:signal.signal,sessionManager:{getSessionId:()=>sid},ui:{notify(){},confirm:async()=>{localConfirmations++;return true;}}};
   gateCallbacks.get('session_start')({},gateCtx);gateCallbacks.get('agent_start')({},gateCtx);
   assert.equal(await gateCallbacks.get('tool_call')({toolCallId:'parent/child',toolName:'bash',input:{command:'echo fixture'}},gateCtx),undefined);
-  await writeFile(join(temp,'interaction-policy-v1.json'),JSON.stringify({pair:{pi:{approval:1}}}),{mode:0o600});
+  await writeFile(piGrant,'enabled',{mode:0o600});
   assert.equal(await gateCallbacks.get('tool_call')({toolCallId:'parent/child',toolName:'bash',input:{command:'echo fixture'}},gateCtx),undefined);
   assert.equal(await gateCallbacks.get('tool_call')({toolCallId:'parent/release',toolName:'bash',input:{command:'release'}},gateCtx),undefined);
   assert.equal(localConfirmations,1,'explicit release uses only this extension confirmation');
+  let opened, answer;
+  const confirmationOpened=new Promise(resolve=>opened=resolve);
+  gateCtx.ui.confirm=()=>{opened();return new Promise(resolve=>answer=resolve);};
+  const pendingRelease=gateCallbacks.get('tool_call')({toolCallId:'parent/revoked',toolName:'bash',input:{command:'release'}},gateCtx);
+  await confirmationOpened;
+  await rm(piGrant);
+  answer(true);
+  assert.equal((await pendingRelease).block,true,'revocation while local confirmation is open blocks this invocation');
+  await writeFile(piGrant,'enabled',{mode:0o600});
   const blocked=gateCallbacks.get('tool_call')({toolCallId:'parent/next',toolName:'bash',input:{command:'echo fixture'}},gateCtx);
   gateCallbacks.get('session_shutdown')({},gateCtx);
   assert.equal((await blocked).block,true,'shutdown settles gate immediately without awaiting child close');
-  await rm(join(temp,'interaction-policy-v1.json'));
+  await rm(piGrant);
   // Summary candidates belong to the current root/run/step, never a session's last message.
   await writeFile(join(temp,'new-cli'),'');
   const summaryHost=host(), stopSummary=plugin.setup(summaryHost.context);

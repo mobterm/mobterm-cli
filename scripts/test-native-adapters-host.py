@@ -39,9 +39,14 @@ assert.equal(result.extensions.length,1);
 for(const event of ['session_start','session_shutdown','agent_start','agent_settled','message_start','message_end'])
   assert.equal(result.extensions[0].handlers.get(event).length,1);
 assert.equal(result.extensions[0].handlers.has('ui_prompt_start'),true);
+const [major,minor]=api.VERSION.split('.').map(Number);
+if (major>1 || major===1 && minor>=4) {
+  const {testInstalledPiGate}=await import(pathToFileURL(process.argv[4]));
+  await testInstalledPiGate(result.extensions[0].handlers.get('tool_call')[0]);
+}
 console.log('PASS Pi official discovery/import/registration '+api.VERSION);
 ''')
-        subprocess.run(['node',str(check),str(package),version],env=env,cwd=root/'cwd',check=True,timeout=60)
+        subprocess.run(['node',str(check),str(package),version,str(pathlib.Path(__file__).with_name('test-pi-gate.mjs').resolve())],env=env,cwd=root/'cwd',check=True,timeout=60)
         assets=list((root/'pi'/'extensions').glob('*.ts'))
         assert len(assets)==1,assets
         asset=assets[0];original=root/'actual-extension.ts';asset.rename(original)

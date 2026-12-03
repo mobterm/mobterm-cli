@@ -3,8 +3,6 @@
 import { spawn } from "node:child_process";
 import { watch as watchReplyStore, lstatSync as wakeStat, openSync, fstatSync, readSync, closeSync, constants as fsFlags } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 const executable = __MOBTERM_CLI_JSON__;
 const store = __MOBTERM_STORE_JSON__;
 const validID = (value) => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
@@ -156,23 +154,42 @@ export default function mobtermJumpTo(pi) {
   const openPrompts = new Map();
   let confirmQueue=Promise.resolve();
   const settleGates=()=>{for(const gate of pendingGates.values())gate.cancel();pendingGates.clear();};
-  const receipt=(result,state)=>new Promise(resolve=>{
-    if(!result?.owner_token||!result?.request_id){resolve();return;}
-    try{const body=Buffer.from(JSON.stringify({v:1,request_id:result.request_id,owner_token:result.owner_token,state})),header=Buffer.alloc(4);header.writeUInt32BE(body.length);
-      const child=spawn(executable,["interaction","receipt","--stdin-frame"],{env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","ignore","ignore"],shell:false});
-      const timer=setTimeout(()=>{child.kill("SIGKILL");resolve();},3000);
-      child.once("close",()=>{clearTimeout(timer);resolve();});child.once("error",()=>{clearTimeout(timer);resolve();});child.stdin.on("error",()=>child.kill("SIGKILL"));child.stdin.end(Buffer.concat([header,body]));
-    }catch{resolve();}
-  });
-    const authorize = result => new Promise(resolve=>{
-      if(!result?.owner_token||!result?.request_id){resolve(false);return;}
-      let child,done=false,timer;const finish=value=>{if(done)return;done=true;clearTimeout(timer);child?.kill("SIGKILL");resolve(value);};
-      try {const body=Buffer.from(JSON.stringify({v:1,request_id:result.request_id,owner_token:result.owner_token})),header=Buffer.alloc(4);header.writeUInt32BE(body.length);
-        child=spawn(executable,["interaction","authorize","--stdin-frame"],{env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","pipe","ignore"],shell:false});let output="";
-        timer=setTimeout(()=>finish(false),5000);child.stdout.on("data",bytes=>{output+=bytes;if(Buffer.byteLength(output)>4096)finish(false);});
-        child.once("error",()=>finish(false));child.stdin.on("error",()=>finish(false));child.once("close",code=>{try{finish(code===0&&JSON.parse(output).allowed===true);}catch{finish(false);}});child.stdin.end(Buffer.concat([header,body]));
-      }catch{finish(false);}
+  function interactionCommand(args, body, deadline, signal) {
+    return new Promise(resolve => {
+      if (signal?.aborted || Date.now() >= deadline) { resolve(); return; }
+      let child, timer, finished = false;
+      const finish = value => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        resolve(value);
+      };
+      const cancel = () => { child?.kill("SIGKILL"); finish(); };
+      try {
+        child = spawn(executable, ["interaction", ...args], {env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","pipe","ignore"],shell:false});
+        signal?.addEventListener("abort",cancel,{once:true});
+        timer = setTimeout(cancel, Math.max(1, deadline-Date.now()));
+        let output = "";
+        child.stdout.on("data", bytes => { output += bytes; if (Buffer.byteLength(output)>65536) cancel(); });
+        child.once("error",cancel);
+        child.stdin.on("error",cancel);
+        child.once("close",code => {
+          try { finish(code===0 ? JSON.parse(output) : undefined); } catch { finish(); }
+        });
+        child.stdin.end(body);
+      } catch { cancel(); }
     });
+  }
+  const decisionCommand = (command, decision, state) => {
+    if (!decision?.owner_token || !decision?.request_id) return;
+    const body = Buffer.from(JSON.stringify({v:1,request_id:decision.request_id,owner_token:decision.owner_token,state}));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(body.length);
+    return interactionCommand([command,"--stdin-frame"],Buffer.concat([header,body]),Date.now()+(command==="authorize" ? 5000 : 3000));
+  };
+  const receipt = (decision,state) => decisionCommand("receipt",decision,state);
+  const authorize = async decision => (await decisionCommand("authorize",decision))?.allowed===true;
   const transport = bridge("pi", () => {
     if (context?.mode === "tui") context.ui.notify("MobTerm notification unavailable. Check integration.", "warning");
   });
@@ -241,41 +258,43 @@ export default function mobtermJumpTo(pi) {
       session_id: current.session, run_id: current.id, event_id: randomUUID(), instance_id: instance, native_storage:ctx.sessionManager.getSessionFile?.(), ...extra },
       () => alive && ctx.mode === "tui" && epoch === current.epoch && session(ctx) === current.session);
   };
-  const gateEnabled=()=>{
-    try {
-      const path=join(store,"interaction-policy-v1.json"),info=lstatSync(path);
-      if(!info.isFile()||info.isSymbolicLink()||(info.mode&0o077)!==0||info.uid!==process.getuid?.()||info.size>65536)return true;
-      const policy=JSON.parse(readFileSync(path,"utf8"));
-      return Object.values(policy).some(agents=>Number.isSafeInteger(agents?.pi?.approval)&&agents.pi.approval>0);
-    }catch(error){return error?.code!=="ENOENT";}
-  };
   pi.on("tool_call", async (event,ctx) => {
     invalidateReply();
-    if(!alive||ctx.mode!=="tui"||!atLeast(VERSION, minimums.interaction.pi)||!gateEnabled())return;
+    if(!alive||ctx.mode!=="tui"||!atLeast(VERSION, minimums.interaction.pi))return;
     if(!["bash","read","write","edit","grep","find","ls"].includes(event.toolName))return;
-    const captured={session:session(ctx),epoch,signal:ctx.signal,deadline:Date.now()+120000,round:round?.id??randomUUID(),toolCallId:event.toolCallId};
-    const valid=()=>alive&&epoch===captured.epoch&&session(ctx)===captured.session&&!captured.signal?.aborted&&Date.now()<captured.deadline&&gateEnabled();
-    if(!validID(captured.session)||!validID(captured.toolCallId))return {block:true,reason:"MobTerm cannot bind this tool request"};
-    // Capture before the first await: the host exposes signal through a getter.
+    const captured={
+      session:session(ctx), epoch, signal:ctx.signal, deadline:Date.now()+120000,
+      round:round?.id??randomUUID(), toolCallId:event.toolCallId, tool:event.toolName,
+      storage:ctx.sessionManager.getSessionFile?.(), cwd:ctx.cwd
+    };
+    const valid=()=>alive&&epoch===captured.epoch&&session(ctx)===captured.session&&!captured.signal?.aborted&&Date.now()<captured.deadline;
+    // Pi exposes mutable input and signal. Capture them before the local
+    // authority check; only an enabled gate sends the input to the CLI.
     let snapshot;
-    try{snapshot=JSON.parse(JSON.stringify(event.input));}catch{return {block:true,reason:"MobTerm cannot inspect this tool input"};}
-    const key=randomUUID();
-    const result=await new Promise(resolve=>{
-      let child,settled=false,timer;
-      const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);captured.signal?.removeEventListener("abort",cancel);pendingGates.delete(key);child?.kill("SIGKILL");resolve(value);};
-      const cancel=()=>finish({action:"deny"});
-      pendingGates.set(key,{cancel});
-      if(pendingGates.size>8||!valid()){cancel();return;}
-      captured.signal?.addEventListener("abort",cancel,{once:true});
-      timer=setTimeout(cancel,Math.max(1,captured.deadline-Date.now()));
-      const body=JSON.stringify({adapter_revision:2,runtime_version:VERSION,event:"tool_gate",native_storage:ctx.sessionManager.getSessionFile?.(),session_id:captured.session,run_id:captured.round,event_id:key,instance_id:instance,request_id:captured.toolCallId,tool_use_id:captured.toolCallId,tool_name:event.toolName,tool_input:snapshot,cwd:ctx.cwd});
-      if(Buffer.byteLength(body)>24576){cancel();return;}
-      try{
-        child=spawn(executable,["interaction","wait","--source","pi"],{env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","pipe","ignore"],shell:false});
-        let output="";child.stdout.on("data",b=>{output+=b;if(Buffer.byteLength(output)>65536)cancel();});child.once("error",cancel);child.stdin.on("error",cancel);
-        child.once("close",code=>{if(code!==0){cancel();return;}try{finish(JSON.parse(output));}catch{cancel();}});child.stdin.end(body);
-      }catch{cancel();}
-    });
+    try { snapshot=JSON.parse(JSON.stringify(event.input)); } catch {}
+    const key=randomUUID(), controller=new AbortController();
+    const cancel=()=>controller.abort();
+    captured.signal?.addEventListener("abort",cancel,{once:true});
+    if (captured.signal?.aborted) cancel();
+    pendingGates.set(key,{cancel});
+    let result;
+    try {
+      const gate=await interactionCommand(["pi-gate"],undefined,Date.now()+5000,controller.signal);
+      if(gate?.gate_enabled===false)return;
+      if(gate?.gate_enabled!==true||!valid())return {block:true,reason:"MobTerm cannot verify this tool approval"};
+      if(!validID(captured.session)||!validID(captured.toolCallId))return {block:true,reason:"MobTerm cannot bind this tool request"};
+      if(snapshot===undefined)return {block:true,reason:"MobTerm cannot inspect this tool input"};
+      const body=JSON.stringify({
+        adapter_revision:2, runtime_version:VERSION, event:"tool_gate", native_storage:captured.storage,
+        session_id:captured.session, run_id:captured.round, event_id:key, instance_id:instance,
+        request_id:captured.toolCallId, tool_use_id:captured.toolCallId, tool_name:captured.tool, tool_input:snapshot, cwd:captured.cwd
+      });
+      if (Buffer.byteLength(body)>24576 || pendingGates.size>8) return {block:true,reason:"MobTerm tool approval exceeds its limits"};
+      result=await interactionCommand(["wait","--source","pi"],body,captured.deadline,controller.signal);
+    } finally {
+      pendingGates.delete(key);
+      captured.signal?.removeEventListener("abort",cancel);
+    }
     if(result?.gate_enabled===false)return {block:true,reason:"MobTerm approval was disabled while this request was pending"};
     if(result?.action==="release") {
       const confirm=async()=>{
@@ -285,16 +304,16 @@ export default function mobtermJumpTo(pi) {
         try {
           // This is this extension's own confirmation, never a third-party UI resolver.
           const cancelled=new Promise(resolve=>own.signal.addEventListener("abort",()=>resolve(false),{once:true}));
-          return await Promise.race([ctx.ui.confirm("MobTerm tool approval",event.toolName+"\n"+JSON.stringify(snapshot),{signal:own.signal,timeout:Math.max(1,captured.deadline-Date.now())}),cancelled])===true&&valid();
+          return await Promise.race([ctx.ui.confirm("MobTerm tool approval",captured.tool+"\n"+JSON.stringify(snapshot),{signal:own.signal,timeout:Math.max(1,captured.deadline-Date.now())}),cancelled])===true&&valid();
         }catch{return false;}finally{clearTimeout(timer);pendingGates.delete(key);captured.signal?.removeEventListener("abort",abort);}
       };
       const allowed=confirmQueue.then(confirm,confirm);confirmQueue=allowed.then(()=>{},()=>{});
-      return await allowed?undefined:{block:true,reason:"MobTerm tool approval was not granted"};
+      return await allowed && await authorize(result) && valid()?undefined:{block:true,reason:"MobTerm tool approval was not granted"};
     }
     if(!valid()||result?.action!=="allow_once"){await receipt(result,"response_written");return {block:true,reason:"MobTerm tool approval denied, expired or unavailable"};}
     if(!await authorize(result)||!valid()){await receipt(result,"native_cancelled");return {block:true,reason:"MobTerm authorization expired or was revoked"};}
-    await receipt(result,"response_written");
-    if(!valid())return {block:true,reason:"MobTerm tool request expired"};
+    // Do not introduce an await between the final grant check and native return.
+    void receipt(result,"response_written");
     // undefined deliberately permits the next extension gate to decide.
     return undefined;
   });

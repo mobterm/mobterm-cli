@@ -228,6 +228,9 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 			a.Reminder = "interrupted"
 		}
 	case "NotifyComplete":
+		if source == "codex" && p.Type != "agent-turn-complete" {
+			return a, p, nil
+		}
 		a.Summary = cleanMessageSummary(p.CodexAssistantMessage)
 		if source == "codex" && p.Type == "agent-turn-complete" && p.AgentID == "" && utf8.Valid(raw) {
 			a.Body = newAssistantBody(p.CodexAssistantMessage)

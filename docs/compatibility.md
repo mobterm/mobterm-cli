@@ -557,7 +557,8 @@ format. The fixed references are Codex 0.100.0 session metadata and the
 Native `notify` remains the sole Codex completion source.
 
 Both legacy notify and rich observation gate MobTerm completion before creating a
-run, snapshot, reminder or outbox. Explicit child `agent_id` prevents root prompt,
+run, snapshot, reminder or outbox. A completion carrying additional tool or
+question fields still requires this proof. Explicit child `agent_id` prevents root prompt,
 Stop and tool-state contamination; legitimate separately authorized questions and
 approvals keep their native delivery path with distinct child identity. Absence
 of `agent_id`, a SessionStart reason, a prior run, tool count, cwd, pane, text or

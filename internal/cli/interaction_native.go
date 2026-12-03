@@ -480,16 +480,27 @@ func (spec InteractionSpec) openCodeDenyValid() bool {
 		bytes.Equal(spec.ToolInput, spec.NativeInput) && strongTmuxOccupant.MatchString(scope.ServerBirth) && scope.matches(spec.SessionID, spec.NativeID, spec.Cwd, spec.NativeInput)
 }
 
+// A verified migrated grant survives an unrelated legacy read error. Without
+// a positive grant, an unreadable authority must not be reported as disabled.
+func piGateEnabled(s Store) (bool, error) {
+	configured, err := localInteractions(s, "")
+	for _, agents := range configured {
+		if agents["pi"]["approval"] > 0 {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
 func interactionObserve(ctx context.Context, s Store, api API, source string, raw []byte) (any, error) {
 	// A disabled Pi gate leaves the existing tool chain untouched. Once locally
 	// opted in, every target/schema/network error must block this invocation.
 	if source == "pi" {
-		configured, e := localInteractions(s, "")
-		enabled := false
-		for _, agents := range configured {
-			enabled = enabled || agents["pi"]["approval"] > 0
+		enabled, err := piGateEnabled(s)
+		if err != nil {
+			return nil, err
 		}
-		if e == nil && !enabled {
+		if !enabled {
 			return map[string]any{"gate_enabled": false}, nil
 		}
 	}

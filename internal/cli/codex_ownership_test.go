@@ -261,7 +261,9 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 			var events []Envelope
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "capabilities") {
-					printJSON(w, activityCaps(pair))
+					caps := activityCaps(pair)
+					caps["policy"].(map[string]any)["needs_input"] = true
+					printJSON(w, caps)
 					return
 				}
 				if r.Method == "PUT" {
@@ -301,10 +303,11 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 				os.Remove(metadata)
 			}
 			complete := func(thread, turn, summary string) error {
-				raw, _ := json.Marshal(map[string]string{"type": "agent-turn-complete", "thread-id": thread, "turn-id": turn, "last-assistant-message": summary})
+				raw, _ := json.Marshal(map[string]string{"type": "agent-turn-complete", "thread-id": thread, "turn-id": turn, "last-assistant-message": summary, "tool_name": "request_user_input_async", "hook_event_name": "PostToolUse"})
 				_, err := notify(ctx, s, api, "codex", raw, "", false)
 				return err
 			}
+			// Stale tool fields in a native completion must never grant root provenance.
 			if err := complete("hidden", "helper", "Hidden title"); err == nil || err.Error() != "codex_completion_origin_unknown" {
 				t.Fatal("missing metadata did not remain unknown", err)
 			}
@@ -327,6 +330,13 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 					if run.State != "running" || !run.CodexRoot {
 						t.Fatal("root lost state/proof", run.State, run.CodexRoot)
 					}
+				}
+			}
+			if rich {
+				// An on-wire Hook name cannot manufacture the internal completion discriminator.
+				raw := []byte(`{"session_id":"root","turn_id":"one","hook_event_name":"NotifyComplete","tool_name":"request_user_input_async"}`)
+				if _, err := observe(ctx, s, api, "codex", raw); err != nil || len(events) != 0 {
+					t.Fatal("nonnative completion reached the inbox", err, len(events))
 				}
 			}
 			if err := complete("root", "one", "First root reply"); err != nil {
@@ -366,6 +376,15 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 			records, err := outboxRecords(ctx, s, "", false)
 			if err != nil || len(records) != 3 {
 				t.Fatal("durable completion count", len(records), err)
+			}
+			if rich {
+				question := []byte(`{"session_id":"root","turn_id":"three","agent_id":"child","hook_event_name":"PreToolUse","tool_name":"request_user_input","tool_input":{},"tool_use_id":"question"}`)
+				if _, err := observe(ctx, s, api, "codex", question); err != nil {
+					t.Fatal(err)
+				}
+				if len(events) != 4 || events[3].Kind != "needs_input" {
+					t.Fatal("separate child question lost its reminder", len(events))
+				}
 			}
 		})
 	}

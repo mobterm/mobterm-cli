@@ -43,6 +43,14 @@ cannot authorize a new kind. Disabling prevents dispatch and cancels an existing
 decision from that pairing; other original participating pairings retain their
 independent permissions and the original pairing can still query its receipt.
 
+The installed Pi tool gate checks the effective local policy before it submits a
+request. A migrated Pair must have separate Pi consent. The local
+`interaction pi-gate` probe reads configuration only and returns
+`{"gate_enabled":true}` or `{"gate_enabled":false}` on success. A positive
+result starts the normal request path. The original Pair, generation, remote
+grant and native owner are checked again before dispatch, including after a
+released Pi request receives local confirmation.
+
 ## OpenCode approval request contents
 
 A verified OpenCode batch deny uses `request_json.v = 2`. Its `deny_scope`

@@ -13,6 +13,7 @@ func TestOpenCodeLegacyAndInteractionShareNativeDecision(t *testing.T) {
 	for _, winner := range []string{"legacy", "interaction", "race", "legacy-release", "modern-after-legacy-off", "legacy-after-interaction-off", "last-legacy-off"} {
 		t.Run(winner, func(t *testing.T) {
 			s, api, pairs, seed := interactionTestSetupWithApprovals(t, true)
+			waitForActivityDispatchOnCleanup(t, s)
 			if err := os.Remove(s.Dir + "/interaction-" + seed.RequestID + ".json"); err != nil {
 				t.Fatal(err)
 			}

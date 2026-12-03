@@ -9,11 +9,9 @@ import (
 	"testing"
 )
 
-// Exercise the user's framed configure entry point and verify its save receipt.
-func revokeTestScope(t *testing.T, s Store, pair, agent, kind string) {
+func waitForActivityDispatchOnCleanup(t *testing.T, s Store) {
 	t.Helper()
-	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
-	// The real configure command may launch an activity sender. Wait for
+	// Commands can launch an activity sender. Wait for
 	// both the queued and active sender to finish before TempDir is removed.
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*activityDispatchBudget)
@@ -27,6 +25,13 @@ func revokeTestScope(t *testing.T, s Store, pair, agent, kind string) {
 			defer unlock()
 		}
 	})
+}
+
+// Exercise the user's framed configure entry point and verify its save receipt.
+func revokeTestScope(t *testing.T, s Store, pair, agent, kind string) {
+	t.Helper()
+	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	waitForActivityDispatchOnCleanup(t, s)
 	command := "approval"
 	frame := map[string]any{"v": 2, "pair_id": pair, "agent": agent, "enabled": false}
 	if kind != "" {

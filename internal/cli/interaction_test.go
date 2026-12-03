@@ -528,6 +528,101 @@ func TestInteractionPluginAuthorizeCannotAllocateDispatch(t *testing.T) {
 	}
 }
 
+func TestPiGateRevokedDuringNativeWait(t *testing.T) {
+	s, api, pairs, existing := interactionTestSetup(t)
+	owner := pairs[0]
+	row := localAccess{Enabled: true, PiGate: true, Binding: accessBinding(owner), Operation: randomID(), Revision: 1, Generation: 3, Token: randomID()}
+	if err := s.writeJSON(accessFile, accessRows{owner.PairID: row}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, join := withInteractionSenders(ctx)
+	done := make(chan struct{})
+	var value any
+	var err error
+	go func() {
+		defer close(done)
+		value, err = interactionObserve(ctx, s, api, "pi", []byte(`{"adapter_revision":2,"runtime_version":"1.5.0","event":"tool_gate","session_id":"session","run_id":"run","instance_id":"pi-extension","event_id":"observed","tool_use_id":"request","request_id":"request","tool_name":"bash","tool_input":{"command":"echo fixture"},"cwd":"/fixture"}`))
+	}()
+	defer func() { cancel(); <-done; join() }()
+	var pending InteractionRecord
+	for pending.RequestID == "" {
+		files, readErr := os.ReadDir(s.Dir)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		for _, file := range files {
+			if id, ok := interactionFileID(file.Name()); ok && id != existing.RequestID {
+				pending, readErr = interactionRead(s, id)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				break
+			}
+		}
+		if pending.RequestID == "" {
+			select {
+			case <-done:
+				t.Fatal("Pi waiter exited before registration", value, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	if pending.State != "pending" || pending.Pairs[owner.PairID] != row.Generation {
+		t.Fatal("missing original Pi participant")
+	}
+	row.PiGate = false
+	if err := s.writeJSON(accessFile, accessRows{owner.PairID: row}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	decision, ok := value.(map[string]any)
+	saved, readErr := interactionRead(s, pending.RequestID)
+	if err != nil || !ok || decision["action"] != "deny" || readErr != nil || saved.State != "native_cancelled" {
+		t.Fatal("revoked Pi gate did not cancel its held request", value, err, saved.State, readErr)
+	}
+}
+
+func TestPiReleasedConfirmationRequiresOriginalGrant(t *testing.T) {
+	s, api, pairs, r := interactionTestSetup(t)
+	owner := pairs[0]
+	row := localAccess{Enabled: true, PiGate: true, Binding: accessBinding(owner), Operation: randomID(), Revision: 1, Generation: 3, Token: randomID()}
+	save := func(name string, value any) {
+		t.Helper()
+		if err := s.writeJSON(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(accessFile, accessRows{owner.PairID: row})
+	save("interaction-policy-v1.json", InteractionPolicy{pairs[1].PairID: {"pi": {"approval": 3}}})
+	r.Agent, r.Kind, r.State, r.RequestJSON = "pi", "approval", "released", ""
+	frame := interactionTestFrame(owner, r)
+	frame.Action = "release"
+	r.Frame = &frame
+	save("interaction-"+r.RequestID+".json", r)
+	input := interactionFrameBytes(map[string]any{"v": 1, "owner_token": r.OwnerToken, "request_id": r.RequestID})
+	check := func(want bool) {
+		t.Helper()
+		v, err := interactionCommand(t.Context(), s, api, "authorize", bytes.NewReader(input))
+		if err != nil || v.(map[string]any)["allowed"] != want {
+			t.Fatalf("released Pi authorization = %v, %v; want %t", v, err, want)
+		}
+	}
+	check(true)
+	row.PiGate = false
+	save(accessFile, accessRows{owner.PairID: row})
+	check(false) // Separate consent was revoked while the confirmation was open.
+	row.PiGate, row.Generation = true, 4
+	save(accessFile, accessRows{owner.PairID: row})
+	check(false) // Another Pair or a later generation cannot complete this release.
+}
+
 func TestInteractionNativeOwnerMustMatchBirth(t *testing.T) {
 	s, api, _, r := interactionTestSetup(t)
 	spec := InteractionSpec{Kind: "question", Fields: []InteractionField{{ID: "q0", Type: "string", Label: "Q", Required: true}}, SupportedActions: []string{"answer"}, OwnerPID: os.Getppid(), OwnerBirth: "different-runtime"}

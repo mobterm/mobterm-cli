@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +16,7 @@ import (
 )
 
 func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
-	for _, trigger := range []string{"flush", "runtime"} {
+	for _, trigger := range []string{"flush", "runtime", "reopened", "legacy_submit_reopened"} {
 		t.Run(trigger, func(t *testing.T) {
 			s := testStore(t)
 			t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
@@ -23,18 +25,28 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			pair := testPair(id, "")
-			var checks, posts atomic.Int32
+			var checks, posts, receiptReads atomic.Int32
 			var online atomic.Bool
 			received := make(chan Envelope, 2)
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == "GET" && r.URL.Path == "/v2/pairs/"+pair.PairID+"/capabilities":
-					checks.Add(1)
-					if !online.Load() {
+					first := checks.Add(1) == 1
+					// An older submitter supplies no generations. Its compatible
+					// worker snapshots the active policy before admitting the job.
+					submitting := trigger == "legacy_submit_reopened" && first
+					if !submitting && !online.Load() {
 						http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
 						return
 					}
-					printJSON(w, quickCommandTestPolicy(QuickCommandCompletion{InstallationID: id, OccurredAt: time.Now().Unix()}, pair.PairID))
+					policy := quickCommandTestPolicy(QuickCommandCompletion{InstallationID: id, OccurredAt: time.Now().Unix()}, pair.PairID)
+					if online.Load() && strings.HasSuffix(trigger, "reopened") {
+						policy.PolicyGeneration++
+					}
+					printJSON(w, policy)
+				case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/pairs/"+pair.PairID+"/events/"):
+					receiptReads.Add(1)
+					printJSON(w, map[string]any{"event_id": path.Base(r.URL.Path), "state": "accepted", "outbox_handoff": true})
 				case r.Method == "POST" && r.URL.Path == "/v2/pairs/"+pair.PairID+"/events":
 					var e Envelope
 					if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
@@ -55,8 +67,13 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 			}
 			t.Chdir(t.TempDir())
 			q := quickTestStart(pair, 302, "printf x >> count; printf original")
-			q.NotificationAuthority = &quickNotificationAuthority{api.URL, 1, 1}
-			q.RequestDigest = q.digest()
+			startupReads := int32(1)
+			if trigger == "legacy_submit_reopened" {
+				startupReads++ // One verified submission read, then the completion timeout.
+			} else {
+				q.NotificationAuthority = &quickNotificationAuthority{api.URL, 1, 1}
+				q.RequestDigest = q.digest()
+			}
 			exe, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -65,7 +82,7 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 				t.Fatal(reply.State, err)
 			}
 			job := waitQuickJob(t, s, q)
-			if job.Notification == nil || job.Delivery != "policy_unavailable" || checks.Load() != 1 {
+			if job.Notification == nil || job.Delivery != "policy_unavailable" || checks.Load() != startupReads {
 				t.Fatal("completion intent lost", job.Delivery, checks.Load())
 			}
 			records, err := outboxRecords(t.Context(), s, pair.PairID, false)
@@ -73,14 +90,40 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 				t.Fatal("unexpected early envelope", err)
 			}
 			online.Store(true)
-			if status, err := quickStatus(t.Context(), s, q.quickResultIdentity, false); err != nil || status.State != "succeeded" || checks.Load() != 1 {
+			if status, err := quickStatus(t.Context(), s, q.quickResultIdentity, false); err != nil || status.State != "succeeded" || checks.Load() != startupReads {
 				t.Fatal("status performed recovery", err)
 			}
+			outboxCommand := func(args ...string) {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), exe, append([]string{"outbox"}, args...)...)
+				if raw, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("outbox %v: %v: %.500s", args, err, raw)
+				}
+			}
+			if strings.HasSuffix(trigger, "reopened") {
+				outboxCommand("flush", "--json", "--pair", pair.PairID)
+				r, err := getQuickJob(s, q.quickResultIdentity)
+				records, boxErr := outboxRecords(t.Context(), s, pair.PairID, false)
+				if err != nil || boxErr != nil || r.Delivery != "disabled" || len(records) != 0 || posts.Load() != 0 || checks.Load() != startupReads+1 {
+					t.Fatal("old grant survived a shared gate reopening", r.Delivery, err, boxErr)
+				}
+				return
+			}
 			if trigger == "flush" {
-				for _, target := range []string{"other_pair_fixture_00", pair.PairID, pair.PairID} {
-					if _, err := flushOutbox(t.Context(), s, API{api.Client()}, target, false); err != nil {
-						t.Fatal(err)
+				for _, args := range [][]string{{"refresh", "--json"}, {"refresh", "--json", "--pair", pair.PairID}} {
+					outboxCommand(args...)
+					records, err := outboxRecords(t.Context(), s, pair.PairID, false)
+					if err != nil || len(records) != 0 || checks.Load() != startupReads || posts.Load() != 0 {
+						t.Fatal("receipt refresh started notification recovery", args, err)
 					}
+				}
+				outboxCommand("flush", "--json", "--pair", "other_pair_fixture_00")
+				outboxCommand("flush", "--json")
+				for _, args := range [][]string{{"refresh", "--json", "--pair", pair.PairID}, {"refresh", "--json"}} {
+					outboxCommand(args...)
+				}
+				if receiptReads.Load() != 2 {
+					t.Fatal("did not refresh the handed-off receipt")
 				}
 			} else {
 				for _, other := range []runtimeRecord{{APIURL: "https://other.invalid", Installation: id}, {APIURL: api.URL, Installation: "other_installation_00"}} {
