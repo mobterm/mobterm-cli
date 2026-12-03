@@ -1,6 +1,6 @@
 # mobterm-cli engineering guidelines
 
-Within the task scope, choose the file layout, adapter internals and operating defaults that best fit the change. Preserve user-visible behavior, trust boundaries, private state and published wire contracts. Version incompatible protocol changes. Dated validation records describe the samples and environments exercised.
+Within the task scope, choose the file layout, adapter internals and operating defaults that best fit the change. Carry forward user-visible behavior and published contracts that the current product decision preserves. Keep optional integrations and unrelated history maintenance off the ordinary command path. Verify the original target and authority at each consequential write. Version incompatible protocol changes. Dated validation records describe the samples and environments exercised.
 
 ## Commands and local state
 

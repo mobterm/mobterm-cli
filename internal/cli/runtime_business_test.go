@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -442,7 +443,7 @@ func TestRuntimeBusinessSharesSourceClaimAndRecoversLostReceipt(t *testing.T) {
 	if _, err := claimReplyLocked(fx.s, saved, p, interactionTestGrant(p)); err == nil {
 		t.Fatal("native claim was repeated")
 	}
-	journal, err := os.ReadFile(runtimeBusinessJournalPath(fx.s, digest(r.APIURL)))
+	journal, err := os.ReadFile(runtimeBusinessJournalPath(fx.s, digest(r.APIURL), runtimeSendJournal))
 	if err != nil || bytes.Contains(journal, []byte("原样回复")) || bytes.Contains(journal, []byte(f.DecisionID)) {
 		t.Fatal("transport journal contains business plaintext", err)
 	}
@@ -576,6 +577,56 @@ func TestRuntimeBusinessCloudRevocationBeforeLocalSync(t *testing.T) {
 	}
 }
 
+func TestRuntimeQueryCapacityLeavesSendResponsibilityAvailable(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	key, now := digest(r.APIURL), time.Now().Unix()
+	p := fx.pairs[0]
+	query := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	_, result, _ := callBusinessFixture(t, fx, r, query)
+	if !result.OK {
+		t.Fatal(result)
+	}
+	j, err := loadRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, now)
+	if err != nil || len(j.Attempts) != 1 {
+		t.Fatal("missing short-term query", err)
+	}
+	for i := 1; i < 1024; i++ {
+		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("query"), Recorded: now}
+	}
+	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, j); err != nil {
+		t.Fatal(err)
+	}
+	query = businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	_, result, _ = callBusinessFixture(t, fx, r, query)
+	if result.OK || result.Error != "runtime_journal_capacity" {
+		t.Fatal(result)
+	}
+	f := replySendFrame(fx.frames[0], fx.record, "fresh send")
+	send := businessRequestFixture(t, r, p, "agent.reply/v1", "send", f)
+	first, result, _ := callBusinessFixture(t, fx, r, send)
+	if !result.OK {
+		t.Fatal(result)
+	}
+	expires := time.Now().Unix() + 600
+	if _, err := compactRuntimeJournal(t.Context(), fx.s, key, expires); err != nil {
+		t.Fatal(err)
+	}
+	j, err = loadRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, expires)
+	if err != nil || len(j.Attempts) != 0 {
+		t.Fatal("query capacity not reclaimed", err)
+	}
+	j, err = loadRuntimeBusinessJournal(fx.s, key, runtimeSendJournal, expires)
+	if err != nil || len(j.Attempts) != 1 {
+		t.Fatal("send claim not retained", err)
+	}
+	// A fresh handler reads the on-disk tombstone even after its receipt expired.
+	_, result, _ = callBusinessFixture(t, fx, r, send)
+	if first == nil || result.Error != "runtime_delivery_unknown" {
+		t.Fatal(result)
+	}
+}
+
 func TestRuntimeBusinessJournalBoundsAndRetention(t *testing.T) {
 	fx := newReplyFixture(t)
 	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
@@ -585,17 +636,17 @@ func TestRuntimeBusinessJournalBoundsAndRetention(t *testing.T) {
 		digest("old"):  {Digest: digest("old-cipher"), Recorded: now - 86400},
 		digest("keep"): {Digest: digest("keep-cipher"), Recorded: now - 600, Receipt: &runtimeBusinessEnvelope{Type: "business_receipt"}},
 	}}
-	if err := saveRuntimeBusinessJournal(fx.s, key, j); err != nil {
+	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeSendJournal, j); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadRuntimeBusinessJournal(fx.s, key, now)
+	got, err := loadRuntimeBusinessJournal(fx.s, key, runtimeSendJournal, now)
 	if err != nil || len(got.Attempts) != 1 || got.Attempts[digest("keep")].Receipt != nil {
 		t.Fatal("receipt TTL erased responsibility or retained ciphertext", got, err)
 	}
 	for i := 0; i < 1024; i++ {
 		got.Attempts[digest(string(rune(i+1)))] = runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: now}
 	}
-	if err := saveRuntimeBusinessJournal(fx.s, key, got); err != nil {
+	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeSendJournal, got); err != nil {
 		t.Fatal(err)
 	}
 	e := businessRequestFixture(t, r, fx.pairs[0], "agent.reply/v1", "inspect", fx.frames[0])

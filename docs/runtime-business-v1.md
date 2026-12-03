@@ -118,7 +118,7 @@ HTTP acceptance is never native acceptance or consumption.
 Only `agent.reply/v1` inspect/send/status and `agent.append/v2`
 inspect/send/status dispatch to the shared native reply handler. The host journals
 an immutable request digest before invoking it. Repeated request IDs must carry
-identical ciphertext and return the saved encrypted receipt; interrupted attempts
+identical ciphertext during their retention window and return the saved encrypted receipt; interrupted attempts
 remain `runtime_delivery_unknown`. Native source claims are shared with SSH and
 all Pairs. A second Decision cannot reopen an already claimed source.
 
@@ -150,9 +150,16 @@ occupied or cannot confirm admission, the controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
-Each host scope keeps at most 1,024 transport attempts and 4 MiB of metadata and
-encrypted receipts, reserving response space before admission. Receipt reuse
-expires after ten minutes; digest tombstones after 24 hours. Expired entries are
+Per host scope, sends and queries (inspect/status) have separate admission
+budgets of 1,024 attempts and 4 MiB each. Each reserves response space before
+admission. Query IDs and encrypted receipts expire after ten minutes. Send
+digest tombstones survive for 24 hours. Both journals enforce ciphertext
+identity across operations. Entries from the older mixed journal keep their original
+retention in the send budget. An old full journal can temporarily refuse sends
+until its earlier attempts expire. Newly issued queries use only the query budget.
+An inspect may establish a native append lease, and status may update evidence
+for an existing Decision; their native lifetimes remain independent of query
+correlation. Expired entries are
 compacted on access and during idle operation of the local daemon. Cleanup
 uses a single scope timer and preserves the original native claim. This transport retention is independent of the original
 native source and replay stores, which remain authoritative. Transport files

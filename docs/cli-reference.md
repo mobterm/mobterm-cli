@@ -15,7 +15,11 @@ CLI's advertised capabilities.
 | Implement an App command or Agent callback | Use the relevant [protocol contract](README.md#implementing-a-protocol-client) for frames, receipts and exit status. |
 
 The installed Pi extension uses the local-only `interaction pi-gate` probe
-before submitting a tool request. Success returns a `gate_enabled` boolean.
+when its effective policy needs checking. The probe reads local grants even
+during installation maintenance. A verified disabled decision is reusable
+while its grant files, Pairs and installation retain their identity and revision.
+Ordinary tools proceed immediately on an unconfigured installation. Success
+returns a `gate_enabled` boolean.
 An unreadable effective policy returns an error. See [native interactions](native-interactions.md).
 
 ## Terminal output

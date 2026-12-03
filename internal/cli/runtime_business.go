@@ -15,6 +15,20 @@ import (
 
 const runtimeBusinessJournalLimit = 4 << 20
 
+type runtimeJournalKind string
+
+const (
+	runtimeSendJournal  runtimeJournalKind = ".business"
+	runtimeQueryJournal runtimeJournalKind = ".queries"
+)
+
+func (k runtimeJournalKind) retention() int64 {
+	if k == runtimeQueryJournal {
+		return 600
+	}
+	return 86400
+}
+
 type runtimeBusinessAttempt struct {
 	Digest   string                   `json:"digest"`
 	Recorded int64                    `json:"recorded_at"`
@@ -26,18 +40,18 @@ type runtimeBusinessJournal struct {
 	Attempts map[string]runtimeBusinessAttempt `json:"attempts"`
 }
 
-func runtimeBusinessJournalPath(s Store, key string) string {
-	return filepath.Join(s.Dir, "runtime-v1", key+".business")
+func runtimeBusinessJournalPath(s Store, key string, kind runtimeJournalKind) string {
+	return filepath.Join(s.Dir, "runtime-v1", key+string(kind))
 }
 
-func loadRuntimeBusinessJournal(s Store, key string, now int64) (runtimeBusinessJournal, error) {
-	j, _, _, err := readRuntimeBusinessJournal(s, key, now)
+func loadRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, now int64) (runtimeBusinessJournal, error) {
+	j, _, _, err := readRuntimeBusinessJournal(s, key, kind, now)
 	return j, err
 }
 
-func readRuntimeBusinessJournal(s Store, key string, now int64) (runtimeBusinessJournal, bool, int64, error) {
+func readRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, now int64) (runtimeBusinessJournal, bool, int64, error) {
 	j := runtimeBusinessJournal{V: 1, Attempts: make(map[string]runtimeBusinessAttempt)}
-	err := doctorReadJSON(runtimeBusinessJournalPath(s, key), runtimeBusinessJournalLimit, &j)
+	err := doctorReadJSON(runtimeBusinessJournalPath(s, key, kind), runtimeBusinessJournalLimit, &j)
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
@@ -51,7 +65,7 @@ func readRuntimeBusinessJournal(s Store, key string, now int64) (runtimeBusiness
 		if !bodyHashPattern.MatchString(id) || !bodyHashPattern.MatchString(a.Digest) || a.Recorded <= 0 {
 			return j, false, 0, errors.New("runtime_journal_invalid")
 		}
-		if a.Recorded+86400 <= now {
+		if a.Recorded+kind.retention() <= now {
 			delete(j.Attempts, id)
 			changed = true
 			continue
@@ -63,7 +77,7 @@ func readRuntimeBusinessJournal(s Store, key string, now int64) (runtimeBusiness
 		if a.Receipt != nil {
 			next = min(next, a.Recorded+600)
 		} else {
-			next = min(next, a.Recorded+86400)
+			next = min(next, a.Recorded+kind.retention())
 		}
 	}
 	return j, changed, next, nil
@@ -75,11 +89,17 @@ func compactRuntimeJournal(ctx context.Context, s Store, key string, now int64) 
 		return 0, err
 	}
 	defer unlock()
-	j, changed, next, err := readRuntimeBusinessJournal(s, key, now)
-	if err == nil && changed {
-		err = saveRuntimeBusinessJournal(s, key, j)
+	next := now + 600
+	var failures []error
+	for _, kind := range []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal} {
+		j, changed, due, err := readRuntimeBusinessJournal(s, key, kind, now)
+		if err == nil && changed {
+			err = saveRuntimeBusinessJournal(s, key, kind, j)
+		}
+		failures = append(failures, err)
+		next = min(next, due)
 	}
-	return next, err
+	return next, errors.Join(failures...)
 }
 
 // One timer per running scope, independent of relay connectivity and grants.
@@ -98,12 +118,12 @@ func runRuntimeJournalCleanup(ctx context.Context, s Store, key string) {
 	}
 }
 
-func saveRuntimeBusinessJournal(s Store, key string, j runtimeBusinessJournal) error {
+func saveRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, j runtimeBusinessJournal) error {
 	raw, err := json.Marshal(j)
 	if err != nil || len(raw) > runtimeBusinessJournalLimit {
 		return errors.New("runtime_journal_capacity")
 	}
-	return atomicWrite(runtimeBusinessJournalPath(s, key), raw, 0600)
+	return atomicWrite(runtimeBusinessJournalPath(s, key, kind), raw, 0600)
 }
 
 type runtimeBusinessGate struct {
@@ -287,7 +307,19 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		unlock()
 		return fail(err)
 	}
-	j, err := loadRuntimeBusinessJournal(s, key, now)
+	kind, other := runtimeSendJournal, runtimeQueryJournal
+	if e.Operation != "send" {
+		kind, other = other, kind
+	}
+	j, err := loadRuntimeBusinessJournal(s, key, kind, now)
+	attempt, exists := j.Attempts[id]
+	if err == nil && !exists {
+		// Old journals mixed operations. A retained ID in either store owns
+		// its original ciphertext, including across restart and migration.
+		var prior runtimeBusinessJournal
+		prior, err = loadRuntimeBusinessJournal(s, key, other, now)
+		attempt, exists = prior.Attempts[id]
+	}
 	if err != nil {
 		unlock()
 		if rejectBusy {
@@ -295,7 +327,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		}
 		return fail(err)
 	}
-	if attempt, exists := j.Attempts[id]; exists {
+	if exists {
 		unlock()
 		if attempt.Digest != requestDigest {
 			return fail(errors.New("runtime_request_conflict"))
@@ -324,7 +356,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		}
 		return fail(errors.New("runtime_journal_capacity"))
 	}
-	attempt := runtimeBusinessAttempt{Digest: requestDigest, Recorded: now}
+	attempt = runtimeBusinessAttempt{Digest: requestDigest, Recorded: now}
 	if rejectBusy {
 		receipt, err := fail(errors.New("runtime_busy"))
 		if err != nil {
@@ -334,7 +366,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		attempt.Receipt = receipt
 	}
 	j.Attempts[id] = attempt
-	err = saveRuntimeBusinessJournal(s, key, j)
+	err = saveRuntimeBusinessJournal(s, key, kind, j)
 	unlock()
 	if err != nil {
 		return nil, err
@@ -357,7 +389,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		return nil, errors.New("runtime_receipt_unconfirmed")
 	}
 	defer unlock()
-	j, err = loadRuntimeBusinessJournal(s, key, time.Now().Unix())
+	j, err = loadRuntimeBusinessJournal(s, key, kind, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +399,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	}
 	a.Receipt = &out
 	j.Attempts[id] = a
-	if err = saveRuntimeBusinessJournal(s, key, j); err != nil {
+	if err = saveRuntimeBusinessJournal(s, key, kind, j); err != nil {
 		return nil, errors.New("runtime_receipt_unconfirmed")
 	}
 	return &out, nil

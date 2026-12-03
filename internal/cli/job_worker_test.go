@@ -234,6 +234,50 @@ func TestQuickWorkerBudgetsAndStop(t *testing.T) {
 	}
 }
 
+func TestQuickSubmitV2WithoutNotificationTarget(t *testing.T) {
+	s, p := quickTestPair(t)
+	if err := os.Remove(filepath.Join(s.Dir, "pairs.json")); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, bound := range []bool{false, true} {
+		q := quickTestStart(p, 41+i, "printf offline")
+		q.SubmitProtocol = 2
+		if bound {
+			q.NotificationAuthority = &quickNotificationAuthority{Origin: p.APIURL, CapabilityGeneration: 2, PolicyGeneration: 3}
+		} else {
+			q.PairID, q.EventID = "", ""
+		}
+		q.RequestDigest = q.digest()
+		forged := q
+		forged.ResultKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+		if forged.validate() == nil {
+			t.Fatal("management identity did not bind its secret")
+		}
+		reply, err := handoffQuickJob(t.Context(), exe, q)
+		if err != nil || reply.State != "accepted" {
+			t.Fatal("offline handoff", reply, err)
+		}
+		record := waitQuickJob(t, s, q)
+		if record.State != "succeeded" || record.Notification != nil || record.recoverable(true, time.Now().Unix()) {
+			t.Fatal("execution acquired a later notification", record.State)
+		}
+		if !bound {
+			inventory := doctorJobs(t.Context(), s, p.InstallationID, doctorOptions{Deep: true})
+			if record.Delivery != "not_requested" || inventory.Counts["finished"] != 1 || inventory.Counts["notification_unconfirmed"] != 0 || inventory.Counts["invalid"] != 0 {
+				t.Fatal("unpaired job misclassified in diagnosis", record.Delivery, inventory.Counts)
+			}
+		}
+		receipt, err := readQuickResult(t.Context(), s, bytes.NewReader(interactionFrameBytes(q.quickResultIdentity)), time.Now)
+		if err != nil || string(openQuickTestResult(t, q, receipt).Output) != "offline" {
+			t.Fatal("unpaired result unavailable", err)
+		}
+	}
+}
+
 func TestQuickStartRejections(t *testing.T) {
 	s, p := quickTestPair(t)
 	exe, _ := os.Executable()

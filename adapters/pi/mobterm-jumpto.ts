@@ -258,10 +258,35 @@ export default function mobtermJumpTo(pi) {
       session_id: current.session, run_id: current.id, event_id: randomUUID(), instance_id: instance, native_storage:ctx.sessionManager.getSessionFile?.(), ...extra },
       () => alive && ctx.mode === "tui" && epoch === current.epoch && session(ctx) === current.session);
   };
+  // A disabled grant is reusable only while every input to pi-gate has the
+  // same filesystem identity. Atomic replacement, in-place edits, chmod and
+  // installation/Pair changes all invalidate it without polling or a watcher.
+  let disabledGateStamp, observedEnabled = false;
+  const gateStamp = () => {
+    try {
+      const dir = wakeStat(store, {bigint:true, throwIfNoEntry:false});
+      if (!dir) return {stamp:"absent", noPolicy:true};
+      if (!dir.isDirectory() || (dir.mode & 0o077n) !== 0n || dir.uid !== BigInt(process.getuid())) return;
+      const parts = [dir.dev, dir.ino, dir.mode];
+      for (const name of ["remote-access-v1.json","interaction-policy-v1.json","pairs.json","installation.json"]) {
+        const file = wakeStat(store+"/"+name, {bigint:true, throwIfNoEntry:false});
+        if (file && !file.isFile()) return;
+        parts.push(file ? [file.dev,file.ino,file.size,file.mode,file.ctimeNs,file.mtimeNs].join(",") : "-");
+      }
+      return {stamp:parts.join("/"),noPolicy:parts[3] === "-" && parts[4] === "-"};
+    } catch { return; }
+  };
   pi.on("tool_call", async (event,ctx) => {
     invalidateReply();
     if(!alive||ctx.mode!=="tui"||!atLeast(VERSION, minimums.interaction.pi))return;
     if(!["bash","read","write","edit","grep","find","ls"].includes(event.toolName))return;
+    const state = gateStamp(), stamp = state?.stamp;
+    if (state?.noPolicy) {
+      if (observedEnabled) return {block:true,reason:"MobTerm cannot verify this tool approval"};
+      return;
+    }
+    if (stamp !== undefined && stamp === disabledGateStamp) return;
+    disabledGateStamp = undefined;
     const captured={
       session:session(ctx), epoch, signal:ctx.signal, deadline:Date.now()+120000,
       round:round?.id??randomUUID(), toolCallId:event.toolCallId, tool:event.toolName,
@@ -280,8 +305,13 @@ export default function mobtermJumpTo(pi) {
     let result;
     try {
       const gate=await interactionCommand(["pi-gate"],undefined,Date.now()+5000,controller.signal);
-      if(gate?.gate_enabled===false)return;
+      if (gate?.gate_enabled === false && stamp !== undefined && stamp === gateStamp()?.stamp) {
+        observedEnabled = false;
+        disabledGateStamp = stamp;
+        return;
+      }
       if(gate?.gate_enabled!==true||!valid())return {block:true,reason:"MobTerm cannot verify this tool approval"};
+      observedEnabled = true;
       if(!validID(captured.session)||!validID(captured.toolCallId))return {block:true,reason:"MobTerm cannot bind this tool request"};
       if(snapshot===undefined)return {block:true,reason:"MobTerm cannot inspect this tool input"};
       const body=JSON.stringify({

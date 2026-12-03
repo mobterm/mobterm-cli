@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -482,6 +483,50 @@ func TestInteractionNativeEvidenceCannotInventConsumption(t *testing.T) {
 	}
 }
 
+func TestInteractionNamedReadIsolatedFromBadHistory(t *testing.T) {
+	s, api, pairs, r := interactionTestSetup(t)
+	badID := randomID()
+	badPath := filepath.Join(s.Dir, "interaction-"+badID+".json")
+	if err := os.WriteFile(badPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(id string) error {
+		_, err := interactionCommand(t.Context(), s, api, "status", bytes.NewReader(interactionFrameBytes(InteractionFrame{V: 1, PairID: pairs[0].PairID, RequestID: id})))
+		return err
+	}
+	if err := read(r.RequestID); err != nil {
+		t.Fatal("unrelated history blocked original status", err)
+	}
+	// A new, unrelated expired record remains untouched while the maintenance
+	// interval is still fresh. Explicit access to that record scrubs it.
+	aged := r
+	aged.RequestID, aged.ExpiresAt, aged.State = randomID(), time.Now().Unix()-1, "unavailable"
+	path := "interaction-" + aged.RequestID + ".json"
+	if err := s.writeJSON(path, aged); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(r.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := interactionRead(s, aged.RequestID)
+	if err != nil || stored.RequestJSON == "" {
+		t.Fatal("named read swept unrelated history", err)
+	}
+	if err := read(aged.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = interactionRead(s, aged.RequestID)
+	if err != nil || stored.RequestJSON != "" || stored.State != "expired" {
+		t.Fatal("target expiry", err)
+	}
+	if err := read(badID); err == nil {
+		t.Fatal("unverified target readable")
+	}
+	if raw, err := os.ReadFile(badPath); err != nil || string(raw) != "{" {
+		t.Fatal("damaged evidence overwritten", err)
+	}
+}
+
 func TestInteractionReadOnlyContextAndExpiryCleanup(t *testing.T) {
 	s, api, pairs, r := interactionTestSetup(t)
 	r.State = "unavailable"
@@ -500,7 +545,7 @@ func TestInteractionReadOnlyContextAndExpiryCleanup(t *testing.T) {
 	r.ExpiresAt = time.Now().Unix() - 1
 	r.Frame = &InteractionFrame{ResponseJSON: `{"answers":{"secret":"erase"}}`}
 	s.writeJSON("interaction-"+r.RequestID+".json", r)
-	if e = interactionCleanup(context.Background(), s); e != nil {
+	if _, e = interactionCommand(context.Background(), s, api, "status", bytes.NewReader(interactionFrameBytes(InteractionFrame{V: 1, PairID: pairs[0].PairID, RequestID: r.RequestID}))); e != nil {
 		t.Fatal(e)
 	}
 	saved, e := interactionRead(s, r.RequestID)

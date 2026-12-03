@@ -193,6 +193,8 @@ func quickWorker(s Store, api API) error {
 			current.Delivery = "policy_unavailable"
 			if current.Notification != nil {
 				current.Delivery = "pending"
+			} else if current.SubmitProtocol == 2 && current.PairID == "" {
+				current.Delivery = "not_requested"
 			}
 			err = current.save(s)
 		}
@@ -249,18 +251,22 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart, notification *qui
 	if now >= q.SubmitUntil || q.SubmitUntil > now+120 {
 		return r, nil, "not_started", "expired"
 	}
-	pairs, err := s.pairs()
-	p, ok := pairs[q.PairID]
-	if err != nil || !ok || p.Status != "active" || p.InstallationID != q.InstallationID || p.PairID != q.PairID {
-		return r, nil, "not_started", "notification_unavailable"
+	if q.SubmitProtocol != 2 || notification != nil {
+		pairs, err := s.pairs()
+		p, ok := pairs[q.PairID]
+		if err != nil || !ok || p.Status != "active" || p.InstallationID != q.InstallationID || p.PairID != q.PairID {
+			if q.SubmitProtocol != 2 {
+				return r, nil, "not_started", "notification_unavailable"
+			}
+			notification = nil
+		} else if notification != nil && notification.Origin != strings.TrimSuffix(p.APIURL, "/") {
+			notification = nil
+		}
 	}
 	if err := makeQuickJobRoom(s, q.InstallationID, now); err != nil {
 		return r, nil, "not_started", safeCode(err.Error())
 	}
-	if notification != nil && notification.Origin != strings.TrimSuffix(p.APIURL, "/") {
-		notification = nil
-	}
-	r = quickJobRecord{Notification: notification, quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
+	r = quickJobRecord{SubmitProtocol: q.SubmitProtocol, Notification: notification, quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
 		PairID: q.PairID, EventID: q.EventID, CommandName: q.CommandName,
 		KeyDigest: digest(q.ResultKey), Worker: os.Getpid(), WorkerBirth: birth, SubmitUntil: q.SubmitUntil, Deadline: now + int64(q.TimeoutSeconds)}
 	if err := r.save(s); err != nil {

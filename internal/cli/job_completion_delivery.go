@@ -31,6 +31,9 @@ func submissionNotification(ctx context.Context, s Store, api API, q quickStart)
 		binding.Origin = strings.TrimSuffix(binding.Origin, "/")
 		return &binding
 	}
+	if q.SubmitProtocol == 2 {
+		return nil
+	}
 	if _, err := getQuickJob(s, q.quickResultIdentity); !errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

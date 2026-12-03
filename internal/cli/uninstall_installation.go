@@ -220,7 +220,9 @@ func uninstallAdmissionRequired(args []string) bool {
 		return len(args) > 1 && !slices.Contains([]string{"status", "stop", "revoke", "serve", "supervised", "disable-supervision", "install-update"}, args[1])
 	case "access":
 		return len(args) > 1 && args[1] == "apply"
-	case "reply", "interaction", "approval":
+	case "interaction":
+		return len(args) > 1 && args[1] != "pi-gate" && args[1] != "status" && args[1] != "inspect"
+	case "reply", "approval":
 		return len(args) > 1 && args[1] != "status" && args[1] != "inspect"
 	case "pairs", "outbox":
 		return false

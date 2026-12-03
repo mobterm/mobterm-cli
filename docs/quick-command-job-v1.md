@@ -2,9 +2,8 @@
 
 An explicit user activation opens one authenticated SSH control session. The
 App freezes the command, original target and optional jump, owner, name, job ID,
-command ID and notification destination. Async execution requires an eligible
-notification registration and exact paired installation. A foreground command
-remains available independently of notification setup.
+command ID and any eligible completion notification destination. Background jobs
+use the verified installation on that SSH connection. Completion pushes are optional.
 
 ## Preparation and submission
 
@@ -13,15 +12,20 @@ The read-only capabilities command advertises `quick_command_native_v1` in
 executable bash, zsh, sh or dash login shell. The CLI uses a two-second,
 8 KiB bounded lookup via macOS Directory Services or Linux getent/NSS.
 A Bash session explicitly setting `BASH_ENV` would re-run its supplied startup script inside the SSH account shell. This backend declines that case. Each accepted shell uses its own `-c` startup rules. Commands relying on side effects from the number of SSH or shell initializations should use ordinary foreground SSH. An unsupported shell or older CLI can use the ordinary foreground SSH path.
-Install a Worker supporting v3 completion and classified inbox recovery,
-then an eligible CLI and App before enabling asynchronous execution.
+Use submit protocol 2 on a compatible CLI for background execution without a
+notification Pair. An older CLI requires an eligible original Pair for submit
+protocol 1. A client with no eligible destination should request an update
+before sending command bytes. Completion push requires a service supporting v3.
 
 Run `mobterm-cli job submit --stdin-frame` without a PTY. Its first stdout
 line is a JSON object with `v=1`, `state=prepared`, `installation_id`,
 `server_time`, `submit_until` (Unix seconds, 120 seconds later) and a random
 opaque `challenge` bound to that invocation. A CLI supporting submission-time
-completion policy binding adds `quick_command_policy_binding: true`. Check installation against the
-original active Pair. The App must persist its complete run binding and
+completion policy binding adds `quick_command_policy_binding: true`. Protocol 2 advertises
+`quick_command_submit_protocols: [1,2]` in capabilities and the preparation.
+Verify the prepared installation against the discovery ID when present, and
+against the original Pair for a notification target. On fresh installations
+read-only discovery can omit the ID; preparation initializes it on this SSH session. The App must persist its complete run binding and
 device-only 32-byte result key **before** sending the following request on the
 same stdin. The control request has a 20-second deadline independent of the
 user's runtime budget.
@@ -33,7 +37,8 @@ existing control protocols keep their original limits. The object contains:
 | Field | Wire value |
 | --- | --- |
 | `v`, `installation_id`, `job_id`, `command_id`, `request_digest` | Original [result identity](quick-command-result-v1.md). |
-| `pair_id`, `event_id` | Frozen original Pair and unique event. |
+| `submit_protocol` | Set to 2 for the negotiated independent job. Omission selects the original protocol. |
+| `pair_id`, `event_id` | Frozen original Pair and unique event. In protocol 2 omit both when running without completion push. |
 | `notification_authority` | Optional object with the verified API `origin`, `capability_generation` and `policy_generation` from the submitting client's eligible completion receipt. Send only when advertised in this preparation. |
 | `command_name` | Frozen single-line [notification display name](notification-v3.md). |
 | `command_b64` | Standard padded Base64 of the original nonempty UTF-8 command, 1 MiB maximum and no NUL. |
@@ -59,7 +64,14 @@ command_b64
 When the request includes `notification_authority`, append its exact origin
 and decimal capability and policy generations in that order to the same
 LF-separated digest input. Requests without this extension retain the
-original field set and digest.
+original field set and digest in protocol 1.
+
+For protocol 2, start the canonical string with `mobterm/quick-command-start/2`.
+Use empty strings for the two target fields when running without push. Include
+all three notification fields together (Pair, event and authority) for push.
+Finally append the Base64 result key as one more LF-delimited field. This binds
+the original SSH management identity to a per-job secret. The result identity,
+receipt format and encryption AAD stay at version 1.
 
 The CLI launches its own executable in a separate session with isolated stdio
 and two private inherited descriptors for the request and readiness response.
@@ -76,7 +88,7 @@ completion or explicit original-job recovery.
 
 Submitting an existing ID cannot rerun it. A changed request or key conflicts.
 For an absent record, the worker rejects expired submissions. The installation
-admits at most eight concurrent jobs; the App maintains one active command.
+admits at most eight concurrent jobs per installation. Each can be checked or stopped separately.
 The worker inherits the SSH account's working directory and environment,
 retains its original UID, and starts a dedicated process group without a PTY.
 The submitted noninteractive shell has /dev/null stdin. SSH disconnect leaves
@@ -91,8 +103,10 @@ status to `succeeded`, `failed`, `signaled`, `timed_out` or `stopped`,
 then commits [result-v1](quick-command-result-v1.md), the original terminal
 identity and notification stage. It releases this job's execution resources
 and leaves user-created files in place. The worker persists the original [completion notification](notification-v3.md)
-intent with the terminal fact. If the client supplied no authority, the worker
-can capture a short-lived eligible receipt before execution. Without verified
+intent with the terminal fact. For protocol 1 a worker can capture a short-lived
+eligible receipt before execution. Protocol 2 without a bound authority stays
+local to the SSH installation for its entire lifetime. An unavailable notification
+target at admission leaves the command running without delivery. Without verified
 submission eligibility the command can still finish and its result is readable.
 Older job records without that evidence cannot acquire a new grant on recovery.
 

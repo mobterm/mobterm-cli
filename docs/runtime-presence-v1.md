@@ -1,6 +1,6 @@
 # Remote Runtime presence v1
 
-Presence authenticates one host response to a fresh controller challenge. A route hint or a previous connection cannot establish that the same host is reachable now. Presence grants are per Pair, independent of notifications and native interaction permissions. This presence protocol defines only the two schemas below and carries no terminal content, business request or Agent reply. The separately authorized [business wire v1](runtime-business-v1.md) uses its own encrypted schemas and domains on compatible connectors.
+Presence authenticates one host response to a fresh controller challenge. A route hint or a previous connection cannot establish that the same host is reachable now. Presence grants are per Pair, independent of notifications and native interaction permissions. This presence protocol defines only the two schemas below and carries no terminal content, business request or Agent reply. The separately authorized [business wire v1](runtime-business-v1.md) uses its own encrypted schemas and domains on compatible connectors. Batch hints carry a per-target `availability` of `connected`, `disconnected` or `unknown`. Older clients receive the existing `connected` boolean; only a connected route sets it to true. An unknown outcome does not revoke another target's unexpired proof.
 
 ## Authentication
 

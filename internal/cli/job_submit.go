@@ -24,9 +24,10 @@ const quickNativeBackend = "quick_command_native_v1"
 
 type quickStart struct {
 	quickResultIdentity
+	SubmitProtocol        int                         `json:"submit_protocol,omitempty"`
 	NotificationAuthority *quickNotificationAuthority `json:"notification_authority,omitempty"`
-	PairID                string                      `json:"pair_id"`
-	EventID               string                      `json:"event_id"`
+	PairID                string                      `json:"pair_id,omitempty"`
+	EventID               string                      `json:"event_id,omitempty"`
 	CommandName           string                      `json:"command_name"`
 	CommandB64            string                      `json:"command_b64"`
 	ResultKey             string                      `json:"result_key"`
@@ -62,12 +63,28 @@ func (q quickStart) digest() string {
 	if a := q.NotificationAuthority; a != nil {
 		parts = append(parts, a.Origin, strconv.FormatInt(a.CapabilityGeneration, 10), strconv.FormatInt(a.PolicyGeneration, 10))
 	}
+	if q.SubmitProtocol == 2 {
+		parts[0] = "mobterm/quick-command-start/2"
+		parts = append(parts, q.ResultKey)
+	}
 	return digest(strings.Join(parts, "\n"))
 }
 
 func (q quickStart) validate() error {
-
-	if !q.quickResultIdentity.valid() || !validQuickCommandName(q.CommandName) || !opaqueID.MatchString(q.PairID) || !opaqueID.MatchString(q.EventID) ||
+	hasTarget := opaqueID.MatchString(q.PairID) && opaqueID.MatchString(q.EventID)
+	switch q.SubmitProtocol {
+	case 0, 1:
+		if !hasTarget {
+			return errors.New("invalid_request")
+		}
+	case 2:
+		if q.NotificationAuthority == nil && (q.PairID != "" || q.EventID != "") || q.NotificationAuthority != nil && !hasTarget {
+			return errors.New("invalid_request")
+		}
+	default:
+		return errors.New("invalid_request")
+	}
+	if !q.quickResultIdentity.valid() || !validQuickCommandName(q.CommandName) ||
 		q.NotificationAuthority != nil && !q.NotificationAuthority.valid() ||
 		q.TimeoutSeconds < 1 || q.TimeoutSeconds > 604800 || q.RequestDigest != q.digest() {
 		return errors.New("invalid_request")
@@ -185,7 +202,7 @@ func submitQuickJob(ctx context.Context, s Store, in io.Reader, out io.Writer) (
 	}
 	now := time.Now().Unix()
 	until, challenge := now+120, randomID()
-	if err := json.NewEncoder(out).Encode(map[string]any{"v": 1, "state": "prepared", "installation_id": id, "quick_command_policy_binding": true,
+	if err := json.NewEncoder(out).Encode(map[string]any{"v": 1, "state": "prepared", "installation_id": id, "quick_command_policy_binding": true, "quick_command_submit_protocols": []int{1, 2},
 		"server_time": now, "submit_until": until, "challenge": challenge}); err != nil {
 		return nil, errors.New("prepare_failed")
 	}

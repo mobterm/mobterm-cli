@@ -239,11 +239,11 @@ checks use private temporary configuration; they make no request to a
 production service. A local TLS fixture does not measure deployed relay
 latency, provider hibernation or device energy use.
 
-`go test ./internal/cli -run 'TestRuntimeBusiness|TestReply|TestAppend' -count=1`
+`go test ./internal/cli -run 'TestRuntimeBusiness|TestRuntimeQueryCapacity|TestReply|TestAppend' -count=1`
 checks the independently generated AES-GCM request/receipt vector, strict schemas,
 separate business consent, original native handler dispatch, cross-transport source
 claims, lost-response recovery, stop/claim serialization, cloud revocation before
-local synchronization, limits and a real local TLS WebSocket exchange. Run the
+local synchronization, independent query/send capacity and retention, and a real local TLS WebSocket exchange. Run the
 same selection with `-race`. Existing reply and append tests remain the authority
 for native eligibility, queue acknowledgment and literal-body semantics. These
 fixtures do not replace real Agent, device or production-network validation.

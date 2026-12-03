@@ -104,7 +104,12 @@ func doctorJobs(ctx context.Context, s Store, installation string, o doctorOptio
 			return r
 		}
 		var rec quickJobRecord
-		if doctorReadJSON(filepath.Join(s.Dir, name), quickRecordSize, &rec) != nil || !rec.quickResultIdentity.valid() || rec.filename() != name || rec.Owner != os.Getuid() || !opaqueID.MatchString(rec.PairID) {
+		if doctorReadJSON(filepath.Join(s.Dir, name), quickRecordSize, &rec) != nil || !rec.quickResultIdentity.valid() || rec.filename() != name || rec.Owner != os.Getuid() {
+			r.Counts["invalid"]++
+			continue
+		}
+		localOnly := rec.SubmitProtocol == 2 && rec.PairID == "" && rec.EventID == "" && rec.Notification == nil
+		if !localOnly && !opaqueID.MatchString(rec.PairID) {
 			r.Counts["invalid"]++
 			continue
 		}

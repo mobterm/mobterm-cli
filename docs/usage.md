@@ -217,6 +217,13 @@ App's installation step. Recheck that executable with `version`. Pairing
 uses the selected binary without automatically upgrading it.
 `status --installation-json` can initialize installation state.
 
+## Background commands over SSH
+
+A compatible client can run and manage background commands through the verified
+SSH installation, including when notifications are off. Keep the original job
+to check its status, read its output or stop it. Completion push uses the Pair
+and notification permission available at submission. See [background jobs](quick-command-job-v1.md).
+
 ## Optional Remote Runtime
 
 Start the runtime for a specific API origin from a trusted SSH session. It
@@ -237,7 +244,9 @@ After a crash loop, allow the reported cooldown to expire and explicitly start.
 Without a session manager, use an explicit start or the next permitted SSH ensure.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 
-Compatible clients can separately enable encrypted Agent replies for a Pair.
+Compatible clients can request presence and the supported, permitted encrypted
+reply channels together when you enable Runtime remote interaction for a Pair.
+An existing presence-only enrollment requires your consent to add capabilities.
 This does not enable any previously disabled Agent or native adapter. The runtime
 then handles only the existing ordinary reply and Codex append operations. If a
 submission's result is unknown, query that same decision instead of sending it

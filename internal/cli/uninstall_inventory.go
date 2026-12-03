@@ -370,6 +370,16 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			if _, e := readPairMap[map[string]int64](s, name); e != nil {
 				return e
 			}
+		case name == interactionCursorFile:
+			var cursor interactionCursor
+			if err := s.readJSON(name, &cursor); err != nil || cursor.V != 1 {
+				return errors.New("invalid_interaction_cursor")
+			}
+			for _, id := range cursor.Remaining {
+				if !opaqueID.MatchString(id) {
+					return errors.New("invalid_interaction_cursor")
+				}
+			}
 		case name == "interaction-policy-v1.json":
 			if _, e := readPairMap[map[string]map[string]int64](s, name); e != nil {
 				return e
@@ -572,7 +582,7 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if name == ".control" || ownedServiceFiles[name] {
 			continue
 		}
-		for _, ext := range []string{".lifetime", ".business"} {
+		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal)} {
 			key, ok := strings.CutSuffix(name, ext)
 			if !ok || !bodyHashPattern.MatchString(key) {
 				continue
@@ -580,13 +590,13 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 			if _, e := readRuntimeRecord(s, key); e != nil {
 				return e
 			}
-			if ext == ".business" {
-				j, e := loadRuntimeBusinessJournal(s, key, time.Now().Unix())
+			if ext != ".lifetime" {
+				j, e := loadRuntimeBusinessJournal(s, key, runtimeJournalKind(ext), time.Now().Unix())
 				if e != nil {
 					return e
 				}
 				for _, a := range j.Attempts {
-					if a.Receipt == nil && a.Recorded+600 > time.Now().Unix() {
+					if ext == string(runtimeSendJournal) && a.Receipt == nil && a.Recorded+600 > time.Now().Unix() {
 						p.block("outstanding_decision")
 					}
 				}

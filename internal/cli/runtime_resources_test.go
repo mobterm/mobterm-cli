@@ -116,14 +116,14 @@ func TestRuntimeOverloadAdmissionPreservesFirstOutcome(t *testing.T) {
 	}
 
 	id := digest(q.PairID + "\n" + q.RequestID)
-	j, err := loadRuntimeBusinessJournal(fx.s, key, time.Now().Unix())
+	j, err := loadRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
 	entry := j.Attempts[id]
 	entry.Receipt = nil
 	j.Attempts[id] = entry
-	if err := saveRuntimeBusinessJournal(fx.s, key, j); err != nil {
+	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, j); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err = admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true)
@@ -145,7 +145,7 @@ func TestRuntimeIdleJournalCleanupRemovesExpiredBytes(t *testing.T) {
 	j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{id: {
 		Digest: digest("contents"), Recorded: now, Receipt: &runtimeBusinessEnvelope{Type: "business_receipt"},
 	}}}
-	if err := saveRuntimeBusinessJournal(s, key, j); err != nil {
+	if err := saveRuntimeBusinessJournal(s, key, runtimeSendJournal, j); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -157,7 +157,7 @@ func TestRuntimeIdleJournalCleanupRemovesExpiredBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 		var disk runtimeBusinessJournal
-		if err := doctorReadJSON(runtimeBusinessJournalPath(s, key), runtimeBusinessJournalLimit, &disk); err != nil {
+		if err := doctorReadJSON(runtimeBusinessJournalPath(s, key, runtimeSendJournal), runtimeBusinessJournalLimit, &disk); err != nil {
 			t.Fatal(err)
 		}
 		if len(disk.Attempts) != tc.entries || (disk.Attempts[id].Receipt != nil) != tc.receipt {

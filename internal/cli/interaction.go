@@ -341,9 +341,9 @@ func interactionConfigure(ctx context.Context, s Store, api API, in io.Reader) (
 	return map[string]any{"v": 1, "enabled": f.Enabled, "configuration_saved": true, "loaded": "unknown"}, nil
 }
 func interactionCommand(ctx context.Context, s Store, api API, command string, in io.Reader) (any, error) {
-	if err := interactionCleanup(ctx, s); err != nil {
-		return nil, err
-	}
+	// Opportunistic expiry is independent of the outcome for the named
+	// request. Each named read also scrubs its own expired record.
+	defer maintainInteractionHistory(ctx, s)
 	if command == "configure" {
 		return interactionConfigure(ctx, s, api, in)
 	}
@@ -366,7 +366,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if f.V != 1 || !opaqueID.MatchString(f.PairID) || !opaqueID.MatchString(f.RequestID) {
 		return nil, errors.New("invalid_interaction_frame")
 	}
-	r, e := interactionRead(s, f.RequestID)
+	r, e := readCurrentInteraction(ctx, s, f.RequestID)
 	if e != nil {
 		return nil, e
 	}
@@ -530,7 +530,7 @@ func interactionReceipt(ctx context.Context, s Store, in io.Reader) (any, error)
 		return nil, e
 	}
 	defer unlock()
-	r, e := interactionRead(s, f.RequestID)
+	r, e := readCurrentInteractionLocked(s, f.RequestID, time.Now().Unix())
 	if e != nil {
 		return nil, e
 	}
@@ -1168,46 +1168,110 @@ func interactionConfirmClaude(s Store, session, toolID string, answersJSON json.
 	return nil
 }
 
-// Regular command entry is the cleanup opportunity; no background daemon is
-// needed and expiry never reopens a continuation. Keep the replay identities.
-func interactionCleanup(ctx context.Context, s Store) error {
-	unlock, e := s.lock(ctx)
-	if e != nil {
-		return e
+func (r InteractionRecord) needsExpiry(now int64) bool {
+	if r.ExpiresAt > now {
+		return false
+	}
+	switch r.State {
+	case "pending", "decision_recorded", "unavailable", "dispatching":
+		return true
+	default:
+		return false
+	}
+}
+
+func readCurrentInteraction(ctx context.Context, s Store, id string) (InteractionRecord, error) {
+	r, err := interactionRead(s, id)
+	if err != nil || !r.needsExpiry(time.Now().Unix()) {
+		return r, err
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return r, err
 	}
 	defer unlock()
-	entries, e := os.ReadDir(s.Dir)
-	if e != nil {
-		return e
+	return readCurrentInteractionLocked(s, id, time.Now().Unix())
+}
+
+func readCurrentInteractionLocked(s Store, id string, now int64) (InteractionRecord, error) {
+	r, err := interactionRead(s, id)
+	if err != nil || !r.needsExpiry(now) {
+		return r, err
 	}
-	now := time.Now().Unix()
-	for _, entry := range entries {
-		if id, ok := interactionFileID(entry.Name()); ok {
-			r, e := interactionRead(s, id)
-			if e != nil {
-				return e
-			}
-			if r.ExpiresAt > now {
-				continue
-			}
-			switch r.State {
-			case "pending", "decision_recorded", "unavailable":
-				r.State = "expired"
-			case "dispatching":
-				r.State = "delivery_unknown"
-			default:
-				continue
-			}
-			r.RequestJSON = ""
-			if r.Frame != nil {
-				r.Frame.ResponseJSON = ""
-			}
-			if e = saveInteractionTransitionLocked(s, r); e != nil {
-				return e
+	if r.State == "dispatching" {
+		r.State = "delivery_unknown"
+	} else {
+		r.State = "expired"
+	}
+	r.RequestJSON = ""
+	if r.Frame != nil {
+		r.Frame.ResponseJSON = ""
+	}
+	return r, saveInteractionTransitionLocked(s, r)
+}
+
+// History cleanup advances independently of the addressed request. Enumerate
+// names once per sweep, then inspect at most 16 records per maintenance turn.
+// Bad history stays on disk and remains diagnosable through its own request.
+const interactionCursorFile = ".interaction-expiry.json"
+
+type interactionCursor struct {
+	V         int      `json:"v"`
+	Remaining []string `json:"remaining,omitempty"`
+}
+
+func maintainInteractionHistory(ctx context.Context, s Store) {
+	now := time.Now()
+	path := filepath.Join(s.Dir, interactionCursorFile)
+	due := func() bool {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return errors.Is(err, os.ErrNotExist)
+		}
+		until := info.ModTime().Sub(now)
+		return until <= 0 || until > time.Minute
+	}
+	if ctx.Err() != nil || !due() {
+		return
+	}
+	maintenance, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	unlock, err := s.lock(maintenance)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if !due() {
+		return
+	}
+	var cursor interactionCursor
+	if err := s.readJSON(interactionCursorFile, &cursor); !errors.Is(err, os.ErrNotExist) && (err != nil || cursor.V != 1) {
+		return
+	}
+	if len(cursor.Remaining) == 0 {
+		entries, err := os.ReadDir(s.Dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if id, ok := interactionFileID(entry.Name()); ok {
+				cursor.Remaining = append(cursor.Remaining, id)
 			}
 		}
 	}
-	return nil
+	batch := min(16, len(cursor.Remaining))
+	for _, id := range cursor.Remaining[:batch] {
+		_, _ = readCurrentInteractionLocked(s, id, now.Unix())
+	}
+	cursor.Remaining = cursor.Remaining[batch:]
+	cursor.V = 1
+	if err := s.writeJSON(interactionCursorFile, cursor); err == nil {
+		next := now.Add(time.Second)
+		if len(cursor.Remaining) == 0 {
+			next = now.Add(time.Minute)
+		}
+		_ = os.Chtimes(path, next, next)
+	}
 }
 
 // The native plugin performs this bounded recheck after its last awaited native
@@ -1221,7 +1285,7 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 	if e := readInteractionFrame(ctx, in, &f); e != nil {
 		return nil, e
 	}
-	r, e := interactionRead(s, f.RequestID)
+	r, e := readCurrentInteraction(ctx, s, f.RequestID)
 	if e != nil {
 		return nil, e
 	}

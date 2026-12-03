@@ -29,7 +29,9 @@ await chmod(recorder, 0o700);
 const children = new Set();
 const rollbackHelper = join(temp,'rollback-helper');
 const notificationChildren = new Set();
+let gateQueries = 0;
 const spawn = (...args) => {
+  if (args[1]?.[0] === "interaction" && args[1][1] === "pi-gate") gateQueries++;
   // Host lifecycle commands are local framed calls; only notify writes the
   // fixture's newline-delimited native event stream.
   const child = args[0] !== rollbackHelper && args[1]?.[0] === "reply" && args[1]?.[1] === "host"
@@ -328,7 +330,7 @@ try {
   disposeApproval();
   // Full form dispatch through an actual bounded helper subprocess. A native
   // HTTP success only records delivery; the originating tool result proves values.
-  const interactionDecider=join(temp,'interaction-decider'), piGrant=join(temp,'fixture-pi-grant');
+  const interactionDecider=join(temp,'interaction-decider'), piGrant=join(temp,'interaction-policy-v1.json');
   const receiptsPath=join(temp,'receipts.jsonl');
   await writeFile(interactionDecider, `#!${process.execPath}\nconst fs=require('node:fs');const chunks=[];process.stdin.on('data',x=>chunks.push(x));process.stdin.on('end',()=>{const b=Buffer.concat(chunks);if(process.argv.includes('pi-gate')){process.stdout.write(JSON.stringify({gate_enabled:fs.existsSync(${JSON.stringify(piGrant)})}));return;}if(process.argv.includes('receipt')){fs.appendFileSync(${JSON.stringify(receiptsPath)},b.subarray(4).toString()+'\\n');return;}if(process.argv.includes('authorize')){const pi=JSON.parse(b.subarray(4)).request_id==='pi-request-local';process.stdout.write(JSON.stringify({allowed:!pi||fs.existsSync(${JSON.stringify(piGrant)})}));return;}const p=JSON.parse(b);process.stdout.write(JSON.stringify({request_id:p.event==='tool_gate'?'pi-request-local':'request-local',digest:'digest',owner_token:'owner',request_version:p.pending_permissions&&p.event_id!=='batch-legacy-helper'?2:undefined,expires_at:Math.floor(Date.now()/1000)+60,action:p.event==='tool_gate'?(p.tool_input.command==='release'?'release':'allow_once'):p.event==='permission.asked'?(p.event_id==='fallback-allow_once'?'allow_once':p.event_id==='fallback-release'?'release':'deny'):'answer',response_json:JSON.stringify({answers:{q0:'custom text',q1:['x','y'],zero:0,flag:false}})}));});`);
   await chmod(interactionDecider,0o700);
@@ -501,6 +503,13 @@ process.stdin.on('end',()=>{
   const gateCtx={mode:'tui',cwd:'/fixture',signal:signal.signal,sessionManager:{getSessionId:()=>sid},ui:{notify(){},confirm:async()=>{localConfirmations++;return true;}}};
   gateCallbacks.get('session_start')({},gateCtx);gateCallbacks.get('agent_start')({},gateCtx);
   assert.equal(await gateCallbacks.get('tool_call')({toolCallId:'parent/child',toolName:'bash',input:{command:'echo fixture'}},gateCtx),undefined);
+  await writeFile(join(temp,'remote-access-v1.json'),'{}',{mode:0o600});
+  const gateBaseline = gateQueries;
+  let copies = 0;
+  const ordinary = {toolCallId:'ordinary',toolName:'bash',input:{toJSON(){ copies++; return {command:'fixture'}; }}};
+  for (let i=0;i<4;i++) assert.equal(await gateCallbacks.get('tool_call')(ordinary,gateCtx),undefined);
+  assert.equal(gateQueries-gateBaseline,1,'four calls with the same disabled grant need one probe');
+  assert.equal(copies,1,'only the first disabled call takes an input snapshot');
   await writeFile(piGrant,'enabled',{mode:0o600});
   assert.equal(await gateCallbacks.get('tool_call')({toolCallId:'parent/child',toolName:'bash',input:{command:'echo fixture'}},gateCtx),undefined);
   assert.equal(await gateCallbacks.get('tool_call')({toolCallId:'parent/release',toolName:'bash',input:{command:'release'}},gateCtx),undefined);
