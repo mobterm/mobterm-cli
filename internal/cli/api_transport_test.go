@@ -20,6 +20,9 @@ import (
 // Delay ClientHello processing, before the server sends its TLS handshake.
 // Only the loopback certificate trust is added to newAPI's production transport.
 func TestAPIRealDelayedTLSHandshake(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exercises the former TLS handshake deadline and production transport on loopback")
+	}
 	base := http.DefaultTransport.(*http.Transport)
 	originalTimeout := base.TLSHandshakeTimeout
 	for _, legacy := range []bool{true, false} {

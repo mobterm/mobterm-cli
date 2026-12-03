@@ -1,0 +1,200 @@
+name: CLI validation
+on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: false
+      integration:
+        type: boolean
+        default: false
+      docs:
+        type: boolean
+        default: false
+      version:
+        type: string
+        default: v0.0.0
+    outputs:
+      artifact-id:
+        description: ID of the built distribution exercised by the native installer jobs
+        value: ${{ jobs.packages.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: ${{ inputs.docs && 'Documentation consumers' || 'Static and adapter checks' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check the compatibility policy document against the implementation and samples
+        if: inputs.docs
+        run: go test -count=1 -run '^TestCompatibilitySamplesMatchPolicy$' ./internal/cli
+      - name: Static checks and CI fixtures
+        if: ${{ !inputs.docs }}
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          sh -n install.sh
+          python3 tests/ci_helpers_test.py
+          python3 tests/select_agent_samples_test.py -v
+          python3 tests/darwin_codex_test.py -v
+      - if: ${{ !inputs.docs }}
+        uses: ./.github/actions/npm-downloads
+        with:
+          sample: adapter-contract
+      - name: Controlled OpenCode and Pi adapter contracts
+        if: ${{ !inputs.docs }}
+        run: |
+          python3 scripts/ci-npm.py ci --prefix scripts/native-adapter-tests --ignore-scripts --no-audit --no-fund
+          node scripts/test-native-adapters.mjs
+
+  native:
+    name: Go on ${{ matrix.runner }}
+    if: ${{ !inputs.docs }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.full && '["ubuntu-24.04","macos-26","ubuntu-22.04","ubuntu-22.04-arm","ubuntu-24.04-arm","macos-15-intel","macos-26-intel","macos-15"]' || '["ubuntu-24.04","macos-26"]') }}
+    env:
+      MOBTERM_REQUIRE_TMUX: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+      - name: Verify native runner and Go architecture
+        env:
+          LABEL: ${{ matrix.runner }}
+        run: bash scripts/check-native-runner.sh "$LABEL" --go
+      - name: Ensure live tmux dependency
+        shell: bash
+        run: |
+          if ! command -v tmux >/dev/null; then
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo apt-get update
+              sudo apt-get install -y tmux
+            else
+              brew install tmux
+            fi
+          fi
+          tmux -V
+      - name: Go suites with test timings
+        shell: bash
+        env:
+          GO_CACHE_HIT: ${{ steps.go.outputs.cache-hit }}
+          RACE: ${{ inputs.full || runner.os == 'Linux' }}
+          SHORT: ${{ !inputs.full && !inputs.integration }}
+          TEST_TIMEOUT: ${{ endsWith(matrix.runner, '-intel') && '45m' || '10m' }}
+        run: |
+          set -o pipefail
+          flags=()
+          if [[ "$RACE" == true ]]; then flags+=(-race); fi
+          if [[ "$SHORT" == true ]]; then flags+=(-short); fi
+          go test -count=1 -timeout="$TEST_TIMEOUT" -json "${flags[@]}" ./... | python3 scripts/go-test-report.py
+      - if: inputs.full || inputs.integration
+        run: go build -trimpath -o mobterm-cli .
+      - name: Real historical Agent sample
+        if: inputs.full || inputs.integration
+        uses: ./.github/actions/agent-sample
+        with:
+          sample: historical
+
+  compatibility:
+    name: Agent compatibility (${{ matrix.sample }}, ${{ matrix.runner }})
+    if: ${{ !inputs.docs && (inputs.full || inputs.integration) }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sample: minimum
+            runner: ubuntu-24.04
+          - sample: current
+            runner: ubuntu-24.04
+          - sample: macos-config
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go build -trimpath -o mobterm-cli .
+      - uses: ./.github/actions/agent-sample
+        with:
+          sample: ${{ matrix.sample }}
+      - name: Real asdf and Node launcher isolation
+        if: matrix.sample == 'minimum'
+        run: python3 tests/asdf_probe_test.py --binary ./mobterm-cli --work-dir "$RUNNER_TEMP/mobterm-asdf-probe"
+      - name: Install official TUI compatibility endpoints
+        env:
+          HOME: ${{ runner.temp }}/mobterm-native-home
+          PI_CODING_AGENT_DIR: ${{ runner.temp }}/mobterm-native-home/pi
+          PI_OFFLINE: '1'
+          PI_SKIP_VERSION_CHECK: '1'
+          OPENCODE_DISABLE_AUTOUPDATE: '1'
+        run: |
+          mkdir -p "$HOME" "$PI_CODING_AGENT_DIR"
+          python3 scripts/ci-npm.py install --prefix "$RUNNER_TEMP/mobterm-native-hosts" --no-audit --no-fund \
+            "@opencode/cli@$OPENCODE_TEST_VERSION" "@earendil-works/pi-coding-agent@$PI_TEST_VERSION" \
+            "@earendil-works/chord@$PI_TEST_VERSION" "@earendil-works/pi-agent-core@$PI_TEST_VERSION" \
+            "@earendil-works/pi-ai@$PI_TEST_VERSION" "@earendil-works/pi-codemode@$PI_TEST_VERSION" \
+            "@earendil-works/pi-mcp@$PI_TEST_VERSION" "@earendil-works/pi-tui@$PI_TEST_VERSION"
+      - name: Load generated adapters in official hosts
+        run: |
+          python3 scripts/test-native-adapters-host.py opencode \
+            "$RUNNER_TEMP/mobterm-native-hosts/node_modules/.bin/opencode" ./mobterm-cli "$OPENCODE_TEST_VERSION"
+          python3 scripts/test-native-adapters-host.py pi \
+            "$RUNNER_TEMP/mobterm-native-hosts/node_modules/.bin/pi" ./mobterm-cli "$PI_TEST_VERSION" \
+            "$RUNNER_TEMP/mobterm-native-hosts/node_modules/@earendil-works/pi-coding-agent"
+
+  packages:
+    if: ${{ !inputs.docs }}
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ inputs.version }}
+      full: ${{ inputs.full }}
+
+  gate:
+    name: Validation gate
+    if: always()
+    needs: [contracts, native, compatibility, packages]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require each selected job and verified distribution
+        env:
+          DOCS: ${{ inputs.docs }}
+          REAL_AGENTS: ${{ inputs.full || inputs.integration }}
+          CONTRACTS: ${{ needs.contracts.result }}
+          NATIVE: ${{ needs.native.result }}
+          PACKAGES: ${{ needs.packages.result }}
+          ARTIFACT_ID: ${{ needs.packages.outputs.artifact-id }}
+          COMPATIBILITY: ${{ needs.compatibility.result }}
+        run: |
+          test "$CONTRACTS" = success
+          if [[ "$DOCS" == true ]]; then
+            test "$REAL_AGENTS" = false
+            test "$NATIVE" = skipped
+            test "$PACKAGES" = skipped
+          else
+            test "$NATIVE" = success
+            test "$PACKAGES" = success
+            [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          fi
+          if [[ "$REAL_AGENTS" == true ]]; then
+            test "$COMPATIBILITY" = success
+          else
+            test "$COMPATIBILITY" = skipped
+          fi

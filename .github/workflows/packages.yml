@@ -1,0 +1,107 @@
+name: Distribution packages
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      full:
+        required: true
+        type: boolean
+    outputs:
+      artifact-id:
+        description: Immutable ID of the packages exercised by the native installer matrix
+        value: ${{ jobs.build.outputs.artifact-id }}
+permissions:
+  contents: read
+env:
+  PACKAGE_VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: python3 tests/package_test.py -v
+      - name: Package all distribution targets from the checked-out commit
+        run: python3 scripts/package.py --version "$PACKAGE_VERSION" --commit "$(git rev-parse HEAD)"
+      - name: Verify the complete upload directory
+        run: python3 scripts/package.py --verify-only --version "$PACKAGE_VERSION" --commit "$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: distribution-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+      - name: Record the immutable package identity and payload hashes
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          {
+            echo "Distribution artifact $ARTIFACT_ID, $PACKAGE_VERSION at $(git rev-parse HEAD)"
+            echo '~~~'
+            cat dist/checksums.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  installer:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.full && '["ubuntu-22.04","ubuntu-22.04-arm","ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","macos-26","macos-26-intel"]' || '["ubuntu-24.04","macos-26"]') }}
+    runs-on: ${{ matrix.runner }}
+    name: Installer (${{ matrix.runner }})
+    env:
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+      NATIVE_RUNNER: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check the native environment and exact artifact ID
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$(id -u)" -ne 0
+          bash scripts/check-native-runner.sh "$NATIVE_RUNNER"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          digest-mismatch: error
+          path: dist
+      - name: Verify and install the downloaded packages
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          python3 scripts/package.py --verify-only --version "$PACKAGE_VERSION" --commit "$commit"
+          sh -n install.sh
+          cases=()
+          if [[ "$FULL" == false && "$RUNNER_OS" == macOS ]]; then
+            cases=(InstallerTests.test_real_packages InstallerTests.test_runtime_reinstall)
+          fi
+          python3 tests/install_test.py --dist dist --version "$PACKAGE_VERSION" --commit "$commit" "${cases[@]}"
+          echo "Native installer and Runtime reinstall verified artifact $ARTIFACT_ID ($PACKAGE_VERSION at $commit)." >> "$GITHUB_STEP_SUMMARY"
+      - if: matrix.runner == 'ubuntu-24.04'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Exercise the Go upgrader with the downloaded release
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          export MOBTERM_TEST_DIST="$PWD/dist" MOBTERM_TEST_VERSION="$PACKAGE_VERSION"
+          MOBTERM_TEST_COMMIT=$(git rev-parse HEAD)
+          export MOBTERM_TEST_COMMIT
+          go test -count=1 -v -run '^TestUpgradeDistributionPackage$' ./internal/cli

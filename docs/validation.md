@@ -13,7 +13,6 @@ go_timeout=10m
 if [ "$(uname -sm)" = "Darwin x86_64" ]; then
   go_timeout=45m
 fi
-MOBTERM_REQUIRE_TMUX=1 go test -timeout="$go_timeout" -count=1 ./...
 go vet ./...
 MOBTERM_REQUIRE_TMUX=1 go test -race -timeout="$go_timeout" -count=1 ./...
 go build -trimpath -o mobterm-cli .
@@ -63,8 +62,11 @@ samples measure cleanup of the exercised paths.
 ```sh
 revision=$(git rev-parse HEAD)
 python3 scripts/package.py --version v0.0.0 --commit "$revision"
+python3 scripts/package.py --verify-only --version v0.0.0 --commit "$revision"
 python3 tests/install_test.py --dist dist --commit "$revision"
 ```
+
+For a versioned rehearsal, pass the same stable version to the packager and the installer suite (`--version vX.Y.Z`). The installer defaults to `v0.0.0`.
 
 The offline installer suite uses local archives and simulated GitHub API and
 asset responses. The synthetic [repository identity](../testdata/release-repository.json)
@@ -84,23 +86,24 @@ and produces the checksum manifest.
 | macOS amd64 | `macos-15-intel`, `macos-26-intel` |
 | macOS arm64 | `macos-15`, `macos-26` |
 
-On branch pushes and pull requests, the [CI workflow](../.github/workflows/ci.yml)
-checks the public boundary and builds one shared set of test archives on Ubuntu.
-Each native runner checks the kernel, CPU and Go host/target, rejects Rosetta,
-requires live tmux, runs uncached Go and race tests, builds the CLI, and exercises
-the offline installer against those same archives. These results apply to the
-listed systems.
+The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request independently, including committed content removed later in the event range. New daily runs can cancel obsolete validation on the same branch or PR. The cancellation group is entered before change classification. PRs validate the test merge. A branch with an open PR can have both branch and merge checks. Weekly and manual runs select the full profile.
 
-A stable tag in the official repository reruns CI at the tagged commit.
-After CI succeeds, the [release workflow](../.github/workflows/release.yml)
-builds and checks all four archives before its separately privileged job
-publishes them. It refuses to overwrite an existing release. Local packaging
-only writes artifacts. The offline checks do not exercise public downloads or
-macOS Gatekeeper for end users.
+| Profile | Checks |
+| --- | --- |
+| Documentation | Public boundary and the compatibility document's Go contract. Changes to README, LICENSE and THIRD_PARTY also require the distribution packages. |
+| Daily | Linux amd64 short Race suite, macOS ARM short ordinary suite, real tmux on both, formatting, vet, adapter contracts, four release-target builds and native installation on the two primary hosts. |
+| Integration | The two primary hosts run unshortened suites, the historical Agent sample and installers. Additional Linux minimum/current and Intel macOS configuration jobs exercise official hosts. |
+| Full | All eight native environments above run the unshortened Race suite, real tmux, historical Agent and native installer. The additional fixed Agent samples and adapter contracts also run. |
+
+The [change planner](../scripts/ci_plan.py) evaluates both sides of a rename and expands Agent, platform and shared input changes. Unknown paths and changes to the workflows or toolchain select full validation. For a push, the comparison starts at a successful ancestor on the same branch whose CI gate recorded code validation. A docs-only or cancelled run cannot establish that baseline. With insufficient history the planner selects full coverage. The stable **CI gate** requires the public scan and the selected checks to succeed.
+
+Use `-short` locally to reproduce the daily Go selection. The unshortened suite exercises the 112,000-entry outbox reopen, real discovery and TLS deadlines and expanded launcher combinations. Both suites use temporary configuration. CI Go summaries show package and individual test timings, skips and failures. The attempt summary distinguishes wall time, start offsets including dependencies or queueing, and allocated job time.
+
+A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds four archives once. Every native installer job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its native binary. Ubuntu 24.04 amd64 also feeds that package to the Go upgrader and executes the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same full validation with a rehearsal version. Publication requires a stable tag push. These offline checks cover local installation and Runtime reinstallation; public downloads and end-user Gatekeeper behavior require separate evidence.
 
 ## Agent lifecycle on Linux and macOS
 
-The eight native jobs select the historical Agent sample. Linux also tests
+The full profile selects the historical Agent sample on all eight native runners. Linux also tests
 the minimum and current samples, and the Intel macOS configuration job uses
 `macos-config`. Exact Agent versions are in the
 [sample manifest](../testdata/compatibility-samples.json). Go fixtures cover
@@ -145,7 +148,7 @@ no Agent login credentials or real model/APNs requests.
 
 ## Agent compatibility
 
-The [CI workflow](../.github/workflows/ci.yml) gives the
+The [validation workflow](../.github/workflows/validation.yml) gives the
 exact Linux asdf probe, minimum/current host samples, macOS configuration sample
 and official OpenCode/Pi host loading commands. To run the adapter contracts:
 
@@ -196,8 +199,8 @@ python3 scripts/check-public-boundary.py
 python3 scripts/check-public-boundary.py --base "$BASE_SHA" --head "$HEAD_SHA"
 ```
 
-Use full commit IDs for both revisions. The public CI repeats the check before
-building installer packages. Review the affected file locally when a rule
+Use full commit IDs for both revisions. The public CI repeats the check independently of
+package building. Both results are required by the gate. Review the affected file locally when a rule
 reports a finding.
 
 The scan includes member names and contents in ZIP (stored or deflated), tar

@@ -48,8 +48,9 @@ changing the minimum or recording a new validation reference. No CLI release is
 needed merely to unlock a higher stable Agent version using the same contract.
 
 For real npm tests, Linux exercises the semantic minimum and current endpoints.
-The macOS Intel `macos-config` sample overrides only Codex to 0.171.0. The eight
-native jobs on Linux and macOS use the historical pair. OpenAI identifies
+The macOS Intel `macos-config` sample overrides only Codex to 0.171.0. The full
+[CI profile](validation.md#native-ci-runners) runs the historical pair on all eight native environments.
+The integration profile exercises the pair on the two primary hosts. OpenAI identifies
 0.119.0 as the first Codex CLI with the updated macOS signing certificate,
 and May 8, 2026 as the revocation date for the old certificate. macOS real
 test selection rejects all earlier versions before installation. The runner

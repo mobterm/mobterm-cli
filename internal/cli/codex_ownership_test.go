@@ -199,8 +199,9 @@ func TestCodexRevertFilenameIdentifiesOnlyTheThread(t *testing.T) {
 			if err := os.Rename(path, filepath.Join(dir, "rollout-2026-11-17T12-00-00-"+tc.ids+".jsonl")); err != nil {
 				t.Fatal(err)
 			}
+			start := time.Now()
 			if got := codexCompletionOrigin(context.Background(), revertedThread); got != tc.want {
-				t.Fatalf("origin = %v, want %v", got, tc.want)
+				t.Fatalf("origin = %v, want %v; layout=%s elapsed=%s scan budget=%s", got, tc.want, tc.layout, time.Since(start), codexMetadataDuration)
 			}
 		})
 	}

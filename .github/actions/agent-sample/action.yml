@@ -1,0 +1,42 @@
+name: Test fixed native Agents
+description: Install the selected official Agent endpoints and exercise their lifecycle in isolated homes.
+inputs:
+  sample:
+    required: true
+    description: historical, minimum, current or macos-config
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/npm-downloads
+      with:
+        sample: ${{ inputs.sample }}
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12'
+    - name: Select fixed compatibility endpoints
+      shell: bash
+      env:
+        SAMPLE: ${{ inputs.sample }}
+      run: python3 tests/select_agent_samples.py "$SAMPLE" >> "$GITHUB_ENV"
+    - name: Install exact Codex and Claude packages
+      shell: bash
+      env:
+        HOME: ${{ runner.temp }}/mobterm-agent-home
+        CODEX_HOME: ${{ runner.temp }}/mobterm-agent-home/.codex
+        CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mobterm-agent-home/.claude
+        DISABLE_AUTOUPDATER: '1'
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+      run: |
+        mkdir -p "$HOME" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR"
+        python3 scripts/ci-npm.py install --global --prefix "$RUNNER_TEMP/mobterm-agents" --no-audit --no-fund \
+          "@openai/codex@$CODEX_TEST_VERSION" "@anthropic-ai/claude-code@$CLAUDE_TEST_VERSION"
+        echo "$RUNNER_TEMP/mobterm-agents/bin" >> "$GITHUB_PATH"
+    - name: Real Agent lifecycle and configuration
+      shell: bash
+      run: |
+        args=()
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          args+=(--config-only --agent-prefix "$RUNNER_TEMP/mobterm-agents")
+        fi
+        python3 tests/linux_lifecycle_test.py --binary ./mobterm-cli "${args[@]}" \
+          --expect-codex-version "$CODEX_TEST_VERSION" --expect-claude-version "$CLAUDE_TEST_VERSION" -v

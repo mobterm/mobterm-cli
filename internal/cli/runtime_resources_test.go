@@ -14,10 +14,28 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+func TestStoreLockPathRejectsExpiredBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".lock")
+	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancel()
+	release, err := lockFile(ctx, path)
+	if release != nil {
+		release()
+		t.Fatal("acquired a lock with an exhausted budget")
+	}
+	if err == nil || err.Error() != "command_budget_exhausted" {
+		t.Fatalf("expected budget exhaustion before opening lock: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired lock attempt created a file: %v", err)
+	}
+}
 
 func TestStoreCancellationReleasesWaitersWhileExternalLockHeld(t *testing.T) {
 	s := Store{t.TempDir()}
@@ -37,24 +55,36 @@ func TestStoreCancellationReleasesWaitersWhileExternalLockHeld(t *testing.T) {
 		}
 		return len(entries)
 	}
-	baseFD, baseG := countFD(), runtime.NumGoroutine()
-	for i := 0; i < 32; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Millisecond)
-		release, err := s.lock(ctx)
-		cancel()
-		if err != nil && err.Error() != "configuration busy" {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		baseFD, baseG := countFD(), runtime.NumGoroutine()
+		for i := 0; i < 32; i++ {
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				release, err := s.lock(ctx)
+				if release != nil {
+					release()
+				}
+				done <- err
+			}()
+			// No other caller owns the in-process queue or directory gate.
+			// The waiter can only park once waitFlock hits the held data lock.
+			synctest.Wait()
+			cancel()
+			if err := <-done; err == nil || err.Error() != "configuration busy" {
+				t.Fatalf("expected cancellation while waiting for external lock: %v", err)
+			}
 		}
-		if err == nil {
-			release()
-			t.Fatal("acquired external lock")
+		synctest.Wait()
+		storeQueues.Lock()
+		_, queued := storeQueues.paths[filepath.Join(s.Dir, ".lock")]
+		storeQueues.Unlock()
+		fd, g := countFD(), runtime.NumGoroutine()
+		t.Logf("32 canceled calls before external unlock: fd %d -> %d, goroutines %d -> %d", baseFD, fd, baseG, g)
+		if queued || fd > baseFD+2 || g > baseG+2 {
+			t.Fatal("canceled calls retained waiters")
 		}
-	}
-	fd, g := countFD(), runtime.NumGoroutine()
-	t.Logf("32 canceled calls before external unlock: fd %d -> %d, goroutines %d -> %d", baseFD, fd, baseG, g)
-	if fd > baseFD+2 || g > baseG+2 {
-		t.Fatal("canceled calls retained waiters")
-	}
+	})
 }
 
 func TestRuntimeOverloadAdmissionPreservesFirstOutcome(t *testing.T) {

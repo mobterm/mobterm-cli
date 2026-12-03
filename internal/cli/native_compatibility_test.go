@@ -137,7 +137,13 @@ func TestPiPackageSelectionStatusAndInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "pi"), []byte("#!/bin/sh\nexec "+shellQuote(executable)+" -test.run=^TestPiPackageVersionProcess$ -- \"$@\"\n"), 0700); err != nil {
+	// Only this synchronous read-and-print fixture runs under this launcher.
+	// Keep race detection active without delaying its already completed work at exit.
+	launcher := `#!/bin/sh
+export GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0"
+exec ` + shellQuote(executable) + ` -test.run=^TestPiPackageVersionProcess$ -- "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "pi"), []byte(launcher), 0700); err != nil {
 		t.Fatal(err)
 	}
 	writePackage := func(dir, version string) {

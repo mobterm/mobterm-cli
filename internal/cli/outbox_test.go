@@ -18,8 +18,9 @@ import (
 	"time"
 )
 
-// Populate supported production shapes efficiently, preserving all normal
-// transaction/budget checks. Used for seven-day and hard-capacity fixtures.
+// Select real keys in up to eight shards for per-pair capacity fixtures. This
+// keeps the real journal and limits without paying for hundreds of fsyncs.
+// TestOutboxSevenDaysReopen separately exercises the full shard distribution.
 func seedOutbox(t *testing.T, s Store, p Pair, n int, state string, created int64) {
 	t.Helper()
 	unlock, err := s.lock(context.Background())
@@ -32,11 +33,14 @@ func seedOutbox(t *testing.T, s Store, p Pair, n int, state string, created int6
 	}
 	shards := map[string]outboxShard{}
 	originals := map[string]outboxShard{}
-	for i := 0; i < n; i++ {
+	for i, seeded := 0, 0; seeded < n; i++ {
 		event := digest(fmt.Sprint(i))
 		key := deliveryKey(p.PairID, event)
 		sh, ok := shards[key[:2]]
 		if !ok {
+			if len(shards) == 8 {
+				continue
+			}
 			sh, err = s.loadShard(key)
 			if err != nil {
 				t.Fatal(err)
@@ -50,6 +54,7 @@ func seedOutbox(t *testing.T, s Store, p Pair, n int, state string, created int6
 		}
 		sh.Records[key] = d
 		shards[key[:2]] = sh
+		seeded++
 	}
 	for prefix, sh := range shards {
 		idx, e := s.outboxLoad(true)
@@ -279,10 +284,23 @@ func TestOutboxLongRetryAfterAndAttemptBound(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboxCompactReopen(t *testing.T) {
+	testOutboxReopen(t, 2, 8)
+}
+
 func TestOutboxSevenDaysReopen(t *testing.T) {
+	if testing.Short() {
+		t.Skip("full seven-day capacity: 32 pairs × 3500 deliveries")
+	}
+	testOutboxReopen(t, 32, 3500)
+}
+
+func testOutboxReopen(t *testing.T, pairs, perPair int) {
+	t.Helper()
 	if dir := os.Getenv("MOBTERM_OUTBOX_REOPEN"); dir != "" {
 		records, err := outboxRecords(context.Background(), Store{dir}, "", false)
-		if err != nil || len(records) != 32*3500 {
+		if err != nil || len(records) != pairs*perPair {
 			t.Fatal("new process reread", len(records), err)
 		}
 		return
@@ -294,10 +312,10 @@ func TestOutboxSevenDaysReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	shards := map[string]outboxShard{}
-	for i := 0; i < 32; i++ {
+	for i := 0; i < pairs; i++ {
 		p := testPair(id, "https://api.invalid")
 		p.PairID = fmt.Sprintf("pair_capacity_%020d", i)
-		for j := 0; j < 3500; j++ {
+		for j := 0; j < perPair; j++ {
 			event := digest(fmt.Sprint(j))
 			key := deliveryKey(p.PairID, event)
 			sh, ok := shards[key[:2]]
@@ -319,10 +337,10 @@ func TestOutboxSevenDaysReopen(t *testing.T) {
 	}
 
 	idx, err := s.outboxLoad(false)
-	if err != nil || idx.Total.Records != 112000 || idx.Total.Bytes != 0 {
+	if err != nil || idx.Total.Records != pairs*perPair || idx.Total.Bytes != 0 {
 		t.Fatal("seven day budget", idx.Total, err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestOutboxSevenDaysReopen$")
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
 	cmd.Env = append(os.Environ(), "MOBTERM_OUTBOX_REOPEN="+s.Dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal("new process reread", err, string(out))

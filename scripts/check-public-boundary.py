@@ -79,6 +79,8 @@ def event_range():
     checked = commit(event_sha)
     if checked != git("rev-parse", "HEAD").decode().strip():
         raise CheckError("checkout differs from event commit")
+    if os.environ["GITHUB_EVENT_NAME"] in ("workflow_dispatch", "schedule"):
+        return history_base(checked), checked, checked, None
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
         pr = event["pull_request"]
         base, head = commit(pr["base"]["sha"]), commit(pr["head"]["sha"])
@@ -103,9 +105,13 @@ def event_range():
         return commit(event["before"]), checked, checked, tag
     # New branches and release tags have an all-zero before. Only subtract
     # the known historical baseline when it is present in this ancestry.
+    return history_base(checked), checked, checked, tag
+
+
+def history_base(checked):
     if HISTORY_FLOOR in git("rev-list", checked).decode().splitlines():
-        return HISTORY_FLOOR, checked, checked, tag
-    return None, checked, checked, tag
+        return HISTORY_FLOOR
+    return None
 
 
 def sources(args):
@@ -393,7 +399,7 @@ def main():
     parser.add_argument("--gitleaks", default="gitleaks")
     parser.add_argument("--base", help="exclude commits reachable from this full SHA")
     parser.add_argument("--head", help="include commits reachable from this full SHA")
-    parser.add_argument("--github-event", action="store_true", help="use GitHub's PR or push metadata")
+    parser.add_argument("--github-event", action="store_true", help="scan the checked-out GitHub event and its published history")
     parser.add_argument("--locations-file", help="create a private local JSON map of finding IDs (new file only)")
     parser.add_argument("--private-patterns", help="local UTF-8 file containing one literal per line")
     args = parser.parse_args()

@@ -25,6 +25,7 @@ VERSION = "v1.2.3"  # Local fixture, never a published-version claim.
 REQUEST_ID = "aca1c461-b782-4737-8a0f-b3c2ed009f83"
 DIST = None
 COMMIT = None
+DIST_VERSION = "v0.0.0"
 
 
 def executable_header(system, arch):
@@ -774,12 +775,12 @@ class InstallerTests(unittest.TestCase):
             self.skipTest("requires a native package and an unprivileged runtime")
         system = "darwin" if platform.system() == "Darwin" else "linux"
         arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
-        self.env.update(FIXTURE_VERSION="v0.0.0", INCLUDE_DIGEST="1", SYSTEM=platform.system(),
+        self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
                         ARCH="arm64" if arch == "arm64" else "x86_64")
-        archive = DIST / f"mobterm-cli_v0.0.0_{system}_{arch}.tar.gz"
+        archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
         shutil.copyfile(archive, self.assets / archive.name)
         shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
-        self.run_install("--version", "v0.0.0")
+        self.run_install("--version", DIST_VERSION)
         Path(self.env["MOBTERM_CONFIG_DIR"]).chmod(0o700)
 
         def daemon(op, host, config=None):
@@ -801,7 +802,7 @@ class InstallerTests(unittest.TestCase):
 """)
         self.env.update(FIRST_TARGET=str(self.destination), FIRST_OBSERVATION=str(observation))
         try:
-            raced = subprocess.run([shutil.which("sh"), ROOT / "install.sh", "--version", "v0.0.0"],
+            raced = subprocess.run([shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION],
                                    env=self.env, capture_output=True, timeout=30)
         finally:
             self.restore_tool("mv")
@@ -838,7 +839,7 @@ class InstallerTests(unittest.TestCase):
         registry = Path("/tmp") / f"mobterm-runtime-{os.geteuid()}"
         with (store / "runtime-v1/.control").open("rb") as scope_lock:
             fcntl.flock(scope_lock, fcntl.LOCK_EX)
-            with subprocess.Popen([shutil.which("sh"), ROOT / "install.sh", "--version", "v0.0.0"],
+            with subprocess.Popen([shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION],
                                   env=third_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as installer:
                 stop = None
                 try:
@@ -883,10 +884,10 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(json.loads(record_path.read_bytes())["grants"]["revocation_fixture_000001"]["generation"], 7)
         current = daemon("status", "running")
         self.assertEqual(current["state"], "running")
-        self.assertEqual(current["running_version"], "v0.0.0")
+        self.assertEqual(current["running_version"], DIST_VERSION)
         self.assertNotEqual(current["run_epoch"], first["run_epoch"])
         other = daemon("status", "running", second_config)
-        self.assertEqual(other["running_version"], "v0.0.0")
+        self.assertEqual(other["running_version"], DIST_VERSION)
         self.assertNotEqual(other["run_epoch"], second["run_epoch"])
         self.assertEqual(daemon("status", "stopped"), stopped)
         self.assertFalse((self.root / "unused-store").exists())
@@ -911,14 +912,14 @@ class InstallerTests(unittest.TestCase):
         replacement = self.destination.with_name("manual-copy")
         shutil.copy2(self.destination, replacement)
         replacement.replace(self.destination)
-        rejected = self.run_install("--version", "v0.0.0", success=False)
+        rejected = self.run_install("--version", DIST_VERSION, success=False)
         self.assertIn(b"installed image identity changed", rejected.stderr)
 
     def test_real_packages(self):
         if DIST is None:
             self.skipTest("pass --dist and --commit to test real package outputs")
-        self.env.update(FIXTURE_VERSION="v0.0.0", INCLUDE_DIGEST="1")
-        archives = sorted(DIST.glob("mobterm-cli_v0.0.0_*.tar.gz"))
+        self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1")
+        archives = sorted(DIST.glob(f"mobterm-cli_{DIST_VERSION}_*.tar.gz"))
         self.assertEqual(len(archives), 4)
         shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
         for path in archives:
@@ -930,20 +931,20 @@ class InstallerTests(unittest.TestCase):
                 with self.subTest(system=system, arch=arch):
                     self.env.update(SYSTEM="Linux" if system == "linux" else "Darwin",
                                     ARCH="x86_64" if arch == "amd64" else "arm64")
-                    path = DIST / f"mobterm-cli_v0.0.0_{system}_{arch}.tar.gz"
+                    path = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
                     with tarfile.open(path, "r:gz") as archive:
                         self.assertEqual(archive.getnames(), ["mobterm-cli", "LICENSE", "README.md", "THIRD_PARTY.md", "build-info.json"])
                         self.assertEqual(archive.getmember("mobterm-cli").mode, 0o755)
                         binary = archive.extractfile("mobterm-cli").read()
                         metadata = json.load(archive.extractfile("build-info.json"))
-                        self.assertEqual(metadata, dict(version="v0.0.0", commit=COMMIT, os=system, arch=arch, install_index=1))
-                    self.run_install("--version", "v0.0.0")
+                        self.assertEqual(metadata, dict(version=DIST_VERSION, commit=COMMIT, os=system, arch=arch, install_index=1))
+                    self.run_install("--version", DIST_VERSION)
                     self.assertEqual(self.destination.read_bytes(), binary)
                     self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
                     if (system, arch) == native:
                         result = subprocess.run([str(self.destination), "version"], env=self.env,
                                                 capture_output=True, text=True, check=True)
-                        self.assertEqual(result.stdout.strip(), f"mobterm-cli v0.0.0 {COMMIT} {system}/{arch}")
+                        self.assertEqual(result.stdout.strip(), f"mobterm-cli {DIST_VERSION} {COMMIT} {system}/{arch}")
                         print("Native installed package version:", result.stdout.strip())
 
 
@@ -951,9 +952,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path)
     parser.add_argument("--commit")
+    parser.add_argument("--version", default=DIST_VERSION, help="expected version of --dist archives")
+    parser.add_argument("tests", nargs="*", help="optional unittest test names")
     args = parser.parse_args()
     if bool(args.dist) != bool(args.commit):
         parser.error("--dist and --commit must be supplied together")
     DIST = args.dist.resolve() if args.dist else None
     COMMIT = args.commit
-    unittest.main(argv=[sys.argv[0]], verbosity=2)
+    DIST_VERSION = args.version
+    unittest.main(argv=[sys.argv[0], *args.tests], verbosity=2)

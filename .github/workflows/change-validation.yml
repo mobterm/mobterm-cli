@@ -1,0 +1,33 @@
+name: Select checks
+on:
+  workflow_call:
+    outputs:
+      profile:
+        description: Validation scope selected for the checked-out SHA
+        value: ${{ jobs.plan.outputs.profile }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      profile: ${{ steps.plan.outputs.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tests/ci_plan_test.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_plan.py
+  checks:
+    needs: plan
+    uses: ./.github/workflows/validation.yml
+    with:
+      full: ${{ needs.plan.outputs.profile == 'full' }}
+      integration: ${{ needs.plan.outputs.profile == 'integration' }}
+      docs: ${{ needs.plan.outputs.profile == 'docs' }}
+      version: v0.0.0

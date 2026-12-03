@@ -2,61 +2,78 @@ name: Versioned release
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  test:
-    uses: ./.github/workflows/ci.yml
-  build:
-    needs: test
+  identity:
+    if: github.event_name == 'workflow_dispatch' || (github.repository == 'mobterm/mobterm-cli' && !github.event.deleted)
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      commit: ${{ steps.identity.outputs.commit }}
+      tag-object: ${{ steps.identity.outputs.tag-object }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '1.27.1'
-      - name: Verify exact stable tag and checked out commit
-        shell: bash
+          persist-credentials: false
+      - name: Bind the stable tag or rehearsal version to this commit
+        id: identity
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
-      - run: test -z "$(gofmt -l .)"
-      - run: go test ./...
-      - run: go vet ./...
-      - run: go test -race ./...
-      - run: python3 scripts/package.py --version "$GITHUB_REF_NAME" --commit "$(git rev-parse HEAD)"
-      - name: Verify complete distribution before upload
-        working-directory: dist
-        run: |
-          test "$(find . -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 4
-          sha256sum --check checksums.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-assets
-          path: dist/*
-          if-no-files-found: error
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag=$(bash scripts/package-tag.sh)
+            echo "tag-object=$tag" >> "$GITHUB_OUTPUT"
+            version=$GITHUB_REF_NAME
+          else
+            version=v0.0.1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  boundary:
+    needs: identity
+    uses: ./.github/workflows/boundary.yml
+
+  validation:
+    needs: identity
+    uses: ./.github/workflows/validation.yml
+    with:
+      full: true
+      version: ${{ needs.identity.outputs.version }}
+
   release:
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'mobterm/mobterm-cli'
+    needs: [identity, boundary, validation]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'mobterm/mobterm-cli'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      ARTIFACT_ID: ${{ needs.validation.outputs.artifact-id }}
+      RELEASE_COMMIT: ${{ needs.identity.outputs.commit }}
+      TAG_OBJECT: ${{ needs.identity.outputs.tag-object }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: release-assets
+          persist-credentials: false
+      - name: Verify the checked-out release and required artifact ID
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validation.outputs.artifact-id }}
+          digest-mismatch: error
           path: dist
-      - name: Publish complete assets once, without replacing an existing release
+      - name: Verify the exact native-tested payloads
+        run: python3 scripts/package.py --verify-only --version "$GITHUB_REF_NAME" --commit "$RELEASE_COMMIT"
+      - name: Publish complete assets once
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        shell: bash
         run: |
-          cd dist
-          test "$(find . -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 4
-          sha256sum --check checksums.txt
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo 'Release already exists; refusing to overwrite it.' >&2
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "mobterm-cli $GITHUB_REF_NAME" --notes "Linux and macOS, amd64 and arm64. Verify checksums.txt before installation. macOS binaries are unsigned and not notarized." ./*.tar.gz checksums.txt
+          bash scripts/package-publish.sh
+          echo "Published verified artifact $ARTIFACT_ID at $RELEASE_COMMIT." >> "$GITHUB_STEP_SUMMARY"

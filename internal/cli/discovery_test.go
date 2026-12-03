@@ -272,6 +272,9 @@ func TestAgentDiscoveryKeepsInstalledConfigurationWithoutRuntime(t *testing.T) {
 }
 
 func TestAgentDiscoveryLocalTimeoutRetainsOtherAgents(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exercises the real 20-second per-Agent deadline")
+	}
 	s, bin := discoveryEnvironment(t)
 	// Exercise the real per-Agent budget, independently of the overall context.
 	if err := os.WriteFile(filepath.Join(bin, "pi"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
@@ -292,6 +295,9 @@ func TestAgentDiscoveryLocalTimeoutRetainsOtherAgents(t *testing.T) {
 }
 
 func TestSlowAgentProbeCommandBudgets(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exercises install and discovery beyond their former command budgets")
+	}
 	for _, command := range []string{"install", "discovery"} {
 		t.Run(command, func(t *testing.T) {
 			_, bin := discoveryEnvironment(t)

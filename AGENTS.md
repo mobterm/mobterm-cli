@@ -11,16 +11,7 @@ Within the task scope, choose the file layout, adapter internals and operating d
 
 ## Code and Verification
 
-- Use the toolchain pinned in `go.mod` and [.github/workflows/ci.yml](.github/workflows/ci.yml). Retain `go.sum`. During Go development, run focused tests for the affected package or command. Before delivering Go changes, run the following checks from the root. Build with `go build -trimpath -o mobterm-cli .` and exercise the changed command. Use isolated temporary configuration in tests.
-
-  ```sh
-  test -z "$(gofmt -l .)"
-  go test ./...
-  go vet ./...
-  go test -race ./...
-  ```
-
-- CI runs native Linux and macOS jobs. For tmux interoperability, use a real tmux fixture. CI sets `MOBTERM_REQUIRE_TMUX=1` so a missing dependency fails the check. Record any skipped live checks in the verification result.
+- Use the toolchain pinned in [go.mod](go.mod) and retain `go.sum`. Run focused tests during development. Before delivery, check formatting and vet, exercise the changed command in a non-Race build, and run the Go suite appropriate to the affected paths. Use Race for concurrent behavior, real tmux for terminal interoperability, and isolated temporary configuration for tests. The [verification guide](docs/validation.md) covers daily and unshortened suites, native environments and required fixtures. Report which checks actually ran.
 - For packaging or upgrade changes, run `python3 scripts/package.py --version v0.0.0 --commit "$(git rev-parse HEAD)"`. Verify the Linux/macOS archives for both amd64 and arm64 in `dist/`. The [build and verification guide](docs/validation.md#release-packages-and-installer) includes the offline installer test. Publishing a stable version tag triggers the release workflow and requires separate release authorization.
 - Update affected docs. For documentation-only edits verify facts, links and anchors, run any test that consumes the changed document, and run `git diff --check`. Use the [verification guide](docs/validation.md) for independent test commands.
 

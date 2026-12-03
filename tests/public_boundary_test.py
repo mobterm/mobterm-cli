@@ -221,6 +221,15 @@ class PublicBoundaryTest(unittest.TestCase):
         merge = self.save("Merge result")
         self.event(1, "pull_request", merge, pull_request={"base": {"sha": base}, "head": {"sha": head}})
 
+    def test_manual_and_schedule_scan_intermediate_history(self):
+        self.file("draft", PAGE)
+        self.save("Temporary draft")
+        self.git("rm", "draft")
+        head = self.save("Clean tree")
+        for name in ("workflow_dispatch", "schedule"):
+            self.assertIn("work-page", self.event(1, name, head))
+            self.event(2, name, self.base)
+
     def test_tag_annotations_and_event_identity(self):
         published = "refs/tags/release"
         zero = "0" * 40

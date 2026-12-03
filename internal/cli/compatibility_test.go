@@ -208,10 +208,12 @@ exec /bin/sh "$@"
 		c := exec.CommandContext(ctx, agent, "--version")
 		c.WaitDelay = 100 * time.Millisecond
 		c.Env = append(os.Environ(), "FIXTURE_PREFLIGHT=1", "FIXTURE_VERSION="+agentOutput(agent, agentCompatibilities[agent].reference))
+		start := time.Now()
 		out, err := c.Output()
+		cause := ctx.Err()
 		cancel()
 		if err != nil || strings.TrimSpace(string(out)) != agentOutput(agent, agentCompatibilities[agent].reference) {
-			t.Fatal("original launcher context is not usable", err)
+			t.Fatalf("original %s launcher unusable: mode=%s elapsed=%s context=%v err=%v", agent, mode, time.Since(start), cause, err)
 		}
 	}
 	if err := os.Remove(os.Getenv("FIXTURE_PROBES")); err != nil {
@@ -241,10 +243,22 @@ func TestAsdfCompatibilityEntrypoints(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FIXTURE_LAUNCHER", mode)
 			t.Run("entrypoints", TestCompatibilityEntrypoints)
-			t.Run("notify", TestRangeNotifyEncryptedIdentity)
-			t.Run("chain", TestRejectedCodexVersionPreservesNotifierChain)
-			t.Run("installation-only", TestInstallationIdentityDoesNotProbeAgents)
-			t.Run("one-probe", TestCompatibilityUsesOneProbePerAgentOperation)
+			for _, test := range []struct {
+				name, shortMode string
+				run             func(*testing.T)
+			}{
+				{"notify", "agent-project-explicit", TestRangeNotifyEncryptedIdentity},
+				{"chain", "agent-home", TestRejectedCodexVersionPreservesNotifierChain},
+				{"installation-only", "node-home-explicit", TestInstallationIdentityDoesNotProbeAgents},
+				{"one-probe", "node-project", TestCompatibilityUsesOneProbePerAgentOperation},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					if testing.Short() && mode != test.shortMode {
+						t.Skipf("short profile exercises this path with %s", test.shortMode)
+					}
+					test.run(t)
+				})
+			}
 		})
 	}
 }
@@ -404,7 +418,7 @@ func TestCompatibilityEntrypoints(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { printJSON(w, map[string]string{"status": "active"}) }))
 	defer server.Close()
 	cases := []string{"minimum", "middle", "historical", "current", "future", "below", "unknown", "prerelease", "nonzero", "missing"}
-	if mode := os.Getenv("FIXTURE_LAUNCHER"); mode != "" && mode != "agent-project-explicit" {
+	if mode := os.Getenv("FIXTURE_LAUNCHER"); mode != "" && (mode != "agent-project-explicit" || testing.Short()) {
 		cases = []string{"minimum", "below"}
 	}
 	for _, agent := range []string{"codex", "claude"} {
@@ -600,7 +614,7 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []string{"minimum", "middle", "historical", "current", "future", "below", "unknown", "prerelease", "nonzero", "missing", "invalid_event", "invalid_target", "ambiguous_target"}
-	if mode := os.Getenv("FIXTURE_LAUNCHER"); mode != "" && mode != "agent-project-explicit" {
+	if mode := os.Getenv("FIXTURE_LAUNCHER"); mode != "" && (mode != "agent-project-explicit" || testing.Short()) {
 		cases = []string{"minimum", "below"}
 	}
 	for _, agent := range []string{"codex", "claude"} {
