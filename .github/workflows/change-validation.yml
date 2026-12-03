@@ -18,13 +18,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 tests/ci_plan_test.py
+      - run: |
+          python3 tests/ci_plan_test.py
+          python3 tests/ci_order_test.py
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_plan.py
   checks:
     needs: plan
+    if: needs.plan.outputs.profile != 'superseded'
     uses: ./.github/workflows/validation.yml
     with:
       full: ${{ needs.plan.outputs.profile == 'full' }}

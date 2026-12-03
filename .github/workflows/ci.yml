@@ -1,4 +1,6 @@
 name: CI
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('Validate PR #{0}', github.event.pull_request.number) || format('Validate {0}', github.ref_name) }}
 on:
   push:
     branches: ['**']
@@ -14,11 +16,11 @@ jobs:
     uses: ./.github/workflows/boundary.yml
 
   validate:
-    # Acquire the cancellation group before checkout, API calls or classification.
     uses: ./.github/workflows/change-validation.yml
     concurrency:
-      group: ci-validation-${{ github.event_name }}-${{ (github.run_attempt != '1' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
-      cancel-in-progress: ${{ github.run_attempt == '1' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+      # Each attempt owns its slot. Only a targeted retirement can evict it.
+      group: ci-validation-${{ github.event_name }}-${{ github.event.pull_request.number || 0 }}-${{ github.run_id }}-${{ github.run_attempt }}
+      cancel-in-progress: false
 
   gate:
     name: CI gate

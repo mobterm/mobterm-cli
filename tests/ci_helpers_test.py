@@ -1,5 +1,6 @@
-"""Regression coverage for the Go report and the one retriable npm failure."""
+"""Regression coverage for CI reports and the registry download retry."""
 
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -15,6 +16,29 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
 class CIHelpers(unittest.TestCase):
+    def test_attempt_timing_separates_dependencies_queueing_and_runner_time(self):
+        summarize = runpy.run_path(SCRIPTS / "ci_timing.py")["summarize"]
+        # Build job from run 47039166260; accompanying partial/cancelled records
+        # exercise timestamps present even when no runner has been allocated.
+        build = dict(id=144023081022, name="packages / build", conclusion="success",
+                     runner_id=1000000387, created_at="2026-12-03T04:59:08Z",
+                     started_at="2026-12-03T04:59:10Z", completed_at="2026-12-03T05:00:22Z")
+        jobs = [build, dict(build, name="stopped", conclusion="cancelled"),
+                dict(build, name="never assigned", conclusion="cancelled", runner_id=0),
+                dict(build, name="in progress", status="in_progress", conclusion=None, completed_at=None),
+                dict(build, name="missing creation time", created_at=None),
+                dict(build, name="unknown assignment", runner_id=None)]
+        summary = summarize(dict(run_attempt=1, run_started_at="2026-12-03T04:58:35Z"), jobs,
+                            datetime(2026, 12, 3, 5, 0, 35, tzinfo=timezone.utc))
+        self.assertIn("Attempt 1: 120s elapsed", summary)
+        self.assertIn("| packages / build | success | 1000000387 | 33s | 2s | 72s |", summary)
+        self.assertIn("| stopped | cancelled | 1000000387 | 33s | 2s | 72s |", summary)
+        self.assertIn("| never assigned | cancelled | unassigned | 33s | unknown | unknown |", summary)
+        self.assertIn("| unknown assignment | success | unknown | 33s | unknown | unknown |", summary)
+        self.assertIn("| in progress | in_progress | 1000000387 | 33s | 2s | unknown |", summary)
+        self.assertIn("| missing creation time | success | 1000000387 | unknown | unknown | 72s |", summary)
+        self.assertIn("216s across 3 completed allocated jobs", summary)
+
     def test_go_report_keeps_package_and_top_level_times_separate(self):
         events = [
             {"Package": "cli", "Action": "output", "Output": "fixture: failure details\n"},

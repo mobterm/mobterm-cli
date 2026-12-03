@@ -1,0 +1,39 @@
+name: Retire obsolete CI validation
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  select:
+    if: github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      slots: ${{ steps.select.outputs.slots }}
+    steps:
+      # workflow_run uses the default branch. Never check out the triggering PR.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_order.py
+  retire:
+    needs: select
+    if: needs.select.outputs.slots != '[]' && needs.select.outputs.slots != ''
+    strategy:
+      matrix:
+        slot: ${{ fromJSON(needs.select.outputs.slots) }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: ${{ matrix.slot }}
+      cancel-in-progress: true
+    steps:
+      - name: Retire only the superseded validation attempt
+        env:
+          SLOT: ${{ matrix.slot }}
+        run: echo "Superseded $SLOT. Its public history scan remains independent."

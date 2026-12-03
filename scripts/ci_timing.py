@@ -6,25 +6,46 @@ import subprocess
 
 
 def instant(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if value:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            return parsed
+    return None
+
+
+def seconds(begin, end):
+    if begin is not None and end is not None and end >= begin:
+        return int((end - begin).total_seconds())
+    return None
+
+
+def duration(seconds):
+    return "unknown" if seconds is None else f"{seconds}s"
 
 
 def summarize(attempt, jobs, now):
-    started = instant(attempt["run_started_at"])
-    wall = int((now - started).total_seconds())
-    rows = [f"Attempt {attempt['run_attempt']}: {wall}s elapsed through this report. "
-            "Start offsets include dependencies and runner queueing. Active time is counted only for allocated jobs.",
-            "", "| Job | Result | Start offset | Allocated time |", "| --- | --- | ---: | ---: |"]
+    started = instant(attempt.get("run_started_at"))
+    wall = seconds(started, now)
+    rows = [f"Attempt {attempt['run_attempt']}: {duration(wall)} elapsed through this report. "
+            "Creation offset is relative to attempt start. Runner wait is job creation to assigned start.",
+            "", "| Job | Result | Runner | Creation offset | Runner wait | Active time |",
+            "| --- | --- | --- | ---: | ---: | ---: |"]
     total = 0
+    measured = 0
     for job in jobs:
-        active = offset = "—"
-        if job["runner_id"] and job["started_at"] and job["completed_at"]:
-            start = instant(job["started_at"])
-            elapsed = int((instant(job["completed_at"]) - start).total_seconds())
-            total += elapsed
-            active, offset = f"{elapsed}s", f"{int((start - started).total_seconds())}s"
-        rows.append(f"| {job['name']} | {job['conclusion'] or job['status']} | {offset} | {active} |")
-    rows.extend(["", f"Completed allocated jobs total {total}s. Concurrent jobs overlap in wall time."])
+        created = instant(job.get("created_at"))
+        runner_id = job.get("runner_id")
+        start = instant(job.get("started_at")) if runner_id else None
+        active = seconds(start, instant(job.get("completed_at")))
+        if active is not None:
+            total += active
+            measured += 1
+        assignment = "unassigned" if runner_id == 0 else str(runner_id or "unknown")
+        rows.append(f"| {job['name']} | {job['conclusion'] or job['status']} | {assignment} | "
+                    f"{duration(seconds(started, created))} | {duration(seconds(created, start))} | "
+                    f"{duration(active)} |")
+    rows.extend(["", f"Measured active time totals {total}s across {measured} completed allocated jobs. "
+                 "Concurrent jobs overlap in wall time."])
     return "\n".join(rows)
 
 
