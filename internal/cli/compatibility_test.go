@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,7 +108,7 @@ func versionEnvironment(t *testing.T) string {
 	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "codex"))
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude"))
 	for _, agent := range []string{"codex", "claude"} {
-		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'probe\\n' >> \"$FIXTURE_PROBES\"\nprintf '%s\\n' \"$FIXTURE_VERSION\"\nexit \"$FIXTURE_EXIT\"\n"
+		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf '%s\\n' '" + agent + "' >> \"$FIXTURE_PROBES\"\nprintf '%s\\n' \"$FIXTURE_VERSION\"\nexit \"$FIXTURE_EXIT\"\n"
 		if err := os.WriteFile(filepath.Join(dir, agent), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +203,11 @@ exec /bin/sh "$@"
 	for _, name := range []string{"node", "codex", "claude"} {
 		write(filepath.Join(global, name), "#!/bin/sh\nexit 4\n")
 	}
-	t.Setenv("PATH", filepath.Join(data, "shims")+string(os.PathListSeparator)+dir+string(os.PathListSeparator)+global+":/usr/bin:/bin")
+	// The shim shebang needs bash; everything else on PATH belongs to this test.
+	if err := os.Symlink("/bin/bash", filepath.Join(dir, "bash")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{filepath.Join(data, "shims"), dir, global}, string(os.PathListSeparator)))
 	for _, agent := range []string{"codex", "claude"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c := exec.CommandContext(ctx, agent, "--version")
@@ -585,20 +590,39 @@ func TestRejectedCodexVersionPreservesNotifierChain(t *testing.T) {
 func TestCompatibilityUsesOneProbePerAgentOperation(t *testing.T) {
 	versionEnvironment(t)
 	t.Setenv("FIXTURE_VERSION", "codex-cli 0.163.0")
+	t.Setenv("PI_PACKAGE_DIR", "")
+	for _, agent := range []string{"opencode", "pi"} {
+		if _, err := exec.LookPath(agent); !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("fixture PATH should omit %s", agent)
+		}
+	}
 	s := testStore(t)
+	start := time.Now()
 	if err := changeHooks(context.Background(), s, "codex", "install", "", "/fixture/mobterm-cli", true); err != nil {
 		t.Fatal(err)
 	}
-	probes, _ := os.ReadFile(os.Getenv("FIXTURE_PROBES"))
-	if string(probes) != "probe\n" {
-		t.Fatal("install repeated the probe for diagnostics")
+	log := os.Getenv("FIXTURE_PROBES")
+	probes, err := os.ReadFile(log)
+	if err != nil || string(probes) != "codex\n" {
+		t.Fatalf("install probes=%q elapsed=%s read error=%v", probes, time.Since(start), err)
 	}
-	if _, err := status(context.Background(), s, newAPI(), "", false); err != nil {
+	start = time.Now()
+	result, err := status(context.Background(), s, newAPI(), "", false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	probes, _ = os.ReadFile(os.Getenv("FIXTURE_PROBES"))
-	if string(probes) != strings.Repeat("probe\n", 3) {
-		t.Fatal("status did not use exactly one probe per Agent")
+	probes, err = os.ReadFile(log)
+	calls := strings.Fields(string(probes))
+	slices.Sort(calls)
+	statuses := map[string]probeStatus{}
+	capabilities := result["capabilities"].(map[string]any)
+	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
+		statuses[agent], _ = capabilities[agent].(map[string]any)["probe_status"].(probeStatus)
+	}
+	if err != nil || !slices.Equal(calls, []string{"claude", "codex", "codex"}) ||
+		statuses["claude"] != probeOK || statuses["codex"] != probeOK ||
+		statuses["opencode"] != probeNotFound || statuses["pi"] != probeNotFound {
+		t.Fatalf("status probes (including install)=%q states=%v elapsed=%s read error=%v", calls, statuses, time.Since(start), err)
 	}
 }
 

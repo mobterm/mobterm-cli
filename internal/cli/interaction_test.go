@@ -37,9 +37,15 @@ func interactionTestSetupWithApprovals(t *testing.T, openCodeAllowed bool) (Stor
 	if e != nil {
 		t.Fatal(e)
 	}
-	l, e := captureTarget(context.Background(), id)
+	// Target capture executes the fixture's tmux subprocess. Bound startup as
+	// the CLI does, including when the host stalls before running its script.
+	ctx, cancel := context.WithTimeout(t.Context(), commandTimeout([]string{"target", "verify"}))
+	started := time.Now()
+	l, e := captureTarget(ctx, id)
+	cause := ctx.Err()
+	cancel()
 	if e != nil {
-		t.Fatal(e)
+		t.Fatalf("capture fixture target after %s: %v (context %v)", time.Since(started), e, cause)
 	}
 	p := testPair(id, "")
 	p2 := p
