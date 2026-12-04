@@ -30,6 +30,7 @@ func (k runtimeJournalKind) retention() int64 {
 }
 
 type runtimeBusinessAttempt struct {
+	PairID   string                   `json:"pair_id,omitempty"`
 	Digest   string                   `json:"digest"`
 	Recorded int64                    `json:"recorded_at"`
 	Receipt  *runtimeBusinessEnvelope `json:"receipt,omitempty"`
@@ -38,6 +39,37 @@ type runtimeBusinessAttempt struct {
 type runtimeBusinessJournal struct {
 	V        int                               `json:"v"`
 	Attempts map[string]runtimeBusinessAttempt `json:"attempts"`
+}
+
+// Leave one quarter of each journal for another Pair. Older retained entries
+// without an owner still occupy the shared pool until their original expiry.
+func (j runtimeBusinessJournal) hasRoom(pair string) bool {
+	const rows = 1024
+	const reserve = 4*runtimeBusinessLimit + 4096 // concurrent maximum responses and metadata
+	const pairLimit = runtimeBusinessJournalLimit - reserve - 4096
+	if len(j.Attempts) >= rows {
+		return false
+	}
+	totalBytes := len(`{"v":1,"attempts":{}}`)
+	pairBytes, pairRows := 0, 0
+	for id, attempt := range j.Attempts {
+		raw, err := json.Marshal(attempt)
+		if err != nil {
+			return false
+		}
+		size := len(id) + len(raw) + 4 // quotes, colon, comma (also reserved for first entry)
+		totalBytes += size
+		owner := attempt.PairID
+		if owner == "" && attempt.Receipt != nil {
+			owner = attempt.Receipt.PairID
+		}
+		if owner == pair {
+			pairRows++
+			pairBytes += size
+		}
+	}
+	return pairRows < rows*3/4 && pairBytes+reserve <= pairLimit &&
+		totalBytes+reserve <= runtimeBusinessJournalLimit
 }
 
 func runtimeBusinessJournalPath(s Store, key string, kind runtimeJournalKind) string {
@@ -70,6 +102,9 @@ func readRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, no
 			changed = true
 			continue
 		} else if a.Recorded+600 <= now && a.Receipt != nil {
+			if a.PairID == "" {
+				a.PairID = a.Receipt.PairID
+			}
 			a.Receipt = nil
 			j.Attempts[id] = a
 			changed = true
@@ -340,23 +375,14 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		}
 		return fail(errors.New("runtime_delivery_unknown"))
 	}
-	if len(j.Attempts) >= 1024 {
+	if !j.hasRoom(e.PairID) {
 		unlock()
 		if rejectBusy {
 			return nil, errors.New("runtime_journal_capacity")
 		}
 		return fail(errors.New("runtime_journal_capacity"))
 	}
-	// Reserve room for a maximum-size encrypted response before admitting work.
-	currentBytes, _ := json.Marshal(j)
-	if len(currentBytes)+4*runtimeBusinessLimit+4096 > runtimeBusinessJournalLimit {
-		unlock()
-		if rejectBusy {
-			return nil, errors.New("runtime_journal_capacity")
-		}
-		return fail(errors.New("runtime_journal_capacity"))
-	}
-	attempt = runtimeBusinessAttempt{Digest: requestDigest, Recorded: now}
+	attempt = runtimeBusinessAttempt{PairID: e.PairID, Digest: requestDigest, Recorded: now}
 	if rejectBusy {
 		receipt, err := fail(errors.New("runtime_busy"))
 		if err != nil {

@@ -5,6 +5,13 @@ Each installation has a random local ID. Each paired phone has an independent
 0600 files in a mode 0700 directory. The API stores credential hashes and cannot
 decrypt target locators or message summaries. The CLI does not contain global service secrets.
 
+The [MIT license](../LICENSE) permits building, modifying and distributing the CLI.
+The official hosted service checks each caller’s scoped credential and current grant.
+Self-built CLIs use the same Pair credentials and host-side consent as release binaries.
+Instance verification belongs to the app's hosted registration and sensitive management
+actions. A CLI installation, MIT license or purchase receipt alone grants no hosted or
+remote execution rights.
+
 A user can submit a [QuickCommand job](quick-command-job-v1.md) over their authenticated SSH account. A one-shot worker uses the real account shell, inherits the trusted session's working directory and environment, and gets the command and independent result key through a private inherited pipe. The shell gets the original command as its single `-c` operand. Its standard input is closed to interaction and it inherits neither private descriptor. The worker retains only the last 4096 combined bytes from this command's own stdout/stderr in memory. Job keys and command text never enter the outbox or a plaintext remote spool. Submit protocol 2 binds the result key into the original request digest for job queries and cancellation. Completion push requires its own Pair and policy grant. UID-level access to the target account retains normal authority over its own processes and files.
 
 A [QuickCommand result receipt](quick-command-result-v1.md) uses an independent

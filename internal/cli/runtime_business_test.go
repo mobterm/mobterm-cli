@@ -728,3 +728,23 @@ func TestRuntimeBusinessWebSocketAndOriginalHandler(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {
+	const pair = "original-pair"
+	j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{}}
+	for i := 0; i < 768; i++ {
+		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{PairID: pair, Digest: digest("cipher"), Recorded: 1}
+	}
+	if j.hasRoom(pair) || !j.hasRoom("second-pair") {
+		t.Fatal("row reservations do not isolate Pairs")
+	}
+	j.Attempts = map[string]runtimeBusinessAttempt{}
+	for i := 0; i < 12; i++ {
+		// Legacy records with a receipt still identify their owner.
+		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: 1,
+			Receipt: &runtimeBusinessEnvelope{PairID: pair, Ciphertext: strings.Repeat("a", 175000)}}
+	}
+	if j.hasRoom(pair) || !j.hasRoom("second-pair") {
+		t.Fatal("byte reservations do not isolate Pairs")
+	}
+}

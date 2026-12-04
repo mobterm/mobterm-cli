@@ -416,11 +416,12 @@ is cleared. Repeating the same DELETE leaves the generation unchanged.
 Delayed writes and retries must respect the revocation.
 Already-issued APNs requests or queued notifications can still produce a banner.
 
-DELETE may arrive before a dispatched first POST. For an absent ID, DELETE applies
-the same first-identity ID/bearer validation, global/hour/day/IP admission rules
-and unique ID/bearer binding as registration, but establishes a revoked
-identity. This terminates that first registration attempt; it is not authentication
-of a previously existing entity. A later matching POST returns `device_revoked`.
+DELETE may arrive before a dispatched first POST. For an absent ID, the official
+service requires an unexpired verified registration intent matching the device ID
+and management bearer. Without it, the service returns `403 attest_required` and
+creates no device row. An admitted cancellation consumes the new-identity
+allowance and establishes a revoked identity. A later matching POST returns
+`device_revoked`.
 If POST wins, DELETE revokes the owned device. A bearer already bound to another ID
 cannot be rebound. Existing authenticated devices and matching tombstone retries
 retain ordinary management rate limits but are not blocked by live capacity or
@@ -566,7 +567,9 @@ Preflight limits apply per connecting IP (300/minute), service-wide
 (5000/minute), and per credential and route family (120/minute). These
 limits apply locally and converge over time. They are approximate across the
 service. Users behind the same NAT share the connecting-IP allowance.
-A credential alone cannot identify an official App installation.
+The official service also requires App Attest for new App registrations, new Pairs,
+and increases in App-managed privileges. Existing authorized CLI senders and
+connectors continue to use their scoped credentials.
 
 Authenticated request budgets are separate for sending and management.
 New-identity admission can apply before registration completes. New devices
@@ -583,15 +586,14 @@ Conservative configurable defaults, per UTC day:
 | Notification processing, per device (including tests) | 1000 | `notification_device_daily_limit` |
 | Notification processing, service-wide | 5000 | `notification_global_daily_limit` |
 
-Notification budgets count **valid processing admission attempts**, not unique
-messages, delivery receipts or billable units. After authorization, active/policy,
-envelope and payload validation, identical terminal events, deliveries already
-in progress and retries that are not due return their current state without a
-daily charge. Different content under the same ID remains HTTP 409. Each other
-eligible request can consume one admission per applicable daily budget. A later
-rejection, competing delivery or service failure can still consume part of the
-allowance. Each admitted request can attempt APNs at most once. The event
-ceiling is five attempts.
+One granted send attempt consumes one unit together from the service, device
+and Pair daily budgets. Exhaustion at any tier leaves all three unchanged.
+HTTP and background recovery share the same delivery lease. A duplicate sees
+the original event state. Identical terminal events, active leases and retries
+that are not due consume no new daily allowance. Different content under the
+same ID still returns HTTP 409. Once granted, the attempt counts even when a
+subsequent cancellation, authorization check or delivery failure prevents an APNs
+acceptance. The event ceiling is five attempts. Request rate limits apply separately.
 Owned registration, pair creation and completed-claim retries skip their new
 admission budgets, while ordinary request protection still applies.
 
