@@ -97,6 +97,9 @@ func quickStatus(ctx context.Context, s Store, id quickResultIdentity, stop bool
 		return empty, errors.New("identity_mismatch")
 	}
 	if r.OccurredAt > 0 && r.OccurredAt <= time.Now().Add(-quickResultLifetime).Unix() {
+		if r.State != "not_started" && !validQuickCommandTermination(r.State, r.ExitCode, r.Signal) {
+			return empty, errors.New("job_unavailable")
+		}
 		return empty, errors.New("job_expired")
 	}
 	if quickRunning(r.State) {

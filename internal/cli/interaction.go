@@ -1229,7 +1229,7 @@ func maintainInteractionHistory(ctx context.Context, s Store) {
 			return errors.Is(err, os.ErrNotExist)
 		}
 		until := info.ModTime().Sub(now)
-		return until <= 0 || until > time.Minute
+		return info.Mode().IsRegular() && (until <= 0 || until > time.Minute)
 	}
 	if ctx.Err() != nil || !due() {
 		return
@@ -1245,8 +1245,10 @@ func maintainInteractionHistory(ctx context.Context, s Store) {
 		return
 	}
 	var cursor interactionCursor
-	if err := s.readJSON(interactionCursorFile, &cursor); !errors.Is(err, os.ErrNotExist) && (err != nil || cursor.V != 1) {
-		return
+	if err := s.readJSON(interactionCursorFile, &cursor); err != nil || cursor.V != 1 {
+		// The cursor only schedules work. Rebuild it from the original records,
+		// dropping any fields that a failed decode may have populated.
+		cursor = interactionCursor{}
 	}
 	if len(cursor.Remaining) == 0 {
 		entries, err := os.ReadDir(s.Dir)

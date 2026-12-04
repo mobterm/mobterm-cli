@@ -429,6 +429,45 @@ func TestQuickForegroundEntrypoint(t *testing.T) {
 
 }
 
+func TestQuickJobExpiredStatusAndCancelRequireOriginalTerminalRecord(t *testing.T) {
+	s, pair := quickTestPair(t)
+	q := quickTestStart(pair, 1, "true")
+	record := quickJobRecord{
+		quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "stopped",
+			OccurredAt: time.Now().Add(-quickResultLifetime - time.Minute).Unix()},
+		Owner: os.Getuid(), SubmitProtocol: 2,
+	}
+	if err := record.save(s); err != nil {
+		t.Fatal(err)
+	}
+	check := func(id quickResultIdentity, want string) {
+		t.Helper()
+		for _, operation := range []string{"status", "cancel"} {
+			var out, diagnostic bytes.Buffer
+			code := run([]string{"job", operation, "--stdin-frame"}, bytes.NewReader(interactionFrameBytes(id)), &out, &diagnostic)
+			var failure struct {
+				V     int    `json:"v"`
+				OK    *bool  `json:"ok"`
+				Error string `json:"error"`
+			}
+			if code != 1 || interactionJSON(out.Bytes(), &failure) != nil || failure.V != 1 || failure.OK == nil || *failure.OK || failure.Error != want {
+				t.Fatalf("%s: expected structured %s, got %d %s", operation, want, code, out.Bytes())
+			}
+		}
+	}
+	check(q.quickResultIdentity, "job_expired")
+	other := q.quickResultIdentity
+	other.RequestDigest = digest("different request")
+	check(other, "identity_mismatch")
+	other.JobID = q.CommandID
+	check(other, "job_unavailable")
+	record.State = "unknown"
+	if err := record.save(s); err != nil {
+		t.Fatal(err)
+	}
+	check(q.quickResultIdentity, "job_unavailable")
+}
+
 func TestQuickJobStorageRetention(t *testing.T) {
 	s, p := quickTestPair(t)
 	now := time.Now().Unix()
@@ -451,6 +490,8 @@ func TestQuickJobStorageRetention(t *testing.T) {
 	}
 	r, _ := getQuickJob(s, oldest.quickResultIdentity)
 	r.State = "succeeded"
+	zero := 0
+	r.ExitCode = &zero
 	r.OccurredAt = now - int64(quickResultLifetime/time.Second)
 	r.SubmitUntil = r.OccurredAt - 1
 	if err := r.save(s); err != nil {

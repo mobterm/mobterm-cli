@@ -22,6 +22,15 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Original job and interaction history recovery
+
+Run `go test -race ./internal/cli -run 'TestInteractionStatusRebuildsDamagedExpiryCursor|TestQuickJobExpiredStatusAndCancelRequireOriginalTerminalRecord' -count=1`
+to exercise two recovery paths. Named interaction status drives two bounded
+maintenance turns after a malformed or unsupported cursor, erases expired
+request and response content, and retains the original decision identity.
+Quick job status and cancel exercise the structured expiry error and the
+separate outcomes for missing, mismatched and unconfirmed records.
+
 ## Pair remote interaction consent
 
 Run `go test -race ./internal/cli -run TestRemoteAccess -count=1` for signed

@@ -122,7 +122,13 @@ the original job immediately; no recovery action re-executes the shell.
 identity as `job output --stdin-frame`. Both return a bounded reply with
 the identity, `state`, `started_at`, and, for terminal results,
 `occurred_at` plus any observed `exit_code` or `signal`. An unknown job or
-different installation returns an error. A terminal status outside its seven-day retention returns `job_expired`. A dead worker without a confirmed
+different installation returns an error. When the original record still
+exists and shows a terminal result older than seven days, both status and
+cancel exit with code 1 and return `{"v":1,"ok":false,"error":"job_expired"}`
+on stdout. This confirms the addressed job has ended and its output has
+expired. A missing record returns `job_unavailable`; an identity or owner
+mismatch returns `identity_mismatch`. Neither confirms termination.
+A dead worker without a confirmed
 termination reports `unknown`. Status reads leave retention unchanged.
 Cancel records intent against the original worker. Only its verified child
 process group receives TERM and, after a bounded grace period, KILL. The

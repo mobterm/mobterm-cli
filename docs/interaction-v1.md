@@ -154,7 +154,9 @@ The private 0700 store/0600 atomic records reuse existing locks and no-follow
 reads. A named operation verifies its own record. Settlement or access to an
 expired request removes its sensitive request/response bytes. Incremental
 maintenance also scrubs other expired records in small batches during command
-activity. An invalid history file remains available for diagnosis and does
+activity. If the sweep cursor contains invalid data, the next maintenance
+turn rebuilds it from the record names and resumes the bounded sweep.
+An invalid history file remains available for diagnosis and does
 not invalidate other original receipts. Registration still checks replay
 identities and capacity.
 Replay tombstones remain for at least 24 hours after lease expiry and until the

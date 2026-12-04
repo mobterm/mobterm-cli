@@ -527,6 +527,59 @@ func TestInteractionNamedReadIsolatedFromBadHistory(t *testing.T) {
 	}
 }
 
+func TestInteractionStatusRebuildsDamagedExpiryCursor(t *testing.T) {
+	for name, damaged := range map[string]string{
+		"truncated":       `{"v":1,"remaining":[`,
+		"invalid_version": `{"v":2,"remaining":["invalid-request-id"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, api, pairs, live := interactionTestSetup(t)
+			var expired []InteractionRecord
+			for range 18 {
+				r := live
+				r.RequestID = randomID()
+				r.State, r.ExpiresAt = "dispatching", time.Now().Unix()-60
+				f := interactionTestFrame(pairs[0], r)
+				r.Frame = &f
+				if err := s.writeJSON("interaction-"+r.RequestID+".json", r); err != nil {
+					t.Fatal(err)
+				}
+				expired = append(expired, r)
+			}
+			path := filepath.Join(s.Dir, interactionCursorFile)
+			if err := os.WriteFile(path, []byte(damaged), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for turn := 1; turn <= 2; turn++ {
+				query := InteractionFrame{V: 1, PairID: pairs[0].PairID, RequestID: live.RequestID}
+				if _, err := interactionCommand(t.Context(), s, api, "status", bytes.NewReader(interactionFrameBytes(query))); err != nil {
+					t.Fatal("live request failed", err)
+				}
+				var cursor interactionCursor
+				if err := s.readJSON(interactionCursorFile, &cursor); err != nil || cursor.V != 1 {
+					t.Fatal("cursor was not rebuilt", err)
+				}
+				if turn == 1 && len(cursor.Remaining) != 3 || turn == 2 && len(cursor.Remaining) != 0 {
+					t.Fatalf("turn %d: %d records left", turn, len(cursor.Remaining))
+				}
+				if turn == 1 {
+					due := time.Now().Add(-time.Second)
+					if err := os.Chtimes(path, due, due); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, original := range expired {
+				r, err := interactionRead(s, original.RequestID)
+				if err != nil || r.State != "delivery_unknown" || r.RequestJSON != "" || r.Frame == nil || r.Frame.ResponseJSON != "" ||
+					r.Digest != original.Digest || r.Frame.DecisionID != original.Frame.DecisionID {
+					t.Fatal("expired record lost its original identity or kept its content", err)
+				}
+			}
+		})
+	}
+}
+
 func TestInteractionReadOnlyContextAndExpiryCleanup(t *testing.T) {
 	s, api, pairs, r := interactionTestSetup(t)
 	r.State = "unavailable"
