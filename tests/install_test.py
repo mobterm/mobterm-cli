@@ -270,6 +270,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_invalid_arguments_and_versions(self):
         self.old_binary()
+        if platform.system() == "Darwin":
+            self.env.setdefault("LC_ALL", "en_US.UTF-8")
         for args in (("--version",), ("--pair", "secret"), ("--version", ""),
                      ("--version", "v01.2.3"), ("--version", "1.2.3"),
                      ("--version", "v1.2.3-rc1"), ("--version", "v1.2.3\nv2.3.4"),
@@ -279,11 +281,14 @@ class InstallerTests(unittest.TestCase):
                      ("--version", VERSION, "--expected-release-id", "1e2"),
                      ("--expected-install-state", "absent", "--expected-install-state", "absent"),
                      ("--expected-install-state", "a" * 63), ("--expected-install-state", "A" * 64),
+                     ("--expected-install-state", "ä" * 64),
                      ("--request-id", "invalid"), ("--request-id", "-"*36),
                      ("--request-id", REQUEST_ID, "--request-id", REQUEST_ID)):
             with self.subTest(args=args):
-                self.assert_preserved(*args)
-        self.assertFalse(Path(self.env["REQUESTS"]).exists())
+                requests = Path(self.env["REQUESTS"])
+                requests.unlink(missing_ok=True)
+                self.assertIn(b"Usage:", self.assert_preserved(*args).stderr)
+                self.assertFalse(requests.exists())
 
     def test_unknown_platforms(self):
         self.old_binary()

@@ -39,7 +39,7 @@ while [ "$#" -gt 0 ]; do
             [ -z "$expected_install_state" ] || usage
             case $2 in
                 absent) ;;
-                *[!0-9a-f]*) usage ;;
+                *[!0123456789abcdef]*) usage ;;
                 *) [ "${#2}" = 64 ] || usage ;;
             esac
             expected_install_state=$2 ;;
