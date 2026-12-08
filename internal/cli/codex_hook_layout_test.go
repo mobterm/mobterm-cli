@@ -189,8 +189,30 @@ func TestCodexLayoutMigratesOnlyOwnedHooks(t *testing.T) {
 	}
 }
 
+func TestCodexLayoutMaintainsLinkedHooksJSON(t *testing.T) {
+	s, path, exe := codexLayoutEnvironment(t)
+	target := filepath.Join(t.TempDir(), "shared-hooks.json")
+	writeLayoutFile(t, target, []byte(userCodexJSON), 0664)
+	link := filepath.Join(filepath.Dir(path), "hooks.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"install", "uninstall"} {
+		if err := changeHooks(context.Background(), s, "codex", action, path, exe, true); err != nil {
+			t.Fatal(action, err)
+		}
+		if actual, err := os.Readlink(link); err != nil || actual != target {
+			t.Fatal("lost hooks.json alias", err)
+		}
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !equalHookJSON(data, []byte(userCodexJSON)) {
+		t.Fatal("lost third-party hooks", err)
+	}
+}
+
 func TestCodexLayoutRefusesAmbiguousAndEditedJSONWithoutWrites(t *testing.T) {
-	for _, scenario := range []string{"mixed_user", "invalid", "null", "duplicate_keys", "unknown_ownership", "edited", "duplicate_owned", "symlink"} {
+	for _, scenario := range []string{"mixed_user", "invalid", "null", "duplicate_keys", "unknown_ownership", "edited", "duplicate_owned"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, path, exe := codexLayoutEnvironment(t)
 			jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
@@ -220,12 +242,7 @@ func TestCodexLayoutRefusesAmbiguousAndEditedJSONWithoutWrites(t *testing.T) {
 					hooks["PermissionRequest"] = append(hooks["PermissionRequest"], hooks["PermissionRequest"][0])
 					jsonData = encodeCodexJSON(root, hooks)
 				}
-			case "symlink":
-				other := filepath.Join(t.TempDir(), "hooks.json")
-				writeLayoutFile(t, other, []byte(userCodexJSON), 0600)
-				if err := os.Symlink(other, jsonPath); err != nil {
-					t.Fatal(err)
-				}
+
 			}
 			if jsonData != nil {
 				writeLayoutFile(t, jsonPath, jsonData, 0600)

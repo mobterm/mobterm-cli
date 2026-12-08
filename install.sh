@@ -472,8 +472,60 @@ LC_ALL=C awk -v os="$system" -v arch="$arch" '
                h[13]==2 && h[14]==0 && h[15]==0 && h[16]==0)
     }' "$work/header" || fail 'Release executable platform mismatch.'
 code=storage
+# BEGIN darwin executable ACL check
+check_darwin_install_acl() {
+    # Read extended security directly: a listing can silently omit an ACL
+    # when the caller lacks read-security permission. No developer tools.
+    PERL5OPT= PERL5LIB= /usr/bin/perl -f -e '
+        use strict;
+        my ($path, $creating) = @ARGV;
+        exit 1 unless $^O eq "darwin";
+        # Darwin getattrlist(2), ATTR_CMN_EXTENDED_SECURITY and attrreference_t.
+        my $attrs = pack("SSLLLLL", 5, 0, 0x00400000, 0, 0, 0, 0);
+        my $buf = "\0" x 4096;
+        exit 1 if syscall(220, $path, $attrs, $buf, length($buf), 0) != 0;
+        my ($len, $offset, $size) = unpack("LlL", $buf);
+        exit 1 if $len < 12 || $len > length($buf);
+        exit 0 if $size == 0;
+        exit 1 if $offset < 8 || $size < 44 || 4 + $offset + $size > $len;
+        my $acl = substr($buf, 4 + $offset, $size);
+        my $count = unpack("L", substr($acl,36));
+        exit 1 unless unpack("L",$acl) == 0x012cc16d;
+        exit 0 if $count == 0xffffffff;
+        exit 1 if $count > 128 || 44 + 24*$count != $size;
+
+        my (%trusted, %denied);
+        for (my $i=0; $i<$count; ++$i) {
+            my ($who,$flags,$rights) = unpack("H32LL",substr($acl,44+24*$i,24));
+            next if ($flags & 256) && $creating ne "creating"; # inherit only
+            if (($flags & 15) == 2) {
+                $denied{$who} |= $rights unless $flags & 256;
+                next;
+            }
+            exit 1 unless ($flags & 15) == 1; # allow
+            # A non-inherited deny cannot restrict a grant on future children.
+            $rights &= ~($denied{$who} // 0) unless $creating eq "creating" && ($flags & 96);
+            # KAUTH vnode data, append, delete, attributes, security and
+            # ownership rights, including generic all/write.
+            next unless $rights & 0x00a03574;
+            if (!%trusted) {
+                for my $uid ($>,0) {
+                    open my $id, "-|", "/usr/bin/dsmemberutil","getuuid","-u",$uid or exit 1;
+                    my $uuid = <$id> // "";
+                    close $id or exit 1;
+                    chomp $uuid; $uuid =~ tr/-//d;
+                    exit 1 unless $uuid =~ /\A[0-9a-fA-F]{32}\z/;
+                    $trusted{lc($uuid)} = 1;
+                }
+            }
+            exit 1 unless $trusted{$who};
+        }
+    ' "$1" "${2:-existing}"
+}
+# END darwin executable ACL check
+
 check_runtime_owner() {
-    path=$1 kind=$2 aliases=${3:-strict} depth=${4:-0}
+    path=$1 kind=$2 aliases=${3:-strict} depth=${4:-0} acl_use=${5:-existing}
     [ "$depth" -lt 40 ] || return 1
     while :; do
         if [ -L "$path" ]; then
@@ -488,10 +540,11 @@ check_runtime_owner() {
                     case "$link_target" in /*) ;; *) link_target=${path%/*}/$link_target ;; esac
                     # Both the route that selects this link and the complete
                     # target route must be controlled by the installing user.
-                    (check_runtime_owner "$link_target" dir aliases "$((depth+1))") || return 1 ;;
+                    (check_runtime_owner "$link_target" dir aliases "$((depth+1))" "$acl_use") || return 1 ;;
             esac
         fi
-        if attrs=$(stat -L -f '%u %Op' "$path" 2>/dev/null); then :
+        if attrs=$(stat -L -f '%u %Op' "$path" 2>/dev/null); then
+            if [ "$alias_acl" = 1 ]; then check_darwin_install_acl "$path" "$acl_use" || return 1; fi
         else
             attrs=$(stat -L -c '%u %a' "$path") || return 1
         fi
@@ -510,6 +563,7 @@ check_runtime_owner() {
         path=${path%/*}
         [ -n "$path" ] || path=/
         kind=dir
+        acl_use=existing
     done
 }
 installed_file_id() {
@@ -521,6 +575,7 @@ installed_file_id() {
 }
 
 runtime_uid=$(id -u) || fail 'Cannot verify current account.'
+alias_acl=0
 logical_dir=$install_dir
 # Resolve directory aliases while keeping a missing final component eligible for
 # creation. All subsequent writes use the verified physical parent.
@@ -573,14 +628,22 @@ prepare_directory() {
     fi
 }
 check_destination() {
-    existing=$logical_dir
-    while [ ! -d "$existing" ]; do existing=${existing%/*}; [ -n "$existing" ] || existing=/; done
-    check_runtime_owner "$existing" dir aliases || fail 'Cannot verify control of the installation directory.'
     physical_now=$(physical_install_dir) && [ "$physical_now" = "$install_dir" ] ||
         fail 'Installation directory changed during installation.'
+    case "$logical_dir" in
+        /var/*|/tmp/*) expected_system_dir=/private$logical_dir ;;
+        *) expected_system_dir=$logical_dir ;;
+    esac
+    if [ "$logical_dir" != "$physical_now" ] && [ "$expected_system_dir" != "$physical_now" ]; then alias_acl=1; fi
+    existing=$logical_dir
+    while [ ! -d "$existing" ]; do existing=${existing%/*}; [ -n "$existing" ] || existing=/; done
+    check_runtime_owner "$existing" dir aliases 0 creating || fail 'Cannot verify control of the installation directory.'
     [ ! -L "$destination" ] || fail 'Refusing a symlink installation target.'
     if [ -e "$destination" ]; then
         [ -f "$destination" ] && [ -w "$destination" ] || fail 'Installation target must be a writable regular file.'
+        if [ "$alias_acl" = 1 ]; then
+            check_runtime_owner "$destination" file || fail 'Cannot verify control of the installed executable.'
+        fi
     fi
 }
 check_directory "$local_dir"

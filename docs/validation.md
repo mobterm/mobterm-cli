@@ -46,7 +46,13 @@ Run the focused ownership checks from the repository root:
 ```sh
 go test ./internal/cli -run 'Test(CodexOwnershipAfterFormatting|CodexTOMLUpgradePreservesSourceAndOrder|CodexHandlerExecutionScopeAndTrust|CodexJSONUpdatesOnlyOwnedGroup|ClaudeEquivalentEncodingKeepsUserBytes|CurrentAdapterPreservesPostInstallSettings|UninstallHookOwnershipAndCapturedRoot)$'
 go test -race ./internal/cli -run 'Test(CodexMoved|OwnershipRecordFieldAliases|ClaudeStatusAndCheck|ClassicPlanChecksExistingLocks)'
+go test -race ./internal/cli -run 'Test(UserConfig|CodexLayoutMaintainsLinkedHooksJSON|PartialCleanupRetainsInstallation|InterruptedPartialOnlyReleasesItsFences)' -count=1
 ```
+
+Run the file-maintenance cases under a normal user account. They exercise
+linked settings, preserved metadata, read-only and hard-linked targets, and
+interrupted writes. The partial-uninstall cases check that remaining hooks can
+still reach their CLI and that a later maintenance operation can proceed.
 
 These fixtures install in temporary configuration directories, modify settings
 and check the on-disk result. They cover no-op writes, targeted template

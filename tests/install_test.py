@@ -537,6 +537,56 @@ class InstallerTests(unittest.TestCase):
         self.run_install("--expected-install-dir", str(target))
         self.assertTrue(intermediary.is_symlink())
 
+    @unittest.skipUnless(platform.system() == "Darwin", "requires native Darwin ACLs")
+    def test_install_directory_alias_native_acl(self):
+        target = self.root / "ACL bin"
+        target.mkdir(mode=0o700)
+        parent = self.destination.parent.parent
+        parent.mkdir(mode=0o700)
+        self.destination.parent.symlink_to(target, target_is_directory=True)
+        for directory in (parent, target):
+            with self.subTest(directory=directory.name):
+                try:
+                    subprocess.run(["/bin/chmod", "+a", "everyone allow delete_child", directory], check=True)
+                    self.assertEqual(directory.stat().st_mode & 0o022, 0)
+                    self.run_install("--expected-install-dir", str(target), success=False)
+                    self.assertEqual(list(target.iterdir()), [])
+                finally:
+                    subprocess.run(["/bin/chmod", "-N", directory], check=True)
+        owner = subprocess.check_output(["/usr/bin/id", "-un"], text=True).strip()
+        try:
+            for ace in ("everyone deny writeextattr", "everyone allow list,search,readattr",
+                        f"user:{owner} allow add_file,delete_child"):
+                subprocess.run(["/bin/chmod", "+a", ace, target], check=True)
+            self.run_install("--expected-install-dir", str(target))
+            self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+        finally:
+            subprocess.run(["/bin/chmod", "-N", target], check=True)
+
+    @unittest.skipUnless(platform.system() == "Linux", "requires native POSIX ACLs")
+    def test_install_directory_alias_posix_acl_mask(self):
+        import errno
+        import struct
+        target = self.root / "ACL bin"
+        target.mkdir(mode=0o700)
+        self.destination.parent.parent.mkdir()
+        self.destination.parent.symlink_to(target, target_is_directory=True)
+        # Extended ACL group-class mode bits represent the mask, including
+        # the maximum effective rights of the named user.
+        for mask in (7, 5):
+            entries = [(1, 7, 0xffffffff), (2, 7, 65533), (4, 0, 0xffffffff),
+                       (16, mask, 0xffffffff), (32, 0, 0xffffffff)]
+            acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+            try:
+                os.setxattr(target, "system.posix_acl_access", acl)
+            except OSError as error:
+                if error.errno == errno.EOPNOTSUPP:
+                    self.skipTest("fixture filesystem does not support POSIX ACLs")
+                raise
+            self.assertEqual((target.stat().st_mode >> 3) & 7, mask)
+            self.run_install("--expected-install-dir", str(target), success=(mask == 5))
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+
     def test_first_install_preserves_concurrently_created_executable(self):
         self.intercept_tool("link", 'pathlib.Path(args[-1]).write_bytes(b"concurrent manual installation")')
         self.run_install(success=False)
