@@ -492,6 +492,26 @@ try:
     b, second = fixture.second_pane(a, first)
     field = "tmux" if kind == "tmux" else "herdr"
     c = Client(profile)
+    def admitted(d):
+        try:
+            records = json.loads((store / "runs-v2.json").read_text())["runs"].values()
+        except FileNotFoundError:
+            return False
+        record = next((r for r in records if r["run"] == d["turn-id"]), None)
+        if not record:
+            return False
+        source = record.get("codex_runtime") or {}
+        event = hashlib.sha256((record["first_occurrence"] + "\x00" + pair).encode()).hexdigest()
+        return (
+            record.get("codex_root_verified")
+            and source.get("peer_pid") == d["ppid"]
+            and source.get("installation_id") == installation
+            and (root / (event + ".delivery")).is_file()
+        )
+
+    # A fixture notice records callback entry. Wait for its authenticated delivery
+    # before advancing the same thread and testing the intentional queue race.
+    until(lambda: admitted(first) and admitted(second))
     for i, (p, other, d) in enumerate([(a, b, first), (b, a, second)]):
         # The local mock responds instantly. Native status can settle just after notify.
         until(lambda: check(c, d))
@@ -566,22 +586,6 @@ try:
         first_thread_loaded=first["thread-id"] in c.rpc("thread/loaded/list", {})["data"],
         new_thread_loaded_after_exit=changed["thread-id"] in c.rpc("thread/loaded/list", {})["data"],
     )
-
-    # Both first user notices must have reached the paired local API. Other
-    # fixture events may be deliberately superseded during the race.
-    def admitted(d):
-        records = json.loads((store / "runs-v2.json").read_text())["runs"].values()
-        record = next((r for r in records if r["run"] == d["turn-id"]), None)
-        if not record:
-            return False
-        source = record.get("codex_runtime") or {}
-        event = hashlib.sha256((record["first_occurrence"] + "\x00" + pair).encode()).hexdigest()
-        return (
-            record.get("codex_root_verified")
-            and source.get("peer_pid") == d["ppid"]
-            and source.get("installation_id") == installation
-            and (root / (event + ".delivery")).is_file()
-        )
 
     assert admitted(first) and admitted(second)
     log(two_authenticated_completions=True, encrypted_events=len(list(root.glob("*.delivery"))))

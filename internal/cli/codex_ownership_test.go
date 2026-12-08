@@ -252,7 +252,7 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 		t.Run(map[bool]string{false: "legacy", true: "rich"}[rich], func(t *testing.T) {
 			claudeNotifyEnvironment(t)
 			executable := t.TempDir()
-			if err := os.WriteFile(filepath.Join(executable, "codex"), []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'codex-cli 0.169.0\\n'\n"), 0700); err != nil {
+			if err := os.WriteFile(filepath.Join(executable, "codex"), []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'codex-cli 0.171.0\\n'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", executable+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -536,7 +536,7 @@ func TestClaudeChildQuestionKeepsNativeConfirmation(t *testing.T) {
 func TestUnknownCodexOriginPreservesNotifyChain(t *testing.T) {
 	versionEnvironment(t)
 	claudeNotifyEnvironment(t)
-	t.Setenv("FIXTURE_VERSION", "codex-cli 0.169.0")
+	t.Setenv("FIXTURE_VERSION", "codex-cli 0.171.0")
 	codexMetadataFixture(t, "unrelated", nil)
 	s := testStore(t)
 	s.installation()

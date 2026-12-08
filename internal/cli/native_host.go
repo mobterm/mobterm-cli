@@ -30,19 +30,26 @@ type nativeHost struct {
 }
 
 type nativeHostFrame struct {
-	ServerVersion string `json:"server_version,omitempty"`
-	Epoch         uint64 `json:"epoch,omitempty,string"`
-	ServerPID     int    `json:"server_pid,omitempty"`
-	Token         string `json:"host_token"`
-	V             int    `json:"v"`
-	Agent         string `json:"agent"`
-	Session       string `json:"session_id"`
-	Storage       string `json:"storage"`
-	Turn          string `json:"turn,omitempty"`
-	Source        string `json:"source_id,omitempty"`
+	RuntimeVersion string `json:"runtime_version,omitempty"`
+	ServerVersion  string `json:"server_version,omitempty"`
+	Epoch          uint64 `json:"epoch,omitempty,string"`
+	ServerPID      int    `json:"server_pid,omitempty"`
+	Token          string `json:"host_token"`
+	V              int    `json:"v"`
+	Agent          string `json:"agent"`
+	Session        string `json:"session_id"`
+	Storage        string `json:"storage"`
+	Turn           string `json:"turn,omitempty"`
+	Source         string `json:"source_id,omitempty"`
 }
 
 const nativeHostsFile = "native-hosts.json"
+
+// Revision 6 already bound host credentials and physical session storage.
+// Its navigation and pending receipts remain valid across the policy update.
+func nativeHostRevisionSupported(revision int) bool {
+	return revision == 6 || revision == nativeAdapterRevision
+}
 
 func validHostTurn(v string) bool {
 	return v != "" && len(v) <= 256 && strings.IndexFunc(v, unicode.IsControl) < 0
@@ -95,7 +102,7 @@ func currentNativeHost(s Store, storage string, match func(nativeHost) bool) (na
 	}
 	var installation nativeHookRecord
 	if found.PID == 0 || s.readJSON(nativeRecordName(found.Agent), &installation) != nil || installation.Pending != "" ||
-		installation.Revision != nativeAdapterRevision || !opaqueID.MatchString(installation.HostToken) || digest(installation.HostToken) != found.Credential {
+		!nativeHostRevisionSupported(installation.Revision) || !opaqueID.MatchString(installation.HostToken) || digest(installation.HostToken) != found.Credential {
 		return found, errNavigationBinding
 	}
 	return found, nil
@@ -116,7 +123,7 @@ func readHostFrame(ctx context.Context, s Store, in io.Reader) (nativeHostFrame,
 		return f, h, errNavigationBinding
 	}
 	var record nativeHookRecord
-	if s.readJSON(nativeRecordName(f.Agent), &record) != nil || record.Pending != "" || record.Revision != nativeAdapterRevision || !opaqueID.MatchString(f.Token) || !hmac.Equal([]byte(f.Token), []byte(record.HostToken)) || !nativeHooksInstalled(s, f.Agent) {
+	if s.readJSON(nativeRecordName(f.Agent), &record) != nil || record.Pending != "" || !nativeHostRevisionSupported(record.Revision) || !opaqueID.MatchString(f.Token) || !hmac.Equal([]byte(f.Token), []byte(record.HostToken)) || !nativeHooksInstalled(s, f.Agent) {
 		return f, h, errNavigationBinding
 	}
 	h.Credential = digest(f.Token)
@@ -129,7 +136,7 @@ func readHostFrame(ctx context.Context, s Store, in io.Reader) (nativeHostFrame,
 			if !localOpenCodeDatabase(ctx, h.PID, f.ServerPID, f.Storage) {
 				return f, h, errNavigationBinding
 			}
-			if openCodeScopeVersion(f.ServerVersion) != "" {
+			if runtimeVersionSupported("opencode", f.ServerVersion) {
 				h.ServerPID, h.ServerVersion = f.ServerPID, f.ServerVersion
 				h.ServerBirth, _ = processIdentity(f.ServerPID)
 			}
@@ -222,6 +229,12 @@ func rebindReply(ctx context.Context, s Store, api API, in io.Reader) (any, erro
 		return nil, err
 	}
 	r, err := readReply(s, f.Source)
+	if err == nil && f.Agent == "opencode" {
+		err = nativeRuntimeVersionError(f.Agent, f.RuntimeVersion, f.ServerVersion)
+		if err == nil {
+			r.RuntimeVersion, r.ServerVersion = f.RuntimeVersion, f.ServerVersion
+		}
+	}
 	if err == nil {
 		err = rebindReplyLocked(s, &r, h, f.Turn, time.Now())
 	}
@@ -240,7 +253,11 @@ func rebindReplyLocked(s Store, r *replyRecord, h nativeHost, turn string, now t
 		return errors.New("reply_claim_conflict")
 	}
 	r.ParentPID, r.ParentBirth = h.PID, h.Birth
-	if !nativeReplyOwnerCurrent(s, *r) {
+	registered, err := currentNativeHost(s, h.Storage, func(candidate nativeHost) bool {
+		return candidate.Agent == h.Agent && candidate.Logical == h.Logical
+	})
+	if err != nil || registered.PID != h.PID || registered.Birth != h.Birth ||
+		(h.Agent == "opencode" && (registered.ServerPID != h.ServerPID || registered.ServerVersion != h.ServerVersion || registered.ServerBirth != h.ServerBirth)) {
 		return errors.New("reply_owner_mismatch")
 	}
 	r.PID, r.Birth = 0, ""

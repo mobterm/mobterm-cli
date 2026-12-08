@@ -17,20 +17,40 @@ func nativeInteractionID(id string) bool {
 	return id != "" && len(id) <= 1024 && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
-func runtimeAtLeast(policy map[string]stableVersion, agent, actual string) bool {
-	minimum, ok := policy[agent]
+func runtimeVersionReason(agent, actual string) string {
+	minimum, ok := minimums[agent]
 	if !ok || len(actual) > 100 || strings.HasPrefix(actual, "v") {
-		return false
+		return "unknown_output"
 	}
 	match := agentVersionToken.FindStringSubmatch(actual)
-	return match != nil && compareMinimum(match, minimum) == ""
+	if match == nil {
+		return "unknown_output"
+	}
+	return compareMinimum(match, minimum)
 }
 
-func nativeInteractionVersion(agent, actual string) bool {
-	return runtimeAtLeast(minimums.Interaction, agent, actual)
+func runtimeVersionSupported(agent, actual string) bool {
+	return runtimeVersionReason(agent, actual) == ""
 }
-func ordinaryReplyVersion(agent, actual string) bool {
-	return runtimeAtLeast(minimums.Reply, agent, actual)
+
+// OpenCode's TUI and API server can be different releases. Older adapters
+// that sent only the TUI version cannot attest a new server-side operation.
+func nativeRuntimeVersionError(agent, runtime, server string) error {
+	switch runtimeVersionReason(agent, runtime) {
+	case "unknown_output":
+		return errors.New("agent_host_version_unconfirmed")
+	case "below_minimum":
+		return errors.New("agent_host_version_below_minimum")
+	}
+	if agent == "opencode" {
+		switch runtimeVersionReason(agent, server) {
+		case "unknown_output":
+			return errors.New("opencode_server_version_unconfirmed")
+		case "below_minimum":
+			return errors.New("opencode_server_version_below_minimum")
+		}
+	}
+	return nil
 }
 
 func nativeKeys(value map[string]json.RawMessage, allowed ...string) bool {
@@ -382,20 +402,16 @@ type openCodeDenyScope struct {
 	MessageID     string   `json:"message_id,omitempty"`
 }
 
-// Only the audited stable server implementations define this action. TUI
-// minima, notification and ordinary replies keep their independent policies.
+// The 2.3.1 release changed rejects from session-wide to source-message groups.
+// Its prereleases may contain either implementation.
 func openCodeScopeVersion(version string) string {
-	switch version {
-	case "2.3.1", "2.3.2":
+	if !runtimeVersionSupported("opencode", version) || strings.HasPrefix(version, "2.3.1-") {
+		return ""
+	}
+	if compareMinimum(agentVersionToken.FindStringSubmatch(version), stableVersion{2, 3, 1}) == "" {
 		return "step"
-	case "2.3.0":
-		return "session"
 	}
-	if strings.HasPrefix(version, "2.2.") && agentVersionToken.MatchString(version) &&
-		!strings.ContainsAny(version, "-+") && nativeInteractionVersion("opencode", version) {
-		return "session"
-	}
-	return ""
+	return "session"
 }
 
 func (scope openCodeDenyScope) matches(session, id, cwd string, input json.RawMessage) bool {
@@ -518,8 +534,19 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 	if source == "claude" && !(p.HookEventName == "Elicitation" || p.HookEventName == "PreToolUse" && (p.ToolName == "AskUserQuestion" || p.ToolName == "ExitPlanMode")) {
 		return observe(ctx, s, api, source, raw)
 	}
+	version := p.RuntimeVersion
+	if source == "claude" {
+		var err error
+		ctx, version, err = classicHookHost(ctx, s, source)
+		if err != nil {
+			return nil, err
+		}
+	}
 	a, _, err := parseActivity(ctx, s, source, raw)
-	if err != nil || !nativeInteractionID(p.SessionID) {
+	if err != nil {
+		return nil, err
+	}
+	if !nativeInteractionID(p.SessionID) {
 		return nil, errors.New("invalid_native_interaction")
 	}
 	id, err := s.installation()
@@ -586,7 +613,6 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 			}
 			return nil, interactionUnavailable(ctx, s, api, l, a, spec, reason)
 		}
-		spec.AgentVersion = claudeHookVersion(ctx)
 	} else if source == "opencode" {
 		if p.Event == "form.created" {
 			spec, err = openCodeFormSpec(object["native_form"], p.SessionID)
@@ -606,7 +632,6 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 		} else {
 			return nil, errors.New("unsupported_native_interaction")
 		}
-		spec.AgentVersion = p.RuntimeVersion
 	} else if source == "pi" {
 		if p.Event != "tool_gate" || !nativeInteractionID(p.ToolUseID) || !approvalCwdValid(p.Cwd) || len(p.ToolInput) == 0 {
 			return nil, errors.New("unsupported_native_interaction")
@@ -632,16 +657,13 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 		spec.Title = "MobTerm tool approval"
 		spec.NativeInput = p.ToolInput
 		spec.SupportedActions = []string{"allow_once", "deny", "release"}
-		spec.AgentVersion = p.RuntimeVersion
 		spec.Scope = "This gate authorizes only the displayed input at this extension stage. Other trusted extensions still run and may block or modify the tool input."
 	} else {
 		return nil, errors.New("unsupported_native_interaction")
 	}
-	if err != nil || !nativeInteractionVersion(source, spec.AgentVersion) {
-		reason := "agent_version_unverified"
-		if err != nil {
-			reason = err.Error()
-		}
+	spec.AgentVersion = version
+	if err != nil {
+		reason := err.Error()
 		if spec.Kind == "" {
 			spec.Kind = "form"
 		}

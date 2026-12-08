@@ -1,5 +1,5 @@
 const minimums = __MOBTERM_MINIMUMS_JSON__;
-// Every capability minimum is a stable release. Validate prerelease identifiers
+// Each Agent minimum is a stable release. Validate prerelease identifiers
 // before comparing the core, including on versions well above the minimum.
 function atLeast(value, minimum) {
   if (typeof value !== "string" || value.length > 100 || value.trim() !== value) return false;

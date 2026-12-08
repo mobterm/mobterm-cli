@@ -115,6 +115,8 @@ type Activity struct {
 	ToolStatus     string
 	Reminder       string
 	Approval       *ApprovalHint
+
+	retainedRequestState string
 }
 type StoredRun struct {
 	InstanceKey     string                    `json:"instance_key,omitempty"`
@@ -329,6 +331,10 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 	}
 	key := digest(instance + "\x00" + a.Run)
 	r, exists := db.Runs[key]
+	if a.retainedRequestState != "" && (!exists || r.Locator != l || r.Session != a.Session || r.Agent != a.Agent ||
+		r.Instance != a.Instance || r.Run != a.Run || r.Requests[a.RequestID].State != a.retainedRequestState) {
+		return key, r, false, nil
+	}
 	now := time.Now().Unix()
 	if !exists {
 		reclaimRuns(&db, now, true)
@@ -384,7 +390,9 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		r.LogicalSession = a.LogicalSession
 	}
 	r.Locator = l
-	r.Summary = cleanMessageSummary(a.Summary)
+	if a.retainedRequestState == "" {
+		r.Summary = cleanMessageSummary(a.Summary)
+	}
 	r.Revision++
 	r.Updated = now
 	r.State = a.State
@@ -498,6 +506,9 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		}
 		stream := r.Streams[pid]
 		if stream == "" {
+			if a.retainedRequestState != "" {
+				continue
+			}
 			stream = randomID()
 			r.Streams[pid] = stream
 		}

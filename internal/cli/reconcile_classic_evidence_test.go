@@ -32,7 +32,7 @@ func TestClaudeStatusAndCheckUseSameSettingsAndInstallation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = changeClassicHooks(t.Context(), s, "claude", "install", path, exe, false, nil); err != nil {
+			if err = changeHooks(t.Context(), s, "claude", "install", path, exe, false); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(path)

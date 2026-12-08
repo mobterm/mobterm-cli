@@ -158,6 +158,13 @@ func eventEnvelope(ctx context.Context, s Store, p Pair, kind, identity string, 
 }
 func notify(ctx context.Context, s Store, a API, source string, payload []byte, pairID string, test bool) ([]map[string]any, error) {
 	if !test {
+		if source == "codex" || source == "claude" {
+			var err error
+			ctx, _, err = classicHookHost(ctx, s, source)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var metadata struct {
 			AdapterRevision int    `json:"adapter_revision"`
 			Type            string `json:"type"`
@@ -183,11 +190,6 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 	}
 	kind, identity := "test", randomID()
 	if !test {
-		if source != "opencode" && source != "pi" {
-			if err = hookVersions(ctx, source); err != nil {
-				return nil, err
-			}
-		}
 		kind, identity, err = parseEvent(ctx, s, source, payload)
 		if err != nil {
 			return nil, err

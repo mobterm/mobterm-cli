@@ -268,7 +268,7 @@ data: [DONE]
 	}
 	cli, err := os.Executable()
 	check(err)
-	if agent == "pi" && !ordinaryReplyVersion("pi", command(binary, "--version")) {
+	if agent == "pi" && !runtimeVersionSupported("pi", command(binary, "--version")) {
 		t.Skip("native Pi version is below the ordinary reply minimum")
 	}
 	command(cli, "hooks", "install", "--agent", agent, "--json")

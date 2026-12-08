@@ -47,11 +47,8 @@ func TestCompatibilitySamplesMatchPolicy(t *testing.T) {
 		if samples["minimum"][agent] != policy.minimum.String() || samples["current"][agent] != policy.reference {
 			t.Fatal("update policy, testdata/compatibility-samples.json and compatibility documentation together")
 		}
-		for _, group := range []string{"minimum", "historical", "current"} {
+		for _, group := range []string{"minimum", "current"} {
 			v := samples[group][agent]
-			if v == "" && group == "historical" {
-				continue
-			}
 			if policy.evaluate(agentOutput(agent, v)) != "" || !strings.Contains(string(doc), v) {
 				t.Fatalf("missing/unsupported documented %s/%s sample", group, agent)
 			}
@@ -63,8 +60,7 @@ func TestStableAgentVersions(t *testing.T) {
 	for agent, p := range agentCompatibilities {
 		t.Run(agent, func(t *testing.T) {
 			below := map[string]string{"codex": "0.99.0", "claude": "2.0.35", "opencode": "1.99.0", "pi": "1.0.99"}[agent]
-			middle := map[string]string{"codex": "0.120.0", "claude": "2.1.10", "opencode": "2.0.1", "pi": "1.2.0"}[agent]
-			for _, token := range []string{p.minimum.String(), middle, p.reference, "99.10.10", p.minimum.String() + "+build.7"} {
+			for _, token := range []string{p.minimum.String(), p.reference, "99.10.10", p.minimum.String() + "+build.7"} {
 				if got := p.evaluate(" \t" + agentOutput(agent, token) + "\r\n"); got != "" {
 					t.Fatalf("stable %q refused: %s", token, got)
 				}
@@ -271,7 +267,7 @@ func TestAsdfCompatibilityEntrypoints(t *testing.T) {
 func TestAsdfProbeIsolationAndFailure(t *testing.T) {
 	t.Setenv("FIXTURE_LAUNCHER", "agent-project-explicit")
 	versionEnvironment(t)
-	t.Setenv("FIXTURE_VERSION", "2.0.36 (Claude Code)")
+	t.Setenv("FIXTURE_VERSION", "2.1.326 (Claude Code)")
 	s := testStore(t)
 	if _, err := s.installation(); err != nil {
 		t.Fatal(err)
@@ -356,7 +352,7 @@ func TestAsdfProbeIsolationAndFailure(t *testing.T) {
 
 func TestAgentProbeFailures(t *testing.T) {
 	dir := versionEnvironment(t)
-	t.Setenv("FIXTURE_VERSION", "codex-cli 0.163.0")
+	t.Setenv("FIXTURE_VERSION", "codex-cli 0.171.0")
 	t.Setenv("FIXTURE_EXIT", "7")
 	if probe := probeAgent(context.Background(), "codex"); probe.installed || probe.reason != "probe_failed" || probe.actual != "" {
 		t.Fatal("nonzero version command accepted")
@@ -396,7 +392,7 @@ done
 [ "$DISABLE_AUTOUPDATER" = 1 ] && [ "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1 ] || exit 1
 printf 'native migration' > "$HOME/.claude.json"
 printf '%s' "$HOME" > "$FIXTURE_PROBES"
-printf '2.0.36 (Claude Code)\n'
+printf '2.1.326 (Claude Code)\n'
 `
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -422,7 +418,7 @@ func TestCompatibilityEntrypoints(t *testing.T) {
 	versionEnvironment(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { printJSON(w, map[string]string{"status": "active"}) }))
 	defer server.Close()
-	cases := []string{"minimum", "middle", "historical", "current", "future", "below", "unknown", "prerelease", "nonzero", "missing"}
+	cases := []string{"minimum", "current", "future", "below", "unknown", "prerelease", "nonzero", "missing"}
 	if mode := os.Getenv("FIXTURE_LAUNCHER"); mode != "" && (mode != "agent-project-explicit" || testing.Short()) {
 		cases = []string{"minimum", "below"}
 	}
@@ -436,8 +432,6 @@ func TestCompatibilityEntrypoints(t *testing.T) {
 				version := samples[sample][agent]
 				supported := true
 				switch sample {
-				case "middle":
-					version = map[string]string{"codex": "0.120.0", "claude": "2.1.10"}[agent]
 				case "future":
 					version = "99.1.0" // Synthetic: proves only absence of an upper bound.
 				case "below":
@@ -589,7 +583,7 @@ func TestRejectedCodexVersionPreservesNotifierChain(t *testing.T) {
 
 func TestCompatibilityUsesOneProbePerAgentOperation(t *testing.T) {
 	versionEnvironment(t)
-	t.Setenv("FIXTURE_VERSION", "codex-cli 0.163.0")
+	t.Setenv("FIXTURE_VERSION", "codex-cli 0.171.0")
 	t.Setenv("PI_PACKAGE_DIR", "")
 	for _, agent := range []string{"opencode", "pi"} {
 		if _, err := exec.LookPath(agent); !errors.Is(err, exec.ErrNotFound) {
@@ -627,6 +621,7 @@ func TestCompatibilityUsesOneProbePerAgentOperation(t *testing.T) {
 }
 
 func TestRangeNotifyEncryptedIdentity(t *testing.T) {
+	fixtureCodexHost(t)
 	samples := compatibilitySamples(t)
 	dir := versionEnvironment(t)
 	t.Setenv("TMUX", "/fixture/tmux.sock,123,0")
@@ -637,7 +632,7 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(tmux), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cases := []string{"minimum", "middle", "historical", "current", "future", "below", "unknown", "prerelease", "nonzero", "missing", "invalid_event", "invalid_target", "ambiguous_target"}
+	cases := []string{"minimum", "current", "future", "below", "unknown", "prerelease", "nonzero", "missing", "invalid_event", "invalid_target", "ambiguous_target"}
 	if mode := os.Getenv("FIXTURE_LAUNCHER"); mode != "" && (mode != "agent-project-explicit" || testing.Short()) {
 		cases = []string{"minimum", "below"}
 	}
@@ -647,8 +642,6 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 				v := samples[sample][agent]
 				allowed := true
 				switch sample {
-				case "middle":
-					v = map[string]string{"codex": "0.120.0", "claude": "2.1.10"}[agent]
 				case "future":
 					v = "99.1.0"
 				case "below":
@@ -798,6 +791,47 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestRichHooksRejectOldRunningHostBeforeTakingWork(t *testing.T) {
+	s, _ := discoveryEnvironment(t) // PATH has supported versions of all four Agents.
+	if err := ensureDir(s.Dir, true); err != nil {
+		t.Fatal(err)
+	}
+	previous := classicHookVersion
+	t.Cleanup(func() { classicHookVersion = previous })
+	for _, agent := range []string{"codex", "claude"} {
+		record := HookRecord{Agent: agent, CodexNative: "installed", ClaudeOwned: map[string]string{"PermissionRequest": "installed"}}
+		if err := s.writeJSON("hooks-"+agent+".json", record); err != nil {
+			t.Fatal(err)
+		}
+		probes := 0
+		classicHookVersion = func(context.Context, Store, string) string { probes++; return "0.1.0" }
+		raw := []byte(`{"type":"agent-turn-complete","thread-id":"root","turn-id":"t","session_id":"root","hook_event_name":"UserPromptSubmit"}`)
+		for _, command := range []string{"notify", "observe", "approval", "interaction"} {
+			before := probes
+			var err error
+			switch command {
+			case "notify":
+				_, err = notify(t.Context(), s, API{}, agent, raw, "", false)
+			case "observe":
+				_, err = observe(t.Context(), s, API{}, agent, raw)
+			case "approval":
+				_, err = observe(t.Context(), s, API{}, agent, []byte(`{"hook_event_name":"PermissionRequest","session_id":"root","turn_id":"t"}`))
+			case "interaction":
+				if agent != "claude" {
+					continue
+				}
+				_, err = interactionObserve(t.Context(), s, API{}, agent, []byte(`{"hook_event_name":"Elicitation","session_id":"root"}`))
+			}
+			if err == nil || !strings.Contains(err.Error(), "requires >="+minimums[agent].String()) || probes != before+1 {
+				t.Fatalf("%s %s: %v (%d probes)", agent, command, err, probes-before)
+			}
+		}
+		if _, err := s.existingInstallation(); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s created installation state: %v", agent, err)
 		}
 	}
 }

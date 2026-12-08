@@ -3,6 +3,13 @@ const store = __MOBTERM_STORE_JSON__;
 __MOBTERM_MINIMUM_JS__
 
 let interactive = false, canRestore = false, generation = 0, turn, stream;
+let hostVersion;
+function replyHostVersion($) {
+  // This Mod instance belongs to one running Claude process.
+  hostVersion ??= $.session.version().then(({version}) => atLeast(version, minimums.claude) ? version : undefined)
+    .catch(() => { hostVersion = undefined; });
+  return hostVersion;
+}
 function invalidate() {
   canRestore = false;
   generation++;
@@ -177,8 +184,8 @@ async function registerHost($) {
     registered = true;
     const source = JSON.parse(result.stdout).source_id;
     if (turn || !canRestore || !entry || !/^[a-f0-9]{64}$/.test(source)) return;
-    const version = (await $.session.version()).version;
-    if (captured !== generation || !atLeast(version,minimums.reply.claude)) return;
+    const version = await replyHostVersion($);
+    if (!version || captured !== generation) return;
     turn = {generation:captured,session,storage,entry,prompt:info.promptId,env,complete:true,rebound:true,
       registration:{...proof,source_id:source}};
   } finally {registering = false;}
@@ -219,12 +226,12 @@ export function register(on) {
       try {
         const session = await $.session.id();
         const info = await $.session.info();
-        const version = (await $.session.version()).version;
+        const version = await replyHostVersion($);
         const env = await $.process.hookEnv();
         const surfaces = await $.session.surfaces();
-        if (generation === captured && info.promptId && e.turnId && session && session !== endedSession &&
+        if (version && generation === captured && info.promptId && e.turnId && session && session !== endedSession &&
             Array.isArray(surfaces) && surfaces.includes("terminal") &&
-            env.CLAUDE_CODE_SESSION_ID === session && atLeast(version,minimums.reply.claude)) {
+            env.CLAUDE_CODE_SESSION_ID === session) {
           turn = {generation:captured, instance, session, version, prompt:info.promptId, storage:info.transcriptPath, native:e.turnId,
             env:{...env,MOBTERM_CONFIG_DIR:store}, complete:false};
         }

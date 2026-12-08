@@ -294,6 +294,7 @@ func verifyReply(op string, f replyFrame, p Pair) error {
 }
 
 type replyResult struct {
+	SupportPolicy      string `json:"support_policy,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	Lease              string `json:"lease,omitempty"`
 	ActivationRevision int64  `json:"activation_revision,omitempty"`
@@ -468,6 +469,9 @@ func replyCommand(ctx context.Context, s Store, api API, op string, in io.Reader
 		}
 	}
 	result := replyResult{bodyIdentity: f.bodyIdentity, State: "unavailable", Reason: "source_binding_missing"}
+	if op == "inspect" || op == "latest" {
+		result.SupportPolicy = agentSupportPolicy
+	}
 	// A read joins the outbox writer lock to authenticate the exact original envelope.
 	unlock, err := s.lockBodyRead(ctx)
 	if err != nil {

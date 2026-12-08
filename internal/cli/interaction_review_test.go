@@ -22,12 +22,7 @@ import (
 func reviewInteractionSetup(t *testing.T) (Store, API, Pair, Locator, chan RunPayload) {
 	t.Helper()
 	claudeNotifyEnvironment(t)
-	saved := claudeHookVersion
-	claudeHookVersion = func(context.Context) string {
-		return strings.TrimSuffix(os.Getenv("FIXTURE_CLAUDE_VERSION"), " (Claude Code)")
-	}
-	t.Cleanup(func() { claudeHookVersion = saved })
-	t.Setenv("FIXTURE_CLAUDE_VERSION", "2.1.317 (Claude Code)")
+	t.Setenv("FIXTURE_CLAUDE_VERSION", "2.1.326 (Claude Code)")
 	s := testStore(t)
 	id, err := s.installation()
 	if err != nil {
@@ -129,7 +124,7 @@ func TestInteractionOpenCodeNormalizedOverflowPublishesOnlyReadonlyReminder(t *t
 		t.Fatal(err)
 	}
 	normalized, _ := json.Marshal(spec)
-	raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "2.2.5", "event": "form.created", "session_id": "session", "run_id": "run", "event_id": "event-large", "instance_id": "runtime", "request_id": "frm_large", "native_form": form})
+	raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "2.2.5", "server_version": "2.2.5", "event": "form.created", "session_id": "session", "run_id": "run", "event_id": "event-large", "instance_id": "runtime", "request_id": "frm_large", "native_form": form})
 	if len(raw) >= interactionRequestLimit || len(normalized) <= interactionRequestLimit {
 		t.Fatalf("bad budget fixture: raw=%d spec=%d", len(raw), len(normalized))
 	}
@@ -295,7 +290,7 @@ func TestInteractionOpenCodeAdjacentNormalizedBudgetAndSmallForm(t *testing.T) {
 	t.Cleanup(waitSenders)
 	run := func(index, count int, overflow bool) int {
 		form := map[string]any{"id": fmt.Sprintf("frm_%d", index), "sessionID": "session", "state": map[string]any{"status": "pending"}, "fields": []any{map[string]any{"key": "q", "type": "string", "title": strings.Repeat("x", count)}}}
-		raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "2.2.5", "event": "form.created", "session_id": "session", "run_id": "run", "event_id": fmt.Sprintf("event-%d", index), "instance_id": "runtime", "request_id": fmt.Sprintf("frm_%d", index), "native_form": form})
+		raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "2.2.5", "server_version": "2.2.5", "event": "form.created", "session_id": "session", "run_id": "run", "event_id": fmt.Sprintf("event-%d", index), "instance_id": "runtime", "request_id": fmt.Sprintf("frm_%d", index), "native_form": form})
 		if len(raw) >= interactionRequestLimit {
 			t.Fatal("fixture exceeds raw budget")
 		}

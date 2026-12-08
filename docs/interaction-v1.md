@@ -69,14 +69,15 @@ Only the inner immutable request changes version. The encrypted hint, SSH
 commands, outer inspection, receipt, HMAC and byte budgets retain their
 versions. Older Apps reject the versioned request. A new App receiving an old
 OpenCode v1 request excludes deny even if its advertised actions include it.
-A new CLI refuses fresh denies against such stored requests. A current CLI
-with an old loaded adapter or unproven server can produce v1 allow-once and
-release when those actions meet their independent prerequisites. The plugin
+A new CLI refuses fresh denies against such stored requests. A current CLI requires the full integration minimum on both the TUI and the
+serving process before accepting a new request. With both versions verified,
+missing deny-scope evidence can still leave allow-once and release available
+under their independent prerequisites. The plugin
 requires the helper’s local `request_version:2` acknowledgment before deny; an
 old helper cannot dispatch by returning the old bare deny action. Status and
 idempotent queries of existing decisions remain available.
 
-Upgrade the App, then the CLI, refresh the owned OpenCode hook via
+Upgrade the CLI, then the App, refresh the owned OpenCode hook via
 `mobterm-cli hooks install --agent opencode`, then reload the plugin through
 OpenCode. The installer checks existing file fingerprints and config ownership.
 An installed adapter can coexist with a session still running the older code.
@@ -223,7 +224,9 @@ new permissions and preserve existing receipts and tombstones.
 A status reply may omit request_json even while pending. It cannot be used to
 render or sign a fresh answer; the user must explicitly inspect. The local-only
 `status --installation-json` declares `interaction_protocols:[1]` so new App
-operations can distinguish an old CLI without guessing from a generic error.
+operations can identify the wire format. New decisions also require the
+`agent_full_integration_v1` support policy. Status and release remain available
+for existing requests after a CLI rollback.
 Plugins use the fixed owner-only `interaction authorize --stdin-frame` recheck
 after their final awaited native GET and before native reply. It cannot allocate
 another dispatch, and a later policy change still cannot atomically recall native

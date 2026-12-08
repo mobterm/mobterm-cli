@@ -134,6 +134,8 @@ func claudeCompletionOccurrence(session, cycle string) string {
 }
 
 type replyRecord struct {
+	RuntimeVersion string            `json:"runtime_version,omitempty"`
+	ServerVersion  string            `json:"server_version,omitempty"`
 	NativeStorage  string            `json:"native_storage,omitempty"`
 	NativeTurn     string            `json:"native_turn,omitempty"`
 	LogicalSession string            `json:"logical_session,omitempty"`
@@ -200,6 +202,11 @@ func readReply(s Store, id string) (replyRecord, error) {
 func saveReply(s Store, r replyRecord) error { return s.writeJSON(replyFile(r.SourceID), r) }
 
 func replyOpportunityReason(s Store, r replyRecord, waiting bool) string {
+	if r.Frame == nil && (r.Agent == "opencode" || r.RuntimeVersion != "") {
+		if err := nativeRuntimeVersionError(r.Agent, r.RuntimeVersion, r.ServerVersion); err != nil {
+			return err.Error()
+		}
+	}
 	if r.Frame != nil && !visibleSourceCurrent(s, r.Frame.bodyIdentity, r.VisibleSession) {
 		return "source_changed"
 	}

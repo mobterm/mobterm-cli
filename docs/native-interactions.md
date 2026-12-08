@@ -1,16 +1,15 @@
 # Native interaction adapters (interaction wire v1)
 
-Each action negotiates its native schema and checks its running host. Versions
-use SemVer precedence against the following minimum releases. Build metadata
-does not affect eligibility. A newer major or prerelease still needs the actual
-action API, host mode and source binding.
+The [full integration minimum](compatibility.md#notification-version-policy-and-fixed-samples)
+applies to all actions of each Agent. After version admission, the action needs
+its own original source, grant, host mode and native schema.
 
 | Agent | Structured interactions | Ordinary reply to the current source |
 | --- | --- | --- |
-| Codex | 0.166.0 | 0.171.0+ shared daemon, conversation append over reply v2. Embedded lacks an authenticated reconnectable endpoint. |
-| Claude Code | 2.1.316 classic Hooks | 2.1.326, current interactive Mod and verified completed source |
-| OpenCode V2 | 2.2.5 TUI plugin | 2.2.5, current root session, execution and location |
-| Pi | 1.4.0 extension-owned gate | 1.5.1, idle extension in the verified session and settled run |
+| Codex | Native permission hooks and async follow-up questions | Verified shared daemon and original thread, via reply v2. Embedded sessions lack a reconnectable endpoint. |
+| Claude Code | Classic Hooks for permissions, questions and forms | Loaded interactive Mod and verified completed prompt |
+| OpenCode V2 | TUI plugin permission and session Form APIs | Current root session, execution and location |
+| Pi | Optional extension-owned tool gate | Idle extension in the verified session and settled run |
 
 [Pair remote access](remote-access-v1.md) coordinates these native scopes after explicit consent. The optional Pi tool gate requires a separate decision. Codex append uses a verified completion notification and its own default-off local grant. It can queue behind active work, a Question or approval, or wait for the user to restore an unloaded thread. See [reply v2](reply-v2.md).
 
@@ -55,7 +54,7 @@ inputs on hosts that lack an expected-source precondition.
   Bash/apply_patch. Permission sets and special connection verification are not
   flattened into allow-once. The native Hook has no tool-use ID for Codex
   permission requests; the live held invocation and process birth bind it.
-- Codex 0.166.0 request_user_input_async offers a subsequent new user message.
+- Codex request_user_input_async offers a subsequent new user message.
   Only an accepted PostToolUse result and its final complete questions create the
   follow-up opportunity. A default-off, finite helper waits at most 300 seconds;
   the original Hook waits only for bounded owner/thread discovery. It reads the
@@ -87,7 +86,7 @@ inputs on hosts that lack an expected-source precondition.
   Hook timeout of 330 seconds. Installation migrates only owned commands, preserves
   user-added commands, and keeps ownership checks. Already-running Agent sessions
   must load the configuration through their own reload/restart procedure.
-- OpenCode 2.2.5 uses the existing TUI plugin client. Session/Form ID, location,
+- OpenCode uses the existing TUI plugin client. Session/Form ID, location,
   immutable schema and pending state are checked before a single reply. Field
   types include string, number, integer, boolean, multiselect and external steps;
   optional/missing, false, zero and empty values remain distinct. `when` conditions
@@ -99,8 +98,8 @@ inputs on hosts that lack an expected-source precondition.
 - OpenCode approval uses the running server's version and process identity from
   `client.server.info()`. The TUI version still gates the plugin. The managed
   host registration verifies the server's relationship to the local TUI and
-  open database. On stable servers 2.2.5 through 2.3.0, reject affects all
-  pending permissions in the session. On 2.3.1 and 2.3.2 it affects the
+  open database. On supported stable servers before 2.3.1, reject affects all
+  pending permissions in the session. From stable 2.3.1 onward the known contract affects the
   session's pending requests with the same `source.messageID`; a request
   without `source` affects every other pending request without a source in
   that session. Missing process proof, unknown server semantics and malformed
@@ -196,7 +195,7 @@ permissions, final async payloads, unique thread mapping and rejection, and one
 queue mutation with matching, missing or mismatched receipts. These are E1
 protocol tests; no actual Codex daemon, model turn or phone interaction was used.
 
-Official OpenCode 2.2.5 and Pi 1.5.0 were installed in a disposable directory and
+In the earlier loading-only run, official OpenCode 2.2.5 and Pi 1.5.0 were installed in a disposable directory and
 started with isolated configuration and no model request. OpenCode loaded the
 plugin through its official setup/restart lifecycle; Pi discovered/imported the
 extension and loaded its nine listeners in the real TUI. This is E2 loading
@@ -204,3 +203,19 @@ proof only. No E3 real-model question/approval or E4 phone/network/background
 interaction is claimed. One initial OpenCode probe timed out during parallel
 host load and passed unchanged on retry. The existing user configuration and
 sessions were not used.
+
+The full-integration baseline was also exercised on Darwin x86_64 with official
+packages in temporary homes and a loopback synthetic model. OpenCode 2.0.6
+loaded the managed TUI plugin on startup and restart. The original and restored
+TUI submitted an ordinary reply on the same session and received a matching
+native delivery event. Tests exercised a real session Form (including false),
+the native question tool and its answer receipt, allow-once, session-scoped
+reject and release, plus started, interrupted and completed execution and the
+original response body. Pi 1.5.1 loaded the managed extension, handled replies
+in the original and restored TUI, and produced the expected unknown delivery
+receipt. Its enabled tool gate blocked one native write, allowed another, and
+returned a third to the original TUI for local cancellation. Normal completion
+carried the synthetic response body; an interrupted turn reported an aborted
+settlement without a completion body. The harness supplied local authorization
+decisions. These runs cover native execution, independently of notification
+transport, remote authorization or phone presentation.

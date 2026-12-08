@@ -61,6 +61,8 @@ func TestClaudeChildDisabledQuestionAndPlanRemainIndependent(t *testing.T) {
 	if first.Run == second.Run || first.Run == plan.Run || first.Interaction != nil || plan.Interaction == nil || plan.Interaction.UnavailableReason != "plan_approval_mode_unverified" {
 		t.Fatal("disabled question or read-only plan was misattributed")
 	}
+	// A new policy can reject this host while already-held requests settle.
+	t.Setenv("FIXTURE_CLAUDE_VERSION", "2.0.36 (Claude Code)")
 	// Same child/tool on another root or captured target cannot consume it.
 	event("other-root", "one", "PostToolUse", "AskUserQuestion", "same")
 	a, p, err := parseActivity(ctx, s, "claude", childHook("root", "one", "PostToolUse", "AskUserQuestion", "same"))

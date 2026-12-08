@@ -305,7 +305,7 @@ func claudeHookBlocker(r HookRecord, executable string, data []byte) reconcileCo
 
 // Planning operates on a pair of snapshots, so recovery can validate the
 // journal's intended after-state even when only one of its files was written.
-func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonData []byte, file hookFileChange) (hookTransaction, reconcileComponent) {
+func planClassic(r HookRecord, executable string, data, jsonData []byte, file hookFileChange) (hookTransaction, reconcileComponent) {
 	var tx hookTransaction
 	var result []byte
 	var next HookRecord
@@ -337,9 +337,6 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 		if !reflect.DeepEqual(argv, expected) {
 			return tx, classicAttention("ownership_conflict").withDiagnostic("managed_semantics_changed", "agent_config")
 		}
-		if !codexNativeVersion(probe.actual) {
-			return tx, classicResult("skipped", "unsupported", "unknown")
-		}
 		enabled, e := codexNativeEnablement(data)
 		if e != nil {
 			return tx, classicAttention("ownership_conflict").withError(e, "agent_settings", "")
@@ -362,10 +359,7 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 		if blocked := claudeHookBlocker(r, executable, data); blocked.Status != "" {
 			return tx, blocked
 		}
-		policy := agentCompatibilities["claude"]
-		policy.minimum = stableVersion{2, 1, 301}
-		native := policy.evaluate(probe.actual) == ""
-		_, target, e := editClaudeWithNative(nil, "install", r.Path, executable, HookRecord{}, native)
+		_, target, e := editClaude(nil, "install", r.Path, executable, HookRecord{})
 		if e != nil {
 			return tx, classicAttention("ownership_conflict")
 		}
@@ -374,7 +368,7 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 				return tx, classicAttention("unsupported")
 			}
 		}
-		result, next, err = editClaudeWithNative(data, "reconcile", r.Path, executable, r, native)
+		result, next, err = editClaude(data, "reconcile", r.Path, executable, r)
 		if errors.Is(err, errClaudeHookMissing) {
 			return tx, classicAttention("disabled").withDiagnostic("managed_component_removed", "hooks_file")
 		}
@@ -497,6 +491,10 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 		return tx, false, classicResult("skipped", "unmanaged", "unknown")
 	}
 
+	if probe.status != probeOK || probe.reason != "" {
+		return tx, false, classicResult("skipped", "unsupported", "unknown")
+	}
+
 	var record HookRecord
 	tx, journalErr := readHookTransaction(s, agent)
 	if journalErr != nil && !errors.Is(journalErr, os.ErrNotExist) {
@@ -516,7 +514,7 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 	}
 	var jsonData []byte
 	var file hookFileChange
-	if agent == "codex" && (journalErr == nil && tx.JSONFile != nil || codexNativeVersion(probe.actual)) {
+	if agent == "codex" {
 		jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
 		jsonData, file, err = readHookFile(jsonPath)
 		if err != nil {
@@ -536,7 +534,7 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 			jsonData = f.After
 			file = hookFileChange{Path: f.Path, BeforeSHA: f.AfterSHA, BeforeExists: f.AfterExists, After: f.After, AfterSHA: f.AfterSHA, AfterExists: f.AfterExists, Mode: f.Mode}
 		}
-		_, verified := planClassic(*tx.AfterRecord, executable, probe, tx.After, jsonData, file)
+		_, verified := planClassic(*tx.AfterRecord, executable, tx.After, jsonData, file)
 		if verified.Status != "current" {
 			return tx, false, classicAttention("pending_conflict")
 		}
@@ -553,7 +551,7 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 	if !primary.BeforeExists {
 		return tx, false, classicAttention("disabled").withDiagnostic("managed_component_removed", "agent_config")
 	}
-	tx, planned = planClassic(record, executable, probe, data, jsonData, file)
+	tx, planned = planClassic(record, executable, data, jsonData, file)
 	tx.Mode, tx.Identity = primary.Mode, primary.Identity
 	return tx, false, planned
 }

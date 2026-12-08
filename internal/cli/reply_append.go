@@ -105,6 +105,9 @@ func appendUnavailable(result replyResult, op string, f replyFrame, reason strin
 
 func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f replyFrame) (replyResult, error) {
 	result := replyResult{bodyIdentity: f.bodyIdentity, Mode: appendMode, Agent: "codex", State: "unavailable", Reason: "source_binding_missing"}
+	if op == "inspect" {
+		result.SupportPolicy = agentSupportPolicy
+	}
 	if err := verifyAppend(op, f, p); err != nil {
 		return result, err
 	}

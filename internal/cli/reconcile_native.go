@@ -36,11 +36,7 @@ func reconcileNative(ctx context.Context, s Store, agent, executable string, pro
 }
 
 func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable string, probe agentProbe, check bool, authorize func(nativeReconcilePlan) bool) reconcileComponent {
-	policy, ok := agentCompatibilities[agent]
-	if agent == "claude" {
-		policy.minimum = minimums.Reply[agent]
-	}
-	if !ok || probe.status != probeOK || policy.evaluate(probe.actual) != "" {
+	if probe.status != probeOK || probe.reason != "" {
 		return nativeComponent("skipped", "unsupported")
 	}
 	path, err := nativeConfigPath(agent)

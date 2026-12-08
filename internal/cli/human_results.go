@@ -79,7 +79,10 @@ func (r humanResult) status(result map[string]any) {
 				case "not_installed":
 					status += " (Agent not found)"
 				case "unsupported":
-					status += " (unsupported Agent version)"
+					capabilities, _ := result["capabilities"].(map[string]any)
+					c, _ := capabilities[name].(map[string]any)
+					actual, _ := c["actual_version"].(string)
+					status += fmt.Sprintf(" (update %s to >=%s)", terminalText(actual), minimums[name])
 				case "unknown":
 					status += " (Agent status unknown)"
 				}
@@ -145,6 +148,10 @@ func (r humanResult) hooks(result map[string]any) {
 	}
 	if result["action"] == "uninstall" {
 		r.line("success", name+" hook configuration removed.")
+		return
+	}
+	if result["recovered"] == true {
+		r.line("success", name+" pending hook installation finished.")
 		return
 	}
 	r.line("success", name+" hooks configured on disk.")

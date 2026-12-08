@@ -1,7 +1,7 @@
 [
   {
     "source": "codex",
-    "version": "0.166.0",
+    "version": "0.171.0",
     "payload": {
       "session_id": "fixture-session",
       "turn_id": "fixture-turn",
@@ -15,7 +15,7 @@
   },
   {
     "source": "codex",
-    "version": "0.166.0",
+    "version": "0.171.0",
     "payload": {
       "session_id": "fixture-session",
       "turn_id": "fixture-turn",
@@ -29,7 +29,7 @@
   },
   {
     "source": "codex",
-    "version": "0.166.0",
+    "version": "0.171.0",
     "payload": {
       "session_id": "fixture-session",
       "turn_id": "fixture-turn",
@@ -43,7 +43,7 @@
   },
   {
     "source": "codex",
-    "version": "0.166.0",
+    "version": "0.171.0",
     "payload": {
       "session_id": "fixture-session",
       "turn_id": "fixture-turn",
@@ -57,7 +57,7 @@
   },
   {
     "source": "codex",
-    "version": "0.166.0",
+    "version": "0.171.0",
     "payload": {
       "session_id": "fixture-session",
       "turn_id": "fixture-turn",
@@ -71,7 +71,7 @@
   },
   {
     "source": "claude",
-    "version": "2.1.301",
+    "version": "2.1.326",
     "payload": {
       "session_id": "fixture-session",
       "hook_event_name": "PreToolUse",
@@ -85,7 +85,7 @@
   },
   {
     "source": "claude",
-    "version": "2.1.301",
+    "version": "2.1.326",
     "payload": {
       "session_id": "fixture-session",
       "hook_event_name": "PostToolUse",
@@ -99,7 +99,7 @@
   },
   {
     "source": "claude",
-    "version": "2.1.301",
+    "version": "2.1.326",
     "payload": {
       "session_id": "fixture-session",
       "hook_event_name": "PostToolUseFailure",
@@ -113,7 +113,7 @@
   },
   {
     "source": "claude",
-    "version": "2.1.301",
+    "version": "2.1.326",
     "payload": {
       "session_id": "fixture-session",
       "hook_event_name": "PermissionRequest",
@@ -127,10 +127,11 @@
   },
   {
     "source": "opencode",
-    "version": "2.1.0",
+    "version": "2.3.2",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "2.1.0",
+      "runtime_version": "2.3.2",
+      "server_version": "2.3.2",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -141,10 +142,11 @@
   },
   {
     "source": "opencode",
-    "version": "2.1.0",
+    "version": "2.3.2",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "2.1.0",
+      "runtime_version": "2.3.2",
+      "server_version": "2.3.2",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -155,10 +157,11 @@
   },
   {
     "source": "opencode",
-    "version": "2.1.0",
+    "version": "2.3.2",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "2.1.0",
+      "runtime_version": "2.3.2",
+      "server_version": "2.3.2",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -169,10 +172,11 @@
   },
   {
     "source": "opencode",
-    "version": "2.1.0",
+    "version": "2.3.2",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "2.1.0",
+      "runtime_version": "2.3.2",
+      "server_version": "2.3.2",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -183,10 +187,11 @@
   },
   {
     "source": "opencode",
-    "version": "2.1.0",
+    "version": "2.3.2",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "2.1.0",
+      "runtime_version": "2.3.2",
+      "server_version": "2.3.2",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -197,10 +202,11 @@
   },
   {
     "source": "opencode",
-    "version": "2.1.0",
+    "version": "2.3.2",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "2.1.0",
+      "runtime_version": "2.3.2",
+      "server_version": "2.3.2",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -211,10 +217,10 @@
   },
   {
     "source": "pi",
-    "version": "1.3.0",
+    "version": "1.5.1",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "1.3.0",
+      "runtime_version": "1.5.1",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -225,10 +231,10 @@
   },
   {
     "source": "pi",
-    "version": "1.3.0",
+    "version": "1.5.1",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "1.3.0",
+      "runtime_version": "1.5.1",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -242,10 +248,10 @@
   },
   {
     "source": "pi",
-    "version": "1.3.0",
+    "version": "1.5.1",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "1.3.0",
+      "runtime_version": "1.5.1",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -259,10 +265,10 @@
   },
   {
     "source": "pi",
-    "version": "1.3.0",
+    "version": "1.5.1",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "1.3.0",
+      "runtime_version": "1.5.1",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -273,10 +279,10 @@
   },
   {
     "source": "pi",
-    "version": "1.3.0",
+    "version": "1.5.1",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "1.3.0",
+      "runtime_version": "1.5.1",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",
@@ -287,10 +293,10 @@
   },
   {
     "source": "pi",
-    "version": "1.3.0",
+    "version": "1.5.1",
     "payload": {
       "adapter_revision": 2,
-      "runtime_version": "1.3.0",
+      "runtime_version": "1.5.1",
       "session_id": "fixture-session",
       "run_id": "fixture-run",
       "instance_id": "fixture-instance",

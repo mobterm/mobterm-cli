@@ -27,9 +27,11 @@ type reconcileComponent struct {
 	Enablement string                 `json:"enablement,omitempty"`
 }
 type reconcileAgent struct {
-	Agent      string               `json:"agent"`
-	Status     string               `json:"status"`
-	Components []reconcileComponent `json:"components"`
+	ActualVersion  string               `json:"actual_version,omitempty"`
+	MinimumVersion string               `json:"minimum_version,omitempty"`
+	Agent          string               `json:"agent"`
+	Status         string               `json:"status"`
+	Components     []reconcileComponent `json:"components"`
 }
 type reconcileReceipt struct {
 	V              int              `json:"v"`
@@ -153,6 +155,10 @@ func reconcile(ctx context.Context, s Store, executable string, check bool) reco
 				continue
 			}
 			p := probes[i]
+			a.MinimumVersion = minimums[a.Agent].String()
+			if p.status == probeOK && p.reason != "unknown_output" {
+				a.ActualVersion = p.actual
+			}
 			switch {
 			case p.status == probeNotFound:
 				row.Status, row.Reason = "skipped", "missing_agent"
@@ -215,6 +221,8 @@ func (r reconcileReceipt) display(h humanResult) {
 			label := strings.ReplaceAll(c.Reason, "_", " ")
 			if c.Diagnostic != nil {
 				label = integrationDiagnostics[c.Diagnostic.Code].description
+			} else if c.Reason == "unsupported" && a.ActualVersion != "" {
+				label = fmt.Sprintf("update %s; %s requires >=%s for integration", a.Agent, a.ActualVersion, a.MinimumVersion)
 			} else if c.Reason == "ownership_conflict" {
 				label = "Integration ownership is unclear. Run Doctor to check whether an update is safe."
 			}

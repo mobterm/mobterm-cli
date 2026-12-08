@@ -197,9 +197,10 @@ cloud policy generation. On a legacy Pair the user enables each action.
 A [unified Pair](remote-access-v1.md) coordinates the standard scopes from
 one explicit consent. Only the verified source holding the associated
 activation token can receive a reply. Only the verified current live native adapter receives
-the decision through the bounded helper. The native runtime version and source
-are checked separately from terminal liveness, discovery and cached message
-content. The adapter never sends reply text to an argv, shell, PTY, terminal
+the decision through the bounded helper. New work requires the Agent’s
+[full integration minimum](compatibility.md). OpenCode attests both the TUI and
+the serving process. Source identity, terminal liveness, grants and receipt
+queries retain their own checks. The adapter never sends reply text to an argv, shell, PTY, terminal
 clipboard, notification service or APNs. A matching durable receipt can
 advance evidence after delivery uncertainty; losing the result cannot create
 another dispatch. See [reply wire v1](reply-v1.md).

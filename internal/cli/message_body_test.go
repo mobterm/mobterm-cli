@@ -321,7 +321,7 @@ func TestMessageBodyClaudeTargetAndStopOwnership(t *testing.T) {
 func TestNativeCompletionBodyInputBudget(t *testing.T) {
 	s := testStore(t)
 	text := strings.Repeat("\\\"", bodyLimit/2)
-	frame := map[string]any{"adapter_revision": 2, "runtime_version": "2.1.0", "event": "session.execution.succeeded", "session_id": "root", "event_id": "occur", "instance_id": "instance", "run_id": "run", "completion_body_base64": base64.StdEncoding.EncodeToString([]byte(text))}
+	frame := map[string]any{"adapter_revision": 2, "runtime_version": "2.3.2", "server_version": "2.3.2", "event": "session.execution.succeeded", "session_id": "root", "event_id": "occur", "instance_id": "instance", "run_id": "run", "completion_body_base64": base64.StdEncoding.EncodeToString([]byte(text))}
 	parse := func() (Activity, error) {
 		raw, err := json.Marshal(frame)
 		if err != nil {

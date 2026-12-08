@@ -17,6 +17,9 @@ import (
 
 func nativePayload(source string) nativeEvent {
 	p := nativeEvent{AdapterRevision: 1, RuntimeVersion: agentCompatibilities[source].reference, Event: "session.execution.succeeded", SessionID: "private-session", EventID: "private-event", InstanceID: "private-instance"}
+	if source == "opencode" {
+		p.ServerVersion = p.RuntimeVersion
+	}
 	if source == "pi" {
 		no := false
 		p.Event = "agent_settled"

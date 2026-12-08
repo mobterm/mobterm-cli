@@ -18,7 +18,7 @@ func TestClaudeEquivalentEncodingKeepsUserBytes(t *testing.T) {
 	// sibling handler, and precision of unrelated configuration.
 	const original = "{\r\n \"theme\"  :  \"dark\",\r\n \"budget\" : 9007199254740993\r\n}"
 	writeLayoutFile(t, path, []byte(original), 0640)
-	if err := changeClassicHooks(t.Context(), s, "claude", "install", path, executable, false, nil); err != nil {
+	if err := changeClassicHooks(t.Context(), s, "claude", "install", path, executable, false); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -49,7 +49,7 @@ func TestClaudeEquivalentEncodingKeepsUserBytes(t *testing.T) {
 		t.Fatal(got)
 	}
 	assertNativeFilesUntouched(t, before)
-	if err := changeClassicHooks(t.Context(), s, "claude", "uninstall", path, executable, false, nil); err != nil {
+	if err := changeClassicHooks(t.Context(), s, "claude", "uninstall", path, executable, false); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(path)

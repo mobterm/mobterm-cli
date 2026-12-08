@@ -97,6 +97,9 @@ func TestUninstallPurgeAndDrift(t *testing.T) {
 	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.writeJSON("codex-hook-version.json", classicVersionCache{id, digest("verified-image"), "0.171.0"}); err != nil {
+		t.Fatal(err)
+	}
 	p := inventoryUninstall(ctx, s, bin, "purge", newRuntimeUUID())
 	if len(p.Blockers) > 0 {
 		t.Fatal(p.Blockers)
@@ -233,7 +236,7 @@ func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
 	if e := os.WriteFile(path, original, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := changeClassicHooks(ctx, s, "codex", "install", path, bin, false, nil); e != nil {
+	if e := changeClassicHooks(ctx, s, "codex", "install", path, bin, false); e != nil {
 		t.Fatal(e)
 	}
 	managed, e := os.ReadFile(path)
@@ -289,10 +292,10 @@ func TestPartialCleanupRetainsInstallationAndReleasesAdmission(t *testing.T) {
 	}
 	codex := filepath.Join(root, "config.toml")
 	claude := filepath.Join(root, "settings.json")
-	if err := changeClassicHooks(ctx, s, "codex", "install", codex, bin, false, nil); err != nil {
+	if err := changeClassicHooks(ctx, s, "codex", "install", codex, bin, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := changeClassicHooks(ctx, s, "claude", "install", claude, bin, false, nil); err != nil {
+	if err := changeClassicHooks(ctx, s, "claude", "install", claude, bin, false); err != nil {
 		t.Fatal(err)
 	}
 	original, err := os.ReadFile(codex)

@@ -48,6 +48,8 @@ For configure, use the same derivation and length encoding with the following fi
 
 The shared example exercises quotes, spaces, a newline and a multi-scalar emoji. [Go/Swift reply v1 vector](../testdata/reply-v1.json)
 
+New reply operations use the [complete Agent integration minimum](compatibility.md#notification-version-policy-and-fixed-samples) and an eligible verified host. Existing decisions remain queryable after a rollback.
+
 For Claude, OpenCode and Pi, an authorized inspect can request a new short lease from a verified running adapter. An eligible response echoes the original delivery identity and nonce and provides `state:"eligible",source_id,cursor,agent,policy_generation,expires_at,opportunity_expires_at`. The lease is bounded by the current API grant and active host lease. Inspect again before send. Typical unavailability reasons include `source_binding_missing`, `ordinary_reply_unavailable`, `native_adapter_unavailable`, `source_changed`, `native_session_unavailable`, `reply_channel_unavailable`, `opportunity_expired`, `target_unconfirmed`, `activation_required`, `activation_changed` and `reply_disabled`. Missing or oversized body content does not affect eligibility.
 
 ## Dispatch and evidence

@@ -346,6 +346,11 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			if _, err := readAccess(s); err != nil {
 				return err
 			}
+		case name == "codex-hook-version.json" || name == "claude-hook-version.json":
+			var cache classicVersionCache
+			if err := doctorReadJSON(path, 4096, &cache); err != nil || id == "" || cache.Installation != id || !bodyHashPattern.MatchString(cache.Image) || !agentVersionToken.MatchString(cache.Version) {
+				return errors.New("hook_version_cache_unverified")
+			}
 		case name == "reply-activations-v1.json":
 			if _, e := readPairMap[map[string]replyActivation](s, name); e != nil {
 				return e
@@ -638,14 +643,14 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 	}
 	if !native {
 		if agent == "codex" {
-			_, _, other, e := editCodexLayout(raw, "uninstall", path, executable, classic, false)
+			_, _, other, e := editCodexLayout(raw, "uninstall", path, executable, classic)
 			if e != nil {
 				return retain("hook_edited")
 			}
 			if other != nil {
 				input.secondary = uninstallConfigStamp(other)
 			}
-		} else if _, _, e := editClaudeWithNative(raw, "uninstall", path, executable, classic, true); e != nil {
+		} else if _, _, e := editClaude(raw, "uninstall", path, executable, classic); e != nil {
 			return retain("hook_edited")
 		}
 	}

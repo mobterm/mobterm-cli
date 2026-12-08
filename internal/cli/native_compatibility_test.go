@@ -62,8 +62,8 @@ func TestNativeOfficialVersionForms(t *testing.T) {
 		source, output string
 		ok             bool
 	}{
-		{"opencode", "opencode v2.0.0", true}, {"opencode", "opencode v2.1.0+build.7", true}, {"opencode", "opencode 2.1.0", false}, {"opencode", "opencode vv2.1.0", false},
-		{"pi", "1.1.0", true}, {"pi", "1.3.0+build.7", true}, {"pi", "v1.3.0", false}, {"pi", "pi 1.3.0", false}, {"pi", "1.3.0 (node)", false},
+		{"opencode", "opencode v2.0.0", false}, {"opencode", "opencode v2.3.2+build.7", true}, {"opencode", "opencode 2.1.0", false}, {"opencode", "opencode vv2.1.0", false},
+		{"pi", "1.5.0", false}, {"pi", "1.5.1+build.7", true}, {"pi", "v1.6.0", false}, {"pi", "pi 1.6.0", false}, {"pi", "1.6.0 (node)", false},
 	} {
 		if got := agentCompatibilities[sample.source].evaluate(sample.output); (got == "") != sample.ok {
 			t.Fatalf("%s %q: %s", sample.source, sample.output, got)
@@ -163,25 +163,25 @@ exec ` + shellQuote(executable) + ` -test.run=^TestPiPackageVersionProcess$ -- "
 	for _, sample := range []struct {
 		name, selection, dir, version, reason string
 	}{
-		{"absolute", selected, selected, "1.3.0", ""},
-		{"relative", "./selected package", selected, "1.1.0", ""},
-		{"parent relative", "../home/package", filepath.Join(home, "package"), "1.3.0", ""},
-		{"tilde", "~/package", filepath.Join(home, "package"), "1.3.0", ""},
-		{"home itself", "~", home, "1.3.0", ""},
-		{"file URL", fileURL, selected, "1.3.0", ""},
-		{"localhost file URL", strings.Replace(fileURL, "file:///", "file://LOCALHOST/", 1), selected, "1.3.0", ""},
-		{"file URL dot segments", fileURL + "/%2e%2e/selected%20package", selected, "1.3.0", ""},
-		{"file URL query and fragment", fileURL + "?ignored#ignored", selected, "1.3.0", ""},
-		{"file URL encoded backslash", fileURL + "%5Cpackage", selected + "\\package", "1.3.0", ""},
-		{"literal surrounding spaces", " selected package ", filepath.Join(cwd, " selected package "), "1.3.0", ""},
-		{"literal unicode space", "selected\u00a0package", filepath.Join(cwd, "selected\u00a0package"), "1.3.0", ""},
-		{"literal tilde user", "~someone/package", filepath.Join(cwd, "~someone/package"), "1.3.0", ""},
-		{"literal file prefix", "file:package", filepath.Join(cwd, "file:package"), "1.3.0", ""},
+		{"absolute", selected, selected, "1.5.1", ""},
+		{"relative", "./selected package", selected, "1.5.1", ""},
+		{"parent relative", "../home/package", filepath.Join(home, "package"), "1.5.1", ""},
+		{"tilde", "~/package", filepath.Join(home, "package"), "1.5.1", ""},
+		{"home itself", "~", home, "1.5.1", ""},
+		{"file URL", fileURL, selected, "1.5.1", ""},
+		{"localhost file URL", strings.Replace(fileURL, "file:///", "file://LOCALHOST/", 1), selected, "1.5.1", ""},
+		{"file URL dot segments", fileURL + "/%2e%2e/selected%20package", selected, "1.5.1", ""},
+		{"file URL query and fragment", fileURL + "?ignored#ignored", selected, "1.5.1", ""},
+		{"file URL encoded backslash", fileURL + "%5Cpackage", selected + "\\package", "1.5.1", ""},
+		{"literal surrounding spaces", " selected package ", filepath.Join(cwd, " selected package "), "1.5.1", ""},
+		{"literal unicode space", "selected\u00a0package", filepath.Join(cwd, "selected\u00a0package"), "1.5.1", ""},
+		{"literal tilde user", "~someone/package", filepath.Join(cwd, "~someone/package"), "1.5.1", ""},
+		{"literal file prefix", "file:package", filepath.Join(cwd, "file:package"), "1.5.1", ""},
 		{"empty override", "", bin, "99.0.0", ""},
 		{"unset override", "", bin, "99.0.0", ""},
 		{"missing package", "missing private package", filepath.Join(cwd, "missing private package"), "", "below_minimum"},
 		{"low version", "./selected package", selected, "1.0.99", "below_minimum"},
-		{"prerelease", "~/package", filepath.Join(home, "package"), "1.3.0-rc.1", ""},
+		{"prerelease", "~/package", filepath.Join(home, "package"), "1.6.0-rc.1", ""},
 		{"invalid file host", "file://private.invalid/package", "", "", "probe_failed"},
 		{"invalid file escape", fileURL + "%invalid", "", "", "probe_failed"},
 		{"invalid file encoding", fileURL + "%FF", "", "", "probe_failed"},
@@ -248,8 +248,10 @@ exec ` + shellQuote(executable) + ` -test.run=^TestPiPackageVersionProcess$ -- "
 					t.Fatal(err)
 				}
 			} else {
-				want := "pi requires >=1.1.0: " + sample.reason + "; hook configuration unchanged"
-				if err == nil || err.Error() != want {
+				minimum := agentCompatibilities["pi"].minimum.String()
+				if err == nil || !strings.Contains(err.Error(), "requires >="+minimum) ||
+					(sample.reason == "below_minimum" && !strings.Contains(err.Error(), "below the full integration minimum")) ||
+					(sample.reason != "below_minimum" && !strings.Contains(err.Error(), sample.reason)) {
 					t.Fatalf("unsafe/incorrect install refusal: %v", err)
 				}
 				if _, err := os.Stat(configPath); !os.IsNotExist(err) {

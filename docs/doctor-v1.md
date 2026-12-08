@@ -6,6 +6,13 @@ A new CLI can serve an old App without migration. Install a Doctor-capable CLI
 to enable the new App menu's remote checks. Upgrading the App alone does not
 change the server or trigger a CLI upgrade.
 
+Doctor checks the same [integration minimum](compatibility.md#notification-version-policy-and-fixed-samples)
+as discovery and setup. Version diagnosis includes the policy and minimum in
+`details.support_policy` and `details.minimum_version`; `details.actual_version`
+is present when available. A below-minimum diagnosis calls for updating the Agent.
+Configuration files, component ownership, native trust and activation are
+diagnosed independently.
+
 ## Discovery and read-only diagnosis
 
 Check for integer 1 in `capabilities --json` field `doctor_protocols`. When

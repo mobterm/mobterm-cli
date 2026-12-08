@@ -143,6 +143,7 @@ function bridge(source, warn) {
 import { VERSION } from "@earendil-works/pi-coding-agent";
 
 export default function mobtermJumpTo(pi) {
+  const supported = atLeast(VERSION, minimums.pi);
   let alive = true, epoch = 0, round, context;
   const instance = randomUUID();
   let navigatingSession = false;
@@ -218,8 +219,8 @@ export default function mobtermJumpTo(pi) {
   };
   pi.on("session_start", async (_event, ctx) => {
     alive = true; navigatingSession = false; registeredStorage = undefined; reset(ctx);
-    registerCurrent = newHostActivation("pi");
     if (ctx.mode !== "tui") return;
+    registerCurrent = newHostActivation("pi");
     mailbox.start();
     const id = session(ctx), storage = ctx.sessionManager.getSessionFile?.(), turn = completedEntry(ctx);
     if (!storage) return;
@@ -228,8 +229,8 @@ export default function mobtermJumpTo(pi) {
     const valid = () => alive && epoch === activation && inputEpoch === input && !navigatingSession &&
       session(ctx) === id && ctx.sessionManager.getSessionFile() === storage && completedEntry(ctx) === turn &&
       !pendingGates.size && !openPrompts.size && ctx.isIdle?.() === true && ctx.hasPendingMessages?.() === false;
-    if (turn && /^[a-f0-9]{64}$/.test(host?.source_id) && valid() &&
-        atLeast(VERSION, minimums.reply.pi) && typeof pi.sendUserMessage === "function") {
+    if (supported && turn && /^[a-f0-9]{64}$/.test(host?.source_id) && valid() &&
+        typeof pi.sendUserMessage === "function") {
       stopReply = replyOpportunity(mailbox,"pi",{session_id:id,storage,turn},valid,()=>true,submitReply,host.source_id);
     }
   });
@@ -247,7 +248,7 @@ export default function mobtermJumpTo(pi) {
     context = ctx;
     round = undefined;
     const id = session(ctx);
-    if (!alive || ctx.mode !== "tui" || !atLeast(VERSION, minimums.notification.pi) || !validID(id)) return;
+    if (!alive || ctx.mode !== "tui" || !supported || !validID(id)) return;
     round = { session: id, id: randomUUID(), epoch, sent: false };
     send("agent_start", ctx);
   });
@@ -278,7 +279,7 @@ export default function mobtermJumpTo(pi) {
   };
   pi.on("tool_call", async (event,ctx) => {
     invalidateReply();
-    if(!alive||ctx.mode!=="tui"||!atLeast(VERSION, minimums.interaction.pi))return;
+    if(!alive||ctx.mode!=="tui")return;
     if(!["bash","read","write","edit","grep","find","ls"].includes(event.toolName))return;
     const state = gateStamp(), stamp = state?.stamp;
     if (state?.noPolicy) {
@@ -312,6 +313,7 @@ export default function mobtermJumpTo(pi) {
       }
       if(gate?.gate_enabled!==true||!valid())return {block:true,reason:"MobTerm cannot verify this tool approval"};
       observedEnabled = true;
+      if (!supported) return {block:true,reason:"MobTerm tool approval requires Pi " + minimums.pi.join(".") + " or later"};
       if(!validID(captured.session)||!validID(captured.toolCallId))return {block:true,reason:"MobTerm cannot bind this tool request"};
       if(snapshot===undefined)return {block:true,reason:"MobTerm cannot inspect this tool input"};
       const body=JSON.stringify({
@@ -404,7 +406,7 @@ export default function mobtermJumpTo(pi) {
     if (storage && registeredStorage !== storage) void registerStorage(current.session,storage);
     transport.enqueue({...source,native_storage:storage},
       () => alive && ctx.mode === "tui" && epoch === current.epoch && session(ctx) === current.session, event.aborted ? undefined : current.body);
-    if (!event.aborted && atLeast(VERSION, minimums.reply.pi) && typeof pi.sendUserMessage === "function"
+    if (!event.aborted && typeof pi.sendUserMessage === "function"
         && typeof ctx.isIdle === "function" && typeof ctx.hasPendingMessages === "function") {
       const valid = () => alive && round === current && current.epoch === epoch && ctx.mode === "tui"
         && !current.replyInvalidated && session(ctx) === current.session && !pendingGates.size && !openPrompts.size

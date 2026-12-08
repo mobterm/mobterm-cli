@@ -69,7 +69,7 @@ func TestUserConfigDarwinDirectoryACL(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := testStore(t)
-			err := changeClassicHooks(context.Background(), s, "codex", "install", path, "/bin/mobterm-cli", false, nil)
+			err := changeClassicHooks(context.Background(), s, "codex", "install", path, "/bin/mobterm-cli", false)
 			if tc.blocked {
 				if err == nil {
 					t.Fatal("writable external directory ACL accepted")
@@ -81,7 +81,7 @@ func TestUserConfigDarwinDirectoryACL(t *testing.T) {
 				if !bytes.Equal(before, fileSecurity()) {
 					t.Fatal("install changed the file ACL")
 				}
-				if err = changeClassicHooks(context.Background(), s, "codex", "uninstall", path, "/bin/mobterm-cli", false, nil); err != nil {
+				if err = changeClassicHooks(context.Background(), s, "codex", "uninstall", path, "/bin/mobterm-cli", false); err != nil {
 					t.Fatal(err)
 				}
 			}

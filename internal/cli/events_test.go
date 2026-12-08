@@ -102,7 +102,7 @@ func claudeNotifyEnvironment(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FIXTURE_PANE_PID", fmt.Sprint(os.Getpid()))
-	t.Setenv("FIXTURE_CLAUDE_VERSION", "2.1.282 (Claude Code)")
+	t.Setenv("FIXTURE_CLAUDE_VERSION", "2.1.326 (Claude Code)")
 	t.Setenv("TMUX", "/fixture/tmux.sock,123,0")
 	t.Setenv("TMUX_PANE", "%3")
 	t.Setenv("HERDR_PANE_ID", "")
@@ -222,7 +222,7 @@ func TestClaudeWaitNotifyEncryptedRetries(t *testing.T) {
 
 func TestClaudeWaitRetainsVersionSessionAndTargetGuards(t *testing.T) {
 	claudeNotifyEnvironment(t)
-	for _, guard := range []string{"version", "session", "target", "ambiguous_target"} {
+	for _, guard := range []string{"version", "unknown_version", "session", "target", "ambiguous_target"} {
 		t.Run(guard, func(t *testing.T) {
 			s := testStore(t)
 			t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
@@ -239,9 +239,13 @@ func TestClaudeWaitRetainsVersionSessionAndTargetGuards(t *testing.T) {
 				t.Fatal(err)
 			}
 			payload := claudeWaitPayload("permission_prompt")
+			wantCode := "request_failed"
 			switch guard {
 			case "version":
+				t.Setenv("FIXTURE_CLAUDE_VERSION", "2.1.325 (Claude Code)")
+			case "unknown_version":
 				t.Setenv("FIXTURE_CLAUDE_VERSION", "unsupported")
+				wantCode = "agent_host_version_unconfirmed"
 			case "session":
 				payload = bytes.Replace(payload, []byte(waitSession), nil, 1)
 			case "target":
@@ -251,7 +255,7 @@ func TestClaudeWaitRetainsVersionSessionAndTargetGuards(t *testing.T) {
 			}
 			var out, diag bytes.Buffer
 			code := run([]string{"notify", "--source", "claude"}, bytes.NewReader(payload), &out, &diag)
-			if code != 0 || out.Len() != 0 || diag.String() != "mobterm-cli: notification unavailable (agent continues): request_failed\n" {
+			if code != 0 || out.Len() != 0 || diag.String() != "mobterm-cli: notification unavailable (agent continues): "+wantCode+"\n" {
 				t.Fatal("guard failure changed silent, nonblocking hook contract")
 			}
 			if strings.Contains(diag.String(), "PRIVATE_") {

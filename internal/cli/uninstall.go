@@ -265,7 +265,7 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 			if h.native {
 				err = changeNativeHooksConfirmed(ctx, cfg, h.agent, "uninstall", h.path, h.executable, false, &h.input)
 			} else {
-				err = changeClassicHooksConfirmed(ctx, cfg, h.agent, "uninstall", h.path, h.executable, false, nil, &h.input)
+				err = changeClassicHooksConfirmed(ctx, cfg, h.agent, "uninstall", h.path, h.executable, false, &h.input)
 			}
 			if err != nil {
 				if !p.AllowPartial {

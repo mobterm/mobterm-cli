@@ -14,13 +14,6 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-// This is a validated baseline, not a claim about the first release with hooks.
-func codexNativeVersion(actual string) bool {
-	compatibility := agentCompatibilities["codex"]
-	compatibility.minimum = minimums.Interaction["codex"]
-	return compatibility.evaluate(actual) == ""
-}
-
 func codexNativeEnablement(data []byte) (bool, error) {
 	var config map[string]any
 	if toml.Unmarshal(data, &config) != nil {

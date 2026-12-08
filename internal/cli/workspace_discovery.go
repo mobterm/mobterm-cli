@@ -25,7 +25,8 @@ var workspaceOperations = []string{"tmux.discovery", "herdr.list", "herdr.probe"
 
 func readCapabilities(s Store) (map[string]any, error) {
 	result := map[string]any{
-		"v": 1, "version": version, "commit": commit, "operations": workspaceOperations,
+		"support_policy": agentSupportPolicy,
+		"v":              1, "version": version, "commit": commit, "operations": workspaceOperations,
 		"server_time": time.Now().Unix(), "execution_backends": []string{},
 		"quick_command_result_protocols": []int{1},
 		"uninstall_partial_protocols":    []int{1}, "uninstall_cancel_protocols": []int{1}, "uninstall_protocols": []int{1},

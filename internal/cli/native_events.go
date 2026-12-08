@@ -15,6 +15,7 @@ type nativeEvent struct {
 	Summary         string `json:"summary,omitempty"`
 	AdapterRevision int    `json:"adapter_revision"`
 	RuntimeVersion  string `json:"runtime_version"`
+	ServerVersion   string `json:"server_version,omitempty"`
 	Event           string `json:"event"`
 	SessionID       string `json:"session_id"`
 	EventID         string `json:"event_id"`
@@ -33,9 +34,8 @@ func parseNativeEvent(source string, payload []byte) (string, string, error) {
 	if decoder.Decode(&p) != nil || decoder.Decode(new(any)) != io.EOF || p.AdapterRevision != 1 {
 		return "", "", invalid
 	}
-	policy, ok := agentCompatibilities[source]
-	if !ok || strings.HasPrefix(p.RuntimeVersion, "v") || strings.TrimSpace(p.RuntimeVersion) != p.RuntimeVersion || policy.evaluate(policy.prefix+p.RuntimeVersion+policy.suffix) != "" {
-		return "", "", invalid
+	if err := nativeRuntimeVersionError(source, p.RuntimeVersion, p.ServerVersion); err != nil {
+		return "", "", err
 	}
 	for _, value := range []string{p.SessionID, p.EventID, p.InstanceID} {
 		if len(value) == 0 || len(value) > 256 || strings.IndexFunc(value, unicode.IsControl) >= 0 {

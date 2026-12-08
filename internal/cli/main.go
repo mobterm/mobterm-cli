@@ -26,6 +26,7 @@ func flags(name string, args []string, defs func(*flag.FlagSet)) (*flag.FlagSet,
 }
 func installationStatus(id string) map[string]any {
 	r := map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}, "uninstall_partial_protocols": []int{1}, "uninstall_cancel_protocols": []int{1}, "uninstall_protocols": []int{1}, "runtime_lifecycle_protocols": []int{1}, "runtime_supervision_protocols": []int{1}, "runtime_business_protocols": []int{1}, "runtime_capabilities": runtimeBusinessCapabilities}
+	r["support_policy"] = agentSupportPolicy
 	r["remote_access_protocols"] = []int{1}
 	r["approval_receipt_protocols"] = []int{1}
 	addInstallGeneration(r)
@@ -595,9 +596,13 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			break
 		}
 		var agent string
-		var j bool
-		f, e := flags("hooks", args[2:], func(f *flag.FlagSet) { f.StringVar(&agent, "agent", "", ""); f.BoolVar(&j, "json", false, "") })
-		if e != nil || f.NArg() != 0 {
+		var finishOnly bool
+		f, e := flags("hooks", args[2:], func(f *flag.FlagSet) {
+			f.StringVar(&agent, "agent", "", "")
+			f.BoolVar(&finishOnly, "finish-pending", false, "")
+			f.Bool("json", false, "")
+		})
+		if e != nil || f.NArg() != 0 || (args[1] != "install" && args[1] != "uninstall") || (finishOnly && args[1] != "install") {
 			err = errors.New("invalid hook arguments")
 			break
 		}
@@ -606,12 +611,19 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			err = e
 			break
 		}
-		err = changeHooks(ctx, s, agent, args[1], "", executable, true)
+		if finishOnly {
+			err = finishPendingHooks(ctx, s, agent, executable)
+		} else {
+			err = changeHooks(ctx, s, agent, args[1], "", executable, true)
+		}
 		receipt := map[string]any{"v": 1, "agent": agent, "action": args[1], "ok": err == nil}
-		if err == nil && args[1] == "install" && (agent == "opencode" || agent == "pi") {
+		if finishOnly && err == nil {
+			receipt["recovered"] = true
+		}
+		if !finishOnly && err == nil && args[1] == "install" && (agent == "opencode" || agent == "pi") {
 			receipt["activation"] = "restart_required"
 		}
-		if err == nil && args[1] == "install" && agent == "codex" {
+		if !finishOnly && err == nil && args[1] == "install" && agent == "codex" {
 			var record HookRecord
 			if s.readJSON("hooks-codex.json", &record) == nil && (record.CodexNative != "" || record.CodexJSON != "") {
 				receipt["activation"] = "native_review_required"

@@ -303,7 +303,7 @@ func TestSlowAgentProbeCommandBudgets(t *testing.T) {
 			_, bin := discoveryEnvironment(t)
 			// Exceed both the former five-second probe and ten-second command
 			// deadlines while leaving headroom within the new probe budget.
-			script := "#!/bin/sh\n/bin/sleep 12\nprintf '2.0.36 (Claude Code)\\n'\n"
+			script := "#!/bin/sh\n/bin/sleep 12\nprintf '2.1.326 (Claude Code)\\n'\n"
 			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}

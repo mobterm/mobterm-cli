@@ -51,7 +51,7 @@ func codexLayoutJournal(t *testing.T, scenario string) (Store, hookTransaction, 
 	if beforeRecord != nil {
 		r = *beforeRecord
 	}
-	after, record, file, err := editCodexLayout(before, action, path, exe, r, true)
+	after, record, file, err := editCodexLayout(before, action, path, exe, r)
 	if err != nil || file == nil {
 		t.Fatal("missing JSON transaction", err)
 	}

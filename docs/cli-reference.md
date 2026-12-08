@@ -49,6 +49,8 @@ Phone display requires observation on the device.
 
 ### Inspect existing Agent integrations
 
+When status reports `continue_install`, `mobterm-cli hooks install --agent NAME --finish-pending --json` finishes only the recorded transaction. Its success receipt includes `recovered: true`. It can run after an Agent downgrade, refuses a missing or conflicting transaction, and leaves other unconfigured components alone. Use ordinary uninstall for a pending removal.
+
 `mobterm-cli hooks reconcile --check --json` returns bounded component
 results. `mobterm-cli doctor --scope agent --agent codex` provides local
 guidance for the same Agent configuration. Detailed ownership, path, format
@@ -87,6 +89,11 @@ for their independent lifetimes.
 | `approval` commands | 125 seconds; native permission request lifetime is at most 120 seconds within the configured 130-second host Hook deadline |
 | `interaction` commands | 335 seconds; supported native question/helper lifetimes have a separate 300-second maximum |
 | `upgrade` | 2 minutes for download and replacement; combined upgrade additionally allows 10 seconds for readback and capability detection, and 62 seconds for migration and process cleanup |
+
+`status --agents-json`, full status and installation/capability queries carry
+the [full integration support policy](protocol-v1.md#read-only-agent-discovery).
+Discovery reports the observed and minimum versions separately from configuration
+health. Installation-only queries do not probe installed Agents.
 
 The API transport verifies certificates, respects proxy rules, supports HTTP/2
 and refuses redirects. A shorter parent deadline or cancellation takes precedence.

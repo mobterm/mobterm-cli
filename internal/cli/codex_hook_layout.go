@@ -269,9 +269,9 @@ func inspectCodexLayout(data []byte, r HookRecord, executable string) (string, s
 	return layout, codexStateChange(data, data, jsonData, jsonData, r.Path, r, r, true), err
 }
 
-func editCodexLayout(data []byte, action, path, executable string, r HookRecord, installNative bool) ([]byte, HookRecord, *hookFileChange, error) {
-	// Keep legacy notify-only installs independent of unrelated JSON hooks.
-	if action == "uninstall" && r.CodexJSON == "" || !installNative && r.CodexNative == "" && r.CodexJSON == "" {
+func editCodexLayout(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, *hookFileChange, error) {
+	// Removing a TOML-only record needs no access to unrelated JSON hooks.
+	if action == "uninstall" && r.CodexJSON == "" {
 		result, record, err := editCodexWithNative(data, action, path, executable, r, false)
 		return result, record, nil, err
 	}

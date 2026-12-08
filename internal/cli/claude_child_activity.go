@@ -49,6 +49,16 @@ func childRunKey(a Activity, l Locator) string {
 	return digest(instance + "\x00" + a.Run)
 }
 
+func confirmClaudePost(s Store, p activityInput, l Locator) error {
+	var tool struct {
+		Answers json.RawMessage `json:"answers"`
+	}
+	if json.Unmarshal(p.ToolInput, &tool) != nil || len(tool.Answers) == 0 {
+		return nil
+	}
+	return interactionConfirmClaude(s, p.SessionID, p.ToolUseID, tool.Answers, l)
+}
+
 func finishClaudeChildTool(ctx context.Context, s Store, l Locator, a Activity, p activityInput) error {
 	unlock, err := s.lock(ctx)
 	if err != nil {

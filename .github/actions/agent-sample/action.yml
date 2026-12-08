@@ -3,7 +3,7 @@ description: Install the selected official Agent endpoints and exercise their li
 inputs:
   sample:
     required: true
-    description: historical, minimum, current or macos-config
+    description: minimum or current
 runs:
   using: composite
   steps:

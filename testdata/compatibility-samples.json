@@ -1,21 +1,14 @@
 {
   "minimum": {
-    "codex": "0.100.0",
-    "claude": "2.0.36",
-    "opencode": "2.0.0",
-    "pi": "1.1.0"
-  },
-  "historical": {
-    "codex": "0.162.1",
-    "claude": "2.1.282"
+    "codex": "0.171.0",
+    "claude": "2.1.326",
+    "opencode": "2.0.6",
+    "pi": "1.5.1"
   },
   "current": {
     "codex": "0.171.0",
     "claude": "2.1.330",
     "opencode": "2.3.2",
     "pi": "1.6.0"
-  },
-  "macos-config": {
-    "codex": "0.171.0"
   }
 }

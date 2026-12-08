@@ -237,7 +237,16 @@ func dialCodex(ctx context.Context, home string, source *codexRuntimeSource) (*c
 	}
 	_, version, _ := strings.Cut(initialized.UserAgent, "/")
 	parts := strings.Fields(version)
-	if len(parts) == 0 || !nativeInteractionVersion("codex", parts[0]) {
+	if len(parts) == 0 {
+		return fail(errors.New("codex_agent_version_unverified"))
+	}
+	switch runtimeVersionReason("codex", parts[0]) {
+	case "below_minimum":
+		if source != nil {
+			return fail(errors.New("codex_append_version_unsupported"))
+		}
+		return fail(errors.New("codex_agent_version_unsupported"))
+	case "unknown_output":
 		return fail(errors.New("codex_agent_version_unverified"))
 	}
 	client.version = parts[0]
@@ -247,9 +256,6 @@ func dialCodex(ctx context.Context, home string, source *codexRuntimeSource) (*c
 	if source != nil {
 		if client.home == "" || client.home != source.Home {
 			return fail(errors.New("codex_home_mismatch"))
-		}
-		if !runtimeAtLeast(map[string]stableVersion{"codex": {0, 171, 0}}, "codex", client.version) {
-			return fail(errors.New("codex_append_version_unsupported"))
 		}
 		client.frameLimit = 2 << 20
 		client.remainingRead = 4 << 20

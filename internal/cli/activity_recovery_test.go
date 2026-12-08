@@ -578,3 +578,77 @@ func TestActivityStorageAndTransportAcrossProcesses(t *testing.T) {
 		t.Fatal("cross-process cache or state claim duplicated transport", caps.Load(), states.Load())
 	}
 }
+
+func TestLegacyOpenCodeResolvesOnlyRetainedRequest(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	l := fixtureLocator()
+	floor := minimums["opencode"].String()
+	raw := func(event, request, occurrence, server string) []byte {
+		t.Helper()
+		payload := map[string]any{"adapter_revision": 2, "runtime_version": floor, "event": event,
+			"session_id": "session", "event_id": occurrence, "instance_id": "instance", "run_id": "run", "request_id": request}
+		if server != "" {
+			payload["server_version"] = server
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	permission := raw("permission.replied", "p1", "p1done", "")
+	form := raw("form.cancelled", "f1", "f1done", "")
+	if _, err := observe(ctx, s, API{}, "opencode", permission); !os.IsNotExist(err) {
+		t.Fatalf("legacy close on fresh store: %v", err)
+	}
+	if _, err := os.Stat(s.Dir); !os.IsNotExist(err) {
+		t.Fatal("legacy close initialized a store", err)
+	}
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.InstallationID = id
+	parse := func(raw []byte) Activity {
+		t.Helper()
+		a, _, err := parseActivity(ctx, s, "opencode", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	apply := func(loc Locator, a Activity, wantChanged bool) StoredRun {
+		t.Helper()
+		_, r, changed, err := applyActivity(ctx, s, loc, a)
+		if err != nil || changed != wantChanged {
+			t.Fatalf("event %s changed=%t want=%t err=%v", a.RequestID, changed, wantChanged, err)
+		}
+		return r
+	}
+	resolved := parse(permission)
+	apply(l, resolved, false)
+	apply(l, parse(raw("permission.asked", "p1", "p1waiting", floor)), true)
+	apply(l, parse(raw("form.created", "f1", "f1waiting", floor)), true)
+	apply(l, parse(raw("permission.replied", "missing", "otherid", "")), false)
+	apply(l, parse(raw("form.replied", "p1", "wrongtype", "")), false)
+	wrongRun := resolved
+	wrongRun.Run = "other"
+	apply(l, wrongRun, false)
+	wrongLocator := l
+	wrongLocator.PaneID = "%99"
+	apply(wrongLocator, resolved, false)
+	r := apply(l, resolved, true)
+	if len(r.Requests) != 1 || r.Requests["f1"].State != "waiting_input" || r.State != "waiting_input" {
+		t.Fatal("legacy permission close disturbed remaining form", r)
+	}
+	apply(l, resolved, false)
+	r = apply(l, parse(form), true)
+	if len(r.Requests) != 0 || r.State != "running" {
+		t.Fatal("legacy form close", r)
+	}
+	db, err := loadRuns(s)
+	if err != nil || len(db.Runs) != 1 {
+		t.Fatal("legacy resolution created another run", err, len(db.Runs))
+	}
+}

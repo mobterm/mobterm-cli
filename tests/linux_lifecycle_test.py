@@ -34,7 +34,6 @@ from darwin_codex import pin_codex
 
 BINARY = None
 AGENT_PATH = None
-CLAUDE_NATIVE_HOOKS = False
 
 
 def frame(value):
@@ -154,9 +153,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.claude.read_bytes(), installed)
         settings = json.loads(installed)
         expected_stop = copy.deepcopy(self.original_claude['hooks']['Stop'])
-        if CLAUDE_NATIVE_HOOKS:
-            expected_stop.append({'hooks': [{'type': 'command', 'timeout': 10,
-                                           'command': shlex.quote(str(self.binary)) + ' observe --source claude'}]})
+        expected_stop.append({'hooks': [{'type': 'command', 'timeout': 10,
+                                        'command': shlex.quote(str(self.binary)) + ' observe --source claude'}]})
         self.assertEqual(settings['hooks']['Stop'], expected_stop)
         for event in ('Notification', 'UserPromptSubmit'):
             managed = [hook for entry in settings['hooks'][event] for hook in entry['hooks']
@@ -344,7 +342,7 @@ class LifecycleTests(unittest.TestCase):
 
 
 def main():
-    global BINARY, AGENT_PATH, CLAUDE_NATIVE_HOOKS
+    global BINARY, AGENT_PATH
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True)
     parser.add_argument('--agent-prefix', type=Path, help='isolated global npm prefix (required on macOS)')
@@ -359,7 +357,6 @@ def main():
         parser.error('The HTTPS fixture requires Linux; use --config-only on macOS')
     BINARY = str(Path(args.binary).resolve(strict=True))
     AGENT_PATH = os.environ['PATH']
-    CLAUDE_NATIVE_HOOKS = tuple(map(int, args.expect_claude_version.split('.'))) >= (2, 1, 301)
     with tempfile.TemporaryDirectory(prefix='mobterm-agent-versions-') as home:
         if platform.system() == 'Darwin':
             try:

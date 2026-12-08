@@ -193,6 +193,15 @@ async function testPiInputBeforeSettlement() {
 }
 
 export async function testNativeReply() {
+  const policy = await import("data:text/javascript;base64," + Buffer.from(minimum + "\nexport {minimums, atLeast};").toString("base64"));
+  for (const floor of Object.values(policy.minimums)) {
+    const stable = floor.join(".");
+    const future = [floor[0] + 1, 0, 0].join(".");
+    for (const version of [stable, stable + "+build.01", future, future + "-preview.1"])
+      assert.equal(policy.atLeast(version, floor), true, version);
+    for (const version of ["", "0.0.0", stable + "-rc.1", future + "-rc.01", future + "-bad..id", stable + "\n"])
+      assert.equal(policy.atLeast(version, floor), false, version);
+  }
   await testPiInputBeforeSettlement();
   await testClaudeConversationChange();
   for (const change of ["unknown-pending","question-before","compact-before","send","limit","busy","switch","tree","question","input","reload","late-authorize"]) {
@@ -257,7 +266,7 @@ export async function testNativeReply() {
       ui:{router:{current:()=>({type:"session",sessionID:route})},toast:{show:()=>{}}},
       data:{on:(name,f)=>{handlers.set(name,f);return ()=>handlers.delete(name);},session:{get:()=>session,root:id=>id,family:id=>[id],
         permission:{list:()=>pending},form:{list:id=>id==="global" && change==="global-before"?[{id:"G"}]:[]}}},
-      client:{session:api,permission:{list:async()=>pending}}});
+      client:{server:{info:async()=>({pid:1000,version:"2.3.2"})},session:api,permission:{list:async()=>pending}}});
     const emit=(type,data={},sequence)=>handlers.get(type)?.({type,id:"event-"+(++seq),durable:{aggregateID:"S",version:1,seq:sequence??seq},location,data:{sessionID:"S",...data}});
     if(change==="late-execution"){
       emit("session.execution.started",{},10);

@@ -64,7 +64,7 @@ const completionBody = (parts) => {
 };
 
 // One child and at most eight queued jobs; callbacks never await remote HTTP.
-function bridge(source, warn, storage) {
+function bridge(source, warn, storage, currentServerVersion) {
   let stopped = false, active, preparing, warned = false;
   const queue = [];
   const diagnostic = () => { if (!warned && !stopped) { warned = true; try { warn(); } catch {} } };
@@ -72,8 +72,9 @@ function bridge(source, warn, storage) {
     if (stopped || active || preparing || !queue.length) return;
     const job = queue.shift();
     try {
-      if (!job.valid()) { queueMicrotask(drain); return; }
-      const payload = {...job.payload,native_storage:storage()};
+      const serverVersion = currentServerVersion();
+      if (!job.valid() || !serverVersion) { queueMicrotask(drain); return; }
+      const payload = {...job.payload,native_storage:storage(),server_version:serverVersion};
       let body = JSON.stringify(payload);
       if (Buffer.byteLength(body) > 4096 && job.payload.summary) {
         const {summary, ...required} = payload; body = JSON.stringify(required);
@@ -156,13 +157,22 @@ export default Plugin.define({
   id: "mobterm.jumpto",
   setup(context) {
     const version = context.app.version;
-    if (!atLeast(version, minimums.notification.opencode)) return;
+    const supportedTUI = atLeast(version, minimums.opencode);
+    if (!context.storage?.memory) return;
     const [memory, update] = context.storage.memory("mobterm.jumpto.v1", {
       initial: { instance: randomUUID(), seen: [] },
     });
     let alive = true, routeEpoch = 0, previousRoute, previousLocation;
     const activation = randomUUID();
-    let hostStorage, hostServer, scopeServerVersion, hostReady = Promise.resolve(), inputEpoch = 0;
+    let routeServer, hostStorage, hostServer, scopeServerVersion, hostReady = Promise.resolve(), inputEpoch = 0;
+    const currentServer = async () => {
+      const expected = routeServer;
+      if (!expected) return false;
+      try {
+        const live = await context.client.server.info({signal:AbortSignal.timeout(2500)});
+        return expected === routeServer && live?.pid === expected.pid && live.version === expected.version;
+      } catch { return false; }
+    };
     const mailbox = replyWakeMailbox("opencode", async () => {
       if (!alive) return;
       const id=route(), epoch=routeEpoch, storage=hostStorage;
@@ -191,7 +201,7 @@ export default Plugin.define({
     const pendingObservations = new Map();
     const transport = bridge("opencode", () => context.ui.toast.show({
       title: "MobTerm", message: "Notification unavailable. Check MobTerm integration.", variant: "warning",
-    }), () => hostStorage);
+    }), () => hostStorage, () => routeServer?.version);
     const route = () => {
       const current = context.ui.router.current();
       return current?.type === "session" && validID(current.sessionID) ? current.sessionID : undefined;
@@ -323,9 +333,8 @@ export default Plugin.define({
         const server = await context.client.server.info({signal: AbortSignal.timeout(2500)});
         if (server?.pid !== hostServer || server.version !== scopeServerVersion) return;
         const version = server.version;
-        const sessionWide = version === "2.3.0" ||
-          (/^2\.2\.(0|[1-9]\d*)$/.test(version) && atLeast(version, [2, 2, 5]));
-        if (!sessionWide && version !== "2.3.1" && version !== "2.3.2") return;
+        if (version.startsWith("2.3.1-")) return;
+        const sessionWide = !atLeast(version, [2, 3, 1]);
         const message = item => {
           if (!Object.hasOwn(item, "source")) return undefined;
           const source = item.source;
@@ -360,7 +369,6 @@ export default Plugin.define({
     };
     const startInteraction = async (payload, requestID, location, valid, isForm) => {
       const sessionID=payload.session_id, key=JSON.stringify([sessionID,requestID]);
-      if(!atLeast(version, minimums.interaction.opencode)){transport.enqueue({...payload,unavailable_reason:"agent_version_unverified"},valid);return;}
       if(approvalChildren.has(key))return;
       if(approvalChildren.size>=8){transport.enqueue(payload,valid);return;}
       // Reserve before awaiting the official client, so duplicate events cannot
@@ -368,14 +376,15 @@ export default Plugin.define({
       const reserved={kill:()=>{reserved.cancelled=true;},cancelled:false};approvalChildren.set(key,reserved);
       let pending,snapshot,denyScope;
       try {
+        await hostReady;
+        if (reserved.cancelled || !valid() || !routeServer) return;
         pending=isForm?await context.client.session.form.get({sessionID,formID:requestID}):await context.client.permission.get({sessionID,requestID});
         if(reserved.cancelled||!valid()||pending.sessionID!==sessionID||pending.id!==requestID||isForm&&pending.state?.status!=="pending")return;
         const {state,...immutable}=pending;snapshot=stableJSON(immutable);
-        await hostReady;
         const nativeLocation = location ?? context.data.session.get(sessionID)?.location;
         if (!isForm) denyScope = await permissionScope(pending, nativeLocation);
         if(reserved.cancelled||!valid())return;
-        const input = {...payload,native_storage:hostStorage,cwd:nativeLocation?.directory,
+        const input = {...payload,server_version:routeServer.version,native_storage:hostStorage,cwd:nativeLocation?.directory,
           tool_name:isForm?"form":"permission",tool_use_id:requestID,
           ...(isForm?{native_form:pending}:{tool_input:pending})};
         // Older CLI parsers accept this metadata key. Only a v2 decision
@@ -399,7 +408,7 @@ export default Plugin.define({
             const legacy=result.legacy_approval;
             if(legacy.hookSpecificOutput?.decision?.behavior!=="allow"||!valid()||!Number.isSafeInteger(legacy.expires_at)||Date.now()>=legacy.expires_at*1000)return;
             try {const current=await context.client.permission.get({sessionID,requestID});const {state,...immutable}=current;
-              if(valid()&&Date.now()<legacy.expires_at*1000&&stableJSON(immutable)===snapshot&&await authorize(legacy,true)&&valid()&&Date.now()<legacy.expires_at*1000)await context.client.permission.reply({sessionID,requestID,decision:"once"});
+              if(valid()&&Date.now()<legacy.expires_at*1000&&stableJSON(immutable)===snapshot&&await currentServer()&&await authorize(legacy,true)&&valid()&&Date.now()<legacy.expires_at*1000)await context.client.permission.reply({sessionID,requestID,decision:"once"});
             }catch{}return;
           }
           if(!result?.request_id)return;
@@ -414,6 +423,7 @@ export default Plugin.define({
               const now = result.request_version === 2 && denyScope && await permissionScope(current, nativeLocation);
               if(!now || stableJSON(now)!==stableJSON(denyScope)){await receipt(result,"native_cancelled");return;}
             }
+            if((isForm || result.action !== "deny") && !await currentServer()){await receipt(result,"native_cancelled");return;}
             if(!await authorize(result)||!valid()||Date.now()>=result.expires_at*1000){await receipt(result,"native_cancelled");return;}
             if(isForm){
               if(result.action!=="answer"&&result.action!=="cancel")return;
@@ -448,7 +458,7 @@ export default Plugin.define({
     };
     const registerReply = (payload, sessionID, location, valid, resumedSource) => {
       const api = context.client?.session;
-      if (!atLeast(version, minimums.reply.opencode) || !api?.get || !api?.prompt || !api?.active || !api?.inbox?.list ||
+      if (!routeServer || !api?.get || !api?.prompt || !api?.active || !api?.inbox?.list ||
           !api?.form?.list || !context.client.permission?.list || !location || route() !== sessionID) return;
       invalidateReply();
       replySession = sessionID;
@@ -461,15 +471,16 @@ export default Plugin.define({
         const [session, active, inbox, forms, permissions, server] = await Promise.all([
           api.get({sessionID}), api.active(), api.inbox.list({sessionID}),
           api.form.list({sessionID}), context.client.permission.list({sessionID}),
-          payload.server_pid ? context.client.server.info({signal:AbortSignal.timeout(2500)}) : undefined,
+          currentServer(),
         ]);
-        if (payload.server_pid && server?.pid !== payload.server_pid) return false;
+        if (!server) return false;
         if (resumedSource && (await latestIdle(sessionID)) !== payload.turn) return false;
         return current() && session.id === sessionID && !session.parentID && !session.time?.archived &&
           locationKey(session.location) === location && active && typeof active === "object" && !Array.isArray(active) && !(sessionID in active) &&
           [inbox, forms, permissions].every(list => Array.isArray(list) && list.length === 0);
       };
-      stopReply = replyOpportunity(mailbox, "opencode", payload, current, preflight, async (decision, tuple) => {
+      const source = {...payload, runtime_version:version, server_version:routeServer.version};
+      stopReply = replyOpportunity(mailbox, "opencode", source, current, preflight, async (decision, tuple) => {
         const id = "msg_mobterm_" + decision.source_id;
         // A delivery event may arrive before the admission promise resolves.
         // Retain only identity and receipt proof; never retain the reply text.
@@ -489,22 +500,28 @@ export default Plugin.define({
     };
     const registerRoute = async (id, location, epoch) => {
       const registerCurrent = newHostActivation("opencode");
-      // The CLI's explicit server option may name another machine. A PID in
-      // its response must not be interpreted in the local PID namespace.
-      if (!id || process.argv.some(arg=>arg==="--server" || arg.startsWith("--server="))) return;
-      if (root(id)!==id || !location || !context.client.server?.info || !context.client.message?.list) return;
-      // The CLI checks that the server answering this TUI actually holds this
-      // database open. An alternate profile or detached service using another
-      // file cannot bind on the strength of the TUI environment alone.
-      const data = process.env.XDG_DATA_HOME || resolvePath(homedir(),".local/share");
+      if (!id) return;
       const channel = context.app.channel;
-      if (typeof channel !== "string" || process.env.OPENCODE_DB === ":memory:") return;
-      const filename = process.env.OPENCODE_DB || (["latest","dev","beta","next","prod"].includes(channel) ||
-        ["1","true"].includes(process.env.OPENCODE_DISABLE_CHANNEL_DB) ? "opencode.db" : "opencode-" + channel.replace(/[^a-zA-Z0-9._-]/g,"-") + ".db");
-      const storage = resolvePath(data,"opencode",filename), input = inputEpoch;
-      const [server,turn] = await Promise.all([context.client.server.info({signal:AbortSignal.timeout(2500)}),latestIdle(id).catch(()=>undefined)]);
+      // An explicit --server can refer to another machine. Check its version
+      // for native operations without interpreting its PID in the local namespace.
+      const localRoot = !process.argv.some(arg=>arg==="--server" || arg.startsWith("--server=")) &&
+        root(id) === id && location && context.client?.message?.list && typeof channel === "string" &&
+        process.env.OPENCODE_DB !== ":memory:";
+      const input = inputEpoch;
+      const [server, turn] = await Promise.all([
+        context.client?.server?.info({signal:AbortSignal.timeout(2500)}),
+        localRoot ? latestIdle(id).catch(()=>undefined) : undefined,
+      ]);
       const current = () => alive && routeEpoch === epoch && route() === id;
       if (!current() || !Number.isSafeInteger(server?.pid) || server.pid <= 1) return;
+      if (supportedTUI && atLeast(server.version, minimums.opencode))
+        routeServer = {pid:server.pid, version:server.version};
+      if (!localRoot) return;
+      // The CLI verifies that this server actually holds this local database.
+      const data = process.env.XDG_DATA_HOME || resolvePath(homedir(),".local/share");
+      const filename = process.env.OPENCODE_DB || (["latest","dev","beta","next","prod"].includes(channel) ||
+        ["1","true"].includes(process.env.OPENCODE_DISABLE_CHANNEL_DB) ? "opencode.db" : "opencode-" + channel.replace(/[^a-zA-Z0-9._-]/g,"-") + ".db");
+      const storage = resolvePath(data,"opencode",filename);
       const proof = {session_id:id, storage, server_pid:server.pid, turn};
       let host = await registerCurrent({...proof, server_version:server.version});
       const verifiedVersion = host && server.version;
@@ -614,7 +631,7 @@ export default Plugin.define({
           const currentLocation = current && locationKey(context.data.session.get(current)?.location);
           if (current !== previousRoute || currentLocation !== previousLocation) {
             previousRoute=current; previousLocation=currentLocation; routeEpoch++; invalidateReply();
-            hostStorage=undefined; hostServer=undefined; scopeServerVersion=undefined;
+            routeServer=undefined; hostStorage=undefined; hostServer=undefined; scopeServerVersion=undefined;
             hostReady=registerRoute(current,currentLocation,routeEpoch).catch(()=>{});
             transport.cancel(); transport.prepare(hostReady); pendingObservations.clear();
             for (const run of lifecycles.values()) {run.summary=undefined;run.body=undefined;run.messageID=undefined;}
@@ -623,6 +640,8 @@ export default Plugin.define({
           }
         });
       });
+      // A retained installation can still prove the original navigation target.
+      if (!supportedTUI) return cleanup;
       for (const [type, handler] of [
         ["session.execution.started", (event) => { if (validID(event.id) && !staleExecution(event)) {lifecycle(event.data.sessionID, false, event);state(event,event.type);} }],
         ["session.execution.failed", (event) => {if (!staleExecution(event)) {state(event,event.type);lifecycle(event.data.sessionID,true,event);}}],

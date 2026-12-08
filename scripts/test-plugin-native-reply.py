@@ -103,10 +103,10 @@ with tempfile.TemporaryDirectory(prefix="mobterm-"+agent+"-reply-") as tmp:
     else:
         (config/"opencode.json").write_text(json.dumps({"model":"fixture/fixture","update":"disable",
             "providers":{"fixture":{"package":"@opencode/ai/providers/openai-compatible","env":["MOBTERM_FIXTURE_KEY"],
-                "settings":{"baseURL":endpoint},"models":{"fixture":{"name":"Fixture","capabilities":{"tools": True},
+                "settings":{"baseURL":endpoint},"models":{"fixture":{"name":"Fixture","capabilities":{"tools": True, "input":["text"], "output":["text"]},
                 "limit":{"context":32000,"output":1024}}}}}}))
         adapter=store/"native/opencode/tui.js"
-        argv=[binary,"--standalone","--prompt",seed]
+        argv=[binary,"--standalone"]
     helper = root / "decision-fixture"
     helper.write_text(f"""#!{sys.executable}
 import sys,json,pathlib,os
@@ -122,6 +122,8 @@ raw=sys.stdin.buffer.read()
 if args[:2]==["reply","wait"]:
     source=json.loads(raw)
     session=source["session_id"]
+    if {agent!r}=="opencode":
+        assert source["server_version"]==source["runtime_version"]
     if {agent!r}=="pi":
         with (root/"waits").open("a") as out: print(source["run_id"],file=out)
     try:
@@ -204,6 +206,18 @@ export default function(pi) {
             .replace("NEXT_INPUT",json.dumps(next_prompt)).replace("ENTERED",json.dumps(str(root/"entered"))))
     process, master = launch(argv, root, env)
     try:
+        if agent == "opencode":
+            # The earliest supported TUI can process --prompt before its model is
+            # ready. Submit through the terminal once the offline model is selected.
+            ready_deadline = time.monotonic() + 45
+            screen = b""
+            while b"Fixture" not in screen and process.poll() is None and time.monotonic() < ready_deadline:
+                if select.select([master], [], [], .25)[0]:
+                    screen = (screen + os.read(master, 65536))[-65536:]
+            assert b"Fixture" in screen, "OpenCode did not select the isolated fixture model"
+            os.write(master, seed.encode())
+            time.sleep(.25)
+            os.write(master, b"\r")
         deadline = time.monotonic()+90
         entered_next = False
         restored = False

@@ -83,7 +83,7 @@ func TestMessageSummaryNativeNegotiationAndRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			input := func(run, summary string) []byte {
-				raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "1.3.0", "event": "agent_settled", "session_id": "session", "run_id": run, "event_id": run, "instance_id": "instance", "aborted": false, "summary": summary, "completion_body_base64": base64.StdEncoding.EncodeToString([]byte(summary + "\n\n  🐱"))})
+				raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "1.5.1", "event": "agent_settled", "session_id": "session", "run_id": run, "event_id": run, "instance_id": "instance", "aborted": false, "summary": summary, "completion_body_base64": base64.StdEncoding.EncodeToString([]byte(summary + "\n\n  🐱"))})
 				return raw
 			}
 			api := API{server.Client()}

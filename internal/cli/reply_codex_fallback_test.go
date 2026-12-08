@@ -28,6 +28,7 @@ type fallbackThread struct {
 	id, session, incarnation, owner string
 }
 type fallbackDaemon struct {
+	version     string
 	mu          sync.Mutex
 	loaded      []fallbackThread
 	methods     []string
@@ -41,7 +42,7 @@ func (d *fallbackDaemon) response(method string, params json.RawMessage) any {
 	d.methods = append(d.methods, method)
 	switch method {
 	case "initialize":
-		return map[string]any{"userAgent": "codex/0.170.0"}
+		return map[string]any{"userAgent": "codex/" + d.version}
 	case "thread/loaded/list":
 		var ids []string
 		for _, thread := range d.loaded {
@@ -179,6 +180,35 @@ func listenFallbackDaemon(t *testing.T, home string, d *fallbackDaemon) {
 	t.Cleanup(func() { _ = server.Close(); <-done })
 }
 
+func TestCodexHandshakeRejectsOldAndUnverifiedDaemon(t *testing.T) {
+	for _, sample := range []struct{ version, reason string }{
+		{"0.170.0", "codex_agent_version_unsupported"},
+		{"unknown", "codex_agent_version_unverified"},
+	} {
+		t.Run(sample.version, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", home)
+			daemon := &fallbackDaemon{version: sample.version}
+			listenFallbackDaemon(t, home, daemon)
+			client, err := codexConnect(context.Background())
+			if client != nil {
+				client.conn.Close()
+			}
+			if err == nil || err.Error() != sample.reason {
+				t.Fatalf("handshake rejection: %v", err)
+			}
+			daemon.mu.Lock()
+			defer daemon.mu.Unlock()
+			if !slices.Equal(daemon.methods, []string{"initialize"}) {
+				t.Fatalf("rejected daemon received extra calls: %v", daemon.methods)
+			}
+		})
+	}
+}
+
 func TestReplyCodexOrdinaryCannotSelectLogicalThread(t *testing.T) {
 	const thread = "codex-root-thread"
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -186,7 +216,7 @@ func TestReplyCodexOrdinaryCannotSelectLogicalThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CODEX_HOME", home)
-	daemon := &fallbackDaemon{transcript: writeCodexMetadata(t, home, thread, nil)}
+	daemon := &fallbackDaemon{version: minimums["codex"].String(), transcript: writeCodexMetadata(t, home, thread, nil)}
 	listenFallbackDaemon(t, home, daemon)
 	fx := newReplyFixture(t)
 	t.Setenv("MOBTERM_CONFIG_DIR", fx.s.Dir)

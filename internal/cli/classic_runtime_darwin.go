@@ -12,9 +12,9 @@ import (
 
 // lsof's txt record describes the running image's vnode. Reject an updated
 // path which now refers to another inode, even if both versions are installed.
-func claudeImage(ctx context.Context, pid int) (string, error) {
+func classicProcessImage(ctx context.Context, pid int, matches func(string) bool) (string, error) {
 	var budget = 65536
-	b, err := probeCommand(exec.CommandContext(ctx, "/usr/sbin/lsof", "-a", "-p", strconv.Itoa(pid), "-d", "txt", "-F", "fDin"), &budget)
+	b, err := probeCommand(exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-d", "txt", "-F", "fDin"), &budget)
 	if err != nil {
 		return "", err
 	}
@@ -32,7 +32,7 @@ func claudeImage(ctx context.Context, pid int) (string, error) {
 			inode, _ = strconv.ParseUint(line[1:], 10, 64)
 		case 'n':
 			path := line[1:]
-			if !claudeBinaryName(path) {
+			if !matches(path) {
 				continue
 			}
 			info, err := os.Stat(path)
@@ -45,5 +45,5 @@ func claudeImage(ctx context.Context, pid int) (string, error) {
 			}
 		}
 	}
-	return "", errors.New("claude_host_unverified")
+	return "", errors.New("agent_host_unverified")
 }

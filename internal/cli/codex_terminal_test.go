@@ -17,6 +17,19 @@ import (
 
 func fixtureCodexHost(t *testing.T) {
 	t.Helper()
+	savedVersion := classicHookVersion
+	classicHookVersion = func(ctx context.Context, s Store, agent string) string {
+		if os.Getenv("FIXTURE_VERSION") != "" {
+			p := agentCompatibilities[agent]
+			probe := probeAgent(ctx, agent)
+			return strings.TrimSuffix(strings.TrimPrefix(probe.actual, p.prefix), p.suffix)
+		}
+		if agent == "claude" {
+			return strings.TrimSuffix(os.Getenv("FIXTURE_CLAUDE_VERSION"), " (Claude Code)")
+		}
+		return agentCompatibilities[agent].reference
+	}
+	t.Cleanup(func() { classicHookVersion = savedVersion })
 	previous := terminalCodexHost
 	terminalCodexHost = func(context.Context, int, int) bool { return true }
 	t.Cleanup(func() { terminalCodexHost = previous })

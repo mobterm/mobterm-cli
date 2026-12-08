@@ -51,13 +51,13 @@ func codexProcessParent(pid int) (int, error) {
 }
 
 func codexDaemonImage(_ context.Context, pid int) bool {
-	image, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	image, err := linuxProcessImageName(pid)
 	return err == nil && codexExecutable(image)
 }
 
 func codexProcessRole(_ context.Context, pid int) (known, terminal bool) {
 	path := "/proc/" + strconv.Itoa(pid)
-	image, err := os.Readlink(path + "/exe")
+	image, err := linuxProcessImageName(pid)
 	if err != nil {
 		return true, false
 	}

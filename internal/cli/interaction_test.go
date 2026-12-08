@@ -646,7 +646,7 @@ func TestPiGateRevokedDuringNativeWait(t *testing.T) {
 	var err error
 	go func() {
 		defer close(done)
-		value, err = interactionObserve(ctx, s, api, "pi", []byte(`{"adapter_revision":2,"runtime_version":"1.5.0","event":"tool_gate","session_id":"session","run_id":"run","instance_id":"pi-extension","event_id":"observed","tool_use_id":"request","request_id":"request","tool_name":"bash","tool_input":{"command":"echo fixture"},"cwd":"/fixture"}`))
+		value, err = interactionObserve(ctx, s, api, "pi", []byte(`{"adapter_revision":2,"runtime_version":"1.5.1","event":"tool_gate","session_id":"session","run_id":"run","instance_id":"pi-extension","event_id":"observed","tool_use_id":"request","request_id":"request","tool_name":"bash","tool_input":{"command":"echo fixture"},"cwd":"/fixture"}`))
 	}()
 	defer func() { cancel(); <-done; join() }()
 	var pending InteractionRecord

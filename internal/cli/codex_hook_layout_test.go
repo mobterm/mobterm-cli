@@ -23,7 +23,7 @@ func encodeCodexJSON(root map[string]json.RawMessage, hooks map[string][]json.Ra
 func codexLayoutEnvironment(t *testing.T) (Store, string, string) {
 	t.Helper()
 	s, bin := discoveryEnvironment(t)
-	writeLayoutFile(t, filepath.Join(bin, "codex"), []byte("#!/bin/sh\nprintf 'codex-cli 0.166.0\\n'\n"), 0700)
+	writeLayoutFile(t, filepath.Join(bin, "codex"), []byte("#!/bin/sh\nprintf 'codex-cli 0.171.0\\n'\n"), 0700)
 	path, err := configPath("codex")
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +273,12 @@ func TestCodexLayoutRefusesAmbiguousAndEditedJSONWithoutWrites(t *testing.T) {
 
 func TestCodexNotifyOnlyUpgradeAdvertisesRepairAndJSONActivation(t *testing.T) {
 	s, path, exe := codexLayoutEnvironment(t)
-	if err := changeHooks(context.Background(), s, "codex", "install", path, exe, false); err != nil {
+	legacy, record, err := editCodex(nil, "install", path, exe, HookRecord{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLayoutFile(t, path, legacy, 0600)
+	if err := s.writeJSON("hooks-codex.json", record); err != nil {
 		t.Fatal(err)
 	}
 	diagnostics := agentDiagnostics(context.Background(), s)

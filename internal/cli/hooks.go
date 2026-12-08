@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -50,26 +50,68 @@ func configPath(agent string) (string, error) {
 	}
 	return "", errors.New("agent must be codex or claude")
 }
-func changeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
-	if agent == "claude" {
-		modNeeded := action == "uninstall" || !checkVersion
-		if checkVersion && action == "install" {
-			probe := probeAgent(ctx, "claude")
-			policy := agentCompatibilities["claude"]
-			policy.minimum = minimums.Reply["claude"]
-			modNeeded = probe.status == probeOK && policy.evaluate(probe.actual) == ""
-			// Reuse this probe for the classic installer, which has independent
-			// notification and Question support on older releases.
-			if err := changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion, &probe); err != nil {
-				return err
-			}
-		} else if err := changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion, nil); err != nil {
+
+const finishPendingInstall = "finish_pending_install"
+
+var errNoPendingInstall = errors.New("no pending hook installation to finish")
+
+func (s Store) lockHookChange(ctx context.Context, agent, component string, finishOnly bool) (func(), error) {
+	if !finishOnly {
+		return s.lock(ctx)
+	}
+	// Uninstall may have removed the store since the read-only preflight.
+	// Acquire the lock through the existing directory without recreating it.
+	exists, err := reconcileCandidate(s, agent, component)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, errNoPendingInstall
+	}
+	return s.lockData(ctx, os.O_CREATE|os.O_RDWR, syscall.LOCK_EX)
+}
+
+// Recover only the journaled component. In particular, completing classic Claude
+// hooks must not start a new Mod installation when the running Agent is too old.
+func finishPendingHooks(ctx context.Context, s Store, agent, executable string) error {
+	if _, ok := agentCompatibilities[agent]; !ok {
+		return errors.New("unknown agent")
+	}
+	finished := false
+	if agent == "codex" || agent == "claude" {
+		tx, err := readHookTransaction(s, agent)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if modNeeded {
-			return changeNativeHooks(ctx, s, agent, action, path, executable, false)
+		if err == nil && tx.Action == "install" {
+			if err := changeClassicHooks(ctx, s, agent, finishPendingInstall, "", executable, false); err != nil {
+				return err
+			}
+			finished = true
 		}
+	}
+	if agent != "codex" {
+		var record nativeHookRecord
+		err := s.readJSON(nativeRecordName(agent), &record)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil && record.Pending == "install" {
+			return changeNativeHooks(ctx, s, agent, finishPendingInstall, "", executable, false)
+		}
+	}
+	if finished {
 		return nil
+	}
+	return errNoPendingInstall
+}
+
+func changeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
+	if agent == "claude" {
+		if err := changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion); err != nil {
+			return err
+		}
+		return changeNativeHooks(ctx, s, agent, action, path, executable, false)
 	}
 	if agent == "opencode" || agent == "pi" {
 		return changeNativeHooks(ctx, s, agent, action, path, executable, checkVersion)
@@ -79,36 +121,26 @@ func changeHooks(ctx context.Context, s Store, agent, action, path, executable s
 		// Whole-installation cleanup passes its pinned binary directly.
 		executable = ""
 	}
-	return changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion, nil)
+	return changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion)
 }
 
-func changeClassicHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, claudeProbe *agentProbe) error {
-	return changeClassicHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, claudeProbe, nil)
+func changeClassicHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
+	return changeClassicHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
-func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, claudeProbe *agentProbe, confirmed *uninstallHookInput) error {
+func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, confirmed *uninstallHookInput) error {
 	if agent != "codex" && agent != "claude" {
 		return errors.New("agent must be codex or claude")
+	}
+	finishOnly := action == finishPendingInstall
+	if finishOnly {
+		action = "install"
 	}
 	if action != "install" && action != "uninstall" {
 		return errors.New("use hooks install or uninstall")
 	}
-	installCodexNative := false
-	installClaudeNative := !checkVersion
 	if checkVersion && action == "install" {
-		if agent == "codex" {
-			probe := probeAgent(ctx, agent)
-			if probe.reason != "" || probe.status != probeOK {
-				return fmt.Errorf("%s requires >=%s: %s; hook configuration unchanged", agent, agentCompatibilities[agent].minimum, probe.reason)
-			}
-			installCodexNative = codexNativeVersion(probe.actual)
-		} else {
-			probe := *claudeProbe
-			if probe.reason != "" || probe.status != probeOK {
-				return fmt.Errorf("%s requires >=%s: %s; hook configuration unchanged", agent, agentCompatibilities[agent].minimum, probe.reason)
-			}
-			policy := agentCompatibilities["claude"]
-			policy.minimum = stableVersion{2, 1, 301}
-			installClaudeNative = policy.evaluate(probe.actual) == ""
+		if err := hookVersions(ctx, agent); err != nil {
+			return err
 		}
 	}
 	if path == "" {
@@ -129,7 +161,7 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if err = nativeRealParents(filepath.Join(s.Dir, "ownership")); err != nil {
 		return err
 	}
-	unlock, err := s.lock(ctx)
+	unlock, err := s.lockHookChange(ctx, agent, "hooks", finishOnly)
 	if err != nil {
 		return err
 	}
@@ -139,6 +171,10 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 			return err
 		}
 	}
+	tx, pendingErr := readHookTransaction(s, agent)
+	if finishOnly && errors.Is(pendingErr, os.ErrNotExist) {
+		return errNoPendingInstall
+	}
 	// A second, adjacent lock serializes separate Mobterm state directories targeting the same agent config.
 	configUnlock, err := lockUserConfigTarget(ctx, path, target)
 	if err != nil {
@@ -146,7 +182,6 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	}
 	defer configUnlock()
 
-	tx, pendingErr := readHookTransaction(s, agent)
 	if pendingErr == nil {
 		if confirmed != nil {
 			return errors.New("a hook transaction started after uninstall preview")
@@ -216,9 +251,9 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	var result []byte
 	var jsonFile *hookFileChange
 	if agent == "codex" {
-		result, record, jsonFile, err = editCodexLayout(data, action, path, executable, record, installCodexNative)
+		result, record, jsonFile, err = editCodexLayout(data, action, path, executable, record)
 	} else {
-		result, record, err = editClaudeWithNative(data, action, path, executable, record, installClaudeNative)
+		result, record, err = editClaude(data, action, path, executable, record)
 	}
 	if err != nil {
 		return err
@@ -549,9 +584,6 @@ func matchesClaudeEntry(entry, cmd map[string]json.RawMessage, recorded string) 
 var errClaudeHookMissing = errors.New("managed Claude hook was edited or removed; config left unchanged")
 
 func editClaude(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, error) {
-	return editClaudeWithNative(data, action, path, executable, r, true)
-}
-func editClaudeWithNative(data []byte, action, path, executable string, r HookRecord, native bool) ([]byte, HookRecord, error) {
 	if r.Managed == "" && len(r.ClaudeOwned) != 0 {
 		return nil, r, diagnosticError("record_invalid", errors.New("Claude ownership command missing"))
 	}
@@ -602,9 +634,7 @@ func editClaudeWithNative(data []byte, action, path, executable string, r HookRe
 	events := []struct{ name, matcher string }{
 		{"UserPromptSubmit", ""},
 		{"Notification", "^(permission_prompt|elicitation_dialog|idle_prompt)$"},
-	}
-	if native || r.ClaudeOwned["PermissionRequest"] != "" {
-		events = append(events, []struct{ name, matcher string }{{"PreToolUse", ""}, {"PostToolUse", ""}, {"PostToolUseFailure", ""}, {"PermissionRequest", ""}, {"Stop", ""}, {"Elicitation", ""}}...)
+		{"PreToolUse", ""}, {"PostToolUse", ""}, {"PostToolUseFailure", ""}, {"PermissionRequest", ""}, {"Stop", ""}, {"Elicitation", ""},
 	}
 	if r.Managed != "" {
 		for event, entries := range hooks {

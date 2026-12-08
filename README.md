@@ -50,7 +50,8 @@ PATH setup, see the [installation guide](docs/install.md).
 
 A verified Codex shared-daemon completion can reach the inbox even when it has
 no terminal to jump to. Replying to the original thread requires a separate
-grant and local activation. See [Agent compatibility](docs/compatibility.md)
+grant and local activation. Each Agent has one minimum version for its complete
+integration. See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 
 Mobterm encrypts a bounded response excerpt for the phone. When available,

@@ -16,17 +16,11 @@ def require_macos_codex_version(version):
     if not isinstance(version, str) or not STABLE_VERSION.fullmatch(version):
         raise ValueError("macOS real tests require an exact stable Codex package version")
     if tuple(map(int, version.split("."))) < (0, 119, 0):
-        raise ValueError(f"refused macOS Codex {version}: predates the 0.119.0 signing change; "
-                         "select the macos-config sample")
+        raise ValueError(f"refused macOS Codex {version}: predates the 0.119.0 signing change")
 
 
 def select_samples(samples, group, system):
-    if group == "macos-config":
-        if system != "Darwin":
-            raise ValueError("macos-config requires macOS")
-        selected = {**samples["minimum"], **samples[group]}
-    else:
-        selected = samples[group]
+    selected = samples[group]
     if system == "Darwin":
         require_macos_codex_version(selected["codex"])
     for agent, version in selected.items():
@@ -38,7 +32,7 @@ def select_samples(samples, group, system):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("minimum", "current", "historical", "macos-config"))
+    parser.add_argument("group", choices=("minimum", "current"))
     args = parser.parse_args()
     system = platform.system()
     try:

@@ -156,7 +156,7 @@ func TestAppendNotificationClaimAndQuery(t *testing.T) {
 		}
 		f := replyFrame{bodyIdentity: bodyIdentity{2, p.APIURL, p.InstallationID, p.PairID, d.EventID, envelopeBodyDigest(*intent.Envelope), randomID()}, Mode: appendMode, Agent: "codex", Expires: now + 30}
 		v, err := replyRequest(ctx, fx.s, fx.api, p, "inspect", f)
-		if err != nil || v.Reason != "activation_required" {
+		if err != nil || v.SupportPolicy != agentSupportPolicy || v.Reason != "activation_required" {
 			t.Fatal("old cloud/async authorized append", v.Reason, err)
 		}
 		setConfig(p, 0, true)

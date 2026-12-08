@@ -79,6 +79,24 @@ func hookHealth(s Store, capabilities map[string]any) map[string]agentHealth {
 	result := map[string]agentHealth{}
 	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
 		h := inspectHook(s, agent)
+		// Classic Claude hooks and the reply Mod can outlive each other.
+		// Keep both ownership records visible for repair or cleanup.
+		if agent == "claude" {
+			managed, err := reconcileCandidate(s, agent, "adapter")
+			if err != nil {
+				h.issue("unknown", "record_read_failed", "all", "reply")
+			} else if managed {
+				if h.ConfigurationState == "not_configured" {
+					h.issue("partial", "native_hooks_missing", "all", "run_state")
+				}
+				h = inspectNativeHook(s, agent, h)
+			} else if h.ConfigurationState == "complete" {
+				h.issue("partial", "reply_adapter_missing", "all", "reply")
+			}
+			if h.RunState == "not_configured" {
+				h.issue("partial", "native_hooks_missing", "all", "run_state")
+			}
+		}
 		c, _ := capabilities[agent].(map[string]any)
 		if status, typed := c["probe_status"].(probeStatus); typed && status != probeOK {
 			if status == probeNotFound {
@@ -89,13 +107,15 @@ func hookHealth(s Store, capabilities map[string]any) map[string]agentHealth {
 		} else if c["installed"] == false {
 			h.State = "not_installed"
 		} else if c["supported"] == false {
-			h.State = "unsupported"
+			h.State = "unknown"
+			if c["version_rejection"] == "below_minimum" {
+				h.State = "unsupported"
+			}
 		}
 		if agent == "codex" {
-			actual, _ := c["actual_version"].(string)
-			if !codexNativeVersion(actual) {
+			if h.State == "unsupported" {
 				h.RunState, h.MobileApproval = "unsupported_version", "unsupported_version"
-			} else if h.ConfigurationState == "complete" && h.RunState == "not_configured" {
+			} else if c["supported"] == true && h.ConfigurationState == "complete" && h.RunState == "not_configured" {
 				h.issue("partial", "native_hooks_missing", "all", "run_state")
 			}
 		}
@@ -380,6 +400,8 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 	capability := "turn_completed"
 	if agent == "opencode" {
 		capability += ",needs_input"
+	} else if agent == "claude" {
+		capability = "reply"
 	}
 	for path, file := range r.Files {
 		if r.Pending == "install" && nativeDigest(files[path]) != file.SHA && h.RecoveryAction != "review_conflict" {

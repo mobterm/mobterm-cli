@@ -102,13 +102,14 @@ jobs:
           if [[ "$RACE" == true ]]; then flags+=(-race); fi
           if [[ "$SHORT" == true ]]; then flags+=(-short); fi
           go test -count=1 -timeout="$TEST_TIMEOUT" -json "${flags[@]}" ./... | python3 scripts/go-test-report.py
-      - if: inputs.full || inputs.integration
+      # The dedicated compatibility job covers these hosts at the same minimum.
+      - if: (inputs.full || inputs.integration) && matrix.runner != 'ubuntu-24.04' && matrix.runner != 'macos-15-intel'
         run: go build -trimpath -o mobterm-cli .
-      - name: Real historical Agent sample
-        if: inputs.full || inputs.integration
+      - name: Real minimum Agent sample
+        if: (inputs.full || inputs.integration) && matrix.runner != 'ubuntu-24.04' && matrix.runner != 'macos-15-intel'
         uses: ./.github/actions/agent-sample
         with:
-          sample: historical
+          sample: minimum
 
   compatibility:
     name: Agent compatibility (${{ matrix.sample }}, ${{ matrix.runner }})
@@ -122,7 +123,7 @@ jobs:
             runner: ubuntu-24.04
           - sample: current
             runner: ubuntu-24.04
-          - sample: macos-config
+          - sample: minimum
             runner: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +137,7 @@ jobs:
         with:
           sample: ${{ matrix.sample }}
       - name: Real asdf and Node launcher isolation
-        if: matrix.sample == 'minimum'
+        if: matrix.sample == 'minimum' && runner.os == 'Linux'
         run: python3 tests/asdf_probe_test.py --binary ./mobterm-cli --work-dir "$RUNNER_TEMP/mobterm-asdf-probe"
       - name: Install official TUI compatibility endpoints
         env:

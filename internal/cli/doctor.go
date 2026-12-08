@@ -23,7 +23,7 @@ import (
 
 func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnostic io.Writer) int {
 	if slices.Equal(args, []string{"--protocol"}) {
-		printJSON(out, map[string]any{"v": 1, "doctor_protocols": []int{1}})
+		printJSON(out, map[string]any{"v": 1, "doctor_protocols": []int{1}, "support_policy": agentSupportPolicy})
 		return 0
 	}
 	var o doctorOptions
@@ -243,6 +243,9 @@ func doctorNextStep(c doctor.Finding) string {
 	case "native_review_required":
 		return "Review the installed hooks and trust choices in Codex /hooks."
 	case "unsupported":
+		if c.ID == "agent.discovery" && c.Details["minimum_version"] != "" {
+			return fmt.Sprintf("Update %s to version %s or later.", c.Scope, c.Details["minimum_version"])
+		}
 		return "Check the Agent compatibility requirements for this integration."
 	case "version_unconfirmed":
 		return "Run an online Doctor check to verify the Agent version."

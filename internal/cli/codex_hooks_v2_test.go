@@ -11,16 +11,6 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-func TestCodexNativeVersionGate(t *testing.T) {
-	for _, sample := range []struct {
-		version string
-		want    bool
-	}{{"codex-cli 0.100.0", false}, {"codex-cli 0.163.0", false}, {"codex-cli 0.166.0", true}, {"codex-cli 0.166.0-beta", false}, {"codex-cli 0.167.0", true}, {"0.166.0", false}} {
-		if got := codexNativeVersion(sample.version); got != sample.want {
-			t.Fatalf("%s: %v", sample.version, got)
-		}
-	}
-}
 func TestCodexNativeOneTransactionPreservesOtherHooksAndNotify(t *testing.T) {
 	original := []byte("# keep\nnotify=['other','--arg'] # exact\n[[hooks.PreToolUse]]\nmatcher='Bash'\n[[hooks.PreToolUse.hooks]]\ntype='command'\ncommand='third-party' # keep hook\n")
 	after, r, err := editCodexWithNative(original, "install", "/tmp/config.toml", "/opt/bin/mobterm-cli", HookRecord{}, true)
@@ -83,7 +73,7 @@ func TestCodexNativeOldVersionKeepsLegacyNotify(t *testing.T) {
 
 func TestCodexNativeInstalledTransactionAndHealth(t *testing.T) {
 	s, bin := discoveryEnvironment(t)
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nprintf 'codex-cli 0.166.0\\n'\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nprintf 'codex-cli 0.171.0\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	exe, _ := os.Executable()

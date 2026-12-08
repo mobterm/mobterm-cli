@@ -16,7 +16,7 @@ import (
 	"github.com/mobterm/mobterm-cli/adapters"
 )
 
-const nativeAdapterRevision = 6
+const nativeAdapterRevision = 7
 
 type nativeOwnedFile struct {
 	SHA         string `json:"sha256"`
@@ -301,6 +301,10 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 	return changeNativeHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
 func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, confirmed *uninstallHookInput) error {
+	finishOnly := action == finishPendingInstall
+	if finishOnly {
+		action = "install"
+	}
 	if action != "install" && action != "uninstall" {
 		return errors.New("use hooks install or uninstall")
 	}
@@ -318,7 +322,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	if err := nativeRealParents(filepath.Join(s.Dir, "ownership")); err != nil {
 		return err
 	}
-	unlock, err := s.lock(ctx)
+	unlock, err := s.lockHookChange(ctx, agent, "adapter", finishOnly)
 	if err != nil {
 		return err
 	}
@@ -333,6 +337,9 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	owned := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if finishOnly && (!owned || r.Pending != "install") {
+		return errNoPendingInstall
 	}
 	if owned {
 		if action == "install" && r.ReconcileVersion != "" && r.ReconcileVersion != version {

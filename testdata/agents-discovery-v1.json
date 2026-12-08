@@ -3,14 +3,14 @@
     "claude": {
       "actual_version": "2.1.330 (Claude Code)",
       "installed": true,
-      "minimum_version": "2.0.36",
+      "minimum_version": "2.1.326",
       "needs_input": [
         "permission_prompt",
         "elicitation_dialog"
       ],
       "probe_status": "ok",
       "supported": true,
-      "supported_range": ">=2.0.36",
+      "supported_range": ">=2.1.326",
       "turn_completed": "native idle_prompt after user prompt; delayed by Claude",
       "validation_reference": "2.1.330",
       "version": "2.1.330",
@@ -22,19 +22,19 @@
     "codex": {
       "actual_version": "codex-cli 0.171.0",
       "installed": true,
-      "minimum_version": "0.100.0",
+      "minimum_version": "0.171.0",
       "needs_input": false,
       "probe_status": "ok",
       "reason": "PermissionRequest is pre-decision; no verified external human-wait event",
       "supported": true,
-      "supported_range": ">=0.100.0",
+      "supported_range": ">=0.171.0",
       "turn_completed": "agent-turn-complete",
       "validation_reference": "0.171.0",
       "version": "0.171.0",
       "version_role": "validation_reference",
       "run_state": "requires_v2_and_loaded_adapter",
       "mobile_approval": "default_off",
-      "state_validation_reference": "0.166.0",
+      "state_validation_reference": "0.171.0",
       "native_trust": "review_required"
     },
     "opencode": {
@@ -42,14 +42,14 @@
       "adapter_revision": 2,
       "installed": true,
       "managed_hooks": true,
-      "minimum_version": "2.0.0",
+      "minimum_version": "2.0.6",
       "needs_input": [
         "permission.asked",
         "form.created"
       ],
       "probe_status": "ok",
       "supported": true,
-      "supported_range": ">=2.0.0",
+      "supported_range": ">=2.0.6",
       "turn_completed": "session.execution.succeeded: visible root only",
       "validation_reference": "2.3.2",
       "version": "2.3.2",
@@ -63,14 +63,14 @@
       "adapter_revision": 2,
       "installed": true,
       "managed_hooks": true,
-      "minimum_version": "1.1.0",
+      "minimum_version": "1.5.1",
       "needs_input": [
         "ui_prompt_start"
       ],
       "probe_status": "ok",
       "reason": "UI prompt observation only; no generic approval reply",
       "supported": true,
-      "supported_range": ">=1.1.0",
+      "supported_range": ">=1.5.1",
       "turn_completed": "agent_settled: aborted=false in TUI",
       "validation_reference": "1.6.0",
       "version": "1.6.0",
@@ -145,5 +145,6 @@
   },
   "scope": "agents",
   "v": 1,
-  "version": "dev"
+  "version": "dev",
+  "support_policy": "agent_full_integration_v1"
 }

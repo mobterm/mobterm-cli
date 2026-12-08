@@ -131,13 +131,6 @@ func (c doctorComponent) plan(ctx context.Context, s Store, exe string, p agentP
 		tx, _, row := planClassicReconcile(s, c.agent, path, exe, p)
 		return row, tx, c.classicFiles(s, tx)
 	}
-	policy := agentCompatibilities[c.agent]
-	if c.agent == "claude" {
-		policy.minimum = minimums.Reply[c.agent]
-	}
-	if policy.evaluate(p.actual) != "" {
-		return nativeComponent("skipped", "unsupported"), nil, nil
-	}
 	path, err := nativeConfigPath(c.agent)
 	if err != nil {
 		return nativeComponent("attention", "ownership_conflict"), nil, nil
@@ -287,6 +280,10 @@ func doctorAgentChecks(s Store, exe string, o doctorOptions) []doctor.Check {
 			}
 			if !o.Offline && needsVersion {
 				probe = probeAgent(ctx, agent)
+				r.Details = map[string]string{"minimum_version": minimums[agent].String(), "support_policy": agentSupportPolicy}
+				if probe.status == probeOK && probe.reason != "unknown_output" {
+					r.Details["actual_version"] = probe.actual
+				}
 				if probe.status != probeOK || probe.reason == "unknown_output" {
 					r.Status, r.Reason = "warn", "probe_failed"
 				} else if probe.reason != "" {

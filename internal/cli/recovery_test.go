@@ -185,6 +185,25 @@ func classicFixture(t *testing.T, agent string) (Store, string, []byte, []byte, 
 	}
 	return s, path, original, installed, record
 }
+func assertFinishPendingInstall(t *testing.T, s Store, agent string) {
+	t.Helper()
+	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	t.Setenv("PATH", t.TempDir()) // A genuine old duty remains reachable after host removal.
+	args := []string{"hooks", "install", "--finish-pending", "--agent", agent, "--json"}
+	var out, diag bytes.Buffer
+	if code := run(args, nil, &out, &diag); code != 0 {
+		t.Fatal(diag.String(), out.String())
+	}
+	var receipt map[string]any
+	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil || receipt["recovered"] != true || receipt["ok"] != true || receipt["action"] != "install" {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	if code := run(args, nil, &out, &diag); code == 0 {
+		t.Fatal("a repeated recovery must not start a new install")
+	}
+}
+
 func TestClassicHookJournalResumesEveryCommitBoundary(t *testing.T) {
 	for _, agent := range []string{"codex", "claude"} {
 		for _, action := range []string{"install", "uninstall"} {
@@ -255,7 +274,12 @@ func TestClassicHookJournalResumesEveryCommitBoundary(t *testing.T) {
 					if changeHooks(context.Background(), s, agent, opposite, path, "/bin/mobterm-cli", false) == nil {
 						t.Fatal("opposite operation skipped pending intent")
 					}
-					if err := changeHooks(context.Background(), Store{s.Dir}, agent, action, path, "/bin/mobterm-cli", false); err != nil {
+					if action == "install" && stage == "journal" {
+						assertFinishPendingInstall(t, s, agent)
+						if agent == "claude" && nativeHooksInstalled(s, agent) {
+							t.Fatal("recovering classic hooks installed the unrelated reply Mod")
+						}
+					} else if err := changeHooks(context.Background(), Store{s.Dir}, agent, action, path, "/bin/mobterm-cli", false); err != nil {
 						t.Fatal(err)
 					}
 					actual, _ := os.ReadFile(path)
@@ -416,6 +440,14 @@ func TestNativePendingRecoveryActionsRemainReachable(t *testing.T) {
 			}
 			if err = changeHooks(context.Background(), s, agent, "uninstall", "", cli, false); err != nil {
 				t.Fatal("safe uninstall of pending install unavailable", err)
+			}
+			record.Executable = cli
+			if err = s.writeJSON(nativeRecordName(agent), record); err != nil {
+				t.Fatal(err)
+			}
+			assertFinishPendingInstall(t, s, agent)
+			if !nativeHooksInstalled(s, agent) {
+				t.Fatal("native transaction did not finish")
 			}
 		})
 	}

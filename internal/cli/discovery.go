@@ -8,7 +8,7 @@ import (
 // agentDiagnostics only probes isolated runtimes and reads owned hook configuration.
 // It must never initialize installation identity or access pairs, outbox or API.
 func agentDiagnostics(ctx context.Context, s Store) map[string]any {
-	result := map[string]any{}
+	result := map[string]any{"support_policy": agentSupportPolicy}
 	result["capabilities"] = map[string]any{"codex": map[string]any{"turn_completed": "agent-turn-complete", "needs_input": false, "reason": "PermissionRequest is pre-decision; no verified external human-wait event"}, "claude": map[string]any{"turn_completed": "native idle_prompt after user prompt; delayed by Claude", "needs_input": []string{"permission_prompt", "elicitation_dialog"}}, "herdr": map[string]any{"minimum_version": herdrMinimumVersion.String(), "source": "native Agent hooks only"}, "tmux": map[string]any{"minimum_version": tmuxMinimumVersion}}
 	type probeResult struct {
 		agent string
@@ -27,7 +27,6 @@ func agentDiagnostics(ctx context.Context, s Store) map[string]any {
 		}
 		c["state_validation_reference"] = agentCompatibilities[agent].reference
 		if agent == "codex" {
-			c["state_validation_reference"] = "0.166.0"
 			c["native_trust"] = "review_required"
 		}
 	}

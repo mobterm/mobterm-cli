@@ -32,7 +32,10 @@ Mobterm state untouched and makes no notification API request:
 mobterm-cli status --agents-json
 ```
 
-Check the detected executable, version and configuration separately. A failed
+Check the detected version against the Agent’s [complete integration minimum](compatibility.md#notification-version-policy-and-fixed-samples).
+If it is too old, update the Agent before installing or repairing its integration.
+Existing notification history, configuration inspection and uninstall remain available.
+If the App asks for an updated Mobterm CLI, upgrade it on that host and check again. A failed
 probe needs investigation even if the executable exists. Choose your Agent in
 the App or install its integration on the host. For example, for Codex:
 

@@ -78,7 +78,7 @@ func TestReconcileClassicPreservesCodexIntent(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			s, path, exe := codexLayoutEnvironment(t)
 			jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
-			if err := changeClassicHooks(context.Background(), s, "codex", "install", path, exe, true, nil); err != nil {
+			if err := changeClassicHooks(context.Background(), s, "codex", "install", path, exe, true); err != nil {
 				t.Fatal(err)
 			}
 			var r HookRecord
@@ -217,7 +217,7 @@ func TestReconcileClassicPending(t *testing.T) {
 				}
 			}
 			before, _ := os.ReadFile(filepath.Join(s.Dir, hookTransactionName("codex")))
-			if stage == "other_version" && changeClassicHooks(context.Background(), s, "codex", "install", tx.Path, exe, false, nil) == nil {
+			if stage == "other_version" && changeClassicHooks(context.Background(), s, "codex", "install", tx.Path, exe, false) == nil {
 				t.Fatal("explicit install replayed a migration from a different release")
 			}
 			for _, check := range []bool{true, false} {

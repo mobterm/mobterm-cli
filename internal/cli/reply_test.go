@@ -128,7 +128,7 @@ func newReplyFixtureWithStorage(t *testing.T, storage string) replyFixture {
 			t.Fatal(err)
 		}
 	}
-	input := replyWaitInput{"1.5.2", "original_session", "original_run", "original_event", "activation_id", time.Now().Unix() + 295, storage, "native-assistant-entry"}
+	input := replyWaitInput{Version: "1.5.2", Session: "original_session", Run: "original_run", Event: "original_event", Instance: "activation_id", Expires: time.Now().Unix() + 295, Storage: storage, Turn: "native-assistant-entry"}
 	// Registration precedes the completion observation; it must not emit a notification itself.
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -196,7 +196,7 @@ func TestReplyCrossPairClaimAndReceipts(t *testing.T) {
 	ctx := context.Background()
 	for i, p := range fx.pairs {
 		got, err := replyRequest(ctx, fx.s, fx.api, p, "inspect", fx.frames[i])
-		if err != nil || got.State != "eligible" || got.OpportunityExpires != fx.record.Expires || got.Expires > got.OpportunityExpires {
+		if err != nil || got.SupportPolicy != agentSupportPolicy || got.State != "eligible" || got.OpportunityExpires != fx.record.Expires || got.Expires > got.OpportunityExpires {
 			t.Fatalf("inspect %v %#v", err, got)
 		}
 	}
@@ -429,7 +429,7 @@ func TestReplyCommandsExerciseImmutableSourceAndNativeClaim(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &conf); err != nil || conf.Activations["pi"] != 3 {
 		t.Fatal("CLI did not report configured generation", err)
 	}
-	input := replyWaitInput{"1.5.1", "second-session", "second-run", "second-event", "second-activation", time.Now().Unix() + 100, "", ""}
+	input := replyWaitInput{Version: "1.5.1", Session: "second-session", Run: "second-run", Event: "second-event", Instance: "second-activation", Expires: time.Now().Unix() + 100}
 	p := fx.pairs[0]
 	l := fx.l
 	logical, err := logicalSession("pi", input.Session)
@@ -687,7 +687,7 @@ func TestReplyNativeCompletionRendezvous(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f := replyWaitInput{tc.version, "fixture-session", "fixture-run", "fixture-event", "fixture-activation", time.Now().Unix() + 280, "", ""}
+			f := replyWaitInput{Version: tc.version, Session: "fixture-session", Run: "fixture-run", Event: "fixture-event", Instance: "fixture-activation", Expires: time.Now().Unix() + 280}
 			emit := func(payload map[string]any) {
 				t.Helper()
 				raw, _ := json.Marshal(payload)
@@ -711,6 +711,10 @@ func TestReplyNativeCompletionRendezvous(t *testing.T) {
 					event, start = "session.execution.succeeded", "session.execution.started"
 				}
 				packet := map[string]any{"runtime_version": tc.version, "adapter_revision": 2, "session_id": f.Session, "run_id": f.Run, "instance_id": f.Instance, "event_id": "start", "event": start}
+				if tc.agent == "opencode" {
+					f.ServerVersion = tc.version
+					packet["server_version"] = tc.version
+				}
 				emit(packet)
 				packet["event_id"] = f.Event
 				packet["event"] = event
@@ -770,7 +774,7 @@ func TestVisibleNoticeOrderAndAudienceAtSSHEntry(t *testing.T) {
 	check := func(pairIndex int, want string) {
 		t.Helper()
 		result, err := replyRequest(ctx, fx.s, fx.api, fx.pairs[pairIndex], "latest", fx.frames[pairIndex])
-		if err != nil || result.State != "unavailable" || result.Reason != want {
+		if err != nil || result.SupportPolicy != agentSupportPolicy || result.State != "unavailable" || result.Reason != want {
 			t.Fatalf("pair %d: %s, %v", pairIndex, result.Reason, err)
 		}
 	}

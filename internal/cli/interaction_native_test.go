@@ -101,12 +101,13 @@ func TestOpenCodeNativePrimitiveFields(t *testing.T) {
 	}
 }
 func TestNativeInteractionVersionAndIDs(t *testing.T) {
-	for agent, version := range map[string]string{"codex": "0.166.0", "claude": "2.1.316", "opencode": "2.2.5", "pi": "1.4.0"} {
-		if !nativeInteractionVersion(agent, version) || nativeInteractionVersion(agent, version+"-beta") {
+	for agent, minimum := range minimums {
+		version := minimum.String()
+		if !runtimeVersionSupported(agent, version) || runtimeVersionSupported(agent, version+"-beta") {
 			t.Fatal(agent)
 		}
 	}
-	if nativeInteractionVersion("claude", "2.1.282") || !nativeInteractionID("parent/child/call") || nativeInteractionID("call\nnext") {
+	if runtimeVersionSupported("claude", "2.1.282") || !nativeInteractionID("parent/child/call") || nativeInteractionID("call\nnext") {
 		t.Fatal("invalid native capability boundary")
 	}
 }
@@ -176,24 +177,50 @@ func TestCodexMCPApprovalAndOpenCodeLegacyScope(t *testing.T) {
 	}
 }
 
+func TestOpenCodeServerRequiredForNewResponsibilities(t *testing.T) {
+	s := testStore(t)
+	floor := minimums["opencode"].String()
+	for _, server := range []string{"", "1.0.0", floor + "-rc.1", "invalid"} {
+		event := map[string]any{"adapter_revision": 2, "runtime_version": floor, "event": "session.execution.succeeded",
+			"session_id": "original", "event_id": "occurrence", "instance_id": "instance", "run_id": "run"}
+		if server != "" {
+			event["server_version"] = server
+		}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = parseActivity(context.Background(), s, "opencode", raw); err == nil || !strings.HasPrefix(err.Error(), "opencode_server_version_") {
+			t.Fatalf("new activity accepted or misclassified server %q: %v", server, err)
+		}
+		_, err = replyRegistration(s, "opencode", replyWaitInput{Version: floor, ServerVersion: server}, Locator{}, true)
+		if err == nil || !strings.HasPrefix(err.Error(), "opencode_server_version_") {
+			t.Fatalf("new reply accepted or misclassified server %q: %v", server, err)
+		}
+	}
+	// A persisted source from a previous helper has no server evidence.
+	record := replyRecord{Agent: "opencode", RuntimeVersion: floor}
+	if got := replyOpportunityReason(s, record, true); got != "opencode_server_version_unconfirmed" {
+		t.Fatalf("unclaimed legacy source: %s", got)
+	}
+}
+
 func TestNativeCapabilityMinimums(t *testing.T) {
-	for _, policy := range []map[string]stableVersion{minimums.Reply, minimums.Interaction} {
-		for agent, minimum := range policy {
-			next := minimum
-			next[2]++
-			for _, v := range []string{minimum.String(), minimum.String() + "+build.04", next.String(), next.String() + "-rc.3+build", "15.2.0-preview"} {
-				if !runtimeAtLeast(policy, agent, v) {
-					t.Fatalf("%s refused %s", agent, v)
-				}
+	for agent, minimum := range minimums {
+		next := minimum
+		next[2]++
+		for _, v := range []string{minimum.String(), minimum.String() + "+build.04", next.String(), next.String() + "-rc.3+build", "15.2.0-preview"} {
+			if !runtimeVersionSupported(agent, v) {
+				t.Fatalf("%s refused %s", agent, v)
 			}
-			for _, v := range []string{"", "0.0.1", minimum.String() + "-rc.1", "15.2.0-alpha.01", "15.2.0-preview..7", "v15.2.0", "15.2.0+", "15.2.0\n"} {
-				if runtimeAtLeast(policy, agent, v) {
-					t.Fatalf("%s accepted %q", agent, v)
-				}
+		}
+		for _, v := range []string{"", "0.0.1", minimum.String() + "-rc.1", "15.2.0-alpha.01", "15.2.0-preview..7", "v15.2.0", "15.2.0+", "15.2.0\n"} {
+			if runtimeVersionSupported(agent, v) {
+				t.Fatalf("%s accepted %q", agent, v)
 			}
 		}
 	}
-	if ordinaryReplyVersion("codex", "99.0.0") || ordinaryReplyVersion("new-agent", "99.0.0") {
+	if runtimeVersionSupported("new-agent", "99.0.0") {
 		t.Fatal("ordinary reply needs an implemented adapter")
 	}
 }
@@ -202,7 +229,7 @@ func TestRunningClaudeCannotBorrowPATHVersion(t *testing.T) {
 	claudeNotifyEnvironment(t)
 	t.Setenv("FIXTURE_CLAUDE_VERSION", "99.1.0 (Claude Code)")
 	t.Setenv("CLAUDE_PID", "1")
-	if v := runningClaudeVersion(context.Background()); v != "" {
+	if v := runningClassicVersion(context.Background(), testStore(t), "claude"); v != "" {
 		t.Fatalf("accepted unrelated binary %s", v)
 	}
 }
@@ -257,7 +284,7 @@ func TestOpenCodeDenyScopeBoundToServerAndNativeRequest(t *testing.T) {
 		{"2.3.2", "session", "", "", false}, {"2.3.2", "unassociated", `,"source":null`, "", false},
 		{"2.3.2", "message", `,"source":{"type":"tool","id":"tool","messageID":"other"}`, "step", false},
 		{"2.3.2", "message", `,"source":{"type":"tool","id":"tool","messageID":"step","extra":true}`, "step", false},
-		{"2.3.3", "session", "", "", false}, {"2.3.2-rc.1", "unassociated", "", "", false}, {"3.0.0", "session", "", "", false},
+		{"2.3.3", "session", "", "", false}, {"2.3.2-rc.1", "unassociated", "", "", true}, {"2.3.1-rc.1", "session", "", "", false}, {"2.3.1+build", "unassociated", "", "", true}, {"3.0.0", "unassociated", "", "", true}, {"3.0.0", "session", "", "", false},
 	} {
 		host.ServerVersion = tc.version
 		saveHost(host)

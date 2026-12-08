@@ -107,8 +107,8 @@ The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request 
 | --- | --- |
 | Documentation | Public boundary and the compatibility document's Go contract. Changes to README, LICENSE and THIRD_PARTY also require the distribution packages. |
 | Daily | Linux amd64 short Race suite, macOS ARM short ordinary suite, real tmux on both, formatting, vet, adapter contracts, four release-target builds and native installation on the two primary hosts. |
-| Integration | The two primary hosts run unshortened suites, the historical Agent sample and installers. Additional Linux minimum/current and Intel macOS configuration jobs exercise official hosts. |
-| Full | All eight native environments above run the unshortened Race suite, real tmux, historical Agent and native installer. The additional fixed Agent samples and adapter contracts also run. |
+| Integration | The two primary hosts run unshortened suites, the minimum Agent sample and installers. Additional Linux minimum/current and Intel macOS configuration jobs exercise official hosts. |
+| Full | All eight native environments above run the unshortened Race suite, real tmux, minimum Agent sample and native installer. The additional fixed Agent samples and adapter contracts also run. |
 
 The [change planner](../scripts/ci_plan.py) evaluates both sides of a rename and expands Agent, platform and shared input changes. Unknown paths and changes to the workflows or toolchain select full validation. For a push, the comparison starts at a successful ancestor on the same branch whose CI gate recorded code validation. A docs-only or cancelled run cannot establish that baseline. With insufficient history the planner selects full coverage. The stable **CI gate** requires the public scan and the selected checks to succeed.
 
@@ -118,11 +118,11 @@ A stable tag in the official repository runs [release validation](../.github/wor
 
 ## Agent lifecycle on Linux and macOS
 
-The full profile selects the historical Agent sample on all eight native runners. Linux also tests
-the minimum and current samples, and the Intel macOS configuration job uses
-`macos-config`. Exact Agent versions are in the
-[sample manifest](../testdata/compatibility-samples.json). Go fixtures cover
-the Codex notification floor on both systems.
+Linux checks the four full integration minimums and fixed references. On Intel
+macOS the minimum sample also exercises native configuration and adapter loading.
+The full profile checks the Codex and Claude minimums on all eight native
+environments, reusing results on overlapping hosts. See the
+[sample manifest](../testdata/compatibility-samples.json).
 
 To reproduce the minimum Linux lifecycle or macOS configuration load/unload
 check with isolated Agent installations:
@@ -135,7 +135,7 @@ check with isolated Agent installations:
   mkdir -p "$work/home"
   go build -trimpath -o "$work/mobterm-cli" .
   case "$(uname -s)" in
-    Darwin) sample=macos-config; set -- --config-only --agent-prefix "$work/agents" ;;
+    Darwin) sample=minimum; set -- --config-only --agent-prefix "$work/agents" ;;
     Linux)  sample=minimum; set -- ;;
     *) exit 1 ;;
   esac
@@ -149,8 +149,7 @@ check with isolated Agent installations:
 )
 ```
 
-Use `sample=current` for the other Linux endpoint or `sample=historical` for
-the native jobs. On macOS the selector refuses Codex samples before 0.119.0.
+Use `sample=current` for the fixed reference endpoint. On macOS the selector refuses Codex samples before 0.119.0.
 The harness checks the prefix, package, binary signature and execution policy
 before probing the version. If it reports a mismatched installation, repeat
 with a fresh prefix and the pinned macOS configuration sample. If system

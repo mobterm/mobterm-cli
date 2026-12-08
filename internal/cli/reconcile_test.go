@@ -219,7 +219,7 @@ func TestOwnedConfigFileDiagnostics(t *testing.T) {
 	} {
 		t.Run(tc.change, func(t *testing.T) {
 			s, path, exe := codexLayoutEnvironment(t)
-			if err := changeClassicHooks(context.Background(), s, "codex", "install", path, exe, true, nil); err != nil {
+			if err := changeClassicHooks(context.Background(), s, "codex", "install", path, exe, true); err != nil {
 				t.Fatal(err)
 			}
 			switch tc.change {

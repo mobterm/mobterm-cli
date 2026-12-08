@@ -12,19 +12,23 @@ import (
 )
 
 type replyWaitInput struct {
-	Version  string `json:"runtime_version"`
-	Session  string `json:"session_id"`
-	Run      string `json:"run_id"`
-	Event    string `json:"event_id"`
-	Instance string `json:"instance_id"`
-	Expires  int64  `json:"expires_at"`
-	Storage  string `json:"storage,omitempty"`
-	Turn     string `json:"turn,omitempty"`
+	Version       string `json:"runtime_version"`
+	Session       string `json:"session_id"`
+	Run           string `json:"run_id"`
+	Event         string `json:"event_id"`
+	Instance      string `json:"instance_id"`
+	Expires       int64  `json:"expires_at"`
+	Storage       string `json:"storage,omitempty"`
+	Turn          string `json:"turn,omitempty"`
+	ServerVersion string `json:"server_version,omitempty"`
 }
 
 func replyRegistration(s Store, agent string, f replyWaitInput, l Locator, renewable bool) (replyRecord, error) {
 	now := time.Now().Unix()
-	if f.Expires <= now || f.Expires > now+300 || !ordinaryReplyVersion(agent, f.Version) || l.validate() != nil || l.OccupantID == "" {
+	if err := nativeRuntimeVersionError(agent, f.Version, f.ServerVersion); err != nil {
+		return replyRecord{}, err
+	}
+	if f.Expires <= now || f.Expires > now+300 || l.validate() != nil || l.OccupantID == "" {
 		return replyRecord{}, errors.New("reply_opportunity_unavailable")
 	}
 	for _, id := range []string{f.Session, f.Run, f.Event, f.Instance} {
@@ -32,7 +36,7 @@ func replyRegistration(s Store, agent string, f replyWaitInput, l Locator, renew
 			return replyRecord{}, errors.New("invalid_native_reply_identity")
 		}
 	}
-	r := replyRecord{V: 1, Renewable: renewable, Agent: agent, Session: f.Session, Run: f.Run, Instance: f.Instance, Locator: l, PID: os.Getpid(), ParentPID: replyParent(agent), Expires: f.Expires, State: "pending", OwnerToken: randomID(), Pairs: map[string]string{}}
+	r := replyRecord{V: 1, RuntimeVersion: f.Version, ServerVersion: f.ServerVersion, Renewable: renewable, Agent: agent, Session: f.Session, Run: f.Run, Instance: f.Instance, Locator: l, PID: os.Getpid(), ParentPID: replyParent(agent), Expires: f.Expires, State: "pending", OwnerToken: randomID(), Pairs: map[string]string{}}
 	var err error
 	base, err := logicalSession(agent, f.Session)
 	if err != nil {

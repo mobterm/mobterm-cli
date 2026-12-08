@@ -4,33 +4,54 @@ The [Pair remote access profile](remote-access-v1.md) lists supported actions an
 
 ## Reading scope
 
-The table records fixed notification references as of November 23, 2026.
-Each action also checks its runtime capabilities. The [minimum-version evidence](#minimum-version-evidence) records the source and package investigations behind the floors. Dated mixed-version and ownership sections still apply to the combinations they describe.
-For current v2 observation and legacy approval behavior, see
-[negotiated state and approval](#negotiated-state-and-approval-2026-10-31); for
-new request/answer actions, use the per-action minimum versions and runtime schemas in
-[native interactions](native-interactions.md). Codex completion remains native
-`notify`. A Stop hook can request that the same turn continue.
+Each Agent has one minimum stable release for its complete Mobterm integration.
+The [native interaction guide](native-interactions.md) lists the actions implemented
+for each Agent and their runtime conditions.
 
 ## Notification version policy and fixed samples
 
-Install, notify and status share one local SemVer
-policy without a registry query. Versions at or above the
-minimum can use the existing adapter, with no mechanical upper limit. Every event
-must still satisfy the field, semantic, target and pairing checks. A future version
-passing the gate is **not** a claim that its event contract has been tested.
+The same local SemVer policy covers setup, discovery, notification, interaction
+and reply. The CLI checks the actual native process at the boundary where it
+takes on a new operation. Version eligibility, managed configuration, loaded
+hooks, grants and a live source are separate facts. A newer compatible version
+requires no new CLI release. A changed native contract can still make a specific
+action unavailable.
 
-| Agent | Minimum stable | Historical regression | Current reference (2026-11-23) |
-| --- | --- | --- | --- |
-| Codex | 0.100.0 | 0.162.1 | 0.171.0 |
-| Claude Code | 2.0.36 | 2.1.282 | 2.1.330 |
-| OpenCode | 2.0.0 | — | 2.3.2 (V2) |
-| Pi coding-agent | 1.1.0 | — | 1.6.0 |
+| Agent | Full integration minimum | Fixed reference |
+| --- | --- | --- |
+| Codex | 0.171.0 | 0.171.0 |
+| Claude Code | 2.1.326 | 2.1.330 |
+| OpenCode V2 | 2.0.6 | 2.3.2 |
+| Pi coding-agent | 1.5.1 | 1.6.0 |
 
-The interaction floors are Codex 0.166.0, Claude 2.1.316, OpenCode 2.2.5 and
-Pi 1.4.0. Ordinary replies require Claude 2.1.326, OpenCode 2.2.5 or Pi 1.5.1.
-Codex conversation append requires a shared daemon reporting at least 0.171.0 and a verified native queue. The host and schema checks still apply to
-each native action. See [capability minimums](../adapters/minimums.json).
+OpenCode checks both the TUI version and the running server’s version. After a
+CLI upgrade, reconcile the installed TUI plugin and restart the TUI so events
+include both `runtime_version` and `server_version`. A plugin still loaded
+from before the upgrade cannot start new notification, interaction or reply
+work with the new CLI. After a CLI rollback, reconcile with the selected CLI
+and reload its matching plugin. Existing bodies, receipts and uninstall remain
+available across the change.
+
+The [production minimums](../adapters/minimums.json) drive the CLI and its
+installed adapters. When a new integrated feature needs a later stable release,
+update the Agent's single minimum, its boundary evidence and the test samples.
+These fixed references identify tested releases, not the latest releases or
+an upper bound.
+
+- Codex 0.170 already exposed the shared daemon queue. [0.171's turn reconciliation](https://github.com/openai/codex/pull/61801)
+  keeps a delayed terminal event from an old turn from cancelling the new turn's approval.
+  Append requires the shared daemon and a verified original thread.
+- Claude 2.1.326 introduced the [Mod session identity](https://github.com/anthropics/claude-code/blob/bc1e8a88cb447f43697e848d991efed6cac2a64c/mods/types/claude-code.d.ts)
+  needed to bind a reply to the transcript and original prompt. A user or
+  organization may still disable loading the Mod.
+- OpenCode 2.0.6 introduced [server.info](https://github.com/anomalyco/opencode/commit/ab3566ab82f18ef192f942a07f46a3df53ddc30a)
+  with the native server version and PID used to bind the visible TUI to the
+  serving process. [2.0.5 only exposes server.status](https://github.com/anomalyco/opencode/blob/79169fe966d58fb0e0a5e41133716184a0ab4ca6/packages/protocol/src/groups/server.ts). The adapter
+  also requires the original session location, durable execution, Form and
+  Permission APIs and a queued input with a correlated delivery event.
+- Pi 1.5.1 [serializes prompt preflight with tree navigation](https://github.com/earendil-works/pi/pull/9155).
+  This protects a submitted follow-up against concurrent context switches inside
+  the native host. The optional extension-owned tool gate requires separate consent.
 
 The November source references are the [Codex hook runtime](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/core/src/hook_runtime.rs),
 [Claude Code public Mod types](https://github.com/anthropics/claude-code/blob/e791a1c41eee7504672a109fd6eb66b11566b8a1/mods/types/claude-code.d.ts),
@@ -47,16 +68,10 @@ this document; CI reads that manifest. Change these together when intentionally
 changing the minimum or recording a new validation reference. No CLI release is
 needed merely to unlock a higher stable Agent version using the same contract.
 
-For real npm tests, Linux exercises the semantic minimum and current endpoints.
-The macOS Intel `macos-config` sample overrides only Codex to 0.171.0. The full
-[CI profile](validation.md#native-ci-runners) runs the historical pair on all eight native environments.
-The integration profile exercises the pair on the two primary hosts. OpenAI identifies
-0.119.0 as the first Codex CLI with the updated macOS signing certificate,
-and May 8, 2026 as the revocation date for the old certificate. macOS real
-test selection rejects all earlier versions before installation. The runner
-also verifies the selected native file and requires macOS to accept it
-before running even `--version`. The 0.100.0 notification floor and its
-resume-safe thread/turn requirements apply across platforms.
+The [CI profile](validation.md#native-ci-runners) selects official fixed
+minimum and reference samples. macOS additionally checks the native file’s
+digest, signature, notarization and execution policy before launching Codex.
+Real test selection rejects Codex versions before the 0.119.0 signing change.
 [OpenAI certificate incident report](https://openai.com/index/axios-developer-tool-compromise/)
 
 When replacing a macOS execution sample, update the matching npm launcher and
@@ -117,7 +132,10 @@ The actual Agent uses a disposable HOME, cwd, CODEX_HOME, CLAUDE_CONFIG_DIR and
 XDG_CONFIG_HOME, with updates/nonessential traffic disabled. No authentication or
 project files are copied into it. Claude 2.0.36's version bootstrap
 otherwise migrates `~/.claude.json`; probe isolation prevents that native side
-effect on user configuration. No probe state/cache is retained. Install refuses
+effect on user configuration. Discovery discards the temporary probe state. A running Codex or Claude classic
+hook uses the verified parent process instead of a fresh PATH selection. With a
+private installation store, successive hooks reuse the last host version for
+that Agent only when PID, process birth and executable identity still match. Install refuses
 before configuration or ownership writes. Uninstall never requires a present or compatible Agent.
 
 ### Legacy v1 event mapping
@@ -140,22 +158,15 @@ tmux release suffixes such as `3.2a` are patch revisions. Herdr prereleases sort
 
 ## Verification scope
 
-Earlier fixed release references (2026-10-16):
+Historical notification-only references (2026-10-16):
 [Codex 0.163.0](https://github.com/openai/codex/releases/tag/rust-v0.163.0),
 [Claude Code 2.1.301](https://github.com/anthropics/claude-code/releases/tag/v2.1.301).
 They are pinned references, not a production ceiling. No claim is made that every
 intermediate release was executed. Source/package evidence, synthetic encrypted
 regressions, real configuration loading, native runtime events and actual phone
 delivery measure different behaviors. The [verification guide](validation.md)
-lists the tests for each layer. Codex 0.100.0 can be rejected by macOS before
-version or configuration loading. Use the Linux minimum sample for its real
-configuration path.
-
-For a new validation, use the [platform-specific real test command](validation.md#agent-lifecycle-on-linux-and-macos).
-The macOS configuration result covers the actual accepted package, with its
-version and digest recorded by the runner. The Go launcher and version
-fixtures retain controlled coverage for 0.100.0, below-floor versions and
-malformed output without launching a historical macOS executable.
+lists the tests for each layer. For current runs, see the
+[platform-specific real test command](validation.md#agent-lifecycle-on-linux-and-macos).
 
 ## Event semantics and terminal boundaries
 
@@ -307,7 +318,7 @@ These message contracts were checked against the fixed 2.1.0 client/context abov
 completion still comes exclusively from `session.execution.succeeded`.
 
 Pi means the official `@earendil-works/pi-coding-agent` package in
-[earendil-works/pi](https://github.com/earendil-works/pi). Minimum 1.1.0
+[earendil-works/pi](https://github.com/earendil-works/pi). The historical 1.1.0 sample
 (`abe508e1b89912adde45528136c3221eb69acdd7`) adds explicit settled cancellation;
 earlier reference 1.3.0 (`71023aec1546d6d677a65669c5665c0927ce0dd0`).
 The extension uses host-resolved `VERSION`, `ctx.mode === "tui"`,
@@ -493,11 +504,9 @@ a downgrade requires restoring its owned adapter as well.
 ### Interaction wire v1 adapters
 
 New request/answer actions use separate default-off per-Agent/type permissions,
-not the legacy mobile approval switch. Runtime minimums and checked sample versions, native
-reply contracts, conditional limitations, schema subsets, lifecycle boundaries
-and primary source links are recorded in [native interactions](native-interactions.md).
-Notifications keep their existing minimum versions. An installed integration is
-not proof that a running TUI has loaded it or that a real model consumed an answer.
+independently of the legacy mobile approval switch. After checking the
+[integration minimum](#notification-version-policy-and-fixed-samples), each action
+still checks its live source, native schema and grant. See [native interactions](native-interactions.md).
 
 ### Codex approval and observation dispatch
 
@@ -655,6 +664,10 @@ bounded base64 assistant text or the explicit over-limit marker. The whole
 local packet stays within 1 MiB. No change to remote grants, envelope or APNs.
 
 ## Minimum-version evidence
+
+The following historical investigations established the earlier notification-only
+thresholds. The [full integration table](#notification-version-policy-and-fixed-samples)
+records the current product minimums and their additional requirements.
 
 ### Codex: resume-safe native notify identity
 

@@ -65,7 +65,7 @@ func TestUserConfigLinkedLifecyclePreservesAttributes(t *testing.T) {
 	}
 	s := testStore(t)
 	for _, action := range []string{"install", "uninstall"} {
-		if err := changeClassicHooks(context.Background(), s, "codex", action, link, "/bin/mobterm-cli", false, nil); err != nil {
+		if err := changeClassicHooks(context.Background(), s, "codex", action, link, "/bin/mobterm-cli", false); err != nil {
 			t.Fatal(err)
 		}
 		var st unix.Stat_t
@@ -127,7 +127,7 @@ func TestUserConfigRefusesUnpreservableWriteWithoutPendingOperation(t *testing.T
 			if data, _, err := readHookFile(config); err != nil || !bytes.Equal(original, data) {
 				t.Fatalf("read failed: %v", err)
 			}
-			if err = changeClassicHooks(context.Background(), s, "codex", "install", config, "/bin/mobterm-cli", false, nil); err == nil {
+			if err = changeClassicHooks(context.Background(), s, "codex", "install", config, "/bin/mobterm-cli", false); err == nil {
 				t.Fatal("unsafe replacement succeeded")
 			}
 			if data, err := os.ReadFile(config); err != nil || !bytes.Equal(original, data) {

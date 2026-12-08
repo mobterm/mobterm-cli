@@ -38,7 +38,7 @@ func TestPhysicalSessionHeadsPreserveCopiesAndFrozenHistory(t *testing.T) {
 	}
 	notice := func(storage, run, event string, locator Locator) result {
 		t.Helper()
-		input := replyWaitInput{"1.5.2", fx.record.Session, run, event, "same_activation", time.Now().Unix() + 120, storage, "assistant-entry"}
+		input := replyWaitInput{Version: "1.5.2", Session: fx.record.Session, Run: run, Event: event, Instance: "same_activation", Expires: time.Now().Unix() + 120, Storage: storage, Turn: "assistant-entry"}
 		r, err := replyRegistration(fx.s, "pi", input, locator, true)
 		if err != nil {
 			t.Fatal(err)
@@ -152,7 +152,7 @@ func TestPhysicalSessionHeadsPreserveCopiesAndFrozenHistory(t *testing.T) {
 	if err != nil || got.State != "decision_recorded" || got.Decision != legacy.DecisionID {
 		t.Fatal("frozen status lost", got.State, err)
 	}
-	repeated := replyWaitInput{"1.5.2", fx.record.Session, fx.record.Run, "original_event", fx.record.Instance, time.Now().Unix() + 120, original, "entry"}
+	repeated := replyWaitInput{Version: "1.5.2", Session: fx.record.Session, Run: fx.record.Run, Event: "original_event", Instance: fx.record.Instance, Expires: time.Now().Unix() + 120, Storage: original, Turn: "entry"}
 	if _, err = replyRegistration(fx.s, "pi", repeated, moved, true); err == nil || err.Error() != "reply_already_registered" {
 		t.Fatal("an old frozen native occurrence acquired another source", err)
 	}

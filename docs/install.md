@@ -175,6 +175,12 @@ account's hooks-disabled settings. Pi migration honors personal extension
 filters, including exact overrides and common exclusion globs. An unknown
 filter leaves the adapter and ownership record untouched.
 
+When changing CLI versions, reconcile the OpenCode TUI plugin and reload it.
+New operations require both the TUI and the actual server versions from the
+running adapter. A still-loaded older plugin only reports the TUI version.
+On rollback, use the selected CLI to restore its matching plugin before reload.
+Existing notification bodies and decision receipts remain readable.
+
 Follow the Agent's restart or reload instructions and review changed Codex
 native hooks in `/hooks`. Disk checks cannot confirm runtime loading or phone
 delivery. After interruption, run the check again. Leave an incompatible

@@ -67,7 +67,7 @@ const waitFor = async (condition, message, budget = 5000) => {
 };
 let diagnostics = 0;
 globalThis.__mobtermFixture = { Plugin: { define: x => x }, createEffect, createRoot, spawn };
-async function load(source, version = '1.3.0', executable = recorder) {
+async function load(source, version = '1.5.1', executable = recorder) {
   let text = await readFile(new URL(`../adapters/${source === 'pi' ? 'pi/mobterm-jumpto.ts' : 'opencode/tui.js'}`, import.meta.url), 'utf8');
   text = text.replace('__MOBTERM_MINIMUM_JS__', await readFile(new URL('../adapters/shared/minimum.js', import.meta.url), 'utf8'))
     .replace('__MOBTERM_REPLY_JS__', await readFile(new URL('../adapters/shared/reply.js', import.meta.url), 'utf8'));
@@ -79,6 +79,7 @@ async function load(source, version = '1.3.0', executable = recorder) {
     .replace('import { VERSION } from "@earendil-works/pi-coding-agent";', `const VERSION = ${JSON.stringify(version)};`);
   return (await import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}#${Math.random()}`)).default;
 }
+const supportedServer = {info:async()=>({pid:1000,version:'2.3.2'})};
 function host(memory = { instance: 'test-instance', seen: [] }, router = createSignal('root')) {
   const handlers = new Map(), sessions = new Map();
   for (const [id, parentID] of [['root'], ['child', 'root'], ['other'], ['orphan', 'missing']])
@@ -87,7 +88,8 @@ function host(memory = { instance: 'test-instance', seen: [] }, router = createS
   const [selected, setSelected] = router;
   const pending = new Map(), messages = new Map(), messageReads = [];
   const context = {
-    app: {version:'2.1.0',channel:'latest'}, storage:{memory:()=>[memory, f=>f(memory)]},
+    client:{server:supportedServer},
+    app: {version:'2.3.2',channel:'latest'}, storage:{memory:()=>[memory, f=>f(memory)]},
     ui:{router:{current:()=>{reads++;return {type:'session',sessionID:selected()};}},toast:{show:()=>{diagnostics++;}}},
     data:{on:(type,f)=>{let list=handlers.get(type)??[];list.push(f);handlers.set(type,list);return()=>handlers.set(type,list.filter(x=>x!==f));},session:{
       get:id=>sessions.get(id), root:id=>id==='child'?'root':id,
@@ -162,11 +164,11 @@ try {
   second.emit('session.execution.succeeded','evt_root',{sessionID:'root'});
   assert.equal((await events()).length,4,'same root another TUI remains independent');
   cleanAgain();cleanSecond();
-  const unsupported=host();unsupported.context.app.version='1.99.0';plugin.setup(unsupported.context);
+  const unsupported=host();unsupported.context.app.version='1.99.0';plugin.setup(unsupported.context)?.();
   assert.equal(unsupported.handlers.size,0);
-  const preview=host();preview.context.app.version='2.1.0-rc.1';preview.context.app.channel='dev';
+  const preview=host();preview.context.app.version='3.0.0-rc.1';preview.context.app.channel='dev';
   const stopPreview=plugin.setup(preview.context);assert.ok(preview.handlers.size>0);stopPreview();
-  unsupported.context.app.channel='latest';unsupported.context.app.version='2.0.0-beta';plugin.setup(unsupported.context);
+  unsupported.context.app.channel='latest';unsupported.context.app.version='2.0.0-beta';plugin.setup(unsupported.context)?.();
   assert.equal(unsupported.handlers.size,0,'prerelease runtime rejected');
   const malformed=host(),cleanMalformed=plugin.setup(malformed.context);
   malformed.emit('session.execution.succeeded','x'.repeat(8192),{sessionID:'root'});
@@ -191,7 +193,7 @@ try {
   for(const source of ['opencode','pi']) {
     diagnostics=0;
     await writeFile(childMode,'hold');await rm(childReady,{force:true});
-    const adapter=await load(source,'1.3.0',controlled);
+    const adapter=await load(source,'1.5.1',controlled);
     let send,cancel,stop;
     if(source==='opencode') {
       const active=host();stop=adapter.setup(active.context);
@@ -246,7 +248,7 @@ try {
   for(const value of await events()) {
     assert.equal(value.adapter_revision,2);
     assert.equal(typeof value.run_id,'string');
-    for(const key of Object.keys(value)) assert.ok(['summary','aborted','adapter_revision','runtime_version','event','session_id','run_id','event_id','instance_id','hook_event_name','tool_name','tool_use_id','tool_input','request_id','unavailable_reason'].includes(key));
+    for(const key of Object.keys(value)) assert.ok(['summary','aborted','adapter_revision','runtime_version','server_version','event','session_id','run_id','event_id','instance_id','hook_event_name','tool_name','tool_use_id','tool_input','request_id','unavailable_reason'].includes(key));
   }
   ctx.mode='tui';session='state-session';emit('session_start');emit('agent_start');
   emit('tool_execution_start',{toolCallId:'tool-one',toolName:'bash',args:{secret:'not uploaded'}});
@@ -312,7 +314,7 @@ try {
   const approving=host();approving.context.app.version="2.2.5";let nativeReplies=[];
   const request={id:'request-approval',sessionID:'root',action:'bash',resources:['echo hello'],metadata:{command:'echo hello'}};
   approving.pending.set('root',[request]);
-  approving.context.client={permission:{list:async()=>[{...request}],get:async()=>({...request}),reply:async value=>nativeReplies.push(value)}};
+  approving.context.client={server:supportedServer,permission:{list:async()=>[{...request}],get:async()=>({...request}),reply:async value=>nativeReplies.push(value)}};
   const disposeApproval=approvalPlugin.setup(approving.context);
   approving.emit('permission.asked','approval-event',request);
   await waitFor(()=>nativeReplies.length===1,'native permission reply not delivered');
@@ -337,7 +339,7 @@ try {
   const formPlugin=await load('opencode','1.4.0',interactionDecider),formHost=host();formHost.context.app.version='2.2.5';
   const form={id:'frm_test',sessionID:'root',title:'Question',metadata:{kind:'question',tool:{messageID:'msg',id:'tool'}},fields:[{key:'q0',type:'string',custom:true},{key:'q1',type:'multiselect',options:[{value:'x',label:'X'},{value:'y',label:'Y'}]},{key:'zero',type:'integer'},{key:'flag',type:'boolean'}]};
   formHost.pending.set('root',[form]);const formReplies=[];
-  formHost.context.client={session:{form:{get:async()=>({...form,state:{status:'pending'}}),reply:async input=>formReplies.push(input),cancel:async()=>assert.fail('expiry must not cancel native form')}}};
+  formHost.context.client={server:supportedServer,session:{form:{get:async()=>({...form,state:{status:'pending'}}),reply:async input=>formReplies.push(input),cancel:async()=>assert.fail('expiry must not cancel native form')}}};
   const stopForm=formPlugin.setup(formHost.context);formHost.emit('form.created','form-event',{form});
   await waitFor(()=>formReplies.length===1,'native Form reply missing');
   assert.deepEqual(formReplies[0],{sessionID:'root',formID:'frm_test',answer:{q0:'custom text',q1:['x','y'],zero:0,flag:false}});
@@ -361,7 +363,7 @@ try {
     const h=host();h.context.app.version='2.2.5';
     const f={id:'frm_'+mode,sessionID:'root',state:{status:'pending'},fields:[{key:'q',type:'string',title:'x'.repeat(mode==='raw'?25000:mode==='normalized'?13000:10)}]};
     h.pending.set('root',[f]);let replies=0,cancels=0;
-    h.context.client={session:{form:{get:async()=>f,reply:async()=>{replies++;throw Error('lost native ACK');},cancel:async()=>{cancels++;}}}};
+    h.context.client={server:supportedServer,session:{form:{get:async()=>f,reply:async()=>{replies++;throw Error('lost native ACK');},cancel:async()=>{cancels++;}}}};
     const stop=fallbackPlugin.setup(h.context);h.emit('form.created','fallback-'+mode,{form:f});
     // Let the async native read launch the helper, then await real child closes.
     await new Promise(resolve=>setImmediate(resolve));await settleChildren();
@@ -380,8 +382,8 @@ try {
     {version:'2.3.2',kind:'message',change:'remove'}, {version:'2.3.2',kind:'message',change:'server'},
     {version:'2.3.2',kind:'message',change:'version'}, {version:'2.3.2',kind:'message',change:'local'},
     {version:'2.3.2',kind:'message',change:'legacy-helper'}, {version:'2.3.2',kind:'message',change:'input'}, {version:'2.3.2',kind:'message',change:'route'}, {version:'2.3.2',kind:'message',change:'immutable'},
-    {version:'2.3.2',change:'malformed'}, {version:'3.0.0'}, {version:'2.3.3'},
-    {version:'2.3.2-beta.1'}, {version:undefined},
+    {version:'2.3.2',change:'malformed'}, {version:'3.0.0',kind:'message'}, {version:'2.3.3',kind:'message'},
+    {version:'2.3.2-beta.1',kind:'message'}, {version:'2.3.1-rc.1'}, {version:'2.3.1+build.1',kind:'message'},
   ];
   for (const [index,{version,kind,change}] of cases.entries()) {
     const batchHost=host(), replies=[];
@@ -419,7 +421,7 @@ try {
         reply:async decision=>{
           replies.push(decision);
           pending=pending.filter(item=>item.sessionID!==original.sessionID ||
-            (['2.3.1','2.3.2'].includes(currentVersion) && item.source?.messageID!==original.source?.messageID));
+            (kind !== 'session' && item.source?.messageID!==original.source?.messageID));
         },
       },
     };
@@ -442,12 +444,23 @@ try {
     }
     stopBatch();
   }
+  for (const serverVersion of ['1.9.0',undefined]) {
+    const h=host(), replies=[];
+    h.pending.set('root',[request]);
+    h.context.client={server:{info:async()=>({pid:1000,version:serverVersion})},
+      permission:{get:async()=>request,reply:async d=>replies.push(d)}};
+    const stop=formPlugin.setup(h.context);
+    h.emit('permission.asked','fallback-allow_once',request);
+    await settleChildren();
+    assert.deepEqual(replies,[]);
+    stop();
+  }
   for (const action of ['allow_once','release']) {
     const h=host(), replies=[];
     h.context.app.version='2.3.2';
     const malformed={...request,source:null};
     h.pending.set('root',[malformed]);
-    h.context.client={permission:{get:async()=>malformed,reply:async value=>replies.push(value)}};
+    h.context.client={server:supportedServer,permission:{get:async()=>malformed,reply:async value=>replies.push(value)}};
     const stop=formPlugin.setup(h.context);
     h.emit('permission.asked','fallback-'+action,malformed);
     await settleChildren();
@@ -497,7 +510,7 @@ process.stdin.on('end',()=>{
   stopRollback();
   // Pi's default is genuinely off. Once explicitly enabled, the captured
   // tool callback returns undefined to continue all later extension gates.
-  const gateCallbacks=new Map(),gateAdapter=await load('pi','1.4.0',interactionDecider);
+  const gateCallbacks=new Map(),gateAdapter=await load('pi','1.5.1',interactionDecider);
   gateAdapter({on:(name,fn)=>gateCallbacks.set(name,fn)});
   let localConfirmations=0;let sid='pi-gate';const signal=new AbortController();
   const gateCtx={mode:'tui',cwd:'/fixture',signal:signal.signal,sessionManager:{getSessionId:()=>sid},ui:{notify(){},confirm:async()=>{localConfirmations++;return true;}}};
@@ -523,6 +536,11 @@ process.stdin.on('end',()=>{
   answer(true);
   assert.equal((await pendingRelease).block,true,'revocation while local confirmation is open blocks this invocation');
   await writeFile(piGrant,'enabled',{mode:0o600});
+  const oldCallbacks=new Map(),oldAdapter=await load('pi','1.5.0',interactionDecider);
+  oldAdapter({on:(name,f)=>oldCallbacks.set(name,f)});
+  const oldResult=await oldCallbacks.get('tool_call')(ordinary,gateCtx);
+  assert.equal(oldResult.block,true,'an enabled gate on an unsupported host blocks the tool');
+  assert.match(oldResult.reason,/requires Pi/);
   const blocked=gateCallbacks.get('tool_call')({toolCallId:'parent/next',toolName:'bash',input:{command:'echo fixture'}},gateCtx);
   gateCallbacks.get('session_shutdown')({},gateCtx);
   assert.equal((await blocked).block,true,'shutdown settles gate immediately without awaiting child close');

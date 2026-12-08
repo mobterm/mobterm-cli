@@ -30,6 +30,7 @@ type activityInput struct {
 	RequestID             string          `json:"request_id"`
 	AdapterRevision       int             `json:"adapter_revision"`
 	RuntimeVersion        string          `json:"runtime_version"`
+	ServerVersion         string          `json:"server_version,omitempty"`
 	Event                 string          `json:"event"`
 	SessionID             string          `json:"session_id"`
 	EventID               string          `json:"event_id"`
@@ -101,8 +102,22 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 		if decoder.Decode(&p) != nil {
 			return a, p, errors.New("invalid_native_activity")
 		}
-		policy, ok := agentCompatibilities[source]
-		if !ok || p.AdapterRevision != 2 || policy.evaluate(policy.prefix+p.RuntimeVersion+policy.suffix) != "" || !valid(p.EventID) || !valid(p.InstanceID) || !valid(p.RunID) {
+		if err := nativeRuntimeVersionError(source, p.RuntimeVersion, p.ServerVersion); err != nil {
+			// An already-loaded OpenCode adapter can still close its own wait
+			// after a CLI upgrade. It cannot create a run or resolve another request.
+			if source != "opencode" || !valid(p.RequestID) {
+				return a, p, err
+			}
+			switch p.Event {
+			case "permission.replied":
+				a.retainedRequestState = "waiting_approval"
+			case "form.replied", "form.cancelled":
+				a.retainedRequestState = "waiting_input"
+			default:
+				return a, p, err
+			}
+		}
+		if p.AdapterRevision != 2 || !valid(p.EventID) || !valid(p.InstanceID) || !valid(p.RunID) {
 			return a, p, errors.New("invalid_native_activity")
 		}
 		a.Summary = cleanMessageSummary(p.Summary)
@@ -425,15 +440,41 @@ func claudeCycleEvent(ctx context.Context, s Store, session, transcript, action,
 }
 func observe(ctx context.Context, s Store, api API, source string, raw []byte) (any, error) {
 	var dispatch activityInput
-	if source == "claude" && json.Unmarshal(raw, &dispatch) == nil && (dispatch.HookEventName == "Elicitation" || dispatch.HookEventName == "PreToolUse" && (dispatch.ToolName == "AskUserQuestion" || dispatch.ToolName == "ExitPlanMode")) {
+	if source == "claude" && json.Unmarshal(raw, &dispatch) != nil {
+		return nil, errors.New("invalid_activity")
+	}
+	// Post/Stop for an existing child and a submitted root answer can still
+	// settle the original receipt after the support policy changes.
+	childEnd := source == "claude" && dispatch.AgentID != "" && (dispatch.HookEventName == "Stop" || dispatch.HookEventName == "SubagentStop")
+	childPost := source == "claude" && dispatch.AgentID != "" && (dispatch.HookEventName == "PostToolUse" || dispatch.HookEventName == "PostToolUseFailure") && (dispatch.ToolName == "AskUserQuestion" || dispatch.ToolName == "ExitPlanMode")
+	var hostVersion string
+	if (source == "codex" || source == "claude") && !childEnd && !childPost {
+		var err error
+		ctx, hostVersion, err = classicHookHost(ctx, s, source)
+		if err != nil {
+			if source == "claude" && dispatch.AgentID == "" && dispatch.HookEventName == "PostToolUse" && dispatch.ToolName == "AskUserQuestion" {
+				if id, e := s.existingInstallation(); e == nil {
+					if l, e := captureHookTarget(ctx, id, source, true); e == nil {
+						return nil, confirmClaudePost(s, dispatch, l)
+					}
+				}
+			}
+			return nil, err
+		}
+	}
+	if source == "claude" && (dispatch.HookEventName == "Elicitation" || dispatch.HookEventName == "PreToolUse" && (dispatch.ToolName == "AskUserQuestion" || dispatch.ToolName == "ExitPlanMode")) {
 		return interactionObserve(ctx, s, api, source, raw)
 	}
 	a, input, err := parseActivity(ctx, s, source, raw)
-	childEnd := source == "claude" && input.AgentID != "" && (input.HookEventName == "Stop" || input.HookEventName == "SubagentStop")
 	if err != nil || a.State == "" && !childEnd {
 		return nil, err
 	}
-	id, err := s.installation()
+	var id string
+	if childEnd || childPost || a.retainedRequestState != "" {
+		id, err = s.existingInstallation()
+	} else {
+		id, err = s.installation()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -444,6 +485,13 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 	if err != nil {
 		return nil, err
 	}
+	if a.retainedRequestState != "" {
+		_, _, changed, err := applyActivity(ctx, s, l, a)
+		if err != nil || !changed {
+			return nil, err
+		}
+		return nil, flushRunSnapshots(ctx, s, api)
+	}
 	if source == "claude" && input.AgentID != "" {
 		if err := bindClaudeChildWait(&a, input, l); err != nil {
 			return nil, err
@@ -451,20 +499,15 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		if childEnd {
 			return nil, finishClaudeChildWaits(ctx, s, &a, l)
 		}
-		if input.HookEventName == "PostToolUse" || input.HookEventName == "PostToolUseFailure" {
+		if childPost {
 			if err := finishClaudeChildTool(ctx, s, l, a, input); err != nil {
 				return nil, err
 			}
 			return nil, flushRunSnapshots(ctx, s, api)
 		}
 	} else if source == "claude" && input.HookEventName == "PostToolUse" && input.ToolName == "AskUserQuestion" {
-		var tool struct {
-			Answers json.RawMessage `json:"answers"`
-		}
-		if json.Unmarshal(input.ToolInput, &tool) == nil && len(tool.Answers) > 0 {
-			if err := interactionConfirmClaude(s, a.Session, input.ToolUseID, tool.Answers, l); err != nil {
-				return nil, err
-			}
+		if err := confirmClaudePost(s, input, l); err != nil {
+			return nil, err
 		}
 	}
 	if source == "codex" {
@@ -513,7 +556,7 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		}
 	}
 	if source == "codex" && input.HookEventName == "PreToolUse" && input.ToolName == "request_user_input" {
-		return nil, interactionUnavailable(ctx, s, api, l, a, InteractionSpec{Kind: "question", Title: "Codex question", ToolName: input.ToolName, ToolInput: input.ToolInput, NativeInput: input.ToolInput, NativeID: input.ToolUseID, TurnID: input.TurnID, Cwd: input.Cwd, Scope: "This is an observed native question, not proof that the question is still pending. Use the original terminal.", AgentVersion: "0.166.0", AdapterVersion: 1}, "codex_tui_attach_only_unavailable")
+		return nil, interactionUnavailable(ctx, s, api, l, a, InteractionSpec{Kind: "question", Title: "Codex question", ToolName: input.ToolName, ToolInput: input.ToolInput, NativeInput: input.ToolInput, NativeID: input.ToolUseID, TurnID: input.TurnID, Cwd: input.Cwd, Scope: "This is an observed native question, not proof that the question is still pending. Use the original terminal.", AgentVersion: hostVersion, AdapterVersion: 1}, "codex_tui_attach_only_unavailable")
 	}
 	if input.HookEventName == "PermissionRequest" {
 		return approvalWait(ctx, s, api, l, a, input)

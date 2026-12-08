@@ -38,14 +38,10 @@ type agentCompatibility struct {
 	suffix    string
 }
 
-type capabilityMinimums struct {
-	Notification map[string]stableVersion `json:"notification"`
-	Interaction  map[string]stableVersion `json:"interaction"`
-	Reply        map[string]stableVersion `json:"reply"`
-}
+const agentSupportPolicy = "agent_full_integration_v1"
 
-var minimums = func() capabilityMinimums {
-	var policy capabilityMinimums
+var minimums = func() map[string]stableVersion {
+	var policy map[string]stableVersion
 	if err := json.Unmarshal([]byte(adapters.MinimumJSON), &policy); err != nil {
 		panic(err)
 	}
@@ -53,10 +49,10 @@ var minimums = func() capabilityMinimums {
 }()
 
 var agentCompatibilities = map[string]agentCompatibility{
-	"codex":    {minimums.Notification["codex"], "0.171.0", "codex-cli ", ""},
-	"claude":   {minimums.Notification["claude"], "2.1.330", "", " (Claude Code)"},
-	"opencode": {minimums.Notification["opencode"], "2.3.2", "opencode v", ""},
-	"pi":       {minimums.Notification["pi"], "1.6.0", "", ""},
+	"codex":    {minimums["codex"], "0.171.0", "codex-cli ", ""},
+	"claude":   {minimums["claude"], "2.1.330", "", " (Claude Code)"},
+	"opencode": {minimums["opencode"], "2.3.2", "opencode v", ""},
+	"pi":       {minimums["pi"], "1.6.0", "", ""},
 }
 
 // Match a whole official version token. An optional v and SemVer build metadata
@@ -266,7 +262,10 @@ func hookVersions(ctx context.Context, agent string) error {
 		if !ok {
 			return fmt.Errorf("agent must be codex, claude, opencode or pi")
 		}
-		return fmt.Errorf("%s requires >=%s: %s; hook configuration unchanged", agent, p.minimum, probe.reason)
+		if probe.reason == "below_minimum" {
+			return fmt.Errorf("%s %s is below the full integration minimum; update %s (requires >=%s)", agent, probe.actual, agent, p.minimum)
+		}
+		return fmt.Errorf("cannot verify %s version (requires >=%s): %s", agent, p.minimum, probe.reason)
 	}
 	return nil
 }

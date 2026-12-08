@@ -154,6 +154,7 @@ function replyOpportunity(mailbox, agent, source, valid, preflight, submit, resu
         const deadline = Date.now() + 60000;
         const result = await replyCommand(["rebind","--stdin-frame"], {
           v:1,host_token:"__MOBTERM_HOST_TOKEN__",agent,session_id:source.session_id,source_id:resumedSource,storage:source.storage,turn:source.turn,server_pid:source.server_pid,
+          ...(agent === "opencode" ? {runtime_version:source.runtime_version,server_version:source.server_version} : {}),
         }, true, deadline, controller.signal);
         await consume(result, deadline);
       });
@@ -161,7 +162,7 @@ function replyOpportunity(mailbox, agent, source, valid, preflight, submit, resu
     }
     const expires = Math.floor(Date.now() / 1000) + 15;
     const first = await replyCommand(["wait", "--source", agent], {
-      runtime_version: source.runtime_version, session_id: source.session_id,
+      runtime_version:source.runtime_version, server_version:source.server_version, session_id: source.session_id,
       run_id: source.run_id, event_id: source.event_id, instance_id: source.instance_id,
       expires_at: expires, renewable:true, storage:source.storage, turn:source.turn,
     }, false, (expires + 5) * 1000, controller.signal);

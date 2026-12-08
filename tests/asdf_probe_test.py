@@ -17,7 +17,7 @@ import urllib.request
 
 ASDF_SHA = 'cb72590e9f9691b6e651aecfe4b0c9334adff41b'  # v0.20.2
 PLUGIN_SHA = '779c8dc84b3bdab38c2c80622d315c2c3267f74b'
-SAMPLES = (('22.22.2', '2.1.301'), ('22.14.0', '2.0.36'))
+SAMPLES = (('22.22.2', '2.1.326'), ('22.14.0', '2.0.36'))
 
 
 def fetch_archive(url, destination, digest=None):
@@ -138,10 +138,19 @@ def main():
                 before_state = {p: p.read_bytes() for p in state.iterdir() if p.is_file()}
                 result = json.loads(run([binary, 'status', '--json'], cwd=cwd))
                 capability = result['capabilities']['claude']
-                assert capability['supported'] and capability['actual_version'] == agent_version + ' (Claude Code)'
+                assert capability['actual_version'] == agent_version + ' (Claude Code)'
+                assert capability['supported'] == (agent_version == SAMPLES[0][1])
                 assert before_state == {p: p.read_bytes() for p in state.iterdir() if p.is_file()}
                 for p, before in snapshots.items():
                     assert p.read_bytes() == before, 'Probe changed user/selection config'
+                if not capability['supported']:
+                    assert capability['version_rejection'] == 'below_minimum'
+                    refused = subprocess.run([binary, 'hooks', 'install', '--agent', 'claude', '--json'],
+                                             cwd=cwd, env=env, capture_output=True, timeout=60)
+                    assert refused.returncode != 0 and b'requires >=' in refused.stderr + refused.stdout
+                    for p, before in snapshots.items():
+                        assert p.read_bytes() == before, 'Rejected install changed user configuration'
+                    continue
                 for action in ('install', 'install'):
                     run([binary, 'hooks', action, '--agent', 'claude', '--json'], cwd=cwd)
                 owned = {p: p.read_bytes() for p in state.iterdir() if p.is_file()}

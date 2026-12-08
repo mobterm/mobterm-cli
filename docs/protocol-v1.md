@@ -95,7 +95,7 @@ Full status and installation-only/agents-only retain their existing roles.
 
 `status --json` adds Agent compatibility diagnostics under `capabilities.codex`
 and `capabilities.claude`, plus `capabilities.opencode` and `capabilities.pi`: `minimum_version`, `supported_range`, and (on refusal)
-`version_rejection`. `supported` is the shared SemVer minimum policy decision,
+`version_rejection`. `supported` is the version decision for the complete Agent integration,
 not proof of native-event or phone delivery. `version` is a validation reference,
 identified by `version_role: "validation_reference"`; it is not a version gate.
 `actual_version` is bounded to 100 bytes (empty for failed/oversized probes), and
@@ -111,8 +111,8 @@ uninstall works without a supported runtime. Existing `hooks` values remain
 booleans describing disk ownership, never live activation. Hook receipts retain
 `v/agent/action/ok`; new-source successful install adds
 `activation:"restart_required"`. An old App can consume new-source v1 events
-without knowing the source. A new App facing an old CLI refuses only unsupported
-new management actions and asks for a CLI update. Public envelope fields, AAD,
+without knowing the source. A new App facing an old CLI asks for a CLI update before new integration or native writes.
+Existing ownership inspection, removal, history and decision recovery stay available. Public envelope fields, AAD,
 locator types, policies and token generations are unchanged.
 
 ## Read-only Agent discovery
@@ -151,7 +151,17 @@ Each capability adds the required typed `probe_status`:
 signal by itself. Existing version rejection codes remain compatible; use
 `probe_status`, not their strings, to distinguish absent/failed/cancelled probes.
 Unknown output and versions below the release minimum (including a prerelease of that minimum) produce `ok` with `supported:false`.
-Only `ok`, `installed:true`, `supported:true` and the applicable integration
+The top-level `support_policy: "agent_full_integration_v1"` specifies that
+`supported` covers the Agent’s complete integration. Full status, agents-only
+discovery and the installation/capability query return the same marker. Reading
+installation identity or capabilities requires no Agent scans. Clients requiring
+this policy prompt for a CLI update when it is absent or unrecognized. Keep
+historical reads, configuration inspection, uninstall, release and receipt
+lookup available. Upgrade the CLI first for new installs, repairs and native
+writes. Older clients can ignore the additive field and consume the tightened
+`supported` and `minimum_version` as before.
+
+Only a recognized policy, `ok`, `installed:true`, `supported:true` and the applicable integration
 capabilities permit configuration. OpenCode/Pi additionally require
 `managed_hooks:true` and supported `adapter_revision`; Codex/Claude do not.
 
@@ -174,6 +184,11 @@ use the original full status, but must not promote it into a discovery snapshot.
 An old App can ignore the added status fields on a new CLI. There is no migration,
 API change, release or remote upgrade implied by this source change.
 
+For Claude, complete configuration requires both the managed classic hooks and
+the matching reply Mod. An old, partial or missing component remains visible
+for maintenance. Its on-disk status does not establish that the running Claude
+process has loaded the Mod.
+
 Codex hook representation upgrades retain the existing discovery/receipt schema.
 `configuration_state: partial` with issue `native_hook_migration_required` means
 owned native events can move to the user's existing JSON/TOML representation;
@@ -187,6 +202,10 @@ Successful native installs in either format return `activation: native_review_re
 No API, encrypted event, pairing or App schema change is required.
 
 ## Integration reconciliation over SSH
+
+On a version refusal the receipt can also include optional `actual_version` and
+`minimum_version` while retaining the original `unsupported` code.
+
 
 `capabilities --json` advertises top-level `"hooks_reconcile": 1`.
 For version 1, compare `hooks_reconcile_path` to the verified executable path before writing.
