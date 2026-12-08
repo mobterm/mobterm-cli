@@ -450,6 +450,11 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 			if e != nil {
 				return e
 			}
+			if exists {
+				if err := nativeMigrationNode(asset, true); err != nil {
+					return err
+				}
+			}
 			if !nativeAllowed(data, exists, file, r.Pending) && !(action == "install" && !exists) {
 				return errors.New("managed native asset was edited or removed; integration unchanged")
 			}
@@ -518,9 +523,6 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		}
 	}
 	for asset, file := range r.Files {
-		if err := nativeMigrationNode(asset, true); err != nil {
-			return nativeIncomplete(err)
-		}
 		current, exists, _, e := nativeRead(asset)
 		if e != nil {
 			return nativeIncomplete(e)
@@ -529,6 +531,9 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 			return nativeIncomplete(errors.New("native asset changed concurrently"))
 		}
 		if exists {
+			if err := nativeMigrationNode(asset, true); err != nil {
+				return nativeIncomplete(err)
+			}
 			if err = os.Remove(asset); err != nil {
 				return nativeIncomplete(err)
 			}
