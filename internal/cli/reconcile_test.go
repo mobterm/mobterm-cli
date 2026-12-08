@@ -89,7 +89,7 @@ func TestReconcileIndependentProbeFailures(t *testing.T) {
 
 func TestReconcilePreservesPartialAgentFacts(t *testing.T) {
 	r := reconcileReceipt{Agents: []reconcileAgent{{Agent: "claude", Components: []reconcileComponent{
-		{"hooks", "updated", "updated", "restart_required", nil}, {"adapter", "attention", "ownership_conflict", "unknown", nil},
+		{"hooks", "updated", "updated", "restart_required", nil, ""}, {"adapter", "attention", "ownership_conflict", "unknown", nil, ""},
 	}}}}
 	r.summarize()
 	if r.Overall != "attention" || !r.RequiresAction || r.Agents[0].Status != "partial" || r.Agents[0].Components[0].Status != "updated" {
@@ -105,7 +105,7 @@ func TestReplacedCLIReconcile(t *testing.T) {
 	r := reconcile(context.Background(), s, path, false)
 	r.CLIVersion = target
 	receipt, _ := json.Marshal(r)
-	r.Agents[0].Components[0] = reconcileComponent{"hooks", "attention", "ownership_conflict", "unknown", nil}
+	r.Agents[0].Components[0] = reconcileComponent{"hooks", "attention", "ownership_conflict", "unknown", nil, ""}
 	r.summarize()
 	partial, _ := json.Marshal(r)
 	for _, tc := range []struct {
@@ -213,7 +213,7 @@ func TestMaintenanceProjectionAndUpgradeValidation(t *testing.T) {
 
 func TestOwnedConfigFileDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ change, code, subject string }{
-		{"mode", "unsafe_permissions", "agent_config"}, {"link", "unsafe_file_type", "agent_config"},
+		{"mode", "", ""}, {"link", "", ""},
 		{"too large", "config_too_large", "agent_config"}, {"bad record", "record_invalid", "ownership_record"},
 		{"bad format", "config_parse_failed", "agent_config"}, {"new config root", "config_root_changed", "agent_config"},
 	} {
@@ -245,6 +245,12 @@ func TestOwnedConfigFileDiagnostics(t *testing.T) {
 			}
 			for _, check := range []bool{true, false} {
 				row := reconcileClassic(context.Background(), s, "codex", exe, classicProbe("codex"), check)
+				if tc.code == "" {
+					if row.Status != "current" || row.Diagnostic != nil {
+						t.Fatalf("correct config reported %+v", row)
+					}
+					continue
+				}
 				if row.Diagnostic == nil || row.Diagnostic.Code != tc.code || row.Diagnostic.Subject != tc.subject {
 					t.Fatalf("%+v %+v", row, row.Diagnostic)
 				}

@@ -203,7 +203,7 @@ adapter). Each component carries its `component`, `status`, `reason` and
 | Component status | Reason | Interpretation |
 | --- | --- | --- |
 | current | current | Owned configuration already matches |
-| available | template_changed | Check found a safe update or compatible unfinished transaction |
+| available | template_changed | A template update or compatible unfinished transaction is available |
 | updated | updated | Reconciliation completed the on-disk change |
 | skipped | unmanaged / missing_agent / probe_failed / unsupported | No ownership evidence, or the Agent is unavailable or unsupported |
 | attention | ownership_conflict / disabled / unsupported / pending_conflict / write_failed | Review this component before continuing |
@@ -217,6 +217,8 @@ indication on a fresh check because trust and loading are observed in the TUI.
 from activation. Exit 0 has a complete result, including a check with available
 updates. Exit 2 carries a full attention result. Exit 1 means the operation
 could not supply a migration receipt. Parse the bounded receipt even on exit 2.
+
+A Pi adapter with a verified file and an unrecognized extension pattern can report the optional string `enablement: "unknown"`. Updating this existing file leaves the user’s activation rules untouched. Ignore unrecognized or malformed optional fields.
 
 An attention component may carry one optional `diagnostic`. For example:
 
@@ -240,6 +242,7 @@ Use the following combinations to select local guidance:
 | ownership_conflict | enablement_unconfirmed | review_agent_settings |
 | disabled | user_disabled / managed_component_removed | review_agent_settings |
 | pending_conflict | pending_operation_conflict | inspect_pending_operation |
+| write_failed | config_write_limited | inspect_config |
 | write_failed | maintenance_in_progress | retry_after_maintenance |
 
 `write_failed` means a requested component write could not complete, including
@@ -260,8 +263,7 @@ A complete set of recorded Codex event groups found only in the other source
 reports `config_source_changed`; split or ambiguous groups require manual
 review. An ownership record or recovery journal with two spellings of the same
 structured field is invalid. Event names and asset paths remain case-sensitive.
-Before offering an update or Doctor repair, the CLI checks the existing store
-and configuration locks for unsafe types, ownership or permissions.
+A check reads the user configuration and verifies managed content. It does not test write access or acquire a lock. Maintenance checks the actual target, locks and access when applying the edit. Private credentials and ownership records retain their stricter checks.
 
 For a combined upgrade, JSON records binary replacement (`upgraded`), version
 readback (`verified`), `integration_state` and an optional `integrations`

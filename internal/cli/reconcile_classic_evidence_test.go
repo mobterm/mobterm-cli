@@ -116,37 +116,28 @@ func TestClassicPlanChecksExistingLocksBeforeOfferingRepair(t *testing.T) {
 				}
 			}
 			beforeStore, beforeConfig := providerSnapshot(t, s.Dir), providerSnapshot(t, filepath.Dir(path))
-			exit := 2
-			if tc.code == "" {
-				exit = 0
-			}
-			check := runReconcileTest(t, true, exit).Agents[0].Components[0]
+			check := runReconcileTest(t, true, 0).Agents[0].Components[0]
 			var stdout, stderr bytes.Buffer
 			var report doctor.Report
 			if run([]string{"doctor", "--scope", "agent", "--agent", "codex", "--json"}, nil, &stdout, &stderr) != 2 || json.Unmarshal(stdout.Bytes(), &report) != nil {
 				t.Fatal(stdout.String(), stderr.String())
 			}
-			finding := providerFinding(t, report, "agent.integration", "codex.hooks")
 			if !maps.Equal(beforeStore, providerSnapshot(t, s.Dir)) || !maps.Equal(beforeConfig, providerSnapshot(t, filepath.Dir(path))) {
 				t.Fatal("check or Doctor wrote an integration file")
 			}
-			result := runReconcileTest(t, false, exit).Agents[0].Components[0]
-			if tc.code == "" {
-				if check.Status != "available" || len(report.Actions) != 1 || result.Status != "updated" {
-					t.Fatal(check, report.Actions, result)
+			if check.Status != "available" || len(report.Actions) != 1 {
+				t.Fatal(check, report.Actions)
+			}
+			// A lock can limit a subsequent write without changing the content plan.
+			if tc.subject == "installation" || tc.name == "config symlink" {
+				row := runReconcileTest(t, false, 2).Agents[0].Components[0]
+				if row.Status != "attention" || row.Diagnostic == nil {
+					t.Fatal(row)
 				}
 				return
 			}
-			if len(report.Actions) != 0 || finding.Reason != "ownership_conflict" || finding.Details["diagnostic_code"] != tc.code || finding.Details["diagnostic_subject"] != tc.subject {
-				t.Fatal(finding, report.Actions)
-			}
-			for _, row := range []reconcileComponent{check, result} {
-				if row.Reason != "ownership_conflict" || row.Diagnostic == nil || row.Diagnostic.Code != tc.code || row.Diagnostic.Subject != tc.subject {
-					t.Fatal(row, row.Diagnostic)
-				}
-			}
-			if !maps.Equal(beforeStore, providerSnapshot(t, s.Dir)) || !maps.Equal(beforeConfig, providerSnapshot(t, filepath.Dir(path))) {
-				t.Fatal("reconcile changed state after refusing the lock")
+			if row := runReconcileTest(t, false, 0).Agents[0].Components[0]; row.Status != "updated" {
+				t.Fatal(row)
 			}
 		})
 	}

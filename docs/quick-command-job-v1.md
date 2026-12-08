@@ -11,7 +11,7 @@ The read-only capabilities command advertises `quick_command_native_v1` in
 `execution_backends` when the real UID's account database identifies an
 executable bash, zsh, sh or dash login shell. The CLI uses a two-second,
 8 KiB bounded lookup via macOS Directory Services or Linux getent/NSS.
-A Bash session explicitly setting `BASH_ENV` would re-run its supplied startup script inside the SSH account shell. This backend declines that case. Each accepted shell uses its own `-c` startup rules. Commands relying on side effects from the number of SSH or shell initializations should use ordinary foreground SSH. An unsupported shell or older CLI can use the ordinary foreground SSH path.
+A Bash session explicitly setting `BASH_ENV` would re-run its supplied startup script inside the SSH account shell. This backend declines that case. Each accepted shell uses its own `-c` startup rules. If the account shell or its startup environment is unsupported, the command has not started. Run it manually in an interactive terminal if appropriate. A prepared or possibly submitted job must be checked by its original ID before deciding whether to run it again.
 Use submit protocol 2 on a compatible CLI for background execution without a
 notification Pair. An older CLI requires an eligible original Pair for submit
 protocol 1. A client with no eligible destination should request an update

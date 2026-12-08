@@ -58,7 +58,7 @@ func agentDiagnostics(ctx context.Context, s Store) map[string]any {
 		installed[agent] = false
 		var r HookRecord
 		if s.readJSON("hooks-"+agent+".json", &r) == nil {
-			b, e := secureRead(r.Path, 2*1024*1024)
+			b, _, e := readHookFile(r.Path)
 			installed[agent] = e == nil && strings.Contains(string(b), r.Managed)
 		}
 	}

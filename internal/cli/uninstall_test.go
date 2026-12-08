@@ -34,7 +34,7 @@ func testUninstallInstall(t *testing.T) (Store, string) {
 }
 
 func confirmUninstall(p uninstallInventory) uninstallConfirm {
-	return uninstallConfirm{1, p.Mode, p.Operation, p.Digest, true}
+	return uninstallConfirm{1, p.Mode, p.Operation, p.Digest, true, p.AllowPartial}
 }
 
 func TestUninstallDryRunAndStandard(t *testing.T) {
@@ -274,5 +274,140 @@ func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
 
 	if _, e = os.Lstat(os.Getenv("CODEX_HOME")); !os.IsNotExist(e) {
 		t.Fatal("unrelated profile changed")
+	}
+}
+
+func TestPartialCleanupRetainsInstallationAndReleasesAdmission(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := t.Context()
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(os.Getenv("HOME"), "profiles")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	codex := filepath.Join(root, "config.toml")
+	claude := filepath.Join(root, "settings.json")
+	if err := changeClassicHooks(ctx, s, "codex", "install", codex, bin, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeClassicHooks(ctx, s, "claude", "install", claude, bin, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := []byte("notify = [\"other-program\"]\n")
+	if err = os.WriteFile(codex, changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	op := newRuntimeUUID()
+	legacy := inventoryUninstall(ctx, s, bin, "standard", op)
+	p := previewUninstallPlan(ctx, s, bin, "standard", op, true)
+	if !slices.Contains(legacy.Blockers, "hook_edited") || legacy.Digest == p.Digest || len(p.Blockers) != 0 || !slices.Contains(p.Retained, "binary") || len(p.hooks) != 1 {
+		t.Fatal(legacy.uninstallPlan, p.uninstallPlan)
+	}
+	r := executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if !r.retainedInstallation() || slices.Contains(r.Steps, "integrations_removed") || !slices.Contains(r.Steps, "removed claude "+claude) {
+		t.Fatal(r)
+	}
+	if e := checkUninstallFence(s); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := os.Stat(bin); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := os.Lstat(filepath.Join(installMetadataDir(bin), "maintenance")); !os.IsNotExist(e) {
+		t.Fatal("installation maintenance fence", e)
+	}
+	if _, e := os.Lstat(filepath.Join(s.Dir, "hooks-claude.json")); !os.IsNotExist(e) {
+		t.Fatal("independent hook retained", e)
+	}
+	if raw, e := os.ReadFile(codex); e != nil || !bytes.Equal(raw, changed) {
+		t.Fatal("user edit changed", e)
+	}
+	stalled := previewUninstallPlan(ctx, s, bin, "standard", op, true)
+	if !slices.Contains(stalled.Blockers, "no_independent_cleanup") {
+		t.Fatal(stalled.uninstallPlan)
+	}
+	// Once the operator resolves the content conflict, only the remaining
+	// integration and binary belong to the newly confirmed impact.
+	if e := os.WriteFile(codex, original, 0600); e != nil {
+		t.Fatal(e)
+	}
+	next := previewUninstallPlan(ctx, s, bin, "standard", op, true)
+	if next.Digest == p.Digest || len(next.hooks) != 1 || next.hooks[0].agent != "codex" {
+		t.Fatal(next.uninstallPlan)
+	}
+	result := executeUninstall(ctx, s, bin, confirmUninstall(next))
+	if result.State != "standard_removed" || result.Operation != op {
+		t.Fatal(result)
+	}
+}
+
+func TestInterruptedPartialOnlyReleasesItsFences(t *testing.T) {
+	for _, stage := range []string{"all_fenced", "store_released", "marker_released", "foreign_fence"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			s, bin := testUninstallInstall(t)
+			meta := installMetadataDir(bin)
+			if err := registerInstallScope(ctx, meta, s); err != nil {
+				t.Fatal(err)
+			}
+			p := inventoryUninstallPlan(ctx, s, bin, "purge", newRuntimeUUID(), true).uninstallPlan
+			p.State = "partial"
+			p.Retained = append(p.Retained, "binary", "required_configuration")
+			p.Steps = []string{"admission_stopped", "runtimes_stopped", "releasing_fences"}
+			if err := (Store{meta}).writeJSON(uninstallReceipt, p); err != nil {
+				t.Fatal(err)
+			}
+			f := maintenanceFence{p.Binary, p.InstallGeneration, p.Operation}
+			if stage == "foreign_fence" {
+				f.Operation = newRuntimeUUID()
+			}
+			if stage == "all_fenced" || stage == "foreign_fence" {
+				if err := s.writeJSON(uninstallFence, f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if stage != "marker_released" {
+				if err := atomicWrite(filepath.Join(meta, "maintenance"), []byte(p.Operation+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// This data was never approved for purge and must not be
+			// inventoried as part of release-only recovery.
+			note := filepath.Join(s.Dir, "new-user-file")
+			if err := os.WriteFile(note, []byte("retain"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			resume := previewUninstallPlan(ctx, s, bin, p.Mode, p.Operation, true)
+			if !resume.releaseOnly || len(resume.Blockers) != 0 || resume.Digest == p.Digest {
+				t.Fatal(resume.uninstallPlan)
+			}
+			if legacy := previewUninstallPlan(ctx, s, bin, p.Mode, p.Operation, false); len(legacy.Blockers) == 0 {
+				t.Fatal("legacy plan claimed checkpoint")
+			}
+			result := executeUninstall(ctx, s, bin, confirmUninstall(resume))
+			if stage == "foreign_fence" {
+				if result.retainedInstallation() || !slices.Contains(result.Blockers, "fence_release_incomplete") {
+					t.Fatal(result)
+				}
+				var actual maintenanceFence
+				if err := doctorReadJSON(filepath.Join(s.Dir, uninstallFence), 4096, &actual); err != nil || actual != f {
+					t.Fatal(actual, err)
+				}
+			} else if !result.retainedInstallation() || checkUninstallFence(s) != nil || result.Digest != resume.Digest {
+				t.Fatal(result)
+			}
+			if data, err := os.ReadFile(note); err != nil || string(data) != "retain" {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(bin); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

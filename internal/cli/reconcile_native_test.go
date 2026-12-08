@@ -254,10 +254,21 @@ func TestReconcileNativeRefusesWritableParentsAndUnsafeLocks(t *testing.T) {
 			}
 			defer os.Chmod(path, old.Mode().Perm())
 			before := f.snapshot(t)
-			for _, check := range []bool{true, false} {
-				if got := f.run(check); got.Reason != "ownership_conflict" {
+			if tc.agent == "opencode" && tc.problem == "config parent" || tc.problem == "config lock" {
+				if got := f.run(true); got.Status != "available" {
 					t.Fatal(got)
 				}
+				if got := f.run(false); got.Status != "updated" {
+					t.Fatal(got)
+				}
+				return
+			}
+			if got := f.run(true); tc.problem == "store lock" && got.Status != "available" ||
+				tc.problem != "store lock" && got.Reason != "ownership_conflict" {
+				t.Fatal(got)
+			}
+			if got := f.run(false); got.Reason != "ownership_conflict" {
+				t.Fatal(got)
 			}
 			assertNativeFilesUntouched(t, before)
 		})

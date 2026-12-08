@@ -96,8 +96,16 @@ func TestConfigLifecyclePermissionsAndSymlink(t *testing.T) {
 	}
 	link := filepath.Join(t.TempDir(), "symlink")
 	_ = os.Symlink(path, link)
-	if changeHooks(context.Background(), s, "codex", "install", link, "/bin/mobterm-cli", false) == nil {
-		t.Fatal("symlink config followed")
+	for _, action := range []string{"install", "uninstall"} {
+		if err := changeHooks(context.Background(), s, "codex", action, link, "/bin/mobterm-cli", false); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	if target, err := os.Readlink(link); err != nil || target != path {
+		t.Fatal("configuration link changed", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatal("linked target not restored", err)
 	}
 }
 func TestNotifyChainPreservesArgvAndExitCode(t *testing.T) {

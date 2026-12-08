@@ -17,6 +17,7 @@ import (
 // content, commands, process environments and Agent documents stay off the wire.
 type uninstallPlan struct {
 	V                 int      `json:"v"`
+	AllowPartial      bool     `json:"allow_partial,omitempty"`
 	State             string   `json:"state"`
 	Mode              string   `json:"mode"`
 	Operation         string   `json:"operation_id"`
@@ -39,10 +40,39 @@ type uninstallPlan struct {
 	Steps             []string `json:"steps"`
 }
 
-type uninstallHook struct {
-	dir, agent, path string
-	native           bool
+func (p uninstallPlan) retainedInstallation() bool {
+	return p.AllowPartial && p.State == "partial" && slices.Contains(p.Steps, "installation_retained")
 }
+
+type uninstallHook struct {
+	dir, agent, path, executable string
+	native                       bool
+	input                        uninstallHookInput
+}
+
+// Fingerprint the exact ownership record and user files approved by the preview.
+type uninstallHookInput struct {
+	record, primary, secondary string
+}
+
+func hookInputDigest(value any) string {
+	raw, _ := json.Marshal(value)
+	return nativeDigest(raw)
+}
+func uninstallConfigStamp(f *hookFileChange) string {
+	if f == nil {
+		return ""
+	}
+	return hookInputDigest([]any{f.Path, f.Identity, f.BeforeExists, f.BeforeSHA, f.Mode})
+}
+
+func (expected *uninstallHookInput) verify(record any, primary, secondary *hookFileChange) error {
+	if expected != nil && *expected != (uninstallHookInput{hookInputDigest(record), uninstallConfigStamp(primary), uninstallConfigStamp(secondary)}) {
+		return errors.New("confirmed hook content or target changed")
+	}
+	return nil
+}
+
 type uninstallRuntime struct {
 	s      Store
 	key    string
@@ -51,11 +81,14 @@ type uninstallRuntime struct {
 type uninstallInventory struct {
 	purge *purgeRecovery
 	uninstallPlan
-	stores   []Store
-	hooks    []uninstallHook
-	runtimes []uninstallRuntime
-	remove   map[string]string
-	versions []string
+	stores        []Store
+	hooks         []uninstallHook
+	runtimes      []uninstallRuntime
+	remove        map[string]string
+	versions      []string
+	releaseOnly   bool
+	retainedHooks bool
+	scopeDigest   string
 }
 
 func (p *uninstallInventory) block(code string) {
@@ -83,8 +116,12 @@ func uninstallImageIdentity(path string) (string, error) {
 }
 
 func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) uninstallInventory {
+	return inventoryUninstallPlan(ctx, s, bin, mode, id, false)
+}
+
+func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, allowPartial bool) uninstallInventory {
 	empty := []string{}
-	p := uninstallInventory{uninstallPlan: uninstallPlan{V: 1, State: "preview", Mode: mode, Operation: id, Binary: bin,
+	p := uninstallInventory{uninstallPlan: uninstallPlan{V: 1, AllowPartial: allowPartial, State: "preview", Mode: mode, Operation: id, Binary: bin,
 		Receipt: filepath.Join(installMetadataDir(bin), uninstallReceipt), Installations: empty, Configs: empty, Pairs: empty, Origins: empty, Hooks: empty, Runtimes: empty, Running: empty, ActiveJobs: empty, Services: empty, Blockers: empty, Steps: empty,
 		Retained: []string{"maintenance_receipt", "scope_index", "maintenance_fence"}}, remove: map[string]string{}}
 	if mode == "standard" {
@@ -154,7 +191,28 @@ func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) unin
 			p.block("configuration_unverified")
 		}
 	}
-	for _, list := range []*[]string{&p.Installations, &p.Pairs, &p.Origins, &p.Hooks, &p.Runtimes, &p.Services, &p.Running, &p.ActiveJobs, &p.Blockers, &p.versions} {
+	var prior uninstallPlan
+	priorErr := doctorReadJSON(p.Receipt, 64<<10, &prior)
+	if priorErr != nil && !errors.Is(priorErr, os.ErrNotExist) {
+		p.block("receipt_unavailable")
+	}
+	sameGeneration := priorErr == nil && p.InstallGeneration != "" && prior.InstallGeneration == p.InstallGeneration
+	resuming := sameGeneration && prior.Operation == id && !prior.retainedInstallation() &&
+		slices.Contains([]string{"running", "partial", "ready_to_remove"}, prior.State)
+	if sameGeneration && (prior.Operation != id || prior.Mode != mode || prior.Image != p.Image) && !prior.retainedInstallation() &&
+		slices.Contains([]string{"running", "partial", "ready_to_remove"}, prior.State) {
+		p.block("recovery_required")
+	}
+	if sameGeneration && prior.State == "partial" && slices.Contains(prior.Steps, "releasing_fences") {
+		p.block("fence_release_required")
+	}
+	if p.retainedHooks {
+		p.Retained = append(p.Retained, "binary", "required_configuration")
+		if len(p.hooks) == 0 && len(p.Running) == 0 && len(p.Services) == 0 && !resuming {
+			p.block("no_independent_cleanup")
+		}
+	}
+	for _, list := range []*[]string{&p.Retained, &p.Installations, &p.Pairs, &p.Origins, &p.Hooks, &p.Runtimes, &p.Services, &p.Running, &p.ActiveJobs, &p.Blockers, &p.versions} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
@@ -164,7 +222,13 @@ func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) unin
 	if len(p.Configs) > 32 || len(p.Pairs) > 128 || len(p.Runtimes) > 128 {
 		p.block("inventory_capacity")
 	}
-	if wire, _ := json.Marshal(p.uninstallPlan); len(wire) > 44<<10 {
+	sized := p.uninstallPlan
+	if p.AllowPartial {
+		for _, h := range p.hooks {
+			sized.Steps = append(sized.Steps, "removed "+h.agent+" "+h.path+": hook_cleanup_incomplete")
+		}
+	}
+	if wire, _ := json.Marshal(sized); len(wire) > 44<<10 {
 		// Scope discovery failed the machine budget. Return a bounded preview
 		// and no executable plan rather than truncating an executable scope.
 		p.block("inventory_capacity")
@@ -176,13 +240,22 @@ func inventoryUninstall(ctx context.Context, s Store, bin, mode, id string) unin
 		p.Pairs = []string{}
 		p.Origins = []string{}
 		p.Configs = []string{}
+		if p.AllowPartial {
+			p.Retained = []string{"inventory_capacity"}
+		}
 	}
 	data, _ := json.Marshal(struct {
 		Plan     uninstallPlan
 		Versions []string
 		Remove   map[string]string
 	}{p.uninstallPlan, p.versions, p.remove})
-	p.Digest = digest(string(data))
+	p.scopeDigest = digest(string(data))
+	p.Digest = p.scopeDigest
+	if sameGeneration && prior.Operation == id && prior.retainedInstallation() {
+		// A new confirmation after a settled partial attempt is distinct from
+		// a delayed replay, even when a transient failure left all files intact.
+		p.Digest = digest(p.scopeDigest + "\n" + prior.Digest)
+	}
 	return p
 }
 
@@ -483,76 +556,102 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 		prefix = "native-hooks-"
 	}
 	agent := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
-	if !slices.Contains([]string{"codex", "claude", "opencode", "pi"}, agent) {
-		p.block("pending_hook_transaction")
+
+	var path, executable string
+	retain := func(code string) error {
+		if !p.AllowPartial {
+			p.block(code)
+			return nil
+		}
+		p.retainedHooks = true
+		target := path
+		if target == "" {
+			target = s.Dir
+		}
+		p.Retained = append(p.Retained, agent+" "+target+": "+code)
 		return nil
 	}
-	var path string
+	if !slices.Contains([]string{"codex", "claude", "opencode", "pi"}, agent) {
+		agent = "hooks"
+		return retain("pending_hook_transaction")
+	}
+	var input uninstallHookInput
 	var classic HookRecord
+	var record nativeHookRecord
 	if native {
-		var r nativeHookRecord
-		if s.readJSON(name, &r) != nil || !sameInstallScope(s.Dir, r.Store) {
-			p.block("hook_ownership_unverified")
-			return nil
+		r := &record
+		if s.readJSON(name, r) != nil || !sameInstallScope(s.Dir, r.Store) {
+			return retain("hook_ownership_unverified")
 		}
 		s = Store{r.Store}
-		if nativeValidateRecord(s, r, agent) != nil || r.Executable != p.Binary || r.Pending != "" {
-			p.block("hook_ownership_unverified")
-			return nil
+		if nativeValidateRecord(s, *r, agent) != nil || !sameInstalledPath(r.Executable, p.Binary) || r.Pending != "" {
+			return retain("hook_ownership_unverified")
 		}
 		path = r.Path
+		input.record = hookInputDigest(r)
+		executable = r.Executable
 		for asset, owned := range r.Files {
+			if err := nativeMigrationNode(asset, true); err != nil {
+				return retain("hook_asset_unverified")
+			}
 			raw, exists, _, err := nativeRead(asset)
 			if err != nil || !exists || nativeDigest(raw) != owned.SHA {
-				p.block("hook_edited")
+				return retain("hook_edited")
 			}
 		}
 	} else {
 		r := &classic
 		if s.readJSON(name, r) != nil || r.Agent != agent || !safeUninstallPath(r.Path) {
-			p.block("hook_ownership_unverified")
-			return nil
+			return retain("hook_ownership_unverified")
 		}
 		switch agent {
 		case "codex":
 			_, _, argv, e := rootNotify([]byte(r.Managed))
-			if e != nil || len(argv) == 0 || argv[0] != p.Binary {
-				p.block("hook_ownership_unverified")
-				return nil
+			if e != nil || len(argv) == 0 || !sameInstalledPath(argv[0], p.Binary) {
+				return retain("hook_ownership_unverified")
 			}
+			executable = argv[0]
 		case "claude":
-			if r.Managed != shellQuote(p.Binary)+" notify --source claude" {
-				p.block("hook_ownership_unverified")
-				return nil
+			executable = recordedClaudeExecutable(r.Managed)
+			if !sameInstalledPath(executable, p.Binary) {
+				return retain("hook_ownership_unverified")
 			}
 		default:
-			return errors.New("unknown_hook")
+			return retain("hook_ownership_unverified")
 		}
 		path = r.Path
+		input.record = hookInputDigest(r)
 	}
-	if err := nativeMigrationNode(path, false); err != nil {
-		return err
-	}
-	raw, exists, _, err := nativeRead(path)
-	if err != nil {
-		return err
+	var raw []byte
+	if !native || agent == "opencode" {
+		content, snap, err := readHookFile(path)
+		if err != nil {
+			return retain("hook_config_unreadable")
+		}
+		input.primary = uninstallConfigStamp(&snap)
+		raw = content
+		if native {
+			if _, err := editNativePlugin(raw, record.Reference, "uninstall", true, false); err != nil {
+				return retain("hook_edited")
+			}
+		}
 	}
 	if !native {
 		if agent == "codex" {
-			_, _, other, e := editCodexLayout(raw, "uninstall", path, p.Binary, classic, false)
+			_, _, other, e := editCodexLayout(raw, "uninstall", path, executable, classic, false)
 			if e != nil {
-				p.block("hook_edited")
+				return retain("hook_edited")
 			}
 			if other != nil {
-				p.versions = append(p.versions, other.Path+":"+other.BeforeSHA)
+				input.secondary = uninstallConfigStamp(other)
 			}
-		} else if _, _, e := editClaudeWithNative(raw, "uninstall", path, p.Binary, classic, true); e != nil {
-			p.block("hook_edited")
+		} else if _, _, e := editClaudeWithNative(raw, "uninstall", path, executable, classic, true); e != nil {
+			return retain("hook_edited")
 		}
 	}
-	p.versions = append(p.versions, fmt.Sprintf("%s:%t:%s", path, exists, nativeDigest(raw)))
+	p.versions = append(p.versions, path+":"+input.record+":"+input.primary+":"+input.secondary)
 	p.Hooks = append(p.Hooks, agent+" "+path)
-	p.hooks = append(p.hooks, uninstallHook{s.Dir, agent, path, native})
+	p.hooks = append(p.hooks, uninstallHook{s.Dir, agent, path, executable, native, input})
 	return nil
 }
 
@@ -622,7 +721,7 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if err != nil {
 			return err
 		}
-		if r.Executable != "" && r.Executable != p.Binary {
+		if r.Executable != "" && !sameInstalledPath(r.Executable, p.Binary) {
 			p.block("shared_runtime")
 			continue
 		}

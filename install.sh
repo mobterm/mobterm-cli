@@ -13,10 +13,11 @@ fail() {
     fi
     exit 1
 }
-usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--request-id UUID]'; }
+usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--request-id UUID] [--expected-install-dir PATH]'; }
 
 version=
 expected_id=
+expected_install_dir=
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] && [ -n "$2" ] || usage
     case $1 in
@@ -29,6 +30,9 @@ while [ "$#" -gt 0 ]; do
             [ -z "$expected_id" ] || usage
             case $2 in 0*|*[!0-9]*) usage ;; esac
             expected_id=$2 ;;
+        --expected-install-dir)
+            [ -z "$expected_install_dir" ] || usage
+            case $2 in /*) expected_install_dir=$2 ;; *) usage ;; esac ;;
         --request-id)
             [ -z "$request_id" ] || usage
             case $2 in *[!a-fA-F0-9-]*) usage ;; esac
@@ -45,7 +49,7 @@ done
 [ -z "$expected_id" ] || [ -n "$version" ] || usage
 
 code=dependency
-for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od id mkfifo; do
+for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od id stat mkfifo link unlink; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required tool unavailable: $tool"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -96,6 +100,9 @@ cleanup() {
         warn_cleanup 'Cannot remove private download directory; inspect TMPDIR.'
     fi
     if [ "$committed" = 0 ]; then
+        if [ "${fresh:-0}" = 1 ] && [ -d "$meta" ] && [ ! -L "$meta" ]; then
+            rmdir "$meta" 2>/dev/null || warn_cleanup 'Cannot remove new installation metadata directory; retained for inspection.'
+        fi
         if [ "$created_bin" = 1 ]; then
             if [ -L "$local_dir" ] || [ -L "$install_dir" ] || ! rmdir "$install_dir" 2>/dev/null; then
                 warn_cleanup 'Cannot remove newly created bin directory; retained for manual inspection.'
@@ -465,66 +472,26 @@ LC_ALL=C awk -v os="$system" -v arch="$arch" '
                h[13]==2 && h[14]==0 && h[15]==0 && h[16]==0)
     }' "$work/header" || fail 'Release executable platform mismatch.'
 code=storage
-destination=$install_dir/mobterm-cli
-check_directory() {
-    [ ! -L "$1" ] || fail 'Refusing a symlink installation directory.'
-    if [ -e "$1" ]; then
-        [ -d "$1" ] || fail 'Installation path must be a directory.'
-    fi
-}
-prepare_directory() {
-    check_directory "$1"
-    if [ ! -d "$1" ]; then
-        # Defer a caught signal until the successful mkdir has been recorded.
-        defer_signals=1
-        if mkdir "$1"; then
-            case $2 in
-                local) created_local=1 ;;
-                bin) created_bin=1 ;;
-            esac
-        else
-            if [ -e "$1" ] || [ -L "$1" ]; then
-                warn_cleanup 'Installation directory appeared during failed creation; retained for manual inspection.'
-            fi
-            fail 'Cannot create installation directory.'
-        fi
-        defer_signals=0
-        [ "$interrupted" = 0 ] || exit 1
-    fi
-}
-check_destination() {
-    [ ! -L "$destination" ] || fail 'Refusing a symlink installation target.'
-    if [ -e "$destination" ]; then
-        [ -f "$destination" ] && [ -w "$destination" ] || fail 'Installation target must be a writable regular file.'
-    fi
-}
-check_directory "$local_dir"
-check_directory "$install_dir"
-check_destination
-prepare_directory "$local_dir" local
-prepare_directory "$install_dir" bin
-[ -d "$install_dir" ] && [ -w "$install_dir" ] || fail 'Installation directory is not writable.'
-defer_signals=1
-staged=$(mktemp "$install_dir/.mobterm-cli-install.XXXXXXXX") || fail 'Cannot stage executable in installation directory.'
-defer_signals=0
-[ "$interrupted" = 0 ] || exit 1
-cat "$work/mobterm-cli" > "$staged" || fail 'Cannot write staged executable.'
-chmod 0755 "$staged" || fail 'Cannot set executable permissions.'
-check_destination
-# Record a successful move before honoring a signal arriving during that move.
-defer_signals=1
-phase=unknown
-# Before executing any prior installation, establish who controls its image,
-# the recorded digest, and their ancestor directories. The non-runtime
-# installer never needs these additional tools.
 check_runtime_owner() {
-    path=$1 kind=$2
+    path=$1 kind=$2 aliases=${3:-strict} depth=${4:-0}
+    [ "$depth" -lt 40 ] || return 1
     while :; do
         if [ -L "$path" ]; then
-            case "$system:$path" in darwin:/tmp|darwin:/var) ;; *) return 1 ;; esac
+            case "$system:$path" in
+                darwin:/tmp|darwin:/var) ;;
+                *)
+                    [ "$aliases" = aliases ] && [ "$kind" = dir ] || return 1
+                    if link_uid=$(stat -f '%u' "$path" 2>/dev/null); then :
+                    else link_uid=$(stat -c '%u' "$path") || return 1; fi
+                    [ "$link_uid" = "$runtime_uid" ] || [ "$link_uid" = 0 ] || return 1
+                    link_target=$(readlink "$path") || return 1
+                    case "$link_target" in /*) ;; *) link_target=${path%/*}/$link_target ;; esac
+                    # Both the route that selects this link and the complete
+                    # target route must be controlled by the installing user.
+                    (check_runtime_owner "$link_target" dir aliases "$((depth+1))") || return 1 ;;
+            esac
         fi
-        if stat -L -f '%u %Op' "$path" > "$work/owner-stat" 2>/dev/null; then
-            attrs=$(stat -L -f '%u %Op' "$path") || return 1
+        if attrs=$(stat -L -f '%u %Op' "$path" 2>/dev/null); then :
         else
             attrs=$(stat -L -c '%u %a' "$path") || return 1
         fi
@@ -554,6 +521,84 @@ installed_file_id() {
 }
 
 runtime_uid=$(id -u) || fail 'Cannot verify current account.'
+logical_dir=$install_dir
+# Resolve directory aliases while keeping a missing final component eligible for
+# creation. All subsequent writes use the verified physical parent.
+physical_install_dir() {
+    if [ -d "$logical_dir" ]; then
+        (CDPATH= cd -P "$logical_dir" && pwd -P)
+    elif [ ! -e "$logical_dir" ] && [ ! -L "$logical_dir" ]; then
+        if [ -d "$HOME/.local" ]; then
+            (CDPATH= cd -P "$HOME/.local" && printf '%s/bin\n' "$(pwd -P)")
+        elif [ ! -e "$HOME/.local" ] && [ ! -L "$HOME/.local" ]; then
+            (CDPATH= cd -P "$HOME" && printf '%s/.local/bin\n' "$(pwd -P)")
+        else return 1
+        fi
+    else return 1
+    fi
+}
+install_dir=$(physical_install_dir) || fail 'Invalid installation directory.'
+[ -z "$expected_install_dir" ] || [ "$install_dir" = "$expected_install_dir" ] ||
+    fail 'Installation directory changed since confirmation.'
+physical_home=$(CDPATH= cd -P "$HOME" && pwd -P) || fail 'Cannot resolve the home directory.'
+local_dir=$physical_home/.local
+if [ -d "$local_dir" ]; then
+    local_dir=$(CDPATH= cd -P "$local_dir" && pwd -P) || fail 'Cannot resolve the installation directory.'
+fi
+destination=$install_dir/mobterm-cli
+check_directory() {
+    [ ! -L "$1" ] || fail 'Refusing a symlink installation directory.'
+    if [ -e "$1" ]; then
+        [ -d "$1" ] || fail 'Installation path must be a directory.'
+    fi
+}
+prepare_directory() {
+    check_directory "$1"
+    if [ ! -d "$1" ]; then
+        # Defer a caught signal until the successful mkdir has been recorded.
+        defer_signals=1
+        if mkdir "$1"; then
+            case $2 in
+                local) created_local=1 ;;
+                bin) created_bin=1 ;;
+            esac
+        else
+            if [ -e "$1" ] || [ -L "$1" ]; then
+                warn_cleanup 'Installation directory appeared during failed creation; retained for manual inspection.'
+            fi
+            fail 'Cannot create installation directory.'
+        fi
+        defer_signals=0
+        [ "$interrupted" = 0 ] || exit 1
+    fi
+}
+check_destination() {
+    existing=$logical_dir
+    while [ ! -d "$existing" ]; do existing=${existing%/*}; [ -n "$existing" ] || existing=/; done
+    check_runtime_owner "$existing" dir aliases || fail 'Cannot verify control of the installation directory.'
+    physical_now=$(physical_install_dir) && [ "$physical_now" = "$install_dir" ] ||
+        fail 'Installation directory changed during installation.'
+    [ ! -L "$destination" ] || fail 'Refusing a symlink installation target.'
+    if [ -e "$destination" ]; then
+        [ -f "$destination" ] && [ -w "$destination" ] || fail 'Installation target must be a writable regular file.'
+    fi
+}
+check_directory "$local_dir"
+check_directory "$install_dir"
+check_destination
+prepare_directory "$local_dir" local
+prepare_directory "$install_dir" bin
+[ -d "$install_dir" ] && [ -w "$install_dir" ] || fail 'Installation directory is not writable.'
+defer_signals=1
+staged=$(mktemp "$install_dir/.mobterm-cli-install.XXXXXXXX") || fail 'Cannot stage executable in installation directory.'
+defer_signals=0
+[ "$interrupted" = 0 ] || exit 1
+cat "$work/mobterm-cli" > "$staged" || fail 'Cannot write staged executable.'
+chmod 0755 "$staged" || fail 'Cannot set executable permissions.'
+check_destination
+# Record a successful move before honoring a signal arriving during that move.
+defer_signals=1
+phase=unknown
 # Only packages that register every configuration may create a complete
 # fresh-install index. A pre-existing, unindexed binary stays unmanaged.
 meta=$install_dir/.mobterm-install-v1
@@ -599,18 +644,27 @@ if [ -d "$meta" ]; then
         fi
         rm "$meta/maintenance" || fail 'Cannot release the completed uninstall fence.'
     fi
+    # The last marker unlink can precede the final partial receipt. Only the
+    # original operation may finish releasing that retained installation.
+    if [ -f "$destination" ] && [ -f "$meta/uninstall-receipt.json" ]; then
+        check_runtime_owner "$meta/uninstall-receipt.json" file || fail 'Unverified uninstall receipt.'
+        if awk 'index($0,"\"releasing_fences\"") && index($0,"\"state\":\"partial\""){pending=1} END{exit !pending}' "$meta/uninstall-receipt.json"; then
+            fail 'Resume the interrupted uninstall to finish releasing the installation.'
+        fi
+    fi
     if [ -f "$destination" ]; then
         IFS=' ' read -r old_hash old_generation old_file_id < "$meta/image" || fail 'Invalid installation record.'
         [ -n "$old_file_id" ] && [ "$(installed_file_id "$destination")" = "$old_file_id" ] || fail 'The installed image identity changed.'
         previous_hash=$(sha256 "$destination") || fail 'Cannot verify current image.'
         [ "${previous_hash%% *}" = "$old_hash" ] || fail 'The installed image changed outside this installation.'
+        existing_file_id=$old_file_id
         generation=$old_generation
     fi
-elif [ ! -e "$destination" ] && [ "$tracked" = 1 ]; then
+elif [ ! -e "$destination" ]; then
     mkdir "$meta" || fail 'Cannot protect new installation metadata.'
     fresh=1
 else
-    tracked=0
+    fail 'Existing executable has no verified installation record. Update it using its original installation method.'
 fi
 
 coordinated=0
@@ -668,7 +722,17 @@ if [ -d "$install_dir" ]; then
     fi
 fi
 if [ "$coordinated" = 0 ]; then
-    mv -f "$staged" "$destination" || { if [ "$fresh" = 1 ]; then rmdir "$meta" || :; fi; fail 'Cannot atomically install executable.'; }
+    check_destination
+    if [ "$fresh" = 1 ] || [ -z "${existing_file_id:-}" ]; then
+        # link(1) publishes only to an absent name, including when a manual
+        # install appears between the final check and publication.
+        link "$staged" "$destination" || fail 'Cannot atomically install executable.'
+        committed=1
+        unlink "$staged" || fail 'Installed image needs manual staging cleanup.'
+    else
+        [ "$(installed_file_id "$destination")" = "$old_file_id" ] || fail 'The installed image identity changed.'
+        mv -f "$staged" "$destination" || fail 'Cannot atomically install executable.'
+    fi
 else
     rm -f "$staged" || warn_cleanup 'Cannot remove staged executable.'
 fi
@@ -688,10 +752,10 @@ staged=
 defer_signals=0
 [ "$interrupted" = 0 ] || exit 1
 
-printf 'Installed mobterm-cli %s (%s/%s)\nPath: %s\n' "$version" "$system" "$arch" "$destination"
-printf 'Check version: "%s" version\n' "$destination"
+printf 'Installed mobterm-cli %s (%s/%s)\nPath: %s\n' "$version" "$system" "$arch" "$logical_dir/mobterm-cli"
+printf 'Check version: "%s" version\n' "$logical_dir/mobterm-cli"
 case :${PATH:-}: in
-    *:"$install_dir":*) ;;
-    *) printf 'PATH does not include %s. Add it to your interactive and non-interactive SSH PATH, or use the absolute path above.\n' "$install_dir" ;;
+    *:"$logical_dir":*) ;;
+    *) printf 'PATH does not include %s. Add it to your interactive and non-interactive SSH PATH, or use the absolute path above.\n' "$logical_dir" ;;
 esac
 printf 'Continue pairing and Agent hook configuration in the corresponding Mobterm App connection.\n'

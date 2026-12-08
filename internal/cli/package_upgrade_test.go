@@ -49,10 +49,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	http.DefaultTransport = routes.transport(t)
 
-	dest := filepath.Join(t.TempDir(), "mobterm-cli")
-	if err := os.WriteFile(dest, []byte("previous executable"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	_, dest := testUninstallInstall(t)
 	if err := upgrade(t.Context(), version, dest); err != nil {
 		t.Fatal(err)
 	}

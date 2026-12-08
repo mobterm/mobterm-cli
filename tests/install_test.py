@@ -125,7 +125,7 @@ class InstallerTests(unittest.TestCase):
         for directory in (self.home, self.bin, self.assets, self.work):
             directory.mkdir()
         for tool in ("awk", "tar", "mktemp", "mkdir", "rmdir", "cat", "chmod", "mv", "rm", "gzip",
-                     "sha256sum", "shasum", "wc", "tr", "cmp", "date", "od", "stat", "id", "perl", "flock", "mkfifo"):
+                     "sha256sum", "shasum", "wc", "tr", "cmp", "date", "od", "stat", "id", "perl", "flock", "mkfifo", "readlink", "link", "unlink"):
             source = shutil.which(tool)
             if source:
                 (self.bin / tool).symlink_to(source)
@@ -179,6 +179,13 @@ class InstallerTests(unittest.TestCase):
         self.destination.parent.mkdir(parents=True, exist_ok=True)
         self.destination.write_bytes(b"old executable")
         self.destination.chmod(0o755)
+        image = self.destination.stat()
+        meta = self.destination.parent / ".mobterm-install-v1"
+        meta.mkdir(mode=0o700, exist_ok=True)
+        record = meta / "image"
+        record.write_text(f"{hashlib.sha256(self.destination.read_bytes()).hexdigest()} "
+                          f".mobterm-cli-install.fixture {image.st_dev}:{image.st_ino}:{image.st_size}:{int(image.st_mtime)}\n")
+        record.chmod(0o600)
 
     def home_snapshot(self):
         snapshot = {}
@@ -493,10 +500,56 @@ class InstallerTests(unittest.TestCase):
         os.mkfifo(self.destination)
         self.run_install(success=False)
         self.destination.unlink()
-        self.destination.parent.rmdir()
-        self.destination.parent.symlink_to(self.work, target_is_directory=True)
+
+    def test_install_directory_alias_and_confirmed_target(self):
+        external = self.root / "bin target"
+        external.mkdir()
+        self.destination.parent.parent.mkdir()
+        self.destination.parent.symlink_to(external, target_is_directory=True)
+        self.run_install("--expected-install-dir", str(self.root / "different"), success=False)
+        self.assertEqual(list(external.iterdir()), [])
+        for _ in range(2):
+            self.run_install("--expected-install-dir", str(external))
+            self.assertTrue(self.destination.parent.is_symlink())
+            self.assertEqual((external / "mobterm-cli").read_bytes(), PAYLOAD)
+        (external / "mobterm-cli").unlink()
+        (external / ".mobterm-install-v1/image").unlink()
+        (external / ".mobterm-install-v1").rmdir()
+        self.destination.parent.unlink()
+        self.destination.parent.parent.rmdir()
+        self.destination.parent.parent.symlink_to(external, target_is_directory=True)
+        self.run_install("--expected-install-dir", str(external / "bin"))
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+
+    def test_install_directory_alias_requires_control_of_its_route(self):
+        target = self.root / "private bin"
+        shared = self.root / "shared"
+        target.mkdir()
+        shared.mkdir()
+        intermediary = shared / "bin"
+        intermediary.symlink_to(target, target_is_directory=True)
+        self.destination.parent.parent.mkdir()
+        self.destination.parent.symlink_to(intermediary, target_is_directory=True)
+        shared.chmod(0o777)
+        self.run_install("--expected-install-dir", str(target), success=False)
+        self.assertEqual(list(target.iterdir()), [])
+        shared.chmod(0o700)
+        self.run_install("--expected-install-dir", str(target))
+        self.assertTrue(intermediary.is_symlink())
+
+    def test_first_install_preserves_concurrently_created_executable(self):
+        self.intercept_tool("link", 'pathlib.Path(args[-1]).write_bytes(b"concurrent manual installation")')
         self.run_install(success=False)
-        self.assertTrue(self.destination.parent.is_symlink())
+        self.assertEqual(self.destination.read_bytes(), b"concurrent manual installation")
+        self.assertFalse((self.destination.parent / ".mobterm-install-v1").exists())
+
+    def test_unmanaged_executable_retained(self):
+        self.destination.parent.mkdir(parents=True)
+        self.destination.write_bytes(b"installed by another manager")
+        self.destination.chmod(0o755)
+        r = self.run_install(success=False)
+        self.assertIn(b"original installation method", r.stderr)
+        self.assertEqual(self.destination.read_bytes(), b"installed by another manager")
 
     def test_unwritable_paths(self):
         if os.geteuid() == 0:
@@ -533,12 +586,18 @@ class InstallerTests(unittest.TestCase):
                 (self.bin / tool).symlink_to(source)
 
     def intercept_tool(self, tool, code):
+        if tool == "mv":
+            # Initial publication uses a non-replacing link; existing managed
+            # images and private metadata use rename.
+            self.intercept_tool("link", code)
         source = shutil.which(tool)
         self.write_tool(tool, 'import os, pathlib, signal, subprocess, sys\n'
                         'args = sys.argv[1:]\nreal = ' + repr(source) + '\n' + code +
                         '\nos.execv(real, [real] + args)\n')
 
     def restore_tool(self, tool):
+        if tool == "mv":
+            self.restore_tool("link")
         (self.bin / tool).unlink()
         (self.bin / tool).symlink_to(shutil.which(tool))
 
@@ -631,10 +690,10 @@ class InstallerTests(unittest.TestCase):
         sentinel.chmod(0o640)
         for component in (self.home / ".local", self.destination.parent):
             component.parent.mkdir(exist_ok=True)
-            for kind in ("symlink", "dangling symlink", "file", "fifo"):
+            for kind in ("dangling symlink", "file", "fifo"):
                 with self.subTest(component=component.name, kind=kind):
-                    if kind in ("symlink", "dangling symlink"):
-                        component.symlink_to(external if kind == "symlink" else self.root / "missing")
+                    if kind == "dangling symlink":
+                        component.symlink_to(self.root / "missing")
                     elif kind == "file":
                         component.write_bytes(b"user file")
                     else:
@@ -914,6 +973,48 @@ class InstallerTests(unittest.TestCase):
         replacement.replace(self.destination)
         rejected = self.run_install("--version", DIST_VERSION, success=False)
         self.assertIn(b"installed image identity changed", rejected.stderr)
+
+    def test_native_install_directory_alias_lifecycle(self):
+        if DIST is None or os.geteuid() == 0:
+            self.skipTest("requires native package and unprivileged runtime")
+        system = platform.system().lower()
+        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
+        shutil.copyfile(archive, self.assets / archive.name)
+        shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
+        self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
+                        ARCH=platform.machine(), MOBTERM_CONFIG_DIR=str(self.root / "alias-store"))
+        target = self.root / "managed bin"
+        target.mkdir(mode=0o700)
+        self.destination.parent.parent.mkdir()
+        self.destination.parent.symlink_to(target, target_is_directory=True)
+        options = ("--version", DIST_VERSION, "--expected-install-dir", str(target))
+        self.run_install(*options)
+        def cli(*args, payload=None):
+            return subprocess.run([str(self.destination), *args], input=payload, env=self.env,
+                                  capture_output=True, timeout=30)
+        origin = ("--origin", "https://alias.invalid", "--json")
+        started = cli("daemon", "start", *origin)
+        self.assertEqual(started.returncode, 0, started.stderr.decode())
+        try:
+            self.run_install(*options)
+            state = cli("daemon", "status", *origin)
+            self.assertEqual(json.loads(state.stdout)["state"], "running")
+        finally:
+            cli("daemon", "stop", *origin)
+        preview = cli("uninstall", "--dry-run", "--allow-partial", "--json")
+        plan = json.loads(preview.stdout)
+        self.assertEqual(plan["binary_path"], str(target / "mobterm-cli"))
+        self.assertTrue(plan["allow_partial"])
+        self.assertEqual(plan["blockers"], [])
+        request = {key: plan[key] for key in ("v", "mode", "operation_id", "plan_digest", "allow_partial")}
+        request["confirm"] = True
+        raw = json.dumps(request).encode()
+        result = cli("uninstall", "--stdin-frame", "--json", payload=len(raw).to_bytes(4, "big") + raw)
+        self.assertEqual(result.returncode, 0, result.stdout.decode())
+        self.assertEqual(json.loads(result.stdout)["state"], "standard_removed")
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(self.destination.parent.is_symlink())
 
     def test_real_packages(self):
         if DIST is None:

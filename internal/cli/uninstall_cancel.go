@@ -92,7 +92,7 @@ func cancelUnstartedPlan(bin string, q cancelPlanRequest) (cancelPlanReceipt, er
 	}
 	var prior uninstallPlan
 	err = doctorReadJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &prior)
-	if err == nil && (prior.Operation == q.Operation || prior.InstallGeneration == q.Generation) ||
+	if err == nil && (prior.Operation == q.Operation || prior.InstallGeneration == q.Generation && !prior.retainedInstallation()) ||
 		err != nil && !errors.Is(err, os.ErrNotExist) {
 		return empty, errors.New("uninstall_receipt_requires_verification")
 	}

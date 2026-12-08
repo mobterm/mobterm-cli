@@ -146,9 +146,6 @@ func (c doctorComponent) plan(ctx context.Context, s Store, exe string, p agentP
 	if err != nil {
 		return nativeComponent("attention", "ownership_conflict").withDiagnostic("config_read_failed", "agent_config"), nil, nil
 	}
-	if err = nativeRealParents(path); err != nil {
-		return nativeComponent("attention", "ownership_conflict").withError(err, "agent_config", "config_read_failed"), nil, nil
-	}
 	plan, row := planNativeReconcile(ctx, s, c.agent, path, exe)
 	return row, c.nativeEvidence(plan), c.nativeFiles(s, path, plan)
 }
@@ -174,7 +171,7 @@ func (c doctorComponent) nativeFiles(s Store, path string, p nativeReconcilePlan
 }
 
 func (c doctorComponent) nativeEvidence(p nativeReconcilePlan) any {
-	return []any{p.next, nativeDigest(p.config), nativeDigest(p.result), p.configExists, p.recovering, p.mode}
+	return []any{p.next, nativeDigest(p.config), nativeDigest(p.result), p.file.Identity, p.file.BeforeExists, p.recovering, p.file.Mode}
 }
 
 // The engine generates no persistent grant. A token covers this process's
@@ -237,12 +234,17 @@ func (c doctorComponent) inspect(ctx context.Context, s Store, exe string, p age
 		status, feature = "skipped", "not_configured"
 	case row.Status == "unknown":
 		status, feature = "unknown", "unknown"
+	case row.Diagnostic != nil && row.Diagnostic.Code == "enablement_unconfirmed":
+		status, feature = "unknown", "unknown"
 	case row.Reason == "ownership_conflict" || row.Reason == "pending_conflict":
 		status, feature = "fail", "unavailable"
 	}
 	r := doctor.Result{Status: status, Reason: reason, Evidence: "disk", Features: []doctor.Feature{{ID: "agent.configuration", Scope: scope, Status: feature}}}
 	if d := row.Diagnostic; d != nil {
 		r.Details = map[string]string{"diagnostic_v": "1", "diagnostic_code": d.Code, "diagnostic_subject": d.Subject, "diagnostic_action": d.Action}
+	}
+	if row.Enablement != "" {
+		r.Details = map[string]string{"enablement": row.Enablement}
 	}
 	if exists {
 		r.Features = append(r.Features, doctor.Feature{ID: "agent.runtime", Scope: scope, Status: "unknown"})

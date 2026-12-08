@@ -253,4 +253,4 @@ submission's result is unknown, query that same decision instead of sending it
 again. Disabling business access can retain signed presence. See the
 [business transport contract](runtime-business-v1.md).
 
-To remove the CLI, run `mobterm-cli uninstall --dry-run` first. Standard retains local data. Purge requires explicit confirmation. Check the [uninstall guide and interruption recovery](install.md#uninstall) for blocked jobs, retained data and older installations.
+To remove the CLI, run `mobterm-cli uninstall --dry-run` first. Standard retains local data. The preview lists integrations that must be retained. When other integrations can be removed independently, confirmation leaves the executable available for residual hooks. Purge requires explicit confirmation. Check the [uninstall guide and interruption recovery](install.md#uninstall) for blocked jobs, retained data and older installations.

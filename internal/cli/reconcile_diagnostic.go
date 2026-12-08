@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"slices"
 )
 
@@ -37,6 +36,7 @@ var integrationDiagnostics = map[string]diagnosticDefinition{
 	"enablement_unconfirmed":     {"ownership_conflict", "review_agent_settings", "The Agent enablement setting could not be verified. Inspect its value in the Agent settings."},
 	"pending_operation_conflict": {"pending_conflict", "inspect_pending_operation", "A previous integration operation needs review. Inspect its outcome using the original CLI."},
 	"edit_span_unavailable":      {"ownership_conflict", "inspect_config", "The managed configuration cannot be edited safely in its current layout. Inspect its scope and surrounding definitions."},
+	"config_write_limited":       {"write_failed", "inspect_config", "The configuration could not be changed while preserving its access, attributes or link target. Inspect the affected file."},
 	"maintenance_in_progress":    {"write_failed", "retry_after_maintenance", "Installation maintenance prevented the update. Check the maintenance status before retrying."},
 }
 
@@ -91,23 +91,22 @@ func (c *reconcileComponent) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		core
 		Diagnostic json.RawMessage `json:"diagnostic"`
+		Enablement json.RawMessage `json:"enablement"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	*c = reconcileComponent(wire.core)
+	var enabled string
+	if c.Component == "adapter" && (c.Status == "current" || c.Status == "available" || c.Status == "updated") &&
+		json.Unmarshal(wire.Enablement, &enabled) == nil && enabled == "unknown" {
+		c.Enablement = enabled
+	}
 	var detail integrationDiagnostic
 	if json.Unmarshal(wire.Diagnostic, &detail) == nil && detail.valid(c.Status, c.Reason) {
 		c.Diagnostic = &detail
 	}
 	return nil
-}
-
-func checkMigrationLocks(s Store, path string) (string, error) {
-	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true); err != nil {
-		return "installation", err
-	}
-	return "agent_config", nativeMigrationNode(path+".mobterm-lock", true)
 }
 
 func settingsReadError(err error) error {

@@ -198,7 +198,9 @@ func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
 		walk(sub, 0, name == "archived_sessions")
 		sub.Close()
 	}
-	if failed || !check() {
+	selected, statErr := os.Stat(home)
+	pinned, pinnedErr := root.Stat()
+	if failed || !check() || statErr != nil || pinnedErr != nil || !os.SameFile(selected, pinned) {
 		return codexOriginUnknown
 	}
 	return origin
@@ -398,17 +400,26 @@ func codexKnownRoot(ctx context.Context, s Store, l Locator, a Activity) (bool, 
 	return false, nil
 }
 
-// Open each component relative to a pinned directory descriptor so neither a
-// configured-root ancestor nor a session-directory rename can redirect reads.
+// Resolve only the configured home. Session entries remain descriptor-relative
+// and never follow links supplied by an event or discovered during the scan.
 func openCodexRoot(home string) (int, error) {
 	if !filepath.IsAbs(home) || len(home) > 4096 {
 		return -1, errors.New("invalid_codex_root")
+	}
+	resolved, err := userConfigTarget(home, true)
+	if err != nil {
+		return -1, err
+	}
+	if resolved != home {
+		if err := reconcileSafeParents(filepath.Join(resolved, "sessions")); err != nil {
+			return -1, err
+		}
 	}
 	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
 	}
-	for _, part := range strings.Split(filepath.Clean(home), string(os.PathSeparator)) {
+	for _, part := range strings.Split(resolved, string(os.PathSeparator)) {
 		if part == "" {
 			continue
 		}

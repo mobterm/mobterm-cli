@@ -23,6 +23,7 @@ type nativeOwnedFile struct {
 	PreviousSHA string `json:"previous_sha256,omitempty"`
 }
 type nativeHookRecord struct {
+	ConfigGuard       *hookFileChange            `json:"config_guard,omitempty"`
 	HostToken         string                     `json:"host_token,omitempty"`
 	V                 int                        `json:"v"`
 	Agent             string                     `json:"agent"`
@@ -67,11 +68,30 @@ func nativeConfigPath(agent string) (string, error) {
 		} else if strings.HasPrefix(root, "~/") {
 			root = filepath.Join(home, root[2:])
 		}
+		// Bind a configured root alias before entering the private extensions directory.
+		if err := nativeRealParents(filepath.Join(root, "settings.json")); err != nil {
+			resolved, e := userConfigTarget(root, true)
+			if e != nil {
+				return "", e
+			}
+			root = resolved
+		}
 		root = filepath.Join(root, "extensions", "mobterm-jumpto.ts")
 	default:
 		return "", errors.New("unknown native agent")
 	}
 	return filepath.Abs(root)
+}
+
+// Codex may load a second file relative to the selected configuration root.
+func sameAgentConfigPath(agent, recorded, selected string) bool {
+	if recorded == selected {
+		return true
+	}
+	if !sameUserConfigPath(recorded, selected) {
+		return false
+	}
+	return agent != "codex" || sameUserConfigPath(filepath.Join(filepath.Dir(recorded), "hooks.json"), filepath.Join(filepath.Dir(selected), "hooks.json"))
 }
 
 // Verify every existing directory, including ancestors of the destination. The
@@ -211,7 +231,16 @@ func nativeOtherOpenCodeInstallation(ctx context.Context, data []byte, reference
 	return nil
 }
 func nativeValidateRecord(s Store, r nativeHookRecord, agent string) error {
-	if r.V != 1 || r.Agent != agent || r.Store != s.Dir || !filepath.IsAbs(r.Path) || !filepath.IsAbs(r.Executable) || r.Revision < 1 || len(r.Files) == 0 {
+	if r.V == 2 {
+		g := r.ConfigGuard
+		if agent != "opencode" || r.Pending == "" || g == nil || g.Identity == nil || g.Path != r.Path ||
+			!bodyHashPattern.MatchString(g.BeforeSHA) || !bodyHashPattern.MatchString(g.AfterSHA) || !g.AfterExists {
+			return errors.New("invalid pending user configuration")
+		}
+	} else if r.V != 1 || r.ConfigGuard != nil {
+		return errors.New("unsupported native integration ownership record")
+	}
+	if r.Agent != agent || r.Store != s.Dir || !filepath.IsAbs(r.Path) || !filepath.IsAbs(r.Executable) || r.Revision < 1 || len(r.Files) == 0 {
 		return errors.New("invalid native integration ownership record")
 	}
 	files, reference, err := renderNativeAssets(s, agent, r.Path, r.Executable, r.HostToken)
@@ -244,18 +273,21 @@ func nativeHooksInstalled(s Store, agent string) bool {
 		return false
 	}
 	path, err := nativeConfigPath(agent)
-	if err != nil || path != r.Path {
+	if err != nil || !sameAgentConfigPath(agent, path, r.Path) {
 		return false
 	}
 	for path, file := range r.Files {
+		if err := nativeMigrationNode(path, true); err != nil {
+			return false
+		}
 		b, exists, _, err := nativeRead(path)
 		if err != nil || !exists || nativeDigest(b) != file.SHA {
 			return false
 		}
 	}
 	if agent == "opencode" {
-		b, exists, _, err := nativeRead(r.Path)
-		if err != nil || !exists {
+		b, file, err := readHookFile(r.Path)
+		if err != nil || !file.BeforeExists {
 			return false
 		}
 		_, err = editNativePlugin(b, r.Reference, "install", true, false)
@@ -266,6 +298,9 @@ func nativeHooksInstalled(s Store, agent string) bool {
 	return true
 }
 func changeNativeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
+	return changeNativeHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
+}
+func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, confirmed *uninstallHookInput) error {
 	if action != "install" && action != "uninstall" {
 		return errors.New("use hooks install or uninstall")
 	}
@@ -308,6 +343,9 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 		}
 	}
 	if action == "uninstall" && !owned {
+		if confirmed != nil {
+			return errors.New("confirmed hook ownership record changed")
+		}
 		return nil
 	}
 	if path == "" {
@@ -319,29 +357,38 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 		return err
 	}
 	if owned {
-		if action == "install" && path != r.Path {
+		if action == "install" && !sameAgentConfigPath(agent, path, r.Path) {
 			return errors.New("native integration is managed at another configuration root; uninstall the recorded integration first")
 		}
-		// Uninstall always uses the recorded root, even after environment/root changes.
-		if action == "uninstall" {
-			path = r.Path
-		}
+		// Keep the recorded spelling for ownership, including on uninstall
+		// after the effective root has changed.
+		path = r.Path
 	}
-	if err = nativeRealParents(path); err != nil {
-		return err
-	}
-	if action == "install" && r.ReconcileVersion != "" {
-		if err = nativeMigrationNode(path+".mobterm-lock", true); err != nil {
+	if agent == "pi" {
+		// The generated extension contains a credential. Protect its directory
+		// and reject a link at the extension itself on install as well as repair.
+		if err := nativeRealParents(path); err != nil {
 			return err
 		}
-	} else if err = ensureDir(filepath.Dir(path), false); err != nil {
-		return err
+		if err := ensureDir(filepath.Dir(path), false); err != nil {
+			return err
+		}
+		if err := nativeMigrationNode(path, true); err != nil {
+			return err
+		}
 	}
-	configUnlock, err := lockFile(ctx, path+".mobterm-lock")
-	if err != nil {
-		return err
+	if agent == "pi" {
+		configUnlock, err := lockUserConfig(ctx, path)
+		if err != nil {
+			return err
+		}
+		defer configUnlock()
 	}
-	defer configUnlock()
+	if r.ConfigGuard != nil {
+		if _, err := r.ConfigGuard.state(); err != nil {
+			return err
+		}
+	}
 	if action == "install" && r.ReconcileVersion != "" {
 		// Keep the stricter recorded preconditions on a retry through install.
 		// Its usual repair path permits missing references or removed files.
@@ -352,11 +399,19 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 		return plan.apply(ctx, s)
 	}
 	var config, result []byte
-	mode := os.FileMode(0600)
-	configExists := false
+	var file hookFileChange
 	if agent == "opencode" {
-		config, configExists, mode, err = nativeRead(path)
+		config, file, err = readHookFile(path)
 		if err != nil {
+			return err
+		}
+	}
+	if confirmed != nil {
+		var primary *hookFileChange
+		if agent == "opencode" {
+			primary = &file
+		}
+		if err := confirmed.verify(&r, primary, nil); err != nil {
 			return err
 		}
 	}
@@ -381,6 +436,11 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 		result, err = editNativePlugin(config, reference, action, owned, allowMissing)
 		if err != nil {
 			return err
+		}
+		if r.Pending != "" && r.ConfigGuard == nil && !bytes.Equal(config, result) {
+			if err := legacyConfigRoute(path); err != nil {
+				return err
+			}
 		}
 	}
 	// Inspect every owned asset before changing any file or reference.
@@ -435,25 +495,32 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 				return err
 			}
 		}
-		return commitNativeInstall(ctx, s, next, files, config, result, configExists, mode, false)
+		return commitNativeInstall(ctx, s, next, files, config, result, file, false)
+	}
+	if agent == "opencode" && !bytes.Equal(config, result) {
+		current, unlock, err := lockNativeConfigEdit(ctx, file)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		file = current
 	}
 	r.Pending = "uninstall"
+	if err := r.bindConfig(file, config, result); err != nil {
+		return err
+	}
 	if err = s.writeJSON(nativeRecordName(agent), r); err != nil {
 		return err
 	}
 	if agent == "opencode" && !bytes.Equal(config, result) {
-		current, exists, _, e := nativeRead(path)
-		if e != nil {
-			return nativeIncomplete(e)
-		}
-		if exists != configExists || !bytes.Equal(current, config) {
-			return nativeIncomplete(errors.New("OpenCode config changed concurrently"))
-		}
-		if err = atomicWrite(path, result, mode); err != nil {
+		if err = finishNativeConfig(file, result); err != nil {
 			return nativeIncomplete(err)
 		}
 	}
 	for asset, file := range r.Files {
+		if err := nativeMigrationNode(asset, true); err != nil {
+			return nativeIncomplete(err)
+		}
 		current, exists, _, e := nativeRead(asset)
 		if e != nil {
 			return nativeIncomplete(e)
@@ -476,20 +543,76 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 	return nil
 }
 
+// Lock only when publishing a user configuration change. An upgrade of private
+// adapter bytes needs just a read of the already-correct OpenCode reference.
+func lockNativeConfigEdit(ctx context.Context, file hookFileChange) (hookFileChange, func(), error) {
+	unlock, err := lockUserConfigTarget(ctx, file.Path, file.Identity.Target)
+	if err != nil {
+		return file, nil, diagnosticError("config_write_limited", err)
+	}
+	_, current, err := readHookFile(file.Path)
+	if err == nil && current.BeforeExists == file.BeforeExists && current.BeforeSHA == file.BeforeSHA {
+		// Initial creation can create the previously missing parent under lock.
+		original := *file.Identity
+		if !file.BeforeExists && original.Directory == "" {
+			original.Directory = current.Identity.Directory
+		}
+		if original == *current.Identity {
+			return current, unlock, nil
+		}
+	}
+	unlock()
+	return file, nil, diagnosticError("config_write_limited", errors.New("OpenCode configuration changed before write"))
+}
+
+// Persist only the bounded before/after evidence. Edits are still produced
+// from the current JSONC document and preserve all unrelated bytes.
+func (r *nativeHookRecord) bindConfig(file hookFileChange, config, result []byte) error {
+	r.ConfigGuard = nil
+	r.V = 1
+	if r.Agent == "opencode" && !bytes.Equal(config, result) {
+		file.After, file.AfterExists, file.AfterSHA = nil, true, nativeDigest(result)
+		if err := publishUserConfig(file, true); err != nil {
+			return diagnosticError("config_write_limited", err)
+		}
+		r.V, r.ConfigGuard = 2, &file
+	}
+	return nil
+}
+
+func finishNativeConfig(file hookFileChange, result []byte) error {
+	file.After, file.AfterSHA, file.AfterExists = result, nativeDigest(result), true
+	if err := file.finish(); err != nil {
+		return diagnosticError("config_write_limited", err)
+	}
+	return nil
+}
+
 // The pending record is durable before the first asset change. A migration
 // resumes the exact recorded transition and never treats a new deletion as an
 // interrupted write. The reference is checked again before finalizing ownership.
-func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files map[string][]byte, config, result []byte, configExists bool, mode os.FileMode, recovering bool) error {
+func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files map[string][]byte, config, result []byte, file hookFileChange, recovering bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if r.Agent == "opencode" && !bytes.Equal(config, result) {
+		current, unlock, err := lockNativeConfigEdit(ctx, file)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		file = current
+	}
 	reconciling := r.ReconcileVersion != "" || recovering
 	if reconciling {
-		if err := checkNativeSettings(ctx, r.Agent, r.Path); err != nil {
+		if _, err := nativeUpdateSettings(ctx, r.Agent, r.Path); err != nil {
 			return err
 		}
 	}
 	if !recovering {
+		if err := r.bindConfig(file, config, result); err != nil {
+			return err
+		}
 		if err := s.writeJSON(nativeRecordName(r.Agent), r); err != nil {
 			return err
 		}
@@ -498,10 +621,8 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 		if err := ctx.Err(); err != nil {
 			return nativeIncomplete(err)
 		}
-		if reconciling {
-			if err := nativeMigrationNode(asset, true); err != nil {
-				return nativeIncomplete(err)
-			}
+		if err := nativeMigrationNode(asset, true); err != nil {
+			return nativeIncomplete(err)
 		}
 		current, exists, currentMode, err := nativeRead(asset)
 		if err != nil {
@@ -512,7 +633,7 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 		}
 		if !exists || !bytes.Equal(current, data) {
 			if reconciling {
-				if err := checkNativeSettings(ctx, r.Agent, r.Path); err != nil {
+				if _, err := nativeUpdateSettings(ctx, r.Agent, r.Path); err != nil {
 					return nativeIncomplete(err)
 				}
 			}
@@ -525,31 +646,21 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 		return nativeIncomplete(err)
 	}
 	if r.Agent == "opencode" {
-		if reconciling {
-			if err := nativeMigrationNode(r.Path, false); err != nil {
-				return nativeIncomplete(err)
-			}
-		}
-		current, exists, currentMode, err := nativeRead(r.Path)
-		if err != nil {
-			return nativeIncomplete(err)
-		}
-		if exists != configExists || !bytes.Equal(current, config) || currentMode != mode {
-			return nativeIncomplete(errors.New("OpenCode config changed concurrently"))
-		}
 		if !bytes.Equal(config, result) {
-			if err = atomicWrite(r.Path, result, mode); err != nil {
+			if err := finishNativeConfig(file, result); err != nil {
 				return nativeIncomplete(err)
 			}
+		} else if _, err := file.state(); err != nil {
+			return nativeIncomplete(err)
 		}
 	}
 
 	if reconciling {
-		if err := checkNativeSettings(ctx, r.Agent, r.Path); err != nil {
+		if _, err := nativeUpdateSettings(ctx, r.Agent, r.Path); err != nil {
 			return nativeIncomplete(err)
 		}
 	}
-	r.Pending = ""
+	r.Pending, r.ConfigGuard, r.V = "", nil, 1
 	r.ReconcileVersion = ""
 	for asset, file := range r.Files {
 		file.PreviousSHA = ""

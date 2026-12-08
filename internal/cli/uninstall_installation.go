@@ -26,11 +26,37 @@ func officialInstallPath(bin string) bool {
 		return false
 	}
 	want := filepath.Join(home, ".local", "bin", "mobterm-cli")
-	if bin == want {
+	return sameInstalledPath(want, bin)
+}
+
+// Installation-directory aliases name the same slot. A link at the executable
+// itself is a separate installation layout and grants no replacement authority.
+func physicalImagePath(bin string) (string, error) {
+	if !safeUninstallPath(bin) {
+		return "", errors.New("invalid_executable_path")
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(bin))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(bin)), nil
+}
+
+func sameInstalledPath(a, b string) bool {
+	if a == b {
 		return true
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(want))
-	return err == nil && bin == filepath.Join(parent, filepath.Base(want))
+	actual, err := physicalImagePath(a)
+	other, e := physicalImagePath(b)
+	return err == nil && e == nil && actual == other
+}
+
+func runningInstallImage() (string, error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return physicalImagePath(bin)
 }
 
 type installProvenance struct{ Hash, Generation, FileID string }
@@ -243,7 +269,7 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 	if err := checkUninstallFence(s); err != nil {
 		return nil, err
 	}
-	bin, err := os.Executable()
+	bin, err := runningInstallImage()
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +307,7 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 	err = doctorReadJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &r)
 	if err == nil {
 		p, e := readInstallProvenance(bin)
-		if e != nil || r.InstallGeneration == p.Generation && r.State != "blocked" && r.State != "plan_changed" {
+		if e != nil || r.InstallGeneration == p.Generation && r.State != "blocked" && r.State != "plan_changed" && !r.retainedInstallation() {
 			return deferOnError(errors.New("uninstall_in_progress"))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -318,7 +344,7 @@ func imageFileID(path string) string {
 // A point-in-time hint for clients that have independently authenticated the
 // same host/path. Full content verification still gates destructive operations.
 func addInstallGeneration(result map[string]any) {
-	bin, e := os.Executable()
+	bin, e := runningInstallImage()
 	if e != nil || !officialInstallPath(bin) {
 		return
 	}

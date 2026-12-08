@@ -139,7 +139,6 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 		}
 		return strings.Replace(original, old, replacement, 1)
 	}
-	old := []byte("previous functioning executable")
 	previous := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	for _, test := range []struct {
@@ -175,8 +174,9 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 		{name: "wrong-platform", route: cdn, body: string(invalidArchive), failure: "invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			dest := filepath.Join(t.TempDir(), "mobterm-cli")
-			if err := os.WriteFile(dest, old, 0755); err != nil {
+			_, dest := testUninstallInstall(t)
+			old, err := os.ReadFile(dest)
+			if err != nil {
 				t.Fatal(err)
 			}
 			routes := releaseRoutes{
@@ -195,7 +195,7 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 				routes[assetBase+"105"] = releaseRoute{body: []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(invalidArchive), platformAsset))}
 			}
 			http.DefaultTransport = routes.transport(t)
-			err := upgrade(context.Background(), version, dest)
+			err = upgrade(context.Background(), version, dest)
 			want := old
 			if test.failure == "" {
 				if err != nil {

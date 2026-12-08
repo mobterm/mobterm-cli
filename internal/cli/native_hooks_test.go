@@ -13,6 +13,8 @@ import (
 func TestNativeJSONCPreservesUserSyntax(t *testing.T) {
 	reference := "/a path/'quoted'/plugin"
 	samples := []string{
+		`{"plugins":null}`,
+		`{"plugins":[{"package":"unrelated","options":null}]}`,
 		"{ // heading\n\"theme\": \"dark\", /* end */ }\n",
 		"{\"plugins\": [\"other\", // retained\n], \"disabled\": {\"unrelated\": true,},}",
 		"{\"plugins\":[{\"package\":\"unrelated\",\"options\":{\"enabled\":false}}],\"url\":\"https://example.test\"}",
@@ -406,5 +408,62 @@ func TestNativeSummaryAssetUpgrade(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOpenCodePendingEditRemainsBoundToItsOriginalTarget(t *testing.T) {
+	s, path := setupNativeTest(t, "opencode")
+	dotfiles := t.TempDir()
+	target := filepath.Join(dotfiles, "cli.json")
+	other := filepath.Join(dotfiles, "other.json")
+	original := []byte(`{"plugins":["user"]}`)
+	for _, name := range []string{target, other} {
+		if err := os.WriteFile(name, original, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	const exe = "/bin/mobterm-cli"
+	files, reference, err := nativeRenderedFiles(s, "opencode", path, exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := nativeHookRecord{Agent: "opencode", Path: path, Reference: reference, Executable: exe, Store: s.Dir, Revision: nativeAdapterRevision, Pending: "install", Files: map[string]nativeOwnedFile{}}
+	for asset, data := range files {
+		record.Files[asset] = nativeOwnedFile{SHA: nativeDigest(data)}
+	}
+	config, file, err := readHookFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := editNativePlugin(config, reference, "install", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.bindConfig(file, config, result); err != nil {
+		t.Fatal(err)
+	}
+	if record.V != 2 {
+		t.Fatal("old CLIs must decline this pending record")
+	}
+	if err := s.writeJSON(nativeRecordName("opencode"), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeNativeHooks(context.Background(), s, "opencode", "install", path, exe, false); err == nil {
+		t.Fatal("pending write accepted a different target with matching bytes")
+	}
+	for _, name := range []string{target, other} {
+		content, err := os.ReadFile(name)
+		if err != nil || !bytes.Equal(content, original) {
+			t.Fatal("changed user configuration", err)
+		}
 	}
 }

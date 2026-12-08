@@ -57,7 +57,6 @@ func TestReconcileNativeDisabledSettingsPreserveIntent(t *testing.T) {
 	for _, tc := range []struct{ agent, settings, reason string }{
 		{"pi", `{"extensions":["-extensions/mobterm-jumpto.ts"]}`, "disabled"},
 		{"pi", `{"extensions":["!**/*.ts"]}`, "disabled"},
-		{"pi", `{"extensions":["!{private,mobterm}*.ts"]}`, "ownership_conflict"},
 		{"pi", `[]`, "ownership_conflict"},
 		{"claude", `null`, "ownership_conflict"},
 		{"claude", `{"disableAllHooks":true}`, "disabled"},
@@ -117,7 +116,7 @@ func TestReconcileNativeEnabledSettings(t *testing.T) {
 			path, settings := f.path, `{"disableAllHooks":false,"theme":"dark"}`
 			if agent == "pi" {
 				path = filepath.Join(filepath.Dir(filepath.Dir(f.path)), "settings.json")
-				settings = `{"theme":"dark","extensions":["!extensions/other-*"]}`
+				settings = `{"theme":"dark","extensions":["!{private,mobterm}*.ts"]}`
 			}
 			if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
 				t.Fatal(err)
@@ -128,7 +127,7 @@ func TestReconcileNativeEnabledSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := f.run(false); got.Status != "updated" {
+			if got := f.run(false); got.Status != "updated" || agent == "pi" && got.Enablement != "unknown" {
 				t.Fatal(got)
 			}
 			assertNativeFilesUntouched(t, map[string]os.FileInfo{path: info})

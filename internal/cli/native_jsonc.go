@@ -191,7 +191,7 @@ func editNativePlugin(data []byte, reference, action string, owned, pending bool
 		return nil, err
 	}
 	plugins := root.keys["plugins"]
-	if plugins == nil {
+	if plugins == nil || plugins.kind == 'n' {
 		if action == "uninstall" {
 			if owned && !pending {
 				return nil, errNativeReferenceRemoved
@@ -202,6 +202,13 @@ func editNativePlugin(data []byte, reference, action string, owned, pending bool
 			return nil, errNativeReferenceRemoved
 		}
 		encoded, _ := json.Marshal(reference)
+		if plugins != nil {
+			out := append([]byte{}, data[:plugins.start]...)
+			out = append(out, '[')
+			out = append(out, encoded...)
+			out = append(out, ']')
+			return append(out, data[plugins.end:]...), nil
+		}
 		addition := append([]byte("\"plugins\": ["), encoded...)
 		addition = append(addition, ']')
 		if len(root.keys) > 0 {
@@ -218,7 +225,8 @@ func editNativePlugin(data []byte, reference, action string, owned, pending bool
 	for i, item := range plugins.children {
 		if item.kind == '{' {
 			pkg := item.keys["package"]
-			if pkg == nil || pkg.kind != '"' || len(item.keys) > 2 || (item.keys["options"] != nil && item.keys["options"].kind != '{') {
+			options := item.keys["options"]
+			if pkg == nil || pkg.kind != '"' || options != nil && options.kind != '{' && options.kind != 'n' {
 				return nil, diagnosticError("config_parse_failed", errors.New("unsupported OpenCode plugin entry; config unchanged"))
 			}
 			for key := range item.keys {

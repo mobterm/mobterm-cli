@@ -74,7 +74,7 @@ func TestReconcileClassicNotifyOnly(t *testing.T) {
 }
 
 func TestReconcileClassicPreservesCodexIntent(t *testing.T) {
-	for _, change := range []string{"notify_removed", "notify_edited", "global_disabled", "owned_disabled", "json_removed", "mixed", "changed_path", "unsafe_mode"} {
+	for _, change := range []string{"notify_removed", "notify_edited", "global_disabled", "owned_disabled", "json_removed", "mixed", "changed_path", "shared_mode"} {
 		t.Run(change, func(t *testing.T) {
 			s, path, exe := codexLayoutEnvironment(t)
 			jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
@@ -106,7 +106,7 @@ func TestReconcileClassicPreservesCodexIntent(t *testing.T) {
 				if err := s.writeJSON("hooks-codex.json", r); err != nil {
 					t.Fatal(err)
 				}
-			case "unsafe_mode":
+			case "shared_mode":
 				if err := os.Chmod(path, 0666); err != nil {
 					t.Fatal(err)
 				}
@@ -114,7 +114,11 @@ func TestReconcileClassicPreservesCodexIntent(t *testing.T) {
 			before, _ := os.ReadFile(path)
 			beforeJSON, _ := os.ReadFile(jsonPath)
 			for _, check := range []bool{true, false} {
-				if result := reconcileClassic(context.Background(), s, "codex", exe, classicProbe("codex"), check); result.Status != "attention" {
+				want := "attention"
+				if change == "shared_mode" {
+					want = "current"
+				}
+				if result := reconcileClassic(context.Background(), s, "codex", exe, classicProbe("codex"), check); result.Status != want {
 					t.Fatal(result)
 				}
 				got, _ := os.ReadFile(path)

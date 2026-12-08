@@ -11,34 +11,36 @@ import (
 // The private journal stores bounded replacements and hashes, not an
 // unbounded history. No discovery operation writes or resumes this journal.
 type hookTransaction struct {
-	ReconcileVersion string          `json:"reconcile_version,omitempty"`
-	V                int             `json:"v"`
-	Agent            string          `json:"agent"`
-	Path             string          `json:"path"`
-	Action           string          `json:"action"`
-	BeforeSHA        string          `json:"before_sha"`
-	BeforeExists     bool            `json:"before_exists"`
-	After            []byte          `json:"after"`
-	AfterSHA         string          `json:"after_sha"`
-	Mode             uint32          `json:"mode"`
-	BeforeRecord     *HookRecord     `json:"before_record,omitempty"`
-	AfterRecord      *HookRecord     `json:"after_record,omitempty"`
-	BeforeRecordSHA  string          `json:"before_record_sha"`
-	AfterRecordSHA   string          `json:"after_record_sha"`
-	JSONFile         *hookFileChange `json:"json_file,omitempty"`
-	JSONFirst        bool            `json:"json_first,omitempty"`
+	Identity         *userConfigIdentity `json:"identity,omitempty"`
+	ReconcileVersion string              `json:"reconcile_version,omitempty"`
+	V                int                 `json:"v"`
+	Agent            string              `json:"agent"`
+	Path             string              `json:"path"`
+	Action           string              `json:"action"`
+	BeforeSHA        string              `json:"before_sha"`
+	BeforeExists     bool                `json:"before_exists"`
+	After            []byte              `json:"after"`
+	AfterSHA         string              `json:"after_sha"`
+	Mode             uint32              `json:"mode"`
+	BeforeRecord     *HookRecord         `json:"before_record,omitempty"`
+	AfterRecord      *HookRecord         `json:"after_record,omitempty"`
+	BeforeRecordSHA  string              `json:"before_record_sha"`
+	AfterRecordSHA   string              `json:"after_record_sha"`
+	JSONFile         *hookFileChange     `json:"json_file,omitempty"`
+	JSONFirst        bool                `json:"json_first,omitempty"`
 }
 
 // v2 journals also guard the adjacent hooks.json, including absence. Each file
 // is atomically replaced; the journal makes interrupted multi-file work resumable.
 type hookFileChange struct {
-	Path         string `json:"path"`
-	BeforeSHA    string `json:"before_sha"`
-	BeforeExists bool   `json:"before_exists"`
-	After        []byte `json:"after"`
-	AfterSHA     string `json:"after_sha"`
-	AfterExists  bool   `json:"after_exists"`
-	Mode         uint32 `json:"mode"`
+	Identity     *userConfigIdentity `json:"identity,omitempty"`
+	Path         string              `json:"path"`
+	BeforeSHA    string              `json:"before_sha"`
+	BeforeExists bool                `json:"before_exists"`
+	After        []byte              `json:"after"`
+	AfterSHA     string              `json:"after_sha"`
+	AfterExists  bool                `json:"after_exists"`
+	Mode         uint32              `json:"mode"`
 }
 
 func (f hookFileChange) changed() bool {
@@ -46,42 +48,53 @@ func (f hookFileChange) changed() bool {
 }
 
 func readHookFile(path string) ([]byte, hookFileChange, error) {
-	if err := nativeRealParents(path); err != nil {
-		return nil, hookFileChange{}, err
+	return readUserConfig(path)
+}
+
+func (f hookFileChange) currentState() (hookFileChange, bool, error) {
+	if f.Identity == nil {
+		if err := legacyConfigRoute(f.Path); err != nil {
+			return hookFileChange{}, false, err
+		}
 	}
-	data, mode, err := secureReadWithMode(path, 2*1024*1024)
-	exists := !errors.Is(err, os.ErrNotExist)
-	if err != nil && exists {
-		return nil, hookFileChange{}, err
+	_, current, err := readHookFile(f.Path)
+	if err != nil {
+		return current, false, err
 	}
-	if !exists {
-		mode = 0600
+	if f.Identity != nil && !sameConfigRoute(f.Identity, current.Identity) {
+		return current, false, errors.New("hook recovery configuration target changed")
 	}
-	return data, hookFileChange{Path: path, BeforeSHA: digest(string(data)), BeforeExists: exists, After: data, AfterSHA: digest(string(data)), AfterExists: exists, Mode: uint32(mode)}, nil
+	after := current.BeforeExists == f.AfterExists && current.BeforeSHA == f.AfterSHA
+	before := current.BeforeExists == f.BeforeExists && current.BeforeSHA == f.BeforeSHA
+	if !after && before && current.BeforeExists && current.Mode != f.Mode {
+		return current, false, errors.New("hook recovery conflicts with configuration permissions; unchanged")
+	}
+	if !after && (!before || current.BeforeExists && f.Identity != nil && f.Identity.File != current.Identity.File) {
+		return current, false, errors.New("hook recovery conflicts with user configuration; unchanged")
+	}
+	return current, after, nil
 }
 
 func (f hookFileChange) state() (bool, error) {
-	data, current, err := readHookFile(f.Path)
-	if err != nil {
-		return false, err
-	}
-	after := current.BeforeExists == f.AfterExists && digest(string(data)) == f.AfterSHA
-	before := current.BeforeExists == f.BeforeExists && current.BeforeSHA == f.BeforeSHA
-	if !before && !after || current.BeforeExists && !after && current.Mode != f.Mode {
-		return false, errors.New("hook recovery conflicts with JSON configuration; unchanged")
-	}
-	return after, nil
+	_, after, err := f.currentState()
+	return after, err
 }
 
 func (f hookFileChange) finish() error {
-	after, err := f.state()
+	current, after, err := f.currentState()
 	if err != nil || after {
 		return err
 	}
-	if !f.AfterExists {
-		return removeHookFile(f.Path)
+	if f.Identity == nil {
+		f.Identity = current.Identity
 	}
-	return atomicWrite(f.Path, f.After, os.FileMode(f.Mode))
+	if err = publishUserConfig(f, false); err != nil {
+		return diagnosticError("config_write_limited", err)
+	}
+	return nil
+}
+func (tx hookTransaction) primary() hookFileChange {
+	return hookFileChange{Path: tx.Path, Identity: tx.Identity, Mode: tx.Mode, BeforeExists: tx.BeforeExists, BeforeSHA: tx.BeforeSHA, AfterExists: true, After: tx.After, AfterSHA: tx.AfterSHA}
 }
 
 func hookTransactionName(agent string) string { return "hooks-" + agent + "-pending.json" }
@@ -91,13 +104,14 @@ func readHookTransaction(s Store, agent string) (hookTransaction, error) {
 	if err != nil {
 		return tx, err
 	}
-	if decodeIntegrationRecord(b, &tx) != nil || (tx.V < 1 || tx.V > 3) || tx.Agent != agent || (tx.Action != "install" && tx.Action != "uninstall") || !filepath.IsAbs(tx.Path) || len(tx.After) > 2*1024*1024 || len(tx.BeforeSHA) != 64 || tx.AfterSHA != digest(string(tx.After)) || tx.BeforeRecordSHA != hookRecordDigest(tx.BeforeRecord) || tx.AfterRecordSHA != hookRecordDigest(tx.AfterRecord) || tx.Mode&^0777 != 0 || tx.Action == "install" && tx.AfterRecord == nil || tx.Action == "uninstall" && tx.AfterRecord != nil {
+	if decodeIntegrationRecord(b, &tx) != nil || (tx.V < 1 || tx.V > 4) || tx.Agent != agent || (tx.Action != "install" && tx.Action != "uninstall") || !filepath.IsAbs(tx.Path) || len(tx.After) > 2*1024*1024 || len(tx.BeforeSHA) != 64 || tx.AfterSHA != digest(string(tx.After)) || tx.BeforeRecordSHA != hookRecordDigest(tx.BeforeRecord) || tx.AfterRecordSHA != hookRecordDigest(tx.AfterRecord) || tx.Mode&^0777 != 0 || tx.Action == "install" && tx.AfterRecord == nil || tx.Action == "uninstall" && tx.AfterRecord != nil {
 		return tx, errors.New("hook recovery journal invalid; configuration unchanged")
 	}
 	// V3 is reserved for reconciliation. Earlier binaries reject these
 	// journals instead of accidentally replaying a newer migration.
 	if tx.V == 3 && (tx.Action != "install" || tx.ReconcileVersion == "") ||
-		tx.V != 3 && tx.ReconcileVersion != "" ||
+		tx.V < 3 && tx.ReconcileVersion != "" || tx.ReconcileVersion != "" && tx.Action != "install" ||
+		tx.V == 4 && (tx.Identity == nil || tx.JSONFile != nil && tx.JSONFile.Identity == nil) || tx.V < 4 && tx.Identity != nil ||
 		tx.V == 1 && tx.JSONFile != nil || tx.V == 2 && tx.JSONFile == nil ||
 		tx.JSONFirst && tx.JSONFile == nil || tx.JSONFile != nil && agent != "codex" {
 		return tx, errors.New("hook recovery layout invalid")
@@ -120,25 +134,11 @@ func hookTransactionState(s Store, tx hookTransaction) ([]byte, bool, error) {
 			return nil, false, err
 		}
 	}
-	if err := nativeRealParents(tx.Path); err != nil {
+	primary, after, err := tx.primary().currentState()
+	if err != nil {
 		return nil, false, err
 	}
-	data, mode, err := secureReadWithMode(tx.Path, 2*1024*1024)
-	exists := !errors.Is(err, os.ErrNotExist)
-	if err != nil && exists {
-		return nil, false, err
-	}
-	before := exists == tx.BeforeExists && digest(string(data)) == tx.BeforeSHA
-	after := exists && digest(string(data)) == tx.AfterSHA
-	if !before && !after {
-		return nil, false, errors.New("hook recovery conflicts with user configuration; unchanged")
-	}
-	// v1 journals already record the original permissions. A before-state
-	// replacement must still match them, including at the pre-write recheck.
-	// After-state recovery only finishes ownership and never rewrites config.
-	if exists && !after && mode != os.FileMode(tx.Mode) {
-		return nil, false, errors.New("hook recovery conflicts with configuration permissions; unchanged")
-	}
+	data := primary.After
 	var r HookRecord
 	err = s.readJSON("hooks-"+tx.Agent+".json", &r)
 	var current *HookRecord
@@ -167,6 +167,25 @@ func finishHookTransaction(s Store, tx hookTransaction) error {
 	if tx.ReconcileVersion != "" && tx.ReconcileVersion != version {
 		return errors.New("finish pending hook reconciliation using its original CLI version")
 	}
+	if tx.JSONFile != nil && tx.JSONFile.changed() {
+		if sameUserConfigPath(tx.Path, tx.JSONFile.Path) {
+			return errors.New("Codex configurations resolve to the same file")
+		}
+		ctx, cancel := hooksContext()
+		defer cancel()
+		target, err := userConfigTarget(tx.JSONFile.Path, true)
+		if err != nil {
+			return err
+		}
+		if tx.JSONFile.Identity != nil && tx.JSONFile.Identity.Target != target {
+			return errors.New("hook recovery JSON target changed")
+		}
+		unlock, err := lockUserConfigTarget(ctx, tx.JSONFile.Path, target)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	data, after, err := hookTransactionState(s, tx)
 	if err != nil {
 		return err
@@ -193,7 +212,7 @@ func finishHookTransaction(s Store, tx hookTransaction) error {
 		}
 	}
 	if !after {
-		if err = atomicWrite(tx.Path, tx.After, os.FileMode(tx.Mode)); err != nil {
+		if err = tx.primary().finish(); err != nil {
 			return err
 		}
 	}
@@ -220,6 +239,22 @@ func hookRecordDigest(record *HookRecord) string {
 	return digest(string(data))
 }
 func writeHookTransaction(s Store, tx hookTransaction) error {
+	if tx.V == 4 {
+		changes := []hookFileChange{tx.primary()}
+		if tx.JSONFile != nil {
+			if sameUserConfigPath(tx.Path, tx.JSONFile.Path) {
+				return errors.New("Codex configurations resolve to the same file")
+			}
+			changes = append(changes, *tx.JSONFile)
+		}
+		for _, change := range changes {
+			if change.changed() {
+				if err := publishUserConfig(change, true); err != nil {
+					return diagnosticError("config_write_limited", err)
+				}
+			}
+		}
+	}
 	tx.BeforeRecordSHA = hookRecordDigest(tx.BeforeRecord)
 	tx.AfterRecordSHA = hookRecordDigest(tx.AfterRecord)
 	if tx.AfterRecord != nil {

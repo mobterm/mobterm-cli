@@ -89,11 +89,28 @@ func codexStateChange(before, after, beforeJSON, afterJSON []byte, path string, 
 			}
 			shifted[event] = first
 		}
+		sources := []string{source.path}
+		selected, e := configPath("codex")
+		if e == nil && selected != path && sameAgentConfigPath("codex", selected, path) {
+			if source.path != path {
+				selected = filepath.Join(filepath.Dir(selected), "hooks.json")
+			}
+			sources = append(sources, selected)
+		}
+		if resolved, e := userConfigTarget(source.path, false); e == nil && !slices.Contains(sources, resolved) {
+			sources = append(sources, resolved)
+		}
 		for _, rawKey := range stateKeys {
 			key := strings.TrimSpace(rawKey)
 			entry := states[rawKey]
-			position, ok := strings.CutPrefix(key, source.path+":")
-			if !ok {
+			var position string
+			for _, candidate := range sources {
+				if suffix, ok := strings.CutPrefix(key, candidate+":"); ok {
+					position = suffix
+					break
+				}
+			}
+			if position == "" {
 				continue
 			}
 			slot, ok := parseCodexStateSlot(position)
@@ -387,7 +404,7 @@ func planClassic(r HookRecord, executable string, probe agentProbe, data, jsonDa
 		}
 		return tx, classicResult("current", "current", "unknown")
 	}
-	tx = hookTransaction{ReconcileVersion: version, V: 3, Agent: r.Agent, Path: r.Path, Action: "install", BeforeSHA: digest(string(data)), BeforeExists: true, After: result, AfterSHA: digest(string(result)), BeforeRecord: &r, AfterRecord: &next}
+	tx = hookTransaction{ReconcileVersion: version, V: 4, Agent: r.Agent, Path: r.Path, Action: "install", BeforeSHA: digest(string(data)), BeforeExists: true, After: result, AfterSHA: digest(string(result)), BeforeRecord: &r, AfterRecord: &next}
 	if jsonChange != nil {
 		tx.JSONFile, tx.JSONFirst = jsonChange, r.CodexJSON != ""
 	}
@@ -407,9 +424,12 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if err != nil {
 		return classicAttention("ownership_conflict")
 	}
-	_, _, planned := planClassicReconcile(s, agent, path, executable, probe)
+	initial, _, planned := planClassicReconcile(s, agent, path, executable, probe)
 	if check || planned.Status != "available" {
 		return planned
+	}
+	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true); err != nil {
+		return classicAttention("ownership_conflict").withError(err, "installation", "record_read_failed")
 	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -419,32 +439,42 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if checkUninstallFence(s) != nil {
 		return classicAttention("write_failed").withDiagnostic("maintenance_in_progress", "installation")
 	}
-	if err := nativeMigrationNode(path+".mobterm-lock", true); err != nil {
-		return classicAttention("ownership_conflict").withError(err, "agent_config", "")
+	target, err := userConfigTarget(path, true)
+	if err != nil || initial.Identity != nil && initial.Identity.Target != target {
+		return classicAttention("write_failed").withDiagnostic("config_write_limited", "agent_config")
 	}
-	unlockConfig, err := lockFile(ctx, path+".mobterm-lock")
+	unlockConfig, err := lockUserConfigTarget(ctx, path, target)
 	if err != nil {
-		return classicAttention("write_failed")
+		return classicAttention("write_failed").withDiagnostic("config_write_limited", "agent_config")
 	}
 	defer unlockConfig()
 	tx, pending, planned := planClassicReconcile(s, agent, path, executable, probe)
 	if planned.Status != "available" {
 		return planned
 	}
+	if tx.Identity != nil && tx.Identity.Target != target {
+		return classicAttention("ownership_conflict").withDiagnostic("config_root_changed", "agent_config")
+	}
 	if authorize != nil && !authorize(tx) {
 		return classicAttention("plan_stale")
 	}
 	if !pending {
-		if ctx.Err() != nil || writeHookTransaction(s, tx) != nil {
+		if ctx.Err() != nil {
 			return classicAttention("write_failed")
+		}
+		if err := writeHookTransaction(s, tx); err != nil {
+			return classicAttention("write_failed").withError(err, "agent_config", "")
 		}
 		tx, err = readHookTransaction(s, agent)
 		if err != nil {
 			return classicAttention("write_failed")
 		}
 	}
-	if ctx.Err() != nil || finishHookTransaction(s, tx) != nil {
+	if ctx.Err() != nil {
 		return classicAttention("write_failed")
+	}
+	if err := finishHookTransaction(s, tx); err != nil {
+		return classicAttention("write_failed").withError(err, "agent_config", "")
 	}
 	if pending {
 		// Re-read the committed record and both files after recovering a
@@ -455,15 +485,6 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 		}
 	}
 	return classicResult("updated", "updated", planned.Activation)
-}
-
-func classicWritablePlan(s Store, path string, row reconcileComponent) reconcileComponent {
-	if row.Status == "available" {
-		if subject, err := checkMigrationLocks(s, path); err != nil {
-			return classicAttention("ownership_conflict").withError(err, subject, "")
-		}
-	}
-	return row
 }
 
 func planClassicReconcile(s Store, agent, path, executable string, probe agentProbe) (hookTransaction, bool, reconcileComponent) {
@@ -488,20 +509,15 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 		if record.Agent != agent || !filepath.IsAbs(record.Path) {
 			return tx, false, classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
 		}
-		if record.Path != path {
+		if !sameAgentConfigPath(agent, record.Path, path) {
 			return tx, false, classicAttention("ownership_conflict").withDiagnostic("config_root_changed", "agent_config")
 		}
-	}
-	if err := nativeMigrationNode(path, false); err != nil {
-		return tx, false, classicAttention("ownership_conflict").withError(err, "agent_config", "config_read_failed")
+		path = record.Path
 	}
 	var jsonData []byte
 	var file hookFileChange
-	if agent == "codex" {
+	if agent == "codex" && (journalErr == nil && tx.JSONFile != nil || codexNativeVersion(probe.actual)) {
 		jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
-		if err := nativeMigrationNode(jsonPath, false); err != nil {
-			return tx, false, classicAttention("ownership_conflict").withError(err, "hooks_file", "config_read_failed")
-		}
 		jsonData, file, err = readHookFile(jsonPath)
 		if err != nil {
 			return tx, false, classicAttention("ownership_conflict").withError(err, "hooks_file", "config_read_failed")
@@ -510,16 +526,13 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 
 	var planned reconcileComponent
 	if journalErr == nil {
-		if tx.Path != path || tx.Action != "install" || tx.AfterRecord == nil || tx.Mode&0022 != 0 || tx.ReconcileVersion != "" && tx.ReconcileVersion != version {
+		if !sameAgentConfigPath(agent, tx.Path, path) || tx.Action != "install" || tx.AfterRecord == nil || tx.ReconcileVersion != "" && tx.ReconcileVersion != version {
 			return tx, false, classicAttention("pending_conflict")
 		}
 		if _, _, err = hookTransactionState(s, tx); err != nil {
 			return tx, false, classicAttention("pending_conflict")
 		}
 		if f := tx.JSONFile; f != nil {
-			if f.Mode&0022 != 0 {
-				return tx, false, classicAttention("pending_conflict")
-			}
 			jsonData = f.After
 			file = hookFileChange{Path: f.Path, BeforeSHA: f.AfterSHA, BeforeExists: f.AfterExists, After: f.After, AfterSHA: f.AfterSHA, AfterExists: f.AfterExists, Mode: f.Mode}
 		}
@@ -531,7 +544,7 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 		if agent == "codex" && (tx.AfterRecord.CodexNative != "" || tx.AfterRecord.CodexJSON != "") {
 			activation = "native_review_required"
 		}
-		return tx, true, classicWritablePlan(s, path, classicResult("available", "template_changed", activation))
+		return tx, true, classicResult("available", "template_changed", activation)
 	}
 	data, primary, err := readHookFile(path)
 	if err != nil {
@@ -541,6 +554,6 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 		return tx, false, classicAttention("disabled").withDiagnostic("managed_component_removed", "agent_config")
 	}
 	tx, planned = planClassic(record, executable, probe, data, jsonData, file)
-	tx.Mode = primary.Mode
-	return tx, false, classicWritablePlan(s, path, planned)
+	tx.Mode, tx.Identity = primary.Mode, primary.Identity
+	return tx, false, planned
 }

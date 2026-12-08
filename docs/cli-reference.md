@@ -225,6 +225,24 @@ the completed `steps`. Success exits 0 with `standard_removed` or `purged`.
 A blocked, partial or changed plan exits 2. Invalid input or unknown outcome
 exits 1. A successful command exit alone does not establish removal.
 
+When both endpoints support `uninstall_partial_protocols: [1]`, add
+`--allow-partial` to the JSON preview. Its `allow_partial: true` is part of
+the plan digest and must be echoed in the confirmation frame. The preview
+lists local integration conflicts under `retained` and keeps unresolved
+installation-wide dependencies under `blockers`. Without this negotiation
+machine plans retain their original blocking behavior. Terminal mode includes
+independent cleanup in its confirmed plan.
+
+A negotiated `partial` receipt with the `installation_retained` step reports
+the completed removals and the retained integrations. The verified executable
+and configuration remain available, the maintenance fence is released, and
+`integrations_removed` is absent. Verify the persisted receipt and the
+retained binary before clearing a pending client operation. To remove the
+remaining integrations later, preview and confirm the updated impact.
+An interrupted `releasing_fences` checkpoint resumes only release of that
+operation's maintenance fences. A partial receipt without the terminal step
+can still require recovery.
+
 An interrupted Purge keeps a private bounded manifest and cursor. A resume
 preview keeps the operation ID and returns the digest for the remaining work.
 Confirm that preview before continuing. The CLI reconciles only the original

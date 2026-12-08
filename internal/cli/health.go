@@ -122,7 +122,7 @@ func inspectHook(s Store, agent string) agentHealth {
 		path, pathErr := configPath(agent)
 		path, _ = filepath.Abs(path)
 		_, _, stateErr := hookTransactionState(s, tx)
-		if pathErr != nil || path != tx.Path || stateErr != nil {
+		if pathErr != nil || !sameAgentConfigPath(agent, path, tx.Path) || stateErr != nil {
 			h.issue("conflict", "recovery_conflict", "all", "all")
 			h.RecoveryAction = "review_conflict"
 		} else {
@@ -154,14 +154,14 @@ func inspectHook(s Store, agent string) agentHealth {
 		return h
 	}
 	path, _ = filepath.Abs(path)
-	if path != r.Path {
+	if !sameAgentConfigPath(agent, path, r.Path) {
 		h.issue("conflict", "config_root_changed", "all", "all")
 		return h
 	}
-	data, err := secureRead(path, 2*1024*1024)
-	if err != nil {
+	data, config, err := readHookFile(path)
+	if err != nil || !config.BeforeExists {
 		state := "unknown"
-		if errors.Is(err, os.ErrNotExist) {
+		if err == nil {
 			state = "partial"
 		}
 		h.issue(state, "config_missing_or_unreadable", "all", "all")
@@ -354,14 +354,14 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 		return h
 	}
 	path, err := nativeConfigPath(agent)
-	if err != nil || path != r.Path {
+	if err != nil || !sameAgentConfigPath(agent, path, r.Path) {
 		h.issue("conflict", "config_root_changed", "all", "all")
 	}
 	if r.Pending != "" {
 		h.RecoveryAction = "continue_install"
 		if r.Pending == "uninstall" {
 			h.RecoveryAction = "finish_uninstall"
-		} else if executable, e := os.Executable(); e != nil || executable != r.Executable || r.Revision != nativeAdapterRevision || err != nil || path != r.Path {
+		} else if executable, e := os.Executable(); e != nil || executable != r.Executable || r.Revision != nativeAdapterRevision || err != nil || !sameAgentConfigPath(agent, path, r.Path) {
 			h.RecoveryAction = "uninstall_before_install"
 		}
 		h.issue("partial", "installation_incomplete", "all", "all")
@@ -398,8 +398,8 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 		}
 	}
 	if agent == "opencode" {
-		b, exists, _, err := nativeRead(r.Path)
-		if err != nil || !exists {
+		b, config, err := readHookFile(r.Path)
+		if err != nil || !config.BeforeExists {
 			h.issue("partial", "plugin_reference_missing", "all", capability)
 		} else if _, err = editNativePlugin(b, r.Reference, "install", true, false); err != nil {
 			if strings.HasPrefix(err.Error(), "managed plugin reference removed") {

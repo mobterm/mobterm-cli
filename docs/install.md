@@ -36,7 +36,13 @@ Read back the installed version and platform from the destination:
 
 The script from `main` selects a published release and installs its binary
 with mode 0755. The installed binary's own upgrade behavior depends on that
-release. macOS release binaries are unsigned and not notarized.
+release. A directory alias for `~/.local` or `~/.local/bin` is supported
+when its physical installation directory is controlled by the account. The
+installer keeps that alias intact and verifies the selected physical directory
+before replacement. An executable symlink or an existing binary without
+matching installer provenance stays in place. Update a manually installed or
+package-managed executable using its original installation method.
+macOS release binaries are unsigned and not notarized.
 See [Release source verification](security.md#release-source-verification)
 for the trust boundary and what to check after a failed or interrupted install.
 
@@ -87,7 +93,8 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 
 ## Upgrade
 
-Replace `vX.Y.Z` with an existing stable tag. Use a regular executable in a directory your account can write to.
+Replace `vX.Y.Z` with an existing stable tag. Use this command with an installer-recorded executable that your account can
+update. Manual and package-managed installations keep their original update path.
 
 ```sh
 mobterm-cli upgrade --version vX.Y.Z
@@ -195,7 +202,12 @@ Deliveries still waiting for a local submission block removal.
 For irreversible removal of verified private records, preview
 `mobterm-cli uninstall --dry-run --purge`, revoke active pairs in the App,
 complete pending decisions/jobs/deliveries and run `mobterm-cli uninstall --purge`.
-Edited integrations or unknown data can block removal. The scope index,
+If one integration cannot be removed, the terminal lists its reason among the
+retained items. Confirming a plan with independent work removes only verified
+integrations and stops the listed runtimes. The receipt records completed steps
+and reports `partial` if any integration still needs the binary. The executable
+and its required configuration remain usable after a settled partial result.
+Unknown private data can block purge. The scope index,
 maintenance fences, lock files/directories and non-secret receipt remain for
 recovery. Purge never recursively deletes a configuration tree. No mode
 terminates user jobs or deletes your Agent installation or shell profile.

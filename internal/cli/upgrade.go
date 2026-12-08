@@ -21,6 +21,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var releaseVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -251,6 +253,14 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return errors.New("unsupported architecture")
 	}
+	destination, e := physicalImagePath(destination)
+	if e != nil {
+		return e
+	}
+	prior, e := verifiedUpgradeImage(destination)
+	if e != nil {
+		return e
+	}
 	progress.begin("Fetching release metadata", "Release")
 	name := "mobterm-cli_" + version + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 	assets, e := officialReleaseAssets(ctx, version, progress)
@@ -293,24 +303,35 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	if e != nil {
 		return e
 	}
-	prior, priorErr := readInstallProvenance(destination)
-	if priorErr == nil {
-		hash, e := runtimeBinaryDigest(destination)
-		if e != nil || hash != prior.Hash || prior.FileID == "" || prior.FileID != imageFileID(destination) {
-			return errors.New("install_image_changed")
-		}
+	if report == nil {
+		report = &runtimeUpdateReport{}
 	}
-	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report)
-	if priorErr == nil {
-		// The lifecycle transition may report a failed restore after swapping.
-		// Bind the record only if the new verified bytes are actually installed.
-		hash, e := runtimeBinaryDigest(destination)
-		if e == nil && hash == nativeDigest(binary) {
-			if !indexed {
-				prior.Generation = "untracked"
-			}
-			replaceErr = errors.Join(replaceErr, atomicWrite(filepath.Join(installMetadataDir(destination), "image"), []byte(hash+" "+prior.Generation+" "+imageFileID(destination)+"\n"), 0600))
+	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report, prior)
+	// A lifecycle transition may report a failed restore after swapping.
+	hash, e := runtimeBinaryDigest(destination)
+	if report.installedFileID != "" && report.installedFileID == imageFileID(destination) && e == nil && hash == nativeDigest(binary) {
+		if !indexed {
+			prior.Generation = "untracked"
 		}
+		replaceErr = errors.Join(replaceErr, atomicWrite(filepath.Join(installMetadataDir(destination), "image"), []byte(hash+" "+prior.Generation+" "+report.installedFileID+"\n"), 0600))
 	}
 	return replaceErr
+}
+
+func verifiedUpgradeImage(destination string) (installProvenance, error) {
+	prior, e := readInstallProvenance(destination)
+	if e != nil || !officialInstallPath(destination) {
+		return prior, errors.New("unmanaged executable; update it using its original installation method")
+	}
+	if prior.FileID == "" || imageFileID(destination) != prior.FileID {
+		return prior, errors.New("install_image_changed")
+	}
+	hash, e := runtimeBinaryDigest(destination)
+	if e != nil || hash != prior.Hash {
+		return prior, errors.New("install_image_changed")
+	}
+	if err := unix.Access(destination, unix.W_OK); err != nil {
+		return prior, errors.New("installed executable is not writable")
+	}
+	return prior, nil
 }

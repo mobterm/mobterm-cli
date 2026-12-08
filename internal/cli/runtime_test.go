@@ -244,7 +244,7 @@ func TestRuntimeStopDrainsOnlyItsBinaryScopes(t *testing.T) {
 	if err = os.Mkdir(other, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = replaceRuntimeBinary(t.Context(), s, other, []byte("other"), 0700, "dev", nil); err == nil {
+	if err = replaceRuntimeBinary(t.Context(), s, other, []byte("other"), 0700, "dev", nil, installProvenance{}); err == nil {
 		t.Fatal("replaced directory")
 	}
 	before, err := manageRuntime(t.Context(), s, "status", q, false)
@@ -253,7 +253,7 @@ func TestRuntimeStopDrainsOnlyItsBinaryScopes(t *testing.T) {
 	}
 	// An incompatible release image must be refused before the active image
 	// changes on disk or the verified child is stopped.
-	if err = replaceRuntimeBinary(t.Context(), s, dest, []byte("incompatible"), 0700, "v1.2.3", nil); err == nil {
+	if err = replaceRuntimeBinary(t.Context(), s, dest, []byte("incompatible"), 0700, "v1.2.3", nil, installProvenance{}); err == nil {
 		t.Fatal("invalid image accepted")
 	}
 	after, err := manageRuntime(t.Context(), s, "status", q, false)

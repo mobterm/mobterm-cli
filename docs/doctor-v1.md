@@ -69,7 +69,7 @@ reports `diagnostic_v` (the string `"1"`), `diagnostic_code`,
 values use the [integration receipt vocabulary](protocol-v1.md#integration-reconciliation-over-ssh).
 Ignore unknown or incompatible details and keep the check's core reason.
 Diagnostic guidance is independent of repair plans. Checking files cannot
-establish whether the running Agent loaded or trusted a hook.
+establish whether the running Agent loaded or trusted a hook. An integration with correct, readable user settings can pass even when a later edit would fail. For an existing Pi extension, `details.enablement` may be `unknown` when its rule cannot be interpreted. The runtime feature stays unknown without runtime evidence.
 
 ## Selected recovery
 

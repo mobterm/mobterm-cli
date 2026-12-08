@@ -129,10 +129,12 @@ func TestCodexMetadataBoundaries(t *testing.T) {
 				os.Remove(path)
 				os.Symlink(filepath.Join(root, "outside"), path)
 			case "symlink-root":
+				want = codexOriginRoot
 				alias := filepath.Join(t.TempDir(), "alias")
 				os.Symlink(root, alias)
 				t.Setenv("CODEX_HOME", alias)
 			case "symlink-ancestor":
+				want = codexOriginRoot
 				alias := filepath.Join(t.TempDir(), "alias")
 				os.Symlink(filepath.Dir(root), alias)
 				t.Setenv("CODEX_HOME", filepath.Join(alias, filepath.Base(root)))
@@ -255,6 +257,13 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 			}
 			t.Setenv("PATH", executable+string(os.PathListSeparator)+os.Getenv("PATH"))
 			metadata := codexMetadataFixture(t, "root", nil)
+			if rich {
+				alias := filepath.Join(t.TempDir(), "codex-home")
+				if err := os.Symlink(os.Getenv("CODEX_HOME"), alias); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CODEX_HOME", alias)
+			}
 			writeCodexMetadata(t, os.Getenv("CODEX_HOME"), "child", map[string]any{"source": map[string]any{"subagent": "review"}})
 			s := testStore(t)
 			id, _ := s.installation()

@@ -83,6 +83,9 @@ func changeHooks(ctx context.Context, s Store, agent, action, path, executable s
 }
 
 func changeClassicHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, claudeProbe *agentProbe) error {
+	return changeClassicHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, claudeProbe, nil)
+}
+func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, claudeProbe *agentProbe, confirmed *uninstallHookInput) error {
 	if agent != "codex" && agent != "claude" {
 		return errors.New("agent must be codex or claude")
 	}
@@ -119,13 +122,11 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	if err != nil {
 		return err
 	}
-	if err = nativeRealParents(path); err != nil {
+	target, err := userConfigTarget(path, true)
+	if err != nil {
 		return err
 	}
 	if err = nativeRealParents(filepath.Join(s.Dir, "ownership")); err != nil {
-		return err
-	}
-	if err = ensureDir(filepath.Dir(path), false); err != nil {
 		return err
 	}
 	unlock, err := s.lock(ctx)
@@ -139,7 +140,7 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 		}
 	}
 	// A second, adjacent lock serializes separate Mobterm state directories targeting the same agent config.
-	configUnlock, err := lockFile(ctx, path+".mobterm-lock")
+	configUnlock, err := lockUserConfigTarget(ctx, path, target)
 	if err != nil {
 		return err
 	}
@@ -147,7 +148,10 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 
 	tx, pendingErr := readHookTransaction(s, agent)
 	if pendingErr == nil {
-		if tx.Path != path {
+		if confirmed != nil {
+			return errors.New("a hook transaction started after uninstall preview")
+		}
+		if !sameAgentConfigPath(agent, tx.Path, path) || tx.Identity != nil && tx.Identity.Target != target {
 			return errors.New("hook recovery config root changed; unchanged")
 		}
 		if tx.Action != action {
@@ -158,13 +162,12 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	if !errors.Is(pendingErr, os.ErrNotExist) {
 		return pendingErr
 	}
-	data, mode, err := secureReadWithMode(path, 2*1024*1024)
-	exists := !errors.Is(err, os.ErrNotExist)
-	if !exists {
-		data = nil
-		mode = 0600
-	} else if err != nil {
+	data, primary, err := readHookFile(path)
+	if err != nil {
 		return err
+	}
+	if primary.Identity.Target != target {
+		return errors.New("configuration target changed after locking")
 	}
 	recordName := "hooks-" + agent + ".json"
 	var record HookRecord
@@ -174,7 +177,7 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	}
 	var before *HookRecord
 	if readErr == nil {
-		if record.Path != path || record.Agent != agent || record.Managed == "" {
+		if !sameAgentConfigPath(agent, record.Path, path) || record.Agent != agent || record.Managed == "" {
 			return errors.New("agent already managed at another path or invalid ownership")
 		}
 		if agent == "codex" && action == "uninstall" && executable == "" {
@@ -183,6 +186,17 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 				return e
 			}
 			executable = argv[0]
+		}
+		if record.Path != path {
+			// Keep the logical Agent source used to record native hook trust.
+			path = record.Path
+			data, primary, err = readHookFile(path)
+			if err != nil {
+				return err
+			}
+			if primary.Identity.Target != target {
+				return errors.New("recorded configuration target changed")
+			}
 		}
 		previous := record
 		before = &previous
@@ -209,6 +223,9 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	if err != nil {
 		return err
 	}
+	if err = confirmed.verify(before, &primary, jsonFile); err != nil {
+		return err
+	}
 	if bytes.Equal(result, data) && (jsonFile == nil || !jsonFile.changed()) && !(action == "uninstall" && before != nil && legacyRestored) {
 		return nil
 	}
@@ -219,9 +236,9 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	if action == "install" {
 		after = &record
 	}
-	tx = hookTransaction{V: 1, Agent: agent, Path: path, Action: action, BeforeSHA: digest(string(data)), BeforeExists: exists, After: result, AfterSHA: digest(string(result)), Mode: uint32(mode), BeforeRecord: before, AfterRecord: after}
+	tx = hookTransaction{V: 4, Identity: primary.Identity, Agent: agent, Path: path, Action: action, BeforeSHA: digest(string(data)), BeforeExists: primary.BeforeExists, After: result, AfterSHA: digest(string(result)), Mode: primary.Mode, BeforeRecord: before, AfterRecord: after}
 	if jsonFile != nil {
-		tx.V, tx.JSONFile = 2, jsonFile
+		tx.JSONFile = jsonFile
 		// Remove the old source before adding the new one. A crash can leave
 		// hooks temporarily absent, but never installs our handlers twice.
 		tx.JSONFirst = before != nil && before.CodexJSON != ""

@@ -278,7 +278,7 @@ Other agents continue to use their existing verified terminal and source rules.
 OpenCode 2.0.0 (`63f7ceecbed2d7d9a627518d935dd963b9d4ac9f`) and 2.1.0
 (`60c68d145a14127ce633e26aa5fdfb882a7baa6d`) provide the formal
 [`@opencode/plugin/tui` context](https://github.com/anomalyco/opencode/blob/63f7ceecbed2d7d9a627518d935dd963b9d4ac9f/packages/plugin/src/tui/context.ts).
-The global `cli.json` plugin reference loads only its `./tui` export. The generated
+OpenCode accepts an array or null for `plugins`; a package object may have null or object-valued `options`. Unrelated package entries retain their bytes during edits. See the [CLI settings schema](https://opencode.ai/v2/cli.json). The global `cli.json` plugin reference loads only its `./tui` export. The generated
 package has no server entrypoint or floating dependency. Existing JSONC comments,
 trailing commas, plugin ordering and unrelated settings remain intact.
 
@@ -357,7 +357,7 @@ no terminal screen or full transcript is collected. A bridge payload that exceed
 4096 bytes first drops this optional summary. Missing native text stays absent.
 Generated assets and exact config references have local fingerprint ownership;
 interrupted transactions retain a retryable journal and never restore an entire
-user config as rollback. Edited/unowned files and symlinks are refused. Uninstall
+user config as rollback. Changed or unowned adapter files prevent replacement. Readable user configurations may use file or directory aliases. Maintenance preserves supported aliases and checks the physical target. Uninstall
 uses the saved root and remains available without the Agent on PATH.
 Summary assets use installation record revision 4 (wire adapter revision remains
 2). Upgrade the CLI and its owned assets together using the controlled installer,
@@ -583,9 +583,7 @@ A user's `forked_from_id` is history, not proof of a child agent.
 
 The fallback has a 150 ms total scan budget, 4096 directory-entry budget, eight
 candidate limit, 64 KiB maximum first record and 256 KiB total header bytes.
-Directory and file opens are pinned with `openat`/`O_NOFOLLOW`; symbolic links in
-the configured root path or scanned subtree, nonregular candidates and unknown
-layouts cannot provide proof. Use a canonical nonsymlink Codex home. Arbitrary
+The configured root may use a user-controlled directory alias. The CLI pins its verified target during the scan. Entries below it are opened with `openat`/`O_NOFOLLOW`. Links inside the scanned subtree, nonregular candidates and unknown layouts cannot provide proof. Arbitrary
 `transcript_path` values are not opened. No bytes after the first record are read;
 there is no transcript scan, poll, new listener or fixed wait. Missing metadata,
 permissions or exhausted budgets produce the fixed redacted

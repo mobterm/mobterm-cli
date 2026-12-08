@@ -47,16 +47,21 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, e
 	if len(args) != 3 || !releaseVersion.MatchString(args[1]) || !bodyHashPattern.MatchString(args[2]) {
 		return nil, errors.New("runtime_install_arguments")
 	}
-	dest, err := os.Executable()
+	dest, err := runningInstallImage()
 	if err != nil {
 		return nil, err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || dest != filepath.Join(home, ".local", "bin", "mobterm-cli") {
+	if !officialInstallPath(dest) {
 		return nil, errors.New("runtime_install_destination")
 	}
-	staged := args[0]
-	if filepath.Dir(staged) != filepath.Dir(dest) || !strings.HasPrefix(filepath.Base(staged), ".mobterm-cli-install.") {
+	prior, err := verifiedUpgradeImage(dest)
+	if err != nil {
+		return nil, err
+	}
+	parent := filepath.Dir(dest)
+	stagedParent, err := filepath.EvalSymlinks(filepath.Dir(args[0]))
+	staged := filepath.Join(stagedParent, filepath.Base(args[0]))
+	if err != nil || !filepath.IsAbs(args[0]) || stagedParent != parent || !strings.HasPrefix(filepath.Base(staged), ".mobterm-cli-install.") {
 		return nil, errors.New("runtime_install_staged_path")
 	}
 	data, _, err := secureReadWithMode(staged, 64<<20)
@@ -65,7 +70,7 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, e
 		return nil, errors.New("runtime_install_unverified")
 	}
 	var report runtimeUpdateReport
-	err = replaceRuntimeBinary(ctx, s, dest, data, 0755, args[1], &report)
+	err = replaceRuntimeBinary(ctx, s, dest, data, 0755, args[1], &report, prior)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +94,7 @@ type runtimeVersionCheck struct {
 	Relay          string `json:"relay"`
 }
 type runtimeUpdateReport struct {
+	installedFileID  string
 	InstalledVersion string                `json:"installed_version,omitempty"`
 	Scopes           []runtimeVersionCheck `json:"scopes,omitempty"`
 }
@@ -106,7 +112,7 @@ func runtimeBusinessUpgradeCompatible(scopes []runtimeUpdateScope, protocols []i
 	return true
 }
 
-func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport) error {
+func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance) error {
 	dir, release, err := lockRuntimeRegistry(ctx, dest)
 	if err != nil {
 		return err
@@ -264,6 +270,13 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 		err = ctx.Err()
 	}
 	if err == nil {
+		var current installProvenance
+		current, err = verifiedUpgradeImage(dest)
+		if err == nil && current != prior {
+			err = errors.New("install_image_changed")
+		}
+	}
+	if err == nil {
 		err = atomicWrite(dest, data, mode)
 	}
 	if err != nil {
@@ -271,6 +284,7 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 	}
 	if report != nil {
 		report.InstalledVersion = target
+		report.installedFileID = imageFileID(dest)
 	}
 	if len(drained) > 0 {
 		err = rememberRuntimeBinary(s, dest)

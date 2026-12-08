@@ -24,6 +24,7 @@ type reconcileComponent struct {
 	Reason     string                 `json:"reason"`
 	Activation string                 `json:"activation"`
 	Diagnostic *integrationDiagnostic `json:"diagnostic,omitempty"`
+	Enablement string                 `json:"enablement,omitempty"`
 }
 type reconcileAgent struct {
 	Agent      string               `json:"agent"`
@@ -224,6 +225,9 @@ func (r reconcileReceipt) display(h humanResult) {
 				} else {
 					line += " Check the component before attempting another update."
 				}
+			}
+			if c.Enablement == "unknown" && a.Agent == "pi" {
+				line += " Pi extension rules could not confirm enablement."
 			}
 			switch c.Activation {
 			case "native_review_required":

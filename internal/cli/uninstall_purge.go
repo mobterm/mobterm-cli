@@ -305,16 +305,23 @@ func optionalDataStamp(path string) (string, error) {
 }
 
 func uninstallPreview(ctx context.Context, s Store, bin, mode, id string) uninstallInventory {
+	return previewUninstallPlan(ctx, s, bin, mode, id, false)
+}
+
+func previewUninstallPlan(ctx context.Context, s Store, bin, mode, id string, allowPartial bool) uninstallInventory {
 	meta := installMetadataDir(bin)
 	if _, e := os.Lstat(filepath.Join(meta, purgeManifestFile)); errors.Is(e, os.ErrNotExist) {
-		return inventoryUninstall(ctx, s, bin, mode, id)
+		if plan, ok := retainedUninstallPreview(s, bin, mode, id, allowPartial); ok {
+			return plan
+		}
+		return inventoryUninstallPlan(ctx, s, bin, mode, id, allowPartial)
 	}
 	r, e := loadPurge(meta)
 	if e == nil {
 		// An explicitly reinstalled image has a new generation. An orphaned
 		// terminal journal can no longer authorize work on that installation.
 		if p, err := readInstallProvenance(bin); err == nil && p.Generation != r.Manifest.Plan.InstallGeneration {
-			return inventoryUninstall(ctx, s, bin, mode, id)
+			return inventoryUninstallPlan(ctx, s, bin, mode, id, allowPartial)
 		}
 		if r.Cursor.Operation == id && mode == "purge" {
 			p := uninstallInventory{uninstallPlan: r.Manifest.Plan, purge: r}
@@ -330,7 +337,7 @@ func uninstallPreview(ctx context.Context, s Store, bin, mode, id string) uninst
 			return p
 		}
 	}
-	p := inventoryUninstall(ctx, s, bin, mode, id)
+	p := inventoryUninstallPlan(ctx, s, bin, mode, id, allowPartial)
 	p.block("purge_recovery_required")
 	return p
 }

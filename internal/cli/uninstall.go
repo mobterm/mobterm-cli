@@ -20,11 +20,12 @@ import (
 )
 
 type uninstallConfirm struct {
-	V         int    `json:"v"`
-	Mode      string `json:"mode"`
-	Operation string `json:"operation_id"`
-	Digest    string `json:"plan_digest"`
-	Confirm   bool   `json:"confirm"`
+	V            int    `json:"v"`
+	Mode         string `json:"mode"`
+	Operation    string `json:"operation_id"`
+	Digest       string `json:"plan_digest"`
+	Confirm      bool   `json:"confirm"`
+	AllowPartial bool   `json:"allow_partial,omitempty"`
 }
 
 func (q uninstallConfirm) valid() bool {
@@ -32,22 +33,23 @@ func (q uninstallConfirm) valid() bool {
 }
 
 func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int {
-	var dry, purge, asJSON, framed, cancelPending, cancelStatus bool
+	var dry, purge, asJSON, framed, cancelPending, cancelStatus, allowPartial bool
 	var resume string
 	f, err := flags("uninstall", args, func(f *flag.FlagSet) {
 		f.BoolVar(&cancelPending, "cancel-pending", false, "")
 		f.BoolVar(&cancelStatus, "cancel-status", false, "")
+		f.BoolVar(&allowPartial, "allow-partial", false, "")
 		f.BoolVar(&dry, "dry-run", false, "")
 		f.BoolVar(&purge, "purge", false, "")
 		f.BoolVar(&asJSON, "json", false, "")
 		f.StringVar(&resume, "resume", "", "")
 		f.BoolVar(&framed, "stdin-frame", false, "")
 	})
-	if err != nil || f.NArg() != 0 || (cancelPending || cancelStatus) && (!framed || cancelPending == cancelStatus) || framed && (!asJSON || dry || purge || resume != "") || resume != "" && !notificationUUID.MatchString(resume) {
+	if err != nil || f.NArg() != 0 || (cancelPending || cancelStatus) && (!framed || cancelPending == cancelStatus) || framed && (!asJSON || dry || purge || resume != "" || allowPartial) || resume != "" && !notificationUUID.MatchString(resume) {
 		fmt.Fprintln(diag, "Invalid uninstall arguments. See uninstall --help.")
 		return 1
 	}
-	bin, err := os.Executable()
+	bin, err := runningInstallImage()
 	if err != nil {
 		return 1
 	}
@@ -62,7 +64,7 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 	if purge {
 		mode = "purge"
 	}
-	q := uninstallConfirm{V: 1, Mode: mode, Operation: newRuntimeUUID()}
+	q := uninstallConfirm{V: 1, Mode: mode, Operation: newRuntimeUUID(), AllowPartial: allowPartial || !asJSON}
 	if framed {
 		q = uninstallConfirm{}
 		var raw json.RawMessage
@@ -81,7 +83,7 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 			mode = prior.Mode
 			q.Operation = prior.Operation
 		}
-		p := uninstallPreview(ctx, s, bin, mode, q.Operation)
+		p := previewUninstallPlan(ctx, s, bin, mode, q.Operation, q.AllowPartial)
 		if dry {
 			printUninstall(out, p.uninstallPlan, asJSON)
 			return 0
@@ -137,7 +139,7 @@ func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 }
 
 func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfirm) uninstallPlan {
-	p := uninstallPreview(ctx, s, bin, q.Mode, q.Operation)
+	p := previewUninstallPlan(ctx, s, bin, q.Mode, q.Operation, q.AllowPartial)
 	reject := func(state, code string) uninstallPlan {
 		p.State = state
 		if code != "" {
@@ -168,12 +170,15 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 	if checkRuntimeInstallerGuard(bin) != nil {
 		return reject("blocked", "installer_active")
 	}
-	p = uninstallPreview(ctx, s, bin, q.Mode, q.Operation)
+	p = previewUninstallPlan(ctx, s, bin, q.Mode, q.Operation, q.AllowPartial)
 	if p.Digest != q.Digest {
 		return reject("plan_changed", "impact_changed")
 	}
 	if len(p.Blockers) > 0 {
 		return reject("blocked", "")
+	}
+	if p.releaseOnly {
+		return finishRetainedUninstall(ctx, p.uninstallPlan)
 	}
 	live, err := liveRuntimeInventory(ctx, dir)
 	if err != nil {
@@ -238,8 +243,8 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 		}
 		// Include work accepted by another already-running CLI up to the final
 		// per-store fence. Checking again is essential even under the binary lock.
-		recheck := inventoryUninstall(ctx, s, bin, q.Mode, q.Operation)
-		if recheck.Digest != q.Digest || len(recheck.Blockers) > 0 {
+		recheck := inventoryUninstallPlan(ctx, s, bin, q.Mode, q.Operation, q.AllowPartial)
+		if recheck.scopeDigest != p.scopeDigest || len(recheck.Blockers) > 0 {
 			return fail("impact_changed")
 		}
 		p.Steps = append(p.Steps, "admission_stopped")
@@ -247,22 +252,45 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 			return fail("receipt_unavailable")
 		}
 		for _, r := range p.runtimes {
+			if r.record.ManualStop && r.record.RetiredService == "" && r.record.ServiceToken == "" && r.record.SupervisionRevision == "" && !slices.Contains(p.Running, r.record.ID) {
+				continue
+			}
 			if err := stopRuntimeForMaintenance(ctx, r.s, r.key, r.record); err != nil {
 				return fail("runtime_stop_unconfirmed")
 			}
 		}
+		p.Steps = append(p.Steps, "runtimes_stopped")
 		for _, h := range p.hooks {
 			cfg := Store{h.dir}
 			if h.native {
-				err = changeNativeHooks(ctx, cfg, h.agent, "uninstall", h.path, bin, false)
+				err = changeNativeHooksConfirmed(ctx, cfg, h.agent, "uninstall", h.path, h.executable, false, &h.input)
 			} else {
-				err = changeClassicHooks(ctx, cfg, h.agent, "uninstall", h.path, bin, false, nil)
+				err = changeClassicHooksConfirmed(ctx, cfg, h.agent, "uninstall", h.path, h.executable, false, nil, &h.input)
 			}
 			if err != nil {
-				return fail("hook_cleanup_incomplete")
+				if !p.AllowPartial {
+					return fail("hook_cleanup_incomplete")
+				}
+				p.retainedHooks = true
+				p.Retained = append(p.Retained, h.agent+" "+h.path+": hook_cleanup_incomplete")
+				continue
+			}
+			if p.AllowPartial {
+				p.Steps = append(p.Steps, "removed "+h.agent+" "+h.path)
 			}
 		}
-		p.Steps = append(p.Steps, "runtimes_stopped", "integrations_removed")
+		if p.retainedHooks {
+			if !slices.Contains(p.Retained, "binary") {
+				p.Retained = append(p.Retained, "binary", "required_configuration")
+			}
+			p.Steps = append(p.Steps, "releasing_fences")
+			if persist("partial") != nil {
+				return fail("receipt_unavailable")
+			}
+			return finishRetainedUninstall(ctx, p.uninstallPlan)
+
+		}
+		p.Steps = append(p.Steps, "integrations_removed")
 		if persist("running") != nil {
 			return fail("receipt_unavailable")
 		}
@@ -281,8 +309,8 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 		return fail("runtime_stop_unconfirmed")
 	}
 	if p.purge == nil {
-		last := inventoryUninstall(ctx, s, bin, q.Mode, q.Operation)
-		if len(last.Blockers) > 0 || len(last.hooks) > 0 || !slices.Equal(last.Pairs, p.Pairs) || !slices.Equal(last.Installations, p.Installations) || !slices.Equal(last.Configs, p.Configs) {
+		last := inventoryUninstallPlan(ctx, s, bin, q.Mode, q.Operation, q.AllowPartial)
+		if len(last.Blockers) > 0 || last.retainedHooks || len(last.hooks) > 0 || !slices.Equal(last.Pairs, p.Pairs) || !slices.Equal(last.Installations, p.Installations) || !slices.Equal(last.Configs, p.Configs) {
 			return fail("residual_dependencies")
 		}
 		if q.Mode == "purge" {

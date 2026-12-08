@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,8 +13,9 @@ import (
 )
 
 var (
-	errAdapterDisabled = errors.New("adapter disabled by agent settings")
-	errAdapterSettings = errors.New("cannot verify agent adapter settings")
+	errPiUnknownPattern = fmt.Errorf("%w: unknown extension pattern", errAdapterSettings)
+	errAdapterDisabled  = errors.New("adapter disabled by agent settings")
+	errAdapterSettings  = errors.New("cannot verify agent adapter settings")
 )
 
 // Claude's personal settings govern plugin hooks as well as classic hooks.
@@ -31,14 +33,11 @@ func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
 	default:
 		return nil
 	}
-	if err := nativeMigrationNode(settingsPath, false); err != nil {
-		return settingsReadError(err)
-	}
-	data, exists, _, err := nativeRead(settingsPath)
+	data, file, err := readHookFile(settingsPath)
 	if err != nil {
 		return settingsReadError(err)
 	}
-	if !exists {
+	if !file.BeforeExists {
 		return nil
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
@@ -123,7 +122,7 @@ func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
 func piExclusionMatches(ctx context.Context, pattern, candidate string) (bool, error) {
 	if strings.ContainsAny(pattern, `[]{}()\`) || strings.HasPrefix(pattern, "!") || strings.Contains(pattern, "//") ||
 		strings.Contains("/"+pattern+"/", "/../") || strings.Contains("/"+pattern+"/", "/./") {
-		return false, errAdapterSettings
+		return false, errPiUnknownPattern
 	}
 	if strings.HasPrefix(pattern, "#") || pattern == "" {
 		return false, nil
@@ -131,7 +130,7 @@ func piExclusionMatches(ctx context.Context, pattern, candidate string) (bool, e
 	if strings.Contains(pattern, "?") {
 		for _, c := range candidate {
 			if c > 127 {
-				return false, errAdapterSettings
+				return false, errPiUnknownPattern
 			}
 		}
 	}
@@ -145,7 +144,7 @@ func piExclusionMatches(ctx context.Context, pattern, candidate string) (bool, e
 	reachable[0] = true
 	segments := strings.Split(pattern, "/")
 	if len(segments) > 128 || len(parts) > 128 {
-		return false, errAdapterSettings
+		return false, errPiUnknownPattern
 	}
 	for j, glob := range segments {
 		if err := ctx.Err(); err != nil {
@@ -167,7 +166,7 @@ func piExclusionMatches(ctx context.Context, pattern, candidate string) (bool, e
 			continue
 		}
 		if strings.Contains(glob, "**") {
-			return false, errAdapterSettings
+			return false, errPiUnknownPattern
 		}
 		for i := len(parts) - 1; i >= 0; i-- {
 			match, _ := path.Match(glob, parts[i])
@@ -177,4 +176,16 @@ func piExclusionMatches(ctx context.Context, pattern, candidate string) (bool, e
 		reachable[0] = false
 	}
 	return reachable[len(parts)], nil
+}
+
+// An unknown exclusion can affect loading, but updating verified bytes in an
+// existing extension does not add a reference or enable the extension.
+func nativeUpdateSettings(ctx context.Context, agent, path string) (string, error) {
+	err := checkNativeSettings(ctx, agent, path)
+	if errors.Is(err, errPiUnknownPattern) {
+		if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() {
+			return "unknown", nil
+		}
+	}
+	return "", err
 }

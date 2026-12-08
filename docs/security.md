@@ -59,10 +59,9 @@ terminal state. The result key, command text, stdout and stderr stay outside
 the notification protocol. See the [wire contract](notification-v3.md).
 
 Setup and target verification run over an independently authenticated, non-PTY
-SSH channel. They never write to a foreground terminal. Store/config writes use
-temporary files, fsync and rename; symlink files and unsafe state directories
-are refused. Advisory locks serialize CLI writers. Agent files are compared
-immediately before replacement; a conflicting concurrent edit fails explicitly.
+SSH channel. They never write to a foreground terminal. Private state and credential-bearing adapters require a controlled location. User Agent settings are inspected as bounded regular files, including through configured file and directory aliases. Existing mode, ownership and group-write access alone do not identify a configuration conflict.
+
+A configuration edit locks the physical target, verifies the recorded content and file identity, and opens the original for writing before publishing a replacement. It preserves supported permissions, owner, group, ACLs and extended attributes. If the filesystem cannot preserve them, another account can replace the entry, or replacement would break a hard link, the CLI leaves that file in place and reports the local maintenance failure. New files use restrictive permissions. The locks coordinate Mobterm writers. Other editors do not participate in those locks.
 
 No global service credential can authorize a command. The service cannot invoke
 this CLI or read SSH keys. Notifications do not grant host trust, bypass an
@@ -313,6 +312,10 @@ Uninstall runs through the current account's terminal or trusted SSH. The
 read-only preview binds confirmation to the verified installation image,
 registered configurations, runtime generations, hook ownership and mode.
 The installer records a private image identity next to the managed executable.
+A directory alias is resolved to a physical destination. A matching installer
+record and image identity are required to replace an existing binary. If an
+Agent configuration cannot be safely cleaned up, a negotiated partial uninstall
+retains the executable, credentials and ownership records needed by those hooks.
 Status may expose its opaque installation generation as a same-host hint.
 Destructive execution checks the full digest, owner, paths, device and inode.
 The receipt carries diagnostic scope identifiers and steps, without Pair
