@@ -62,7 +62,7 @@ func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
 	if err != nil {
 		return errAdapterSettings
 	}
-	var excluded, forceInclude, forceExclude bool
+	var excluded, unknownExclusion, forceInclude, forceExclude bool
 	for _, entry := range settings.children {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -100,6 +100,10 @@ func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
 		case '!':
 			for _, candidate := range []string{rel, filepath.Base(assetPath), assetPath} {
 				match, e := piExclusionMatches(ctx, pattern, candidate)
+				if errors.Is(e, errPiUnknownPattern) {
+					unknownExclusion = true
+					continue
+				}
 				if e != nil {
 					return e
 				}
@@ -112,6 +116,9 @@ func checkNativeSettings(ctx context.Context, agent, assetPath string) error {
 	}
 	if forceExclude || excluded && !forceInclude {
 		return errAdapterDisabled
+	}
+	if unknownExclusion && !forceInclude {
+		return errPiUnknownPattern
 	}
 	return nil
 }

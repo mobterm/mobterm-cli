@@ -34,6 +34,8 @@ func TestPiPersonalExtensionOverrides(t *testing.T) {
 		{"unrelated glob", []string{"!extensions/other-*.ts"}, nil},
 		{"literal include cannot override", []string{"!*.ts", rel}, errAdapterDisabled},
 		{"force include", []string{"+" + rel, "!*.ts"}, nil},
+		{"force include with uncertain glob", []string{"!@(private|mobterm)-*.ts", "+" + rel}, nil},
+		{"matched and uncertain exclusions", []string{"!*.ts", "!@(private|mobterm)-*.ts"}, errAdapterDisabled},
 		{"force exclude wins", []string{"-" + rel, "!*.ts", "+" + rel}, errAdapterDisabled},
 		{"force include trailing slash", []string{"!*.ts", "+~/" + rel + "/"}, errAdapterDisabled},
 		{"uncertain glob", []string{"!@(private|mobterm)-*.ts"}, errAdapterSettings},
@@ -57,6 +59,8 @@ func TestReconcileNativeDisabledSettingsPreserveIntent(t *testing.T) {
 	for _, tc := range []struct{ agent, settings, reason string }{
 		{"pi", `{"extensions":["-extensions/mobterm-jumpto.ts"]}`, "disabled"},
 		{"pi", `{"extensions":["!**/*.ts"]}`, "disabled"},
+		{"pi", `{"extensions":["!{private,mobterm}*.ts","-extensions/mobterm-jumpto.ts"]}`, "disabled"},
+		{"pi", `{"extensions":["-extensions/mobterm-jumpto.ts","!{private,mobterm}*.ts"]}`, "disabled"},
 		{"pi", `[]`, "ownership_conflict"},
 		{"claude", `null`, "ownership_conflict"},
 		{"claude", `{"disableAllHooks":true}`, "disabled"},
@@ -82,6 +86,13 @@ func TestReconcileNativeDisabledSettingsPreserveIntent(t *testing.T) {
 			}
 			before := f.snapshot(t)
 			before[path], _ = os.Stat(path)
+			if tc.reason == "disabled" {
+				component := doctorComponent{f.agent, "adapter"}
+				report := component.inspect(t.Context(), f.s, reconcileNativeTestCLI, f.probe, false)
+				if report.Reason != "disabled" || len(report.Actions) != 0 {
+					t.Fatal(report)
+				}
+			}
 			if err := prepared.apply(context.Background(), f.s); err == nil {
 				t.Fatal("stale plan applied despite disabled settings")
 			}

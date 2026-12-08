@@ -277,6 +277,8 @@ class InstallerTests(unittest.TestCase):
                      ("--version", VERSION, "--version", VERSION), ("--expected-release-id", "74"),
                      ("--version", VERSION, "--expected-release-id", "01"),
                      ("--version", VERSION, "--expected-release-id", "1e2"),
+                     ("--expected-install-state", "absent", "--expected-install-state", "absent"),
+                     ("--expected-install-state", "a" * 63), ("--expected-install-state", "A" * 64),
                      ("--request-id", "invalid"), ("--request-id", "-"*36),
                      ("--request-id", REQUEST_ID, "--request-id", REQUEST_ID)):
             with self.subTest(args=args):
@@ -501,6 +503,68 @@ class InstallerTests(unittest.TestCase):
         self.run_install(success=False)
         self.destination.unlink()
 
+    def test_confirmation_binds_installation_across_download(self):
+        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
+                           ("build-info.json", tarfile.REGTYPE, b'{"install_index": 1}')])
+        local = self.home / ".local"
+        record = self.destination.parent / ".mobterm-install-v1/image"
+        # The second install has the same version and bytes, and a different
+        # generation and file ID. Move its complete layout during the fetch.
+        for state in ("absent", "installed"):
+            with self.subTest(state=state):
+                self.write_tool("curl", MOCK_CURL)
+                self.run_install("--expected-install-state", "absent")
+                replacement = self.root / "incoming"
+                expected_record = record.read_bytes()
+                expected_inode = self.destination.stat().st_ino
+                local.rename(replacement)
+                expectation = "absent"
+                if state == "installed":
+                    self.run_install("--expected-install-state", "absent")
+                    expectation = hashlib.sha256(record.read_bytes()).hexdigest()
+                    self.assertNotEqual(record.read_bytes(), expected_record)
+                self.write_tool("curl", MOCK_CURL + """
+if kind.endswith(".tar.gz"):
+    target = pathlib.Path(env["HOME"]) / ".local"
+    if target.exists():
+        target.rename(target.parent.parent / "previous")
+    (target.parent.parent / "incoming").rename(target)
+""")
+                r = subprocess.run([shutil.which("sh"), str(ROOT / "install.sh"),
+                                    "--expected-install-state", expectation, "--request-id", REQUEST_ID],
+                                   env=self.env, capture_output=True, timeout=30)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{REQUEST_ID} before_replace target_changed".encode(), r.stderr)
+                self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+                self.assertEqual(self.destination.stat().st_ino, expected_inode)
+                self.assertEqual(record.read_bytes(), expected_record)
+                self.assertEqual(list(record.parent.iterdir()), [record])
+                self.assertEqual(list(self.work.iterdir()), [])
+                shutil.rmtree(local)
+
+    def test_confirmed_update_rechecks_locked_provenance(self):
+        self.old_binary()
+        record = self.destination.parent / ".mobterm-install-v1/image"
+        original = record.read_bytes()
+        expected = hashlib.sha256(original).hexdigest()
+        # The binary itself stays unchanged. A different registration of the
+        # exact same bytes cannot authorize use of the old confirmation.
+        self.intercept_tool("mkfifo", """
+record = pathlib.Path(os.environ["HOME"], ".local/bin/.mobterm-install-v1/image")
+record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.updated"))
+""")
+        r = subprocess.run([shutil.which("sh"), str(ROOT / "install.sh"),
+                            "--expected-install-state", expected, "--request-id", REQUEST_ID],
+                           env=self.env, capture_output=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"{REQUEST_ID} before_replace target_changed".encode(), r.stderr)
+        self.assertEqual(self.destination.read_bytes(), b"old executable")
+        self.assertEqual(record.read_bytes(), original.replace(b"install.fixture", b"install.updated"))
+        self.assertFalse(list(self.destination.parent.glob(".mobterm-cli-install.*")))
+        self.restore_tool("mkfifo")
+        self.run_install("--expected-install-state", hashlib.sha256(record.read_bytes()).hexdigest())
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+
     def test_install_directory_alias_and_confirmed_target(self):
         external = self.root / "bin target"
         external.mkdir()
@@ -508,10 +572,12 @@ class InstallerTests(unittest.TestCase):
         self.destination.parent.symlink_to(external, target_is_directory=True)
         self.run_install("--expected-install-dir", str(self.root / "different"), success=False)
         self.assertEqual(list(external.iterdir()), [])
+        expected = "absent"
         for _ in range(2):
-            self.run_install("--expected-install-dir", str(external))
+            self.run_install("--expected-install-dir", str(external), "--expected-install-state", expected)
             self.assertTrue(self.destination.parent.is_symlink())
             self.assertEqual((external / "mobterm-cli").read_bytes(), PAYLOAD)
+            expected = hashlib.sha256((external / ".mobterm-install-v1/image").read_bytes()).hexdigest()
         (external / "mobterm-cli").unlink()
         (external / ".mobterm-install-v1/image").unlink()
         (external / ".mobterm-install-v1").rmdir()

@@ -13,11 +13,13 @@ fail() {
     fi
     exit 1
 }
-usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--request-id UUID] [--expected-install-dir PATH]'; }
+usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
 
 version=
 expected_id=
 expected_install_dir=
+expected_install_state=
+recovering_checkpoint=0
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] && [ -n "$2" ] || usage
     case $1 in
@@ -33,6 +35,14 @@ while [ "$#" -gt 0 ]; do
         --expected-install-dir)
             [ -z "$expected_install_dir" ] || usage
             case $2 in /*) expected_install_dir=$2 ;; *) usage ;; esac ;;
+        --expected-install-state)
+            [ -z "$expected_install_state" ] || usage
+            case $2 in
+                absent) ;;
+                *[!0-9a-f]*) usage ;;
+                *) [ "${#2}" = 64 ] || usage ;;
+            esac
+            expected_install_state=$2 ;;
         --request-id)
             [ -z "$request_id" ] || usage
             case $2 in *[!a-fA-F0-9-]*) usage ;; esac
@@ -592,9 +602,16 @@ physical_install_dir() {
     else return 1
     fi
 }
+target_changed() {
+    if [ -n "$expected_install_state" ] && [ "$recovering_checkpoint" = 0 ]; then
+        phase=before_replace
+        code=target_changed
+    fi
+    fail "$1"
+}
 install_dir=$(physical_install_dir) || fail 'Invalid installation directory.'
 [ -z "$expected_install_dir" ] || [ "$install_dir" = "$expected_install_dir" ] ||
-    fail 'Installation directory changed since confirmation.'
+    target_changed 'Installation directory changed since confirmation.'
 physical_home=$(CDPATH= cd -P "$HOME" && pwd -P) || fail 'Cannot resolve the home directory.'
 local_dir=$physical_home/.local
 if [ -d "$local_dir" ]; then
@@ -629,7 +646,7 @@ prepare_directory() {
 }
 check_destination() {
     physical_now=$(physical_install_dir) && [ "$physical_now" = "$install_dir" ] ||
-        fail 'Installation directory changed during installation.'
+        target_changed 'Installation directory changed during installation.'
     case "$logical_dir" in
         /var/*|/tmp/*) expected_system_dir=/private$logical_dir ;;
         *) expected_system_dir=$logical_dir ;;
@@ -638,17 +655,43 @@ check_destination() {
     existing=$logical_dir
     while [ ! -d "$existing" ]; do existing=${existing%/*}; [ -n "$existing" ] || existing=/; done
     check_runtime_owner "$existing" dir aliases 0 creating || fail 'Cannot verify control of the installation directory.'
-    [ ! -L "$destination" ] || fail 'Refusing a symlink installation target.'
+    [ ! -L "$destination" ] || target_changed 'Refusing a symlink installation target.'
     if [ -e "$destination" ]; then
+        [ "$expected_install_state" != absent ] || target_changed 'The confirmed empty installation slot is now occupied.'
         [ -f "$destination" ] && [ -w "$destination" ] || fail 'Installation target must be a writable regular file.'
         if [ "$alias_acl" = 1 ]; then
             check_runtime_owner "$destination" file || fail 'Cannot verify control of the installed executable.'
         fi
     fi
 }
+meta=$install_dir/.mobterm-install-v1
+verify_current_image() {
+    IFS=' ' read -r old_hash old_generation old_file_id < "$1" || fail 'Invalid installation record.'
+    [ -n "$old_file_id" ] && [ "$(installed_file_id "$destination")" = "$old_file_id" ] || target_changed 'The installed image identity changed.'
+    previous_hash=$(sha256 "$destination") || fail 'Cannot verify current image.'
+    [ "${previous_hash%% *}" = "$old_hash" ] || target_changed 'The installed image changed outside this installation.'
+}
+check_confirmed_install_state() {
+    case $expected_install_state in
+        '') return 0 ;;
+        absent)
+            [ ! -e "$destination" ] && [ ! -L "$destination" ] || target_changed 'The confirmed empty installation slot is now occupied.'
+            return 0 ;;
+    esac
+    [ -f "$destination" ] && [ ! -L "$destination" ] && [ ! -L "$meta" ] &&
+        [ -f "$meta/image" ] && [ ! -L "$meta/image" ] || target_changed 'The confirmed installation is no longer present.'
+    check_runtime_owner "$meta/image" file || fail 'Cannot verify control of the confirmed installation record.'
+    # Authenticate the same bounded record whose generation and file identity
+    # we use to verify the executable. Even a same-version reinstall changes it.
+    (ulimit -f 1 && cat "$meta/image") > "$work/confirmed-image" || fail 'Cannot read the confirmed installation record.'
+    record_hash=$(sha256 "$work/confirmed-image") || fail 'Cannot verify the confirmed installation record.'
+    [ "${record_hash%% *}" = "$expected_install_state" ] || target_changed 'The installation changed since confirmation.'
+    verify_current_image "$work/confirmed-image"
+}
 check_directory "$local_dir"
 check_directory "$install_dir"
 check_destination
+check_confirmed_install_state
 prepare_directory "$local_dir" local
 prepare_directory "$install_dir" bin
 [ -d "$install_dir" ] && [ -w "$install_dir" ] || fail 'Installation directory is not writable.'
@@ -664,7 +707,6 @@ defer_signals=1
 phase=unknown
 # Only packages that register every configuration may create a complete
 # fresh-install index. A pre-existing, unindexed binary stays unmanaged.
-meta=$install_dir/.mobterm-install-v1
 tracked=0
 if awk '$0=="build-info.json" {found=1} END {exit !found}' "$work/names"; then
     (ulimit -f 8 && exec tar -xOzf "$work/$asset" build-info.json) > "$work/build-info" || fail 'Cannot verify package build information.'
@@ -683,6 +725,7 @@ if [ -d "$meta" ]; then
     elif command -v perl >/dev/null 2>&1; then
         perl -MFcntl=:flock -e 'open(my $f,"<&=7") or exit 1; flock($f,LOCK_EX|LOCK_NB) or exit 1' || fail 'Uninstall in progress.'
     else fail 'Cannot verify the installation maintenance lock.'; fi
+    check_confirmed_install_state
     if [ -e "$meta/maintenance" ] || [ -L "$meta/maintenance" ]; then
         [ ! -e "$destination" ] && [ ! -L "$destination" ] &&
             check_runtime_owner "$meta/maintenance" file && check_runtime_owner "$meta/uninstall-receipt.json" file ||
@@ -698,6 +741,7 @@ if [ -d "$meta" ]; then
             LC_ALL=C awk -v op="$operation" 'index($0,"\"operation_id\":\"" op "\"") && /"state":"(standard_removed|purged)"/ {ok=1} END {exit !ok}' "$meta/uninstall-receipt.json" ||
                 fail 'Uninstall receipt no longer matches its checkpoint.'
         fi
+        recovering_checkpoint=1
         if [ -e "$meta/removing-image" ] || [ -L "$meta/removing-image" ]; then
             check_runtime_owner "$meta/removing-image" file || fail 'Unsafe interrupted image.'
             [ -n "$old_file_id" ] && [ "$(installed_file_id "$meta/removing-image")" = "$old_file_id" ] || fail 'Interrupted image identity changed.'
@@ -716,14 +760,14 @@ if [ -d "$meta" ]; then
         fi
     fi
     if [ -f "$destination" ]; then
-        IFS=' ' read -r old_hash old_generation old_file_id < "$meta/image" || fail 'Invalid installation record.'
-        [ -n "$old_file_id" ] && [ "$(installed_file_id "$destination")" = "$old_file_id" ] || fail 'The installed image identity changed.'
-        previous_hash=$(sha256 "$destination") || fail 'Cannot verify current image.'
-        [ "${previous_hash%% *}" = "$old_hash" ] || fail 'The installed image changed outside this installation.'
+        # A digest-bound invocation already verified these bytes under this lock.
+        if [ -z "$expected_install_state" ]; then verify_current_image "$meta/image"; fi
+        [ "$expected_install_state" != absent ] || target_changed 'The confirmed empty installation slot is now occupied.'
         existing_file_id=$old_file_id
         generation=$old_generation
     fi
 elif [ ! -e "$destination" ]; then
+    check_confirmed_install_state
     mkdir "$meta" || fail 'Cannot protect new installation metadata.'
     fresh=1
 else
@@ -757,6 +801,8 @@ if [ -d "$install_dir" ]; then
             if [ "$recorded_hash" = "$current_hash" ]; then
                 new_hash=$(sha256 "$staged") || fail 'Cannot verify the staged executable.'
                 new_hash=${new_hash%% *}
+                check_destination
+                check_confirmed_install_state
                 "$destination" daemon install-update "$staged" "$version" "$new_hash" 7<&- 8>&- >/dev/null ||
                     fail 'Runtime transition unconfirmed. Use daemon status to check installed/running versions and relay connectivity.'
                 coordinated=1
@@ -786,6 +832,7 @@ if [ -d "$install_dir" ]; then
 fi
 if [ "$coordinated" = 0 ]; then
     check_destination
+    check_confirmed_install_state
     if [ "$fresh" = 1 ] || [ -z "${existing_file_id:-}" ]; then
         # link(1) publishes only to an absent name, including when a manual
         # install appears between the final check and publication.
@@ -793,7 +840,7 @@ if [ "$coordinated" = 0 ]; then
         committed=1
         unlink "$staged" || fail 'Installed image needs manual staging cleanup.'
     else
-        [ "$(installed_file_id "$destination")" = "$old_file_id" ] || fail 'The installed image identity changed.'
+        [ "$(installed_file_id "$destination")" = "$old_file_id" ] || target_changed 'The installed image identity changed.'
         mv -f "$staged" "$destination" || fail 'Cannot atomically install executable.'
     fi
 else

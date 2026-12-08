@@ -39,7 +39,12 @@ with mode 0755. The installed binary's own upgrade behavior depends on that
 release. A directory alias for `~/.local` or `~/.local/bin` is supported
 when its physical installation directory is controlled by the account. The
 installer keeps that alias intact and verifies the selected physical directory
-before replacement. An executable symlink or an existing binary without
+before replacement. Clients that confirm an installation plan can also pass
+`--expected-install-state absent` for an empty slot, or the lowercase SHA-256
+of the verified install record’s original bytes for an update. The installer
+rechecks this state after download, under the installation lock when present,
+and before publishing the binary or handing off a Runtime update.
+An executable symlink or an existing binary without
 matching installer provenance stays in place. Update a manually installed or
 package-managed executable using its original installation method.
 macOS release binaries are unsigned and not notarized.

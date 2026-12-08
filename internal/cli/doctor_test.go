@@ -97,37 +97,12 @@ func TestDoctorScopedRepairAndStalePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLayoutFile(t, path, old, 0600)
-	var out, diag bytes.Buffer
-	get := func() doctorRepairRequest {
-		t.Helper()
-		out.Reset()
-		diag.Reset()
-		if code := run([]string{"doctor", "--scope", "agent", "--agent", "codex", "--json"}, nil, &out, &diag); code != 2 {
-			t.Fatalf("exit %d: %s %s", code, &out, &diag)
-		}
-		var report doctor.Report
-		if json.Unmarshal(out.Bytes(), &report) != nil || len(report.Actions) != 1 {
-			t.Fatalf("no plan: %s", &out)
-		}
-		a := report.Actions[0]
-		return doctorRepairRequest{1, a.ID, a.Scope, report.Target, a.Plan}
-	}
-	req := get()
+	req := doctorActionForTest(t, "codex")
 	writeLayoutFile(t, path, append(old, []byte("# user edit\n")...), 0600)
-	apply := func(req doctorRepairRequest, wantStatus string, wantCode int) {
-		t.Helper()
-		out.Reset()
-		diag.Reset()
-		code := run([]string{"doctor", "--fix", "--stdin-frame"}, doctorFrameForTest(t, req), &out, &diag)
-		var receipt doctorRepairReceipt
-		if code != wantCode || json.Unmarshal(out.Bytes(), &receipt) != nil || receipt.Status != wantStatus {
-			t.Fatalf("%d: %s %s", code, &out, &diag)
-		}
-	}
-	apply(req, "stale", 2)
-	req = get()
-	apply(req, "manual_required", 0)
-	apply(req, "stale", 2)
+	checkDoctorFix(t, req, "stale", 2)
+	req = doctorActionForTest(t, "codex")
+	checkDoctorFix(t, req, "manual_required", 0)
+	checkDoctorFix(t, req, "stale", 2)
 	b, err := os.ReadFile(path)
 	if err != nil || !bytes.Contains(b, []byte("# user edit")) {
 		t.Fatal("lost user change")
@@ -135,6 +110,112 @@ func TestDoctorScopedRepairAndStalePlan(t *testing.T) {
 	current := (doctorComponent{"codex", "hooks"}).inspect(context.Background(), s, exe, classicProbe("codex"), false)
 	if current.Status != "pass" || len(current.Actions) != 0 || current.Reason != "native_review_required" {
 		t.Fatal(current)
+	}
+}
+
+func doctorActionForTest(t *testing.T, agent string) doctorRepairRequest {
+	t.Helper()
+	var out, diag bytes.Buffer
+	code := run([]string{"doctor", "--scope", "agent", "--agent", agent, "--json"}, nil, &out, &diag)
+	var report doctor.Report
+	if code != 2 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Actions) != 1 {
+		t.Fatalf("no repair plan, exit %d: %s %s", code, &out, &diag)
+	}
+	a := report.Actions[0]
+	return doctorRepairRequest{1, a.ID, a.Scope, report.Target, a.Plan}
+}
+
+func checkDoctorFix(t *testing.T, req doctorRepairRequest, wantStatus string, wantCode int) {
+	t.Helper()
+	var out, diag bytes.Buffer
+	code := run([]string{"doctor", "--fix", "--stdin-frame"}, doctorFrameForTest(t, req), &out, &diag)
+	var receipt doctorRepairReceipt
+	if code != wantCode || json.Unmarshal(out.Bytes(), &receipt) != nil || receipt.Status != wantStatus {
+		t.Fatalf("%d: %s %s", code, &out, &diag)
+	}
+}
+
+func TestDoctorFixThroughConfigurationAlias(t *testing.T) {
+	for _, agent := range []string{"codex", "opencode"} {
+		t.Run(agent, func(t *testing.T) {
+			s, _ := discoveryEnvironment(t)
+			if err := ensureDir(s.Dir, true); err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			envKey := "OPENCODE_CONFIG_DIR"
+			configName := "cli.json"
+			recordFile := nativeRecordName(agent)
+			if agent == "codex" {
+				envKey = "CODEX_HOME"
+				configName = "config.toml"
+				path, err := configPath(agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = ensureDir(filepath.Dir(path), false); err != nil {
+					t.Fatal(err)
+				}
+				data, record, err := editCodex([]byte("model='keep'\n"), "install", path, exe, HookRecord{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeLayoutFile(t, path, data, 0600)
+				recordFile = "hooks-codex.json"
+				if err = s.writeJSON(recordFile, record); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := changeNativeHooks(t.Context(), s, agent, "install", "", exe, false); err != nil {
+					t.Fatal(err)
+				}
+				var record nativeHookRecord
+				if err := s.readJSON(recordFile, &record); err != nil {
+					t.Fatal(err)
+				}
+				record.Revision--
+				if err := s.writeJSON(recordFile, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := os.Getenv(envKey)
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(root, alias); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(envKey, alias)
+			request := doctorActionForTest(t, agent)
+			if err := os.Remove(alias); err != nil {
+				t.Fatal(err)
+			}
+			other := t.TempDir()
+			if err := os.Symlink(other, alias); err != nil {
+				t.Fatal(err)
+			}
+			before := map[string]os.FileInfo{}
+			for _, path := range []string{filepath.Join(s.Dir, recordFile), filepath.Join(root, configName)} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[path] = info
+			}
+			checkDoctorFix(t, request, "stale", 2)
+			assertNativeFilesUntouched(t, before)
+			if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+				t.Fatalf("modified new target: %v %v", entries, err)
+			}
+			if err := os.Remove(alias); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(root, alias); err != nil {
+				t.Fatal(err)
+			}
+			checkDoctorFix(t, doctorActionForTest(t, agent), "manual_required", 0)
+		})
 	}
 }
 
@@ -150,7 +231,7 @@ func TestDoctorNativePlanDetectsFileReplacement(t *testing.T) {
 		t.Fatal(row)
 	}
 	exe, _ := os.Executable()
-	files := c.nativeFiles(f.s, f.path, plan)
+	files := c.nativeFiles(f.s, plan)
 	before := c.fingerprint(f.s, exe, f.probe, c.nativeEvidence(plan), files, 1)
 	if before == "" {
 		t.Fatal("no fingerprint")

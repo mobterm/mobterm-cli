@@ -129,7 +129,7 @@ func (c doctorComponent) plan(ctx context.Context, s Store, exe string, p agentP
 			return classicAttention("ownership_conflict").withDiagnostic("config_read_failed", "agent_config"), nil, nil
 		}
 		tx, _, row := planClassicReconcile(s, c.agent, path, exe, p)
-		return row, tx, c.classicFiles(s, path)
+		return row, tx, c.classicFiles(s, tx)
 	}
 	policy := agentCompatibilities[c.agent]
 	if c.agent == "claude" {
@@ -147,10 +147,13 @@ func (c doctorComponent) plan(ctx context.Context, s Store, exe string, p agentP
 		return nativeComponent("attention", "ownership_conflict").withDiagnostic("config_read_failed", "agent_config"), nil, nil
 	}
 	plan, row := planNativeReconcile(ctx, s, c.agent, path, exe)
-	return row, c.nativeEvidence(plan), c.nativeFiles(s, path, plan)
+	return row, c.nativeEvidence(plan), c.nativeFiles(s, plan)
 }
 
-func (c doctorComponent) classicFiles(s Store, path string) []string {
+// Both preview and locked authorization fingerprint the paths selected by the
+// reconciliation plan after it verifies the active configuration location.
+func (c doctorComponent) classicFiles(s Store, tx hookTransaction) []string {
+	path := tx.Path
 	files := []string{path, filepath.Join(s.Dir, "hooks-"+c.agent+".json"), filepath.Join(s.Dir, hookTransactionName(c.agent))}
 	if c.agent == "codex" {
 		files = append(files, filepath.Join(filepath.Dir(path), "hooks.json"))
@@ -158,7 +161,8 @@ func (c doctorComponent) classicFiles(s Store, path string) []string {
 	return files
 }
 
-func (c doctorComponent) nativeFiles(s Store, path string, p nativeReconcilePlan) []string {
+func (c doctorComponent) nativeFiles(s Store, p nativeReconcilePlan) []string {
+	path := p.next.Path
 	files := []string{path, filepath.Join(s.Dir, nativeRecordName(c.agent))}
 	for name := range p.next.Files {
 		files = append(files, name)
@@ -358,12 +362,12 @@ func applyDoctorPlan(ctx context.Context, s Store, exe string, c doctorComponent
 	started := false
 	if c.kind == "hooks" {
 		row = reconcileClassicAuthorized(ctx, s, c.agent, exe, p, false, func(tx hookTransaction) bool {
-			started = matches(tx, c.classicFiles(s, tx.Path))
+			started = matches(tx, c.classicFiles(s, tx))
 			return started
 		})
 	} else {
 		row = reconcileNativeAuthorized(ctx, s, c.agent, exe, p, false, func(plan nativeReconcilePlan) bool {
-			started = matches(c.nativeEvidence(plan), c.nativeFiles(s, plan.next.Path, plan))
+			started = matches(c.nativeEvidence(plan), c.nativeFiles(s, plan))
 			return started
 		})
 	}
