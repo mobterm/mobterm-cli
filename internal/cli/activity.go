@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -116,6 +117,7 @@ type Activity struct {
 	Reminder       string
 	Approval       *ApprovalHint
 
+	retainedOnly         bool
 	retainedRequestState string
 }
 type StoredRun struct {
@@ -274,12 +276,26 @@ func toolCategory(name string) string {
 	}
 	return "other"
 }
+func (s Store) lockActivity(ctx context.Context, retainedOnly bool) (func(), error) {
+	if retainedOnly {
+		// An uninstall may have removed the directory since target capture.
+		return s.lockData(ctx, os.O_RDWR, syscall.LOCK_EX)
+	}
+	return s.lock(ctx)
+}
+
 func applyActivity(ctx context.Context, s Store, l Locator, a Activity) (string, StoredRun, bool, error) {
-	unlock, err := s.lock(ctx)
+	unlock, err := s.lockActivity(ctx, a.retainedOnly)
 	if err != nil {
 		return "", StoredRun{}, false, err
 	}
 	defer unlock()
+	if a.retainedOnly {
+		id, err := s.existingInstallation()
+		if err != nil || id != l.InstallationID {
+			return "", StoredRun{}, false, err
+		}
+	}
 	return applyActivityLocked(s, l, a)
 }
 
@@ -291,6 +307,22 @@ func activityInstanceKey(agent, session, instance, logical string, l Locator) st
 	}
 	target, _ := json.Marshal(l)
 	return digest(agent + "\x00" + session + "\x00" + instance + "\x00" + string(target))
+}
+
+func (a Activity) matchesRetainedRun(r StoredRun, l Locator) bool {
+	if r.Locator != l || r.Agent != a.Agent || r.Session != a.Session || r.Instance != a.Instance || r.Run != a.Run {
+		return false
+	}
+	if a.retainedRequestState == "" {
+		return terminalRun(a.State)
+	}
+	if a.RequestID != "" {
+		return r.Requests[a.RequestID].State == a.retainedRequestState
+	}
+	// Pi's third-party UI callbacks have no request ID. Its old adapter
+	// recorded the UI wait on the run itself, never as a tool gate.
+	return a.Agent == "pi" && r.State == "waiting_input" && len(r.Requests) == 0 && r.Approval == nil &&
+		(r.Interaction == nil || r.Interaction.Kind == "question" && r.Interaction.UnavailableReason == "pi_third_party_ui_has_no_resolver")
 }
 
 // Caller owns Store.lock, including when persisting an approval lifecycle change.
@@ -331,8 +363,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 	}
 	key := digest(instance + "\x00" + a.Run)
 	r, exists := db.Runs[key]
-	if a.retainedRequestState != "" && (!exists || r.Locator != l || r.Session != a.Session || r.Agent != a.Agent ||
-		r.Instance != a.Instance || r.Run != a.Run || r.Requests[a.RequestID].State != a.retainedRequestState) {
+	if a.retainedOnly && (!exists || !a.matchesRetainedRun(r, l)) {
 		return key, r, false, nil
 	}
 	now := time.Now().Unix()
@@ -390,7 +421,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		r.LogicalSession = a.LogicalSession
 	}
 	r.Locator = l
-	if a.retainedRequestState == "" {
+	if !a.retainedOnly {
 		r.Summary = cleanMessageSummary(a.Summary)
 	}
 	r.Revision++
@@ -472,7 +503,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		return key, r, false, err
 	}
 	for ik, intent := range db.Intents {
-		if intent.ExpiresAt <= now {
+		if intent.ExpiresAt <= now && (!a.retainedOnly || intent.Key == key) {
 			delete(db.Intents, ik)
 		}
 	}
@@ -481,7 +512,15 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		stoppedBodies = s.claudeBodies(a, l)
 	}
 	replyTarget := replyScope(l.InstallationID, r.LogicalSession)
-	if advanceReplyHead(&db, a, replyTarget, now) && a.legacySession != "" {
+	if a.retainedOnly && a.Agent == "pi" && terminalRun(a.State) {
+		// Invalidate only this run's existing cursor. The native settlement
+		// cursor would make a pre-registered reply waiter eligible again.
+		if head, ok := db.ReplyHeads[replyTarget]; ok && head.Run == a.Run && head.Instance == a.Instance {
+			head.Cursor = ""
+			head.Request = ""
+			db.ReplyHeads[replyTarget] = head
+		}
+	} else if !a.retainedOnly && advanceReplyHead(&db, a, replyTarget, now) && a.legacySession != "" {
 		head := db.ReplyHeads[replyTarget]
 		head.LegacyScope = replyScope(l.InstallationID, a.legacySession)
 		db.ReplyHeads[replyTarget] = head
@@ -506,7 +545,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		}
 		stream := r.Streams[pid]
 		if stream == "" {
-			if a.retainedRequestState != "" {
+			if a.retainedOnly {
 				continue
 			}
 			stream = randomID()
@@ -570,7 +609,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 	if !exists && (a.State == "starting" || a.State == "running") {
 		db.Current[instance] = a.Run
 	}
-	if len(db.Current) > 256 {
+	if !a.retainedOnly && len(db.Current) > 256 {
 		db.Current = map[string]string{instance: a.Run}
 	}
 	err = saveRuns(s, db)
@@ -776,13 +815,31 @@ func flushRunSnapshotsWithBudget(ctx context.Context, s Store, api API, budget t
 	return stateErr
 }
 func flushRunIntents(ctx context.Context, s Store, api API, states bool) error {
-	unlock, err := s.lock(ctx)
+	return flushSelectedRunIntents(ctx, s, api, states, "", "")
+}
+
+// A retained-only close can send the closing snapshots on its existing
+// streams without delivering any unrelated queued reminders or receipts.
+func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool, runKey, occurrence string) error {
+	unlock, err := s.lockActivity(ctx, runKey != "")
 	if err != nil {
 		return err
 	}
 	db, err := loadRuns(s)
 	var keys []string
-	if err == nil {
+	if err == nil && runKey != "" {
+		id, err := s.existingInstallation()
+		if err != nil || id != db.Runs[runKey].Locator.InstallationID {
+			unlock()
+			return err
+		}
+		for key, intent := range db.Intents {
+			if intent.Key == runKey && intent.Occurrence == occurrence && intent.Kind == "state" {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+	} else if err == nil {
 		previous := db.LastPair
 		keys = scheduleRunIntents(&db, states)
 		if db.LastPair != previous {
@@ -950,7 +1007,7 @@ func flushRunIntents(ctx context.Context, s Store, api API, states bool) error {
 		}
 		last = removeRunIntent(ctx, s, key, intent.Occurrence)
 	}
-	if states && last == nil {
+	if states && runKey == "" && last == nil {
 		// Check the already-loaded index. An expired child wait can enqueue
 		// its closing snapshot only after existing intents got their send turn.
 		for _, run := range db.Runs {

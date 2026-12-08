@@ -63,23 +63,27 @@ const completionBody = (parts) => {
   } catch { /* The base event remains deliverable without the extension. */ }
 };
 
+const criticalEvent = type => ["session.execution.succeeded","session.execution.failed","session.execution.interrupted",
+  "permission.asked","form.created","permission.replied","form.replied","form.cancelled"].includes(type);
+
 // One child and at most eight queued jobs; callbacks never await remote HTTP.
-function bridge(source, warn, storage, currentServerVersion) {
+function bridge(source, warn, storage, serverProof) {
   let stopped = false, active, preparing, warned = false;
   const queue = [];
   const diagnostic = () => { if (!warned && !stopped) { warned = true; try { warn(); } catch {} } };
-  const drain = () => {
+  const drain = async () => {
     if (stopped || active || preparing || !queue.length) return;
     const job = queue.shift();
     try {
-      const serverVersion = currentServerVersion();
-      if (!job.valid() || !serverVersion) { queueMicrotask(drain); return; }
-      const payload = {...job.payload,native_storage:storage(),server_version:serverVersion};
+      preparing = job;
+      const server = await serverProof(job.server);
+      if (stopped || preparing !== job || !server || !job.valid()) return;
+      const payload = {...job.payload,native_storage:storage(),server_version:server.version};
       let body = JSON.stringify(payload);
       if (Buffer.byteLength(body) > 4096 && job.payload.summary) {
         const {summary, ...required} = payload; body = JSON.stringify(required);
       }
-      if (Buffer.byteLength(body) > 4096) { diagnostic(); queueMicrotask(drain); return; }
+      if (Buffer.byteLength(body) > 4096) { diagnostic(); return; }
       const child = spawn(executable, ["notify", "--source", source], {
         env: { ...process.env, MOBTERM_CONFIG_DIR: store, MOBTERM_NATIVE_COMPLETION: job.extension ? "1" : "0" },
         stdio: ["pipe", job.extension ? "pipe" : "ignore", "ignore"], shell: false,
@@ -104,11 +108,13 @@ function bridge(source, warn, storage, currentServerVersion) {
         // Negotiate with this exact child. A binary replaced between events
         // cannot receive fields its strict parser rejects. Write stdin once.
         let sent = false, reply = "";
-        const send = (extended) => {
+        const send = async (extended) => {
           if (sent || finished || running.cancelled) return;
           sent = true;
           clearTimeout(handshake);
-          if (!job.valid()) { running.cancelled = true; child.kill("SIGKILL"); return; }
+          if (!await serverProof(job.server) || !job.valid() || running.cancelled || finished) {
+            running.cancelled = true; child.kill("SIGKILL"); return;
+          }
           if (extended) {
             try {
               const candidate = JSON.stringify({...JSON.parse(body), ...job.extension});
@@ -124,16 +130,14 @@ function bridge(source, warn, storage, currentServerVersion) {
           if (reply.includes("\n")) send(reply === "mobterm/message-body/1\n");
         });
       }
-    } catch { active = undefined; diagnostic(); queueMicrotask(drain); }
+    } catch { diagnostic(); }
+    finally { if (preparing === job) preparing = undefined; queueMicrotask(drain); }
   };
   return {
-    prepare(promise) {
-      preparing=promise;
-      void promise.finally(()=>{if(preparing===promise){preparing=undefined;queueMicrotask(drain);}});
-    },
-    enqueue(payload, valid, extension) {
+    diagnostic,
+    enqueue(server, payload, valid, extension) {
       if (stopped) return;
-      const critical = ["session.execution.succeeded","session.execution.failed","session.execution.interrupted","permission.asked","form.created","agent_settled","ui_prompt_start","permission.replied","form.replied","form.cancelled"].includes(payload.event);
+      const critical = criticalEvent(payload.event);
       // A resolved/invalidated pending request must not occupy the bounded
       // queue ahead of the observation that clears its waiting state.
       for (let i=queue.length-1;i>=0;i--) { if (!queue[i].valid()) queue.splice(i,1); }
@@ -141,12 +145,12 @@ function bridge(source, warn, storage, currentServerVersion) {
         const replace=queue.findIndex(job=>!job.critical);
         if(critical&&replace>=0)queue.splice(replace,1);else{diagnostic();return;}
       }
-      const job={payload,valid,critical,extension};
+      const job={server,payload,valid,critical,extension};
       // Keep chronological events in a run; reserve capacity by dropping only
       // intermediate observations, never preempt a pending business reminder.
-      queue.push(job); queueMicrotask(drain);
+      queue.push(job); void drain();
     },
-    cancel() { queue.length = 0; if (active) { active.cancelled = true; clearTimeout(active.timer); active.child.kill("SIGKILL"); } },
+    cancel() { preparing = undefined; queue.length = 0; if (active) { active.cancelled = true; clearTimeout(active.timer); active.child.kill("SIGKILL"); } },
     stop() { stopped = true; this.cancel(); },
   };
 }
@@ -163,22 +167,20 @@ export default Plugin.define({
       initial: { instance: randomUUID(), seen: [] },
     });
     let alive = true, routeEpoch = 0, previousRoute, previousLocation;
-    const activation = randomUUID();
-    let routeServer, hostStorage, hostServer, scopeServerVersion, hostReady = Promise.resolve(), inputEpoch = 0;
-    const currentServer = async () => {
-      const expected = routeServer;
-      if (!expected) return false;
-      try {
-        const live = await context.client.server.info({signal:AbortSignal.timeout(2500)});
-        return expected === routeServer && live?.pid === expected.pid && live.version === expected.version;
-      } catch { return false; }
+    let activation = randomUUID();
+    let routeServer, lastServer, serverQuery, dispatchServer, registerCurrent, hostStorage, hostServer, scopeServerVersion, inputEpoch = 0;
+    const sameServer = (a, b) => a && b && a.pid === b.pid && a.version === b.version && a.client === b.client;
+    const currentServer = async expected => {
+      if (!expected || expected !== routeServer) return;
+      const live = await probeServer();
+      return live && live === expected && live === routeServer && live.supported ? live : undefined;
     };
     const mailbox = replyWakeMailbox("opencode", async () => {
       if (!alive) return;
       const id=route(), epoch=routeEpoch, storage=hostStorage;
       if (!storage) return {id,epoch};
-      const server=await context.client.server.info({signal:AbortSignal.timeout(2500)});
-      if (alive && epoch===routeEpoch && route()===id && server?.pid===hostServer)
+      const expected=routeServer, server=await probeServer();
+      if (alive && epoch===routeEpoch && route()===id && server && server===expected && server.pid===hostServer)
         return {id,epoch,storage,server_pid:server.pid};
     });
     mailbox.start();
@@ -201,7 +203,11 @@ export default Plugin.define({
     const pendingObservations = new Map();
     const transport = bridge("opencode", () => context.ui.toast.show({
       title: "MobTerm", message: "Notification unavailable. Check MobTerm integration.", variant: "warning",
-    }), () => hostStorage, () => routeServer?.version);
+    }), () => hostStorage, async expected => {
+      if (expected === dispatchServer && expected.registered) return expected;
+      await expected.ready;
+      return currentServer(expected);
+    });
     const route = () => {
       const current = context.ui.router.current();
       return current?.type === "session" && validID(current.sessionID) ? current.sessionID : undefined;
@@ -264,7 +270,7 @@ export default Plugin.define({
       pendingObservations.delete(key);
       if (observed && validID(event.id) && observed.valid() &&
           (!event.location || locationKey(event.location) === observed.location)) {
-        transport.enqueue({...observed.payload, event:event.type, event_id:event.id}, observed.valid);
+        transport.enqueue(routeServer, {...observed.payload, event:event.type, event_id:event.id}, observed.valid);
       }
       if (resolved.size > 512) resolved.delete(resolved.values().next().value);
     };
@@ -276,7 +282,7 @@ export default Plugin.define({
       const epoch = routeEpoch, location = locationKey(context.data.session.get(sessionID)?.location);
       if (event.location && locationKey(event.location) !== location) return;
       current.summary = undefined; current.body = undefined; current.messageID = undefined;
-      transport.enqueue({adapter_revision:2,runtime_version:version,event:name,session_id:sessionID,
+      transport.enqueue(routeServer, {adapter_revision:2,runtime_version:version,event:name,session_id:sessionID,
         run_id:current.run,event_id:event.id,instance_id:activation,native_storage:hostStorage,...extra},
         () => alive && epoch === routeEpoch && root(route()) === sessionID && locationKey(context.data.session.get(sessionID)?.location) === location);
     };
@@ -326,12 +332,11 @@ export default Plugin.define({
     });
     // Permission.get/list are authoritative. A missing or unknown proof only
     // removes batch deny; allow-once and the notification still have their own gates.
-    const permissionScope = async (pending, location) => {
+    const permissionScope = async (pending, location, server) => {
       if (!scopeServerVersion || !hostStorage || !location?.directory || !validID(route()) ||
           (location.workspaceID !== undefined && !validID(location.workspaceID))) return;
       try {
-        const server = await context.client.server.info({signal: AbortSignal.timeout(2500)});
-        if (server?.pid !== hostServer || server.version !== scopeServerVersion) return;
+        if (server !== routeServer || server.pid !== hostServer || server.version !== scopeServerVersion) return;
         const version = server.version;
         if (version.startsWith("2.3.1-")) return;
         const sessionWide = !atLeast(version, [2, 3, 1]);
@@ -368,23 +373,23 @@ export default Plugin.define({
       } catch { return undefined; }
     };
     const startInteraction = async (payload, requestID, location, valid, isForm) => {
-      const sessionID=payload.session_id, key=JSON.stringify([sessionID,requestID]);
+      const server=routeServer, sessionID=payload.session_id, key=JSON.stringify([sessionID,requestID]);
       if(approvalChildren.has(key))return;
-      if(approvalChildren.size>=8){transport.enqueue(payload,valid);return;}
+      if(approvalChildren.size>=8){transport.enqueue(routeServer, payload,valid);return;}
       // Reserve before awaiting the official client, so duplicate events cannot
       // create two waiters for the same native continuation.
       const reserved={kill:()=>{reserved.cancelled=true;},cancelled:false};approvalChildren.set(key,reserved);
       let pending,snapshot,denyScope;
       try {
-        await hostReady;
-        if (reserved.cancelled || !valid() || !routeServer) return;
+        await server.ready;
+        if (reserved.cancelled || !valid() || server !== routeServer) return;
         pending=isForm?await context.client.session.form.get({sessionID,formID:requestID}):await context.client.permission.get({sessionID,requestID});
         if(reserved.cancelled||!valid()||pending.sessionID!==sessionID||pending.id!==requestID||isForm&&pending.state?.status!=="pending")return;
         const {state,...immutable}=pending;snapshot=stableJSON(immutable);
         const nativeLocation = location ?? context.data.session.get(sessionID)?.location;
-        if (!isForm) denyScope = await permissionScope(pending, nativeLocation);
-        if(reserved.cancelled||!valid())return;
-        const input = {...payload,server_version:routeServer.version,native_storage:hostStorage,cwd:nativeLocation?.directory,
+        if (!isForm) denyScope = await permissionScope(pending, nativeLocation, server);
+        if(!await currentServer(server)||reserved.cancelled||!valid())return;
+        const input = {...payload,server_version:server.version,native_storage:hostStorage,cwd:nativeLocation?.directory,
           tool_name:isForm?"form":"permission",tool_use_id:requestID,
           ...(isForm?{native_form:pending}:{tool_input:pending})};
         // Older CLI parsers accept this metadata key. Only a v2 decision
@@ -394,7 +399,7 @@ export default Plugin.define({
           denyScope = undefined;
           body = JSON.stringify(input);
         }
-        if(Buffer.byteLength(body)>24576){transport.enqueue({...payload,unavailable_reason:"interaction_request_too_large"},valid);return;}
+        if(Buffer.byteLength(body)>24576){transport.enqueue(routeServer, {...payload,unavailable_reason:"interaction_request_too_large"},valid);return;}
         const child=spawn(executable,["interaction","wait","--source","opencode"],{env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","pipe","ignore"],shell:false});
         approvalChildren.set(key,child);let output="",overflow=false;
         const timer=setTimeout(()=>child.kill("SIGKILL"),isForm?305000:125000);
@@ -408,7 +413,7 @@ export default Plugin.define({
             const legacy=result.legacy_approval;
             if(legacy.hookSpecificOutput?.decision?.behavior!=="allow"||!valid()||!Number.isSafeInteger(legacy.expires_at)||Date.now()>=legacy.expires_at*1000)return;
             try {const current=await context.client.permission.get({sessionID,requestID});const {state,...immutable}=current;
-              if(valid()&&Date.now()<legacy.expires_at*1000&&stableJSON(immutable)===snapshot&&await currentServer()&&await authorize(legacy,true)&&valid()&&Date.now()<legacy.expires_at*1000)await context.client.permission.reply({sessionID,requestID,decision:"once"});
+              if(valid()&&Date.now()<legacy.expires_at*1000&&stableJSON(immutable)===snapshot&&await authorize(legacy,true)&&await currentServer(server)&&valid()&&Date.now()<legacy.expires_at*1000)await context.client.permission.reply({sessionID,requestID,decision:"once"});
             }catch{}return;
           }
           if(!result?.request_id)return;
@@ -420,16 +425,15 @@ export default Plugin.define({
             const {state,...immutable}=current;
             if(!valid()||Date.now()>=result.expires_at*1000||stableJSON(immutable)!==snapshot||isForm&&state?.status!=="pending"){await receipt(result,"native_cancelled");return;}
             if(!isForm&&result.action==="deny") {
-              const now = result.request_version === 2 && denyScope && await permissionScope(current, nativeLocation);
+              const now = result.request_version === 2 && denyScope && await permissionScope(current, nativeLocation, server);
               if(!now || stableJSON(now)!==stableJSON(denyScope)){await receipt(result,"native_cancelled");return;}
             }
-            if((isForm || result.action !== "deny") && !await currentServer()){await receipt(result,"native_cancelled");return;}
-            if(!await authorize(result)||!valid()||Date.now()>=result.expires_at*1000){await receipt(result,"native_cancelled");return;}
+            if(!await authorize(result)||!await currentServer(server)||!valid()||Date.now()>=result.expires_at*1000){await receipt(result,"native_cancelled");return;}
             if(isForm){
               if(result.action!=="answer"&&result.action!=="cancel")return;
               const answer=JSON.parse(result.response_json).answers??{};
               const tool=pending.metadata?.tool;
-              if(questionReceipts.size<128&&result.action==="answer"&&pending.metadata?.kind==="question"&&typeof tool?.messageID==="string"&&typeof tool?.id==="string")questionReceipts.set(key,{result,sessionID,messageID:tool.messageID,toolID:tool.id,answer,fields:pending.fields,expires:Date.now()+3600000});
+              if(questionReceipts.size<128&&result.action==="answer"&&pending.metadata?.kind==="question"&&typeof tool?.messageID==="string"&&typeof tool?.id==="string")questionReceipts.set(key,{result,server,sessionID,messageID:tool.messageID,toolID:tool.id,answer,fields:pending.fields,expires:Date.now()+3600000});
               attempted=true;
               if(result.action==="cancel")await context.client.session.form.cancel({sessionID,formID:requestID});
               else await context.client.session.form.reply({sessionID,formID:requestID,answer});
@@ -440,7 +444,7 @@ export default Plugin.define({
             await receipt(result,"response_written");
           } catch {await receipt(result,attempted?"delivery_unknown":"native_cancelled");}
         });child.stdin.end(body);
-      }catch {if(valid())transport.enqueue(payload,valid);}
+      }catch {if(valid())transport.enqueue(routeServer, payload,valid);}
       finally {if(approvalChildren.get(key)===reserved)approvalChildren.delete(key);}
     };
     const confirmQuestion = async event => {
@@ -452,40 +456,41 @@ export default Plugin.define({
         const actual=event.data.metadata?.answers;
         if(!actual||typeof actual!=="object")continue;
         const expected=item.fields.map(f=>item.answer[f.key]===undefined?[]:Array.isArray(item.answer[f.key])?item.answer[f.key]:[String(item.answer[f.key])]);
-        if(Array.isArray(actual)){if(stableJSON(actual)===stableJSON(expected))await receipt(item.result,"native_confirmed","question_answer_match");else await receipt(item.result,"superseded","question_answer_differs");}
         questionReceipts.delete(key);
+        if(Array.isArray(actual)){if(stableJSON(actual)===stableJSON(expected))await receipt(item.result,"native_confirmed","question_answer_match");else await receipt(item.result,"superseded","question_answer_differs");}
       }
     };
     const registerReply = (payload, sessionID, location, valid, resumedSource) => {
-      const api = context.client?.session;
-      if (!routeServer || !api?.get || !api?.prompt || !api?.active || !api?.inbox?.list ||
+      const server=routeServer, api=context.client?.session;
+      if (!server?.supported || !api?.get || !api?.prompt || !api?.active || !api?.inbox?.list ||
           !api?.form?.list || !context.client.permission?.list || !location || route() !== sessionID) return;
       invalidateReply();
       replySession = sessionID;
-      const current = () => valid() && replySession === sessionID && route() === sessionID &&
+      const current = () => server === routeServer && valid() && replySession === sessionID && route() === sessionID &&
         !(context.data.session.form.list("global", context.data.session.get(sessionID)?.location)?.length) &&
         context.data.session.family(sessionID).every(id => context.data.session.permission.list(id)?.length === 0 &&
           context.data.session.form.list(id, context.data.session.get(id)?.location)?.length === 0);
       if (!current()) return;
       const preflight = async () => {
-        const [session, active, inbox, forms, permissions, server] = await Promise.all([
+        const [session, active, inbox, forms, permissions, live] = await Promise.all([
           api.get({sessionID}), api.active(), api.inbox.list({sessionID}),
           api.form.list({sessionID}), context.client.permission.list({sessionID}),
-          currentServer(),
+          currentServer(server),
         ]);
-        if (!server) return false;
+        if (!live) return false;
         if (resumedSource && (await latestIdle(sessionID)) !== payload.turn) return false;
         return current() && session.id === sessionID && !session.parentID && !session.time?.archived &&
           locationKey(session.location) === location && active && typeof active === "object" && !Array.isArray(active) && !(sessionID in active) &&
           [inbox, forms, permissions].every(list => Array.isArray(list) && list.length === 0);
       };
-      const source = {...payload, runtime_version:version, server_version:routeServer.version};
+      const source = {...payload, runtime_version:version, server_version:server.version};
       stopReply = replyOpportunity(mailbox, "opencode", source, current, preflight, async (decision, tuple) => {
+        if (!await currentServer(server) || !current()) return "not_dispatched";
         const id = "msg_mobterm_" + decision.source_id;
         // A delivery event may arrive before the admission promise resolves.
         // Retain only identity and receipt proof; never retain the reply text.
         for (const [key, item] of inputReceipts) if (item.expiry <= Date.now()) inputReceipts.delete(key);
-        if (inputReceipts.size < 128) inputReceipts.set(id, {sessionID, location, tuple, expiry:Date.now()+300000});
+        if (inputReceipts.size < 128) inputReceipts.set(id, {sessionID, location, tuple, server, expiry:Date.now()+300000});
         const result = await api.prompt({sessionID, id, text:decision.text, delivery:"queue"});
         return result?.id === id && result.sessionID === sessionID && result.type === "user"
           && result.payload?.text === decision.text && result.delivery === "queue" ? "native_accepted" : "delivery_unknown";
@@ -498,46 +503,134 @@ export default Plugin.define({
       const row = page?.data?.[0];
       return row?.type === "idle" && row.outcome === "succeeded" && validID(row.id) ? row.id : undefined;
     };
-    const registerRoute = async (id, location, epoch) => {
-      const registerCurrent = newHostActivation("opencode");
-      if (!id) return;
+    const registerRoute = async (server, register, id, location) => {
+      const current = () => alive && routeServer === server && route() === id;
       const channel = context.app.channel;
-      // An explicit --server can refer to another machine. Check its version
-      // for native operations without interpreting its PID in the local namespace.
-      const localRoot = !process.argv.some(arg=>arg==="--server" || arg.startsWith("--server=")) &&
-        root(id) === id && location && context.client?.message?.list && typeof channel === "string" &&
-        process.env.OPENCODE_DB !== ":memory:";
+      // External servers have their own PID namespace. Their actual version
+      // gates events, but only a local root may register a native storage owner.
+      if (process.argv.some(arg=>arg==="--server" || arg.startsWith("--server=")) ||
+          root(id) !== id || !location || !context.client?.message?.list || typeof channel !== "string" ||
+          process.env.OPENCODE_DB === ":memory:") return;
       const input = inputEpoch;
-      const [server, turn] = await Promise.all([
-        context.client?.server?.info({signal:AbortSignal.timeout(2500)}),
-        localRoot ? latestIdle(id).catch(()=>undefined) : undefined,
-      ]);
-      const current = () => alive && routeEpoch === epoch && route() === id;
-      if (!current() || !Number.isSafeInteger(server?.pid) || server.pid <= 1) return;
-      if (supportedTUI && atLeast(server.version, minimums.opencode))
-        routeServer = {pid:server.pid, version:server.version};
-      if (!localRoot) return;
+      const turn = await latestIdle(id).catch(()=>undefined);
+      if (!current()) return;
+      if (await probeServer() !== server || !current()) {
+        server.retryRegistration = true;
+        return;
+      }
       // The CLI verifies that this server actually holds this local database.
       const data = process.env.XDG_DATA_HOME || resolvePath(homedir(),".local/share");
       const filename = process.env.OPENCODE_DB || (["latest","dev","beta","next","prod"].includes(channel) ||
         ["1","true"].includes(process.env.OPENCODE_DISABLE_CHANNEL_DB) ? "opencode.db" : "opencode-" + channel.replace(/[^a-zA-Z0-9._-]/g,"-") + ".db");
       const storage = resolvePath(data,"opencode",filename);
       const proof = {session_id:id, storage, server_pid:server.pid, turn};
-      let host = await registerCurrent({...proof, server_version:server.version});
+      let host = await register({...proof, server_version:server.version});
       const verifiedVersion = host && server.version;
       if (!host && current() && typeof server.version === "string") {
         // Older helpers strictly reject server_version. Recheck the same TUI
         // and server before retrying only host registration at the same epoch.
-        const live = await context.client.server.info({signal:AbortSignal.timeout(2500)});
-        if (current() && live?.pid === server.pid && live.version === server.version)
-          host = await registerCurrent(proof);
+        const live = await probeServer();
+        if (current() && live === server) host = await register(proof);
+        else if (!live) server.retryRegistration = true;
       }
       if (!host || !current()) return;
       hostStorage=storage; hostServer=server.pid; scopeServerVersion=verifiedVersion;
       if (!turn || inputEpoch!==input || !/^[a-f0-9]{64}$/.test(host.source_id)) return;
-      const valid = () => alive && routeEpoch===epoch && inputEpoch===input &&
+      const valid = () => current() && inputEpoch===input &&
         route()===id && root(id)===id && locationKey(context.data.session.get(id)?.location)===location;
       registerReply({session_id:id,storage,server_pid:server.pid,turn},id,location,valid,host.source_id);
+    };
+    const invalidateServer = () => {
+      routeServer=undefined; hostStorage=undefined; hostServer=undefined; scopeServerVersion=undefined;
+      registerCurrent=newHostActivation("opencode");
+      transport.cancel(); invalidateReply();
+      for (const child of approvalChildren.values()) child.kill("SIGTERM");
+      approvalChildren.clear(); pendingObservations.clear(); resolved.clear();
+      tools.clear();
+    };
+    const registerServer = server => {
+      server.retryRegistration = false;
+      server.registered = false;
+      server.ready = registerRoute(server, registerCurrent, previousRoute, previousLocation)
+        .catch(()=>{}).finally(()=>{ server.registered = true; });
+    };
+    // Share only an in-flight native read. The next operation can recover from
+    // a timeout or discover a replaced server without a background probe.
+    const probeServer = () => {
+      if (!alive) return Promise.resolve();
+      const epoch = routeEpoch, client = context.client;
+      if (serverQuery?.client === client) return serverQuery.promise;
+      const read = {client};
+      serverQuery = read;
+      read.promise = Promise.resolve().then(() => client?.server?.info({signal:AbortSignal.timeout(2500)}))
+        .catch(()=>undefined).then(info => {
+          if (!alive || epoch !== routeEpoch || read !== serverQuery || client !== context.client) return;
+          // A missed read blocks this operation. Keep outstanding receipts and
+          // registrations until a positive response identifies a different host.
+          if (!Number.isSafeInteger(info?.pid) || info.pid <= 1 || typeof info.version !== "string") return;
+          const identity = {pid:info.pid, version:info.version, client};
+          if (sameServer(identity, routeServer)) {
+            if (routeServer.retryRegistration) registerServer(routeServer);
+            return routeServer;
+          }
+          if (lastServer && !sameServer(identity, lastServer)) {
+            if (routeServer) invalidateServer();
+            lifecycles.clear(); questionReceipts.clear(); inputReceipts.clear();
+            update(draft=>{ draft.seen.length=0; });
+            activation = randomUUID();
+          }
+          const server = {...identity, supported:supportedTUI && atLeast(info.version, minimums.opencode)};
+          lastServer = routeServer = server;
+          registerServer(server);
+          return server;
+        }).finally(()=>{ if (serverQuery === read) serverQuery = undefined; });
+      return read.promise;
+    };
+    const retainedServer = event => {
+      const data = event.data;
+      if (event.type === "session.inbox.delivered") return inputReceipts.get(data.inboxID)?.server;
+      if (event.type === "session.tool.success") return [...questionReceipts.values()].find(item =>
+        item.sessionID === data.sessionID && item.toolID === data.id && item.messageID === data.assistantMessageID)?.server;
+      if (["form.replied","form.cancelled","permission.replied"].includes(event.type))
+        return pendingObservations.get(JSON.stringify([data.sessionID, data.requestID ?? data.id]))?.server;
+    };
+    // Keep source order across a shared pending read. A release or native
+    // receipt can resume on the next event if its original server reconfirms.
+    let eventBatch, deferred = [];
+    const onServerEvent = (handler, event) => {
+      const id = event.data?.form?.sessionID ?? event.data?.sessionID;
+      if (!alive || !validID(event.id) || !validID(id)) return;
+      const original = retainedServer(event), client = context.client;
+      if (!client || !original && (!previousRoute || id !== "global" && (!root(id) || root(id) !== root(previousRoute)))) return;
+      if (eventBatch?.client !== client) {
+        const batch = {client, items:deferred.splice(0)};
+        eventBatch = batch;
+        void probeServer().then(server => {
+          if (eventBatch !== batch) return;
+          eventBatch = undefined;
+          if (!server) {
+            deferred = batch.items.filter(item => item.original && sameServer(item.original, lastServer) && retainedServer(item.event));
+            return;
+          }
+          if (!server.supported || server !== routeServer) return;
+          dispatchServer = server;
+          for (const item of batch.items) {
+            if (item.original && !sameServer(item.original, server)) continue;
+            if (item.stepLocation !== undefined && locationKey(context.data.session.get(item.event.data.sessionID)?.location) !== item.stepLocation) continue;
+            try { item.handler(item.event); } catch { /* Upstream event shapes may change. */ }
+          }
+          dispatchServer = undefined;
+        });
+      }
+      const items = eventBatch.items;
+      const critical = Boolean(original) || criticalEvent(event.type) || event.type === "session.execution.started";
+      if (items.length >= 32) {
+        const replace = critical ? items.findIndex(item => !item.critical) : -1;
+        if (replace < 0) { transport.diagnostic(); return; }
+        items.splice(replace,1);
+      }
+      const stepLocation = event.type.startsWith("session.step.") ? locationKey(context.data.session.get(id)?.location) : undefined;
+      items.push({handler, event, critical, stepLocation, original});
     };
     const handle = (event) => {
       try {
@@ -554,13 +647,13 @@ export default Plugin.define({
         const session = context.data.session.get(sessionID);
         const location = locationKey(session.location);
         if (eventLocation && locationKey(eventLocation) !== location) return;
-        const epoch = routeEpoch, generation = lifecycles.get(sessionID);
+        const server=routeServer, epoch = routeEpoch, generation = lifecycles.get(sessionID);
         if (completion && (generation?.terminal || staleExecution(event))) return;
         const requestKey = JSON.stringify([sessionID,requestID]);
         const permissionInput = permissionInputEpoch;
         const valid = () => {
           if (nativeType === "permission.asked" && permissionInput !== permissionInputEpoch) return false;
-          if (!alive || epoch !== routeEpoch || route() !== selected || root(sessionID) !== selectedRoot || root(selected) !== selectedRoot) return false;
+          if (!alive || server !== routeServer || epoch !== routeEpoch || route() !== selected || root(sessionID) !== selectedRoot || root(selected) !== selectedRoot) return false;
           if (locationKey(context.data.session.get(sessionID)?.location) !== location) return false;
           if (lifecycles.get(sessionID) !== generation) return false;
           if (completion) return true;
@@ -581,16 +674,16 @@ export default Plugin.define({
         if (!completion) {
           invalidateReply(sessionID);
           const rootGeneration=lifecycles.get(eventRoot);
-          const validResolved=()=>alive && epoch===routeEpoch && route()===selected &&
+          const validResolved=()=>alive && server===routeServer && epoch===routeEpoch && route()===selected &&
             root(sessionID)===selectedRoot && root(selected)===selectedRoot &&
             locationKey(context.data.session.get(sessionID)?.location)===location &&
             lifecycles.get(sessionID)===generation && lifecycles.get(eventRoot)===rootGeneration &&
             !generation?.terminal && !rootGeneration?.terminal;
           if (pendingObservations.size>=128 && !pendingObservations.has(requestKey)) return;
-          pendingObservations.set(requestKey,{payload,valid:validResolved,location});
+          pendingObservations.set(requestKey,{payload,valid:validResolved,location,server});
         }
         if (nativeType === "permission.asked" || nativeType === "form.created") void startInteraction(payload,requestID,eventLocation,valid,nativeType === "form.created");
-        else transport.enqueue(payload, valid, completion && generation && generation.summaryLocation === location ? generation.body : undefined);
+        else transport.enqueue(routeServer, payload, valid, completion && generation && generation.summaryLocation === location ? generation.body : undefined);
         if (completion) {
           if (generation) {
             generation.terminal = true; generation.body = undefined;
@@ -600,7 +693,8 @@ export default Plugin.define({
                 start.version === 1 && end.version === 1 && Number.isSafeInteger(start.seq) && Number.isSafeInteger(end.seq) &&
                 end.seq > start.seq) {
               const input = inputEpoch;
-              void hostReady.then(() => {
+              void server.ready.then(async () => {
+                if (!await currentServer(server)) return;
                 if (inputEpoch !== input || !valid()) return;
                 const turn = hostStorage && /^evt_/.test(event.id) ? event.id.replace(/^evt_/,"msg_") : undefined;
                 registerReply({...payload,storage:hostStorage,server_pid:hostServer,turn}, sessionID,location,valid);
@@ -615,7 +709,7 @@ export default Plugin.define({
     let disposeRoute;
     const cleanup = () => {
       if (!alive) return;
-      newHostActivation("opencode"); mailbox.stop(); invalidateReply(); inputReceipts.clear(); alive = false; routeEpoch++; transport.stop(); pendingObservations.clear(); questionReceipts.clear();
+      newHostActivation("opencode"); mailbox.stop(); invalidateReply(); inputReceipts.clear(); eventBatch=undefined; deferred=[]; alive = false; routeEpoch++; transport.stop(); pendingObservations.clear(); questionReceipts.clear();
       for(const child of approvalChildren.values())child.kill("SIGTERM"); approvalChildren.clear();
       disposeRoute?.();
       for (const unsubscribe of dispose.splice(0).reverse()) {
@@ -630,13 +724,11 @@ export default Plugin.define({
           const current = route();
           const currentLocation = current && locationKey(context.data.session.get(current)?.location);
           if (current !== previousRoute || currentLocation !== previousLocation) {
-            previousRoute=current; previousLocation=currentLocation; routeEpoch++; invalidateReply();
-            routeServer=undefined; hostStorage=undefined; hostServer=undefined; scopeServerVersion=undefined;
-            hostReady=registerRoute(current,currentLocation,routeEpoch).catch(()=>{});
-            transport.cancel(); transport.prepare(hostReady); pendingObservations.clear();
-            for (const run of lifecycles.values()) {run.summary=undefined;run.body=undefined;run.messageID=undefined;}
-            for (const child of approvalChildren.values()) child.kill("SIGTERM");
-            approvalChildren.clear();
+            previousRoute=current; previousLocation=currentLocation; routeEpoch++;
+            if (eventBatch) deferred=eventBatch.items.filter(item=>item.original);
+            eventBatch=undefined; serverQuery=undefined; invalidateServer();
+            lifecycles.clear();
+            if(current) void probeServer();
           }
         });
       });
@@ -668,7 +760,7 @@ export default Plugin.define({
         ["permission.replied", (event) => clearRequest(event, event.data.requestID)],
         ["form.replied", (event) => clearRequest(event, event.data.id)],
         ["form.cancelled", (event) => clearRequest(event, event.data.id)],
-      ]) dispose.push(context.data.on(type, handler));
+      ]) dispose.push(context.data.on(type, event=>onServerEvent(handler,event)));
       return cleanup;
     } catch {
       cleanup();

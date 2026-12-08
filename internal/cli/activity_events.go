@@ -103,16 +103,18 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 			return a, p, errors.New("invalid_native_activity")
 		}
 		if err := nativeRuntimeVersionError(source, p.RuntimeVersion, p.ServerVersion); err != nil {
-			// An already-loaded OpenCode adapter can still close its own wait
-			// after a CLI upgrade. It cannot create a run or resolve another request.
-			if source != "opencode" || !valid(p.RequestID) {
-				return a, p, err
-			}
-			switch p.Event {
-			case "permission.replied":
+			// A loaded adapter can finish an already recorded wait or Pi turn
+			// after a CLI upgrade. Match the original run under the store lock.
+			a.retainedOnly = true
+			switch {
+			case source == "opencode" && p.Event == "permission.replied" && valid(p.RequestID):
 				a.retainedRequestState = "waiting_approval"
-			case "form.replied", "form.cancelled":
+			case source == "opencode" && (p.Event == "form.replied" || p.Event == "form.cancelled") && valid(p.RequestID):
 				a.retainedRequestState = "waiting_input"
+			case source == "pi" && p.Event == "ui_prompt_end":
+				a.retainedRequestState = "waiting_input"
+			case source == "pi" && p.Event == "agent_settled" && p.RequestID == "":
+				// The settlement belongs to the complete run, including abort.
 			default:
 				return a, p, err
 			}
@@ -186,6 +188,10 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 			} else {
 				a.Body.TooLarge = true
 			}
+		}
+		if a.retainedOnly {
+			a.Reminder = ""
+			a.Body = assistantBody{}
 		}
 		if p.RequestID != "" && !valid(p.RequestID) {
 			return a, p, errors.New("invalid_request_identity")
@@ -470,7 +476,7 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		return nil, err
 	}
 	var id string
-	if childEnd || childPost || a.retainedRequestState != "" {
+	if childEnd || childPost || a.retainedOnly {
 		id, err = s.existingInstallation()
 	} else {
 		id, err = s.installation()
@@ -485,12 +491,12 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 	if err != nil {
 		return nil, err
 	}
-	if a.retainedRequestState != "" {
-		_, _, changed, err := applyActivity(ctx, s, l, a)
+	if a.retainedOnly {
+		key, _, changed, err := applyActivity(ctx, s, l, a)
 		if err != nil || !changed {
 			return nil, err
 		}
-		return nil, flushRunSnapshots(ctx, s, api)
+		return nil, flushSelectedRunIntents(ctx, s, api, true, key, a.Occurrence)
 	}
 	if source == "claude" && input.AgentID != "" {
 		if err := bindClaudeChildWait(&a, input, l); err != nil {

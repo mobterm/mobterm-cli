@@ -192,7 +192,105 @@ async function testPiInputBeforeSettlement() {
   emit("session_shutdown");
 }
 
+async function testOpenCodeServerChanges() {
+  const fixture = cli(), handlers = new Map(), submissions = [];
+  const plugin = await adapter("opencode/tui.js", {spawn:fixture.spawn});
+  const location = {directory:"/fixture"}, session = {id:"S",location};
+  const permission = {id:"P",sessionID:"S",action:"read",resources:["fixture"]};
+  let active = {pid:101,version:"2.0.6"}, timeout = true, hold, probes = 0, sequence = 0, pending = [];
+  const client = {
+    server:{info:async () => {
+      probes++;
+      if (hold) await hold;
+      if (timeout) throw Error("server.info timeout");
+      return active;
+    }},
+    message:{list:async()=>({data:[]})},
+    permission:{get:async()=>permission,list:async()=>pending},
+    session:{get:async()=>session,active:async()=>({}),inbox:{list:async()=>[]},form:{list:async()=>[]},
+      prompt:async input => {submissions.push(input); return {...input,type:"user",payload:{text:input.text}};}},
+  };
+  const mem = {instance:"fixture", seen:[]};
+  const context = {
+    app:{version:"2.3.2",channel:"latest"}, client,
+    storage:{memory:()=>[mem,mutate=>mutate(mem)]},
+    ui:{router:{current:()=>({type:"session",sessionID:"S"})},toast:{show:()=>{}}},
+    data:{on:(name,callback)=>{handlers.set(name,callback);return ()=>handlers.delete(name);},session:{
+      get:()=>session,root:id=>id,family:id=>[id],permission:{list:()=>pending},form:{list:()=>[]}}},
+  };
+  const stop = plugin.default.setup(context);
+  const emit = (type, data={}) => {
+    sequence++;
+    handlers.get(type)({type,id:"evt_"+sequence,durable:{aggregateID:"S",version:1,seq:sequence},location,data:{sessionID:"S",...data}});
+  };
+  const recorded = (command, operation) => fixture.calls.filter(call=>call.args[0]===command && (!operation || call.args[1]===operation));
+  const duties = () => [recorded("notify").length, recorded("interaction","wait").length, fixture.waiters.length];
+  try {
+    await turn();
+    assert.equal(probes,1,"one failed initial read, no retry until an operation arrives");
+    assert.deepEqual(duties(),[0,0,0]);
+
+    timeout = false;
+    let release;
+    hold = new Promise(resolve => {release=resolve;});
+    emit("session.execution.started");
+    for(let i=0;i<40;i++)emit("session.step.started",{assistantMessageID:"msg_"+i});
+    emit("session.execution.succeeded");
+    await turn();
+    assert.equal(probes,2,"pending host read is shared across concurrent events");
+    assert.deepEqual(duties(),[0,0,0]);
+    hold=undefined;release();await turn();
+    assert.deepEqual(duties(),[2,0,1],"the same route recovers once, keeping completion under pressure");
+    assert.ok(recorded("notify").every(({input})=>input.server_version==="2.0.6"));
+    assert.equal(fixture.waiters[0].input.server_version,"2.0.6");
+
+    fixture.setBeforeAuthorize(()=>{active={pid:102,version:"2.0.5"};});
+    fixture.waiters[0].answer();await turn();
+    assert.equal(submissions.length,0,"replacement while authorizing cannot receive the former reply");
+    assert.deepEqual(fixture.receipts.map(r=>r.state),["not_dispatched"]);
+    pending=[permission];
+    emit("permission.asked",permission);emit("session.execution.started");emit("session.execution.succeeded");
+    await turn();
+    assert.deepEqual(duties(),[2,0,1],"old server evidence cannot authorize work on a lower server");
+    assert.deepEqual(recorded("reply","host").filter(({input})=>input.session_id).map(({input})=>input.server_pid),[101,102]);
+
+    active={pid:103,version:"2.3.2"};
+    emit("permission.asked",permission);await turn();
+    assert.deepEqual(duties(),[2,1,1],"the next real request on the supported replacement is taken once");
+    assert.equal(recorded("interaction","wait")[0].input.server_version,"2.3.2");
+    pending=[];emit("permission.replied",{requestID:"P"});await turn();
+    emit("session.execution.started");emit("session.execution.succeeded");await turn();
+    assert.deepEqual(duties(),[5,1,2]);
+    assert.equal(fixture.waiters[1].input.server_version,"2.3.2");
+    assert.deepEqual(recorded("reply","host").filter(({input})=>input.session_id).map(({input})=>input.server_pid),[101,102,103]);
+    fixture.setBeforeAuthorize(()=>{});
+    fixture.waiters[1].answer();await turn();
+    assert.equal(submissions.length,1);
+    timeout=true;emit("session.inbox.delivered",{inboxID:submissions[0].id});await turn();
+    assert.equal(fixture.receipts.at(-1).state,"native_accepted");
+    timeout=false;emit("session.status",{status:{type:"idle"}});await turn();
+    assert.equal(fixture.receipts.at(-1).state,"native_consumed","a transient timeout preserves original receipt proof");
+    assert.equal(submissions.length,1,"receipt recovery never repeats the native send");
+    assert.equal(recorded("reply","host").filter(({input})=>input.session_id).length,3,"a missed probe does not re-register the same host");
+
+    emit("session.execution.started");emit("session.execution.succeeded");await turn();
+    const oldWaiter = fixture.waiters.at(-1);
+    let finishOldRead;
+    hold = new Promise(resolve=>{finishOldRead=resolve;});
+    emit("session.status",{status:{type:"idle"}});await turn();
+    context.client={...client,server:{info:async()=>({pid:104,version:"2.0.6"})}};
+    emit("session.execution.started");emit("session.execution.succeeded");await turn();
+    const newWaiter = fixture.waiters.at(-1);
+    assert.notEqual(newWaiter,oldWaiter,"a new native connection takes a new source");
+    assert.equal(newWaiter.input.server_version,"2.0.6");
+    oldWaiter.answer();hold=undefined;finishOldRead();await turn();
+    assert.equal(submissions.length,1,"late work from the old connection cannot mutate the replacement");
+    assert.deepEqual(recorded("reply","host").filter(({input})=>input.session_id).map(({input})=>input.server_pid),[101,102,103,104]);
+  } finally { stop(); }
+}
+
 export async function testNativeReply() {
+  await testOpenCodeServerChanges();
   const policy = await import("data:text/javascript;base64," + Buffer.from(minimum + "\nexport {minimums, atLeast};").toString("base64"));
   for (const floor of Object.values(policy.minimums)) {
     const stable = floor.join(".");

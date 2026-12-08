@@ -105,6 +105,32 @@ func TestNativeEventContract(t *testing.T) {
 	}
 }
 
+func TestRejectedLegacyNotifyLeavesUninstalledStoreAbsent(t *testing.T) {
+	for _, tc := range []struct{ agent, runtime, server, reason string }{
+		{"pi", "1.5.0", "", "agent_host_version_below_minimum"},
+		{"opencode", "2.3.2", "", "opencode_server_version_unconfirmed"},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			s := testStore(t)
+			t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+			p := nativePayload(tc.agent)
+			p.RuntimeVersion, p.ServerVersion = tc.runtime, tc.server
+			raw, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, diag bytes.Buffer
+			code := run([]string{"notify", "--source", tc.agent}, bytes.NewReader(raw), &out, &diag)
+			if code == 0 || out.Len() != 0 || !strings.Contains(diag.String(), tc.reason) {
+				t.Fatalf("unexpected rejection: %d %q %q", code, out.String(), diag.String())
+			}
+			if _, err := os.Lstat(s.Dir); !os.IsNotExist(err) {
+				t.Fatal("rejected native notification recreated the installation store", err)
+			}
+		})
+	}
+}
+
 func TestNativeNotifyRetryAndTerminalScope(t *testing.T) {
 	claudeNotifyEnvironment(t)
 	for _, source := range []string{"opencode", "pi"} {

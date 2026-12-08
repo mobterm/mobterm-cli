@@ -184,18 +184,27 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 			return nil, e
 		}
 	}
+	// A delayed v1 native hook can outlive its installation. Parse its
+	// stateless wire event before opening or creating any installation state.
+	native := !test && (source == "opencode" || source == "pi")
+	var kind, identity string
+	var err error
+	if native {
+		kind, identity, err = parseEvent(ctx, s, source, payload)
+		if err != nil || kind == "" {
+			return nil, err
+		}
+	}
 	id, err := s.installation()
 	if err != nil {
 		return nil, err
 	}
-	kind, identity := "test", randomID()
-	if !test {
+	if test {
+		kind, identity = "test", randomID()
+	} else if !native {
 		kind, identity, err = parseEvent(ctx, s, source, payload)
-		if err != nil {
+		if err != nil || kind == "" {
 			return nil, err
-		}
-		if kind == "" {
-			return nil, nil
 		}
 	}
 	var completion Activity
@@ -221,7 +230,7 @@ func notify(ctx context.Context, s Store, a API, source string, payload []byte, 
 		}
 	}
 	nativeSource := ""
-	if !test && (source == "opencode" || source == "pi") {
+	if native {
 		nativeSource = identity
 		identity = nativeTargetIdentity(identity, l)
 	}

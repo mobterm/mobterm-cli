@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-func fixtureCodexHost(t *testing.T) {
+func fixtureClassicHostVersion(t *testing.T) {
 	t.Helper()
 	savedVersion := classicHookVersion
 	classicHookVersion = func(ctx context.Context, s Store, agent string) string {
@@ -30,6 +30,11 @@ func fixtureCodexHost(t *testing.T) {
 		return agentCompatibilities[agent].reference
 	}
 	t.Cleanup(func() { classicHookVersion = savedVersion })
+}
+
+func fixtureCodexHost(t *testing.T) {
+	t.Helper()
+	fixtureClassicHostVersion(t)
 	previous := terminalCodexHost
 	terminalCodexHost = func(context.Context, int, int) bool { return true }
 	t.Cleanup(func() { terminalCodexHost = previous })
@@ -139,6 +144,7 @@ func TestCodexHerdrRechecksOccupantAfterProcessQuery(t *testing.T) {
 }
 
 func TestCodexUnboundCompletionRecordsOnlyRefusal(t *testing.T) {
+	fixtureClassicHostVersion(t) // This test reaches the terminal attribution check on any runner.
 	s, path, exe := codexLayoutEnvironment(t)
 	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
 	t.Setenv("TMUX", "")

@@ -652,3 +652,275 @@ func TestLegacyOpenCodeResolvesOnlyRetainedRequest(t *testing.T) {
 		t.Fatal("legacy resolution created another run", err, len(db.Runs))
 	}
 }
+
+func TestLegacyPiClosesOnlyItsExistingUIAndTurn(t *testing.T) {
+	claudeNotifyEnvironment(t)
+	ctx := t.Context()
+	for _, aborted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("aborted=%t", aborted), func(t *testing.T) {
+			s := testStore(t)
+			input := activityInput{
+				AdapterRevision: 2, RuntimeVersion: "1.5.0", SessionID: "session", RunID: "run", InstanceID: "pi-extension",
+			}
+			var api API
+			send := func(event, occurrence string) error {
+				t.Helper()
+				input.Event, input.EventID = event, occurrence
+				raw, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if input.RuntimeVersion != "1.5.0" {
+					// Seed the original reminder with the full dispatcher budget.
+					_, err = observe(ctx, s, api, "pi", raw)
+					return err
+				}
+				_, err = notify(ctx, s, api, "pi", raw, "", false)
+				return err
+			}
+			check := func(event, occurrence string) {
+				t.Helper()
+				if err := send(event, occurrence); err != nil {
+					t.Fatal(event, err)
+				}
+			}
+			if err := send("ui_prompt_end", "end"); !os.IsNotExist(err) {
+				t.Fatal("missing installation", err)
+			}
+			if _, err := os.Stat(s.Dir); !os.IsNotExist(err) {
+				t.Fatal("old adapter initialized a store", err)
+			}
+			id, err := s.installation()
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("ui_prompt_end", "end")
+			input.Aborted = &aborted
+			check("agent_settled", "run")
+			if _, err := os.Stat(filepath.Join(s.Dir, "runs-v2.json")); !os.IsNotExist(err) {
+				t.Fatal("old adapter initialized a run ledger", err)
+			}
+			input.Aborted = nil
+			if err := send("ui_prompt_start", "start"); err == nil || err.Error() != "agent_host_version_below_minimum" {
+				t.Fatal("new old-host UI wait accepted", err)
+			}
+
+			var snapshots, reminders atomic.Int32
+			pair := testPair(id, "")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.Contains(r.URL.Path, pair.PairID) {
+					t.Error("old host created a new destination", r.URL.Path)
+				}
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/capabilities"):
+					caps := activityCaps(pair)
+					caps["policy"].(map[string]any)["needs_input"] = true
+					printJSON(w, caps)
+				case r.Method == "PUT":
+					snapshots.Add(1)
+					printJSON(w, map[string]any{"v": 2})
+				case r.Method == "POST":
+					reminders.Add(1)
+					var e Envelope
+					json.NewDecoder(r.Body).Decode(&e)
+					printJSON(w, map[string]any{"v": 2, "event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
+				default:
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			api = API{server.Client()}
+			pair.APIURL = server.URL
+			if err := s.savePair(ctx, pair); err != nil {
+				t.Fatal(err)
+			}
+			// The previous CLI accepted this revision-2 start. The current
+			// writer produces the same persisted UI wait via the normal entry.
+			input.RuntimeVersion = minimums["pi"].String()
+			check("ui_prompt_start", "start")
+			input.RuntimeVersion = "1.5.0"
+			readRun := func() (RunStore, StoredRun) {
+				t.Helper()
+				db, err := loadRuns(s)
+				if err != nil || len(db.Runs) != 1 {
+					t.Fatal("run count", len(db.Runs), err)
+				}
+				for _, run := range db.Runs {
+					return db, run
+				}
+				panic("unreachable")
+			}
+			db, waiting := readRun()
+			if waiting.State != "waiting_input" || waiting.Interaction == nil || len(waiting.Requests) != 0 || reminders.Load() != 1 {
+				t.Fatalf("expected original unkeyed third-party UI wait: %+v reminders=%d", waiting, reminders.Load())
+			}
+			history := func() []byte {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(s.Dir, "interaction-"+waiting.Interaction.RequestID+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			original := history()
+			newPair := pair
+			newPair.PairID = "pair_fixture_000000000000000002"
+			if err := s.savePair(ctx, newPair); err != nil {
+				t.Fatal(err)
+			}
+			before := func() []byte {
+				t.Helper()
+				raw, err := os.ReadFile(filepath.Join(s.Dir, "runs-v2.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			unchanged := before()
+			input.RequestID = "another"
+			check("ui_prompt_end", "end")
+			input.RequestID = ""
+			for _, field := range []*string{&input.RunID, &input.SessionID, &input.InstanceID} {
+				real := *field
+				*field = "another"
+				check("ui_prompt_end", "end")
+				input.Aborted = &aborted
+				check("agent_settled", "run")
+				input.Aborted = nil
+				*field = real
+			}
+			t.Setenv("FIXTURE_PANE_PID", fmt.Sprint(os.Getppid()))
+			check("ui_prompt_end", "end")
+			input.Aborted = &aborted
+			check("agent_settled", "run")
+			input.Aborted = nil
+			t.Setenv("FIXTURE_PANE_PID", fmt.Sprint(os.Getpid()))
+			// Capture succeeded in the original installation before the
+			// replacement obtained the writer lock. The old run still exists.
+			if err := s.writeJSON("installation.json", storedInstallation{V: 1, ID: randomID()}); err != nil {
+				t.Fatal(err)
+			}
+			input.Event, input.EventID = "ui_prompt_end", "end"
+			raw, _ := json.Marshal(input)
+			closeUI, _, err := parseActivity(ctx, s, "pi", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, changed, err := applyActivity(ctx, s, waiting.Locator, closeUI); changed || err != nil {
+				t.Fatal("old installation closed retained state", changed, err)
+			}
+			if err := s.writeJSON("installation.json", storedInstallation{V: 1, ID: id}); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(unchanged, before()) {
+				t.Fatal("mismatched old callback changed the ledger")
+			}
+
+			check("ui_prompt_end", "end")
+			db, closed := readRun()
+			if closed.State != "running" || closed.Revision != waiting.Revision+1 || closed.Interaction != nil || len(closed.Streams) != 1 || snapshots.Load() != 1 {
+				t.Fatalf("UI close %+v, snapshots %d", closed, snapshots.Load())
+			}
+			unchanged = before()
+			check("ui_prompt_end", "end")
+			check("ui_prompt_end", "different-end")
+			if !bytes.Equal(unchanged, before()) {
+				t.Fatal("replayed close changed completed UI interval")
+			}
+			scope := replyScope(id, waiting.LogicalSession)
+			head := db.ReplyHeads[scope]
+			input.Aborted = &aborted
+			if !aborted {
+				input.CompletionBody = "Ym9keQ=="
+				input.Summary = "new private completion"
+			}
+			check("agent_settled", "run")
+			db, settled := readRun()
+			expected := "turn_completed"
+			if aborted {
+				expected = "interrupted"
+			}
+			eventCursor := digest(waiting.LogicalSession + "\x00" + newReplyOccurrence("pi", "agent_settled", input.SessionID, "run", input.InstanceID))
+			if settled.State != expected || settled.Revision != closed.Revision+1 || settled.Summary != waiting.Summary || len(settled.Streams) != 1 || settled.Streams[pair.PairID] != waiting.Streams[pair.PairID] ||
+				len(db.ReplyHeads) != 1 || db.ReplyHeads[scope].Cursor == head.Cursor || db.ReplyHeads[scope].Cursor == eventCursor || db.ReplyHeads[scope].Request != "" {
+				t.Fatalf("settlement revived an opportunity or changed history: %+v %+v", settled, db.ReplyHeads)
+			}
+			for _, intent := range db.Intents {
+				if intent.Kind != "state" || intent.PairID != pair.PairID || intent.Reply != nil || intent.Body != nil {
+					t.Fatal("settlement created a business intent", intent)
+				}
+			}
+			if reminders.Load() != 1 || !bytes.Equal(original, history()) {
+				t.Fatal("old host published a reminder or rewrote retained interaction history")
+			}
+			unchanged = before()
+			check("agent_settled", "run")
+			check("agent_settled", "replayed")
+			if !bytes.Equal(unchanged, before()) {
+				t.Fatal("terminal run changed on replay")
+			}
+		})
+	}
+}
+
+func TestLegacyPiClosePreservesGateAndNewerRun(t *testing.T) {
+	claudeNotifyEnvironment(t)
+	s := testStore(t)
+	ctx := t.Context()
+	p := activityInput{AdapterRevision: 2, SessionID: "session", InstanceID: "pi-extension"}
+	send := func(event, run, request, version string) {
+		t.Helper()
+		p.Event, p.EventID, p.RunID, p.RequestID, p.RuntimeVersion = event, event+"-"+run+"-"+request, run, request, version
+		raw, err := json.Marshal(p)
+		if err == nil {
+			_, err = notify(ctx, s, API{}, "pi", raw, "", false)
+		}
+		if err != nil {
+			t.Fatal(event, err)
+		}
+	}
+	send("tool_gate", "first", "gate", minimums["pi"].String())
+	send("ui_prompt_start", "first", "prompt", minimums["pi"].String())
+	id, err := s.existingInstallation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := captureHookTarget(ctx, id, "pi", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical, err := logicalSession("pi", p.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := activityInstanceKey("pi", p.SessionID, p.InstanceID, logical, l)
+	first := digest(instance + "\x00first")
+	get := func() RunStore {
+		t.Helper()
+		db, err := loadRuns(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	want := get().Runs[first].Revision
+	send("ui_prompt_end", "first", "", "1.5.0")
+	send("ui_prompt_end", "first", "gate", "1.5.0")
+	if r := get().Runs[first]; r.Revision != want || len(r.Requests) != 2 {
+		t.Fatal("anonymous UI or gate ID closed a keyed request", r)
+	}
+	send("ui_prompt_end", "first", "prompt", "1.5.0")
+	if r := get().Runs[first]; r.Revision != want+1 || len(r.Requests) != 1 || r.Requests["gate"].State != "waiting_approval" {
+		t.Fatal("closing a known UI request disturbed the tool gate", r)
+	}
+	send("agent_start", "newer", "", minimums["pi"].String())
+	scope := replyScope(id, logical)
+	head := get().ReplyHeads[scope]
+	aborted := true
+	p.Aborted = &aborted
+	send("agent_settled", "first", "", "1.5.0")
+	db := get()
+	if db.Runs[first].State != "interrupted" || len(db.Runs) != 2 || head.Run != "newer" || db.ReplyHeads[scope] != head || db.Current[instance] != "newer" {
+		t.Fatal("old settlement disturbed a later run", db)
+	}
+}

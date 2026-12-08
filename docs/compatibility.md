@@ -24,13 +24,17 @@ action unavailable.
 | OpenCode V2 | 2.0.6 | 2.3.2 |
 | Pi coding-agent | 1.5.1 | 1.6.0 |
 
-OpenCode checks both the TUI version and the running server’s version. After a
-CLI upgrade, reconcile the installed TUI plugin and restart the TUI so events
+OpenCode checks both the TUI version and the running server’s version. If a
+server check times out, later activity in the same session can retry. Replacing
+the server invalidates the previous connection’s proof. After a CLI upgrade, reconcile the installed TUI plugin and restart the TUI so events
 include both `runtime_version` and `server_version`. A plugin still loaded
 from before the upgrade cannot start new notification, interaction or reply
 work with the new CLI. After a CLI rollback, reconcile with the selected CLI
 and reload its matching plugin. Existing bodies, receipts and uninstall remain
-available across the change.
+available across the change. A Pi process still running below its new minimum
+can finish a UI wait or turn already recorded for its original terminal and
+session. This updates the existing run without creating a completion alert or
+a new reply opportunity.
 
 The [production minimums](../adapters/minimums.json) drive the CLI and its
 installed adapters. When a new integrated feature needs a later stable release,
