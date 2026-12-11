@@ -88,10 +88,9 @@ func TestRuntimeSupervisedChildCrashFreezeAndFences(t *testing.T) {
 	if err := first.Wait(); err == nil {
 		t.Fatal("fixture must have crashed")
 	}
-	recovering, err := manageRuntime(t.Context(), s, "status", q, false)
-	if err != nil || recovering.State != "starting" || recovering.Health != "recovering" || recovering.ManualStop {
-		t.Fatalf("waiting for session recovery: %+v %v", recovering, err)
-	}
+	// This fixture launches the child directly. Its token and crash history
+	// must not claim that a session manager has registered a replacement.
+	assertUnregisteredRuntime(t, s, q)
 	second, now, live := start()
 	if now.Epoch == prior.Epoch || now.Generation <= prior.Generation || now.Recovery.Count != 1 || live.RelayConnected {
 		t.Fatal("fresh isolated recovery required")
@@ -131,6 +130,25 @@ func TestRuntimeSupervisedChildCrashFreezeAndFences(t *testing.T) {
 	if !errors.Is(serveRuntimeLoop(t.Context(), s, key, "", r.ServiceToken, nil), errServiceInactive) {
 		t.Fatal("retired service started")
 	}
+}
+
+func assertUnregisteredRuntime(t *testing.T, s Store, q runtimeRequest) {
+	t.Helper()
+	status, err := manageRuntime(t.Context(), s, "status", q, false)
+	if err != nil || status.ManualStop {
+		t.Fatal(status, err)
+	}
+	if status.State == "stopped" && status.Health == "stopped" {
+		return
+	}
+	if status.State != "starting" || status.Health != "unresponsive" || status.Reason != "runtime_service_unverified" {
+		t.Fatalf("service registration is absent or unverifiable: %+v", status)
+	}
+}
+
+func TestRuntimeTokenBeforeServiceRegistration(t *testing.T) {
+	s, q, _, _ := supervisedFixture(t)
+	assertUnregisteredRuntime(t, s, q)
 }
 
 func TestRuntimeSupervisionPersistentCrashBudget(t *testing.T) {

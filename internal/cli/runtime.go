@@ -287,7 +287,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if unresponsive && op != "status" && op != "stop" && op != "disable-supervision" && !(op == "restart" && r.ServiceToken != "") && op != "revoke" {
 		return result, err
 	}
-	result = runtimeProjection(r, live, unresponsive)
+	result = runtimeProjection(ctx, s, key, r, live, unresponsive)
 	if op == "status" {
 		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
 		return result, nil
@@ -423,7 +423,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if live != nil && (op == "enroll" || op == "revoke" || op == "rotate-connector") {
 		_, _ = runtimeIPC(s, key, r)
 	}
-	return addRuntimeEnrollment(runtimeProjection(r, live, unresponsive), r, op, q), nil
+	return addRuntimeEnrollment(runtimeProjection(ctx, s, key, r, live, unresponsive), r, op, q), nil
 }
 
 func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q runtimeRequest) runtimeStatus {
@@ -437,16 +437,25 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 	return result
 }
 
-func runtimeProjection(r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
+func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration, BusinessProtocols: []int{1}, RuntimeCapabilities: slices.Clone(runtimeBusinessCapabilities)}
 	result.SupervisionMode, result.Health = "detached", "stopped"
 	if r.SupervisionRevision != "" {
 		result.SupervisionMode = "user_session"
 	}
-	if r.ServiceToken != "" && !r.ManualStop && live == nil {
+	if r.ServiceToken != "" && !r.ManualStop && live == nil && !unresponsive {
 		switch {
 		case r.Recovery.CooldownUntil == 0:
-			result.State, result.Health = "starting", "recovering"
+			// The token records intent before the session manager receives the
+			// service. It can also outlive the manager's login session.
+			probe, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			service, err := inspectRuntimeService(probe, s, key, r.ServiceToken)
+			cancel()
+			if err != nil {
+				result.State, result.Health, result.Reason = "starting", "unresponsive", "runtime_service_unverified"
+			} else if service.exists {
+				result.State, result.Health = "starting", "recovering"
+			}
 		case r.Recovery.CooldownUntil > time.Now().Unix():
 			result.Health = "cooldown"
 		}

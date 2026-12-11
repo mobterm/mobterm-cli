@@ -153,7 +153,10 @@ The read-only `capabilities --json` also reports `runtime_supervision_backend` w
 (`detached` or `user_session`), `supervision_backend` on status (`systemd`, `launchd`
 or `unavailable`), local `health`, `relay_reason`, `recovery_count`, `last_recovery_at`
 and `cooldown_until` (Unix seconds). Between supervised attempts, status reports
-`state=starting` with `health=recovering` while the session service owns recovery.
+`state=starting` with `health=recovering` when the session manager confirms the
+service is registered. If the manager confirms its absence and the lifetime lock
+is free, status reports stopped. An inconclusive manager lookup reports
+`health=unresponsive` with `reason=runtime_service_unverified`.
 If the crash budget is exhausted and the process has exited, status reports
 `state=stopped` with `health=cooldown`. A fresh status after the cooldown expires
 reports `health=stopped`, allowing an explicit start. A held lifetime lock and
