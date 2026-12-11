@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Serve the downloaded distribution through the same offline GitHub routes as
@@ -19,8 +22,6 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 		t.Skip("requires the package workflow's built distribution")
 	}
 	version, commit := os.Getenv("MOBTERM_TEST_VERSION"), os.Getenv("MOBTERM_TEST_COMMIT")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("MOBTERM_CONFIG_DIR", t.TempDir())
 	manifest := strings.ReplaceAll(releaseFixture(t, "release-stable.json"), "v1.2.3", version)
 	const base = repositoryAPI + "example-org/renamed-cli"
 	var release map[string]any
@@ -49,9 +50,25 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	http.DefaultTransport = routes.transport(t)
 
-	_, dest := testUninstallInstall(t)
+	s, dest := testUninstallInstall(t)
+	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
 	if err := upgrade(t.Context(), version, dest); err != nil {
 		t.Fatal(err)
+	}
+	const origin = "https://api.mobterm.app"
+	if os.Geteuid() != 0 {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if _, code := installedCLI(ctx, dest, "daemon", "stop", "--origin", origin, "--json"); code != 0 {
+				t.Errorf("stopping upgraded test installation: exit %d", code)
+			}
+		})
+		raw, code := installedCLI(t.Context(), dest, "daemon", "status", "--origin", origin, "--json")
+		var status runtimeStatus
+		if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" || status.PolicySource != "install" || status.RunningVersion != version {
+			t.Fatalf("upgraded runtime: exit %d, state %q, policy %q, version %q", code, status.State, status.PolicySource, status.RunningVersion)
+		}
 	}
 	got, err := exec.CommandContext(t.Context(), dest, "version").CombinedOutput()
 	want := fmt.Sprintf("mobterm-cli %s %s %s/%s", version, commit, runtime.GOOS, runtime.GOARCH)
