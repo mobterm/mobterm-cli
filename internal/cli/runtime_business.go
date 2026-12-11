@@ -178,11 +178,15 @@ func runtimeBusinessClaim(ctx context.Context, s Store) error {
 	if err := checkUninstallFence(s); err != nil {
 		return err
 	}
+	return checkFreshRuntimeBusinessGrant(ctx, s)
+}
+
+func checkFreshRuntimeBusinessGrant(ctx context.Context, s Store) error {
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 	if !ok {
 		return nil
 	}
-	if g.Envelope.Operation == "send" && (g.CloudChecked.IsZero() || time.Since(g.CloudChecked) > 2*time.Second) {
+	if (g.Envelope.Operation == "send" || g.Capability == runtimeBodyCapability) && (g.CloudChecked.IsZero() || time.Since(g.CloudChecked) > 2*time.Second) {
 		return errors.New("runtime_cloud_grant_unconfirmed")
 	}
 	return runtimeBusinessLocalCheck(ctx, s)
@@ -216,7 +220,7 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 // are not one transaction; a fresh snapshot narrows that unavoidable boundary.
 func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-	if !ok || g.Envelope.Operation != "send" {
+	if !ok || g.Envelope.Operation != "send" && g.Capability != runtimeBodyCapability {
 		return nil
 	}
 	r, err := readRuntimeRecord(s, g.Key)
@@ -259,14 +263,39 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		Frame      json.RawMessage `json:"frame"`
 	}
 	if len(raw) > runtimeBusinessInnerLimit || decodeQuickResultObject(raw, &wire) != nil ||
-		decodeQuickResultObject(wire.Frame, &q.Frame) != nil {
+		wire.Capability != e.Capability || wire.Operation != e.Operation || !validRuntimeOperation(wire.Capability, wire.Operation) {
 		return q, errors.New("runtime_business_request_invalid")
 	}
 	q.Capability, q.Operation = wire.Capability, wire.Operation
-	route, known := runtimeBusinessRoutes[q.Capability]
-	if !validRuntimeOperation(q.Operation) || !known ||
-		q.Capability != e.Capability || q.Operation != e.Operation ||
-		q.Frame.Origin != strings.TrimSuffix(p.APIURL, "/") || q.Frame.Pair != e.PairID || q.Frame.Installation != e.InstallationID {
+	route := runtimeBusinessRoutes[q.Capability]
+	if q.Capability == runtimeBodyCapability {
+		var page struct {
+			Request json.RawMessage `json:"request"`
+			Offset  *int            `json:"offset"`
+		}
+		var f bodyRequest
+		if decodeQuickResultObject(wire.Frame, &page) != nil || page.Offset == nil ||
+			decodeQuickResultObject(page.Request, &f) != nil || !f.valid(time.Now().Unix()) ||
+			f.Pair != e.PairID || f.Installation != e.InstallationID || f.Origin != strings.TrimSuffix(p.APIURL, "/") {
+			return q, errors.New("runtime_business_request_invalid")
+		}
+		if *page.Offset < 0 || *page.Offset >= bodyLimit {
+			return q, errors.New("runtime_body_offset_invalid")
+		}
+		q.bodyPage = &runtimeBodyPage{request: f, offset: *page.Offset}
+		return q, nil
+	}
+	if q.Capability == runtimeStatusCapability {
+		var status struct {
+			V int `json:"v"`
+		}
+		if decodeQuickResultObject(wire.Frame, &status) != nil || status.V != route.version {
+			return q, errors.New("runtime_business_request_invalid")
+		}
+		return q, nil
+	}
+	if decodeQuickResultObject(wire.Frame, &q.Frame) != nil || q.Frame.Origin != strings.TrimSuffix(p.APIURL, "/") ||
+		q.Frame.Pair != e.PairID || q.Frame.Installation != e.InstallationID {
 		return q, errors.New("runtime_business_request_invalid")
 	}
 	if q.Frame.V != route.version {
@@ -288,7 +317,8 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if len(raw) > runtimeBusinessLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
 		bytes.Equal(bytes.TrimSpace(fields["stop_generation"]), []byte("null")) ||
 		decodeQuickResultObject(raw, &e) != nil || e.Type != "business_request" ||
-		e.RuntimeID != connected.ID || e.InstallationID != connected.Installation || e.CredentialGeneration != connected.CredentialGeneration {
+		e.RuntimeID != connected.ID || e.InstallationID != connected.Installation || e.CredentialGeneration != connected.CredentialGeneration ||
+		e.RunEpoch != connected.Epoch {
 		return nil, errors.New("runtime_envelope_invalid")
 	}
 	p, err := replyPair(s, e.PairID)
@@ -318,7 +348,12 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if err != nil {
 		return fail(err)
 	}
-	deadline := time.Unix(min(e.Deadline, q.Frame.Expires), 0)
+	deadline := time.Unix(e.Deadline, 0)
+	if q.bodyPage != nil {
+		deadline = time.Unix(min(e.Deadline, q.bodyPage.request.Expires), 0)
+	} else if q.Capability != runtimeStatusCapability {
+		deadline = time.Unix(min(e.Deadline, q.Frame.Expires), 0)
+	}
 	if budget := time.Now().Add(10 * time.Second); budget.Before(deadline) {
 		deadline = budget
 	}
@@ -402,7 +437,26 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	}
 	// The dispatcher cannot reach configure, reopen, authorize, navigation,
 	// arbitrary executables, or caller-selected native endpoints.
-	result, operationErr := replyCommand(requestCtx, s, api, q.Operation, bytes.NewReader(interactionFrameBytes(q.Frame)))
+	var result any
+	var operationErr error
+	if page := q.bodyPage; page != nil {
+		operationErr = refreshRuntimeBusinessGrant(requestCtx, s, api)
+		if operationErr == nil {
+			var body bodyResponse
+			body, operationErr = readBoundMessageBody(requestCtx, s, page.request, page.offset, runtimeBodyPageBytes)
+			result = runtimeBodyPageResponse{bodyResponse: body, Offset: page.offset}
+		}
+	} else if q.Capability == runtimeStatusCapability {
+		// This code is running inside the authenticated process for this epoch.
+		// It only reports its own version and never invokes a native Agent.
+		result = struct {
+			V              int    `json:"v"`
+			State          string `json:"state"`
+			RunningVersion string `json:"running_version"`
+		}{1, "running", version}
+	} else {
+		result, operationErr = replyCommand(requestCtx, s, api, q.Operation, bytes.NewReader(interactionFrameBytes(q.Frame)))
+	}
 	out, err := runtimeBusinessReceipt(keyBytes, connected.APIURL, e, result, operationErr)
 	if err != nil {
 		return nil, err

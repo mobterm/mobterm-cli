@@ -307,6 +307,20 @@ Before a new native claim, the host rechecks cloud consent and then local stop,
 epoch and grant under the same lock as the source claim. Uncertain mutations remain
 query-only. This does not make cloud revocation and native consumption atomic.
 
+A separately granted `runtime.status/v1` accepts only a versioned, parameterless
+request for the running daemon's state and binary version. Its encrypted receipt
+uses a distinct key domain and binds the active Pair, installation, connector
+and grant generations, run epoch, request and deadline. A missing receipt leaves
+the current process state unknown. Existing presence and native reply grants
+keep their original scopes.
+
+The separate `notification.body/v1` grant allows a read of one selected
+notification whose Pair key authenticates the native message request. Each page
+requires current cloud authorization and rechecks the local grant and epoch
+under the same lock used for Pair revocation and body eviction. Only bytes from
+the matching event and envelope are included in the encrypted page receipt.
+The original body expiry applies to every page.
+
 ### Local uninstall authority
 
 Uninstall runs through the current account's terminal or trusted SSH. The

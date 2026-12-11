@@ -749,6 +749,22 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if r.ServiceToken != "" || r.RetiredService != "" || r.SupervisionRevision != "" {
 			p.Services = append(p.Services, r.ID)
 		}
+		for _, token := range []string{r.ServiceToken, r.RetiredService} {
+			if token == "" {
+				continue
+			}
+			files, e := verifiedRuntimeServiceFiles(s, key, r, token)
+			if e != nil {
+				p.block("runtime_unverified")
+				continue
+			}
+			if files.marker != "" {
+				p.versions = append(p.versions, files.marker+"="+files.markerStamp)
+			}
+			if files.definition != "" {
+				p.versions = append(p.versions, files.definition+"="+files.definitionStamp)
+			}
+		}
 		if p.Mode == "purge" {
 			for _, g := range r.Grants {
 				if g.KeyDigest != "" {

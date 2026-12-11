@@ -239,8 +239,9 @@ automatic ensure until explicitly started again. No boot service is installed.
 For recovery after a crash, explicitly select **Recover after abnormal exit** in a
 compatible client or run `daemon enable-supervision` for the same origin. The
 next start uses the current OS user session. Changing modes on a running instance
-restarts it. A stopped instance stays stopped. `daemon disable-supervision` returns
-to on-demand startup. Check `daemon status` for local readiness and the relay
+restarts it. If the supervised process has exited, `daemon disable-supervision`
+returns it to on-demand startup and leaves it stopped, including during a crash
+cooldown. Check `daemon status` for local readiness and the relay
 reason. An authorization pause needs a verified enrollment or credential repair.
 A recovering process waits automatically for other configuration writers to finish.
 After a crash loop, wait for the reported cooldown to expire, refresh status
@@ -251,8 +252,9 @@ See [local runtime management](cli-reference.md#local-remote-runtime-management)
 Compatible clients can request presence and the supported, permitted encrypted
 reply channels together when you enable Runtime remote interaction for a Pair.
 An existing presence-only enrollment requires your consent to add capabilities.
-This does not enable any previously disabled Agent or native adapter. The runtime
-then handles only the existing ordinary reply and Codex append operations. If a
+The original Agent and native adapter permissions still apply to ordinary
+replies and Codex appends. A compatible client can also request separate
+permission to read the full text of an individual selected notification. If a
 submission's result is unknown, query that same decision instead of sending it
 again. Disabling business access can retain signed presence. See the
 [business transport contract](runtime-business-v1.md).

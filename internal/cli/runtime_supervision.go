@@ -423,46 +423,68 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 	return result, nil
 }
 
-func removeRuntimeService(ctx context.Context, s Store, key string, r runtimeRecord, token string) error {
+type runtimeServiceFiles struct {
+	registration                runtimeSessionRegistration
+	marker, markerStamp         string
+	definition, definitionStamp string
+}
+
+func verifiedRuntimeServiceFiles(s Store, key string, r runtimeRecord, token string) (runtimeServiceFiles, error) {
+	var files runtimeServiceFiles
 	dir, err := runtimeRegistryPath(r.Executable)
 	if err != nil {
-		return err
+		return files, err
 	}
 	marker := filepath.Join(dir, "session-"+token)
-	var reg runtimeSessionRegistration
-	markerErr := doctorReadJSON(marker, 8192, &reg)
+	reg := &files.registration
+	markerErr := doctorReadJSON(marker, 8192, reg)
 	if markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) {
-		return errors.New("runtime_service_scope_unverified")
+		return files, errors.New("runtime_service_scope_unverified")
 	}
-	if markerErr == nil && (reg.Dir != s.Dir || reg.Key != key || reg.ID != r.ID) {
-		return errors.New("runtime_service_scope_unverified")
+	if markerErr == nil {
+		if reg.Dir != s.Dir || reg.Key != key || reg.ID != r.ID {
+			return files, errors.New("runtime_service_scope_unverified")
+		}
+		files.markerStamp, err = privateDataStamp(marker)
+		if err != nil {
+			return files, errors.New("runtime_service_scope_unverified")
+		}
+		files.marker = marker
 	}
-	definition := ""
 	if platformOS == "darwin" {
 		path := runtimePlist(s, key, token)
-		// Remove only a private regular definition that still names this exact
-		// label, image, scope and token. Preserve edited or substituted files.
-		data, _, e := secureReadWithMode(path, 64<<10)
-		if e == nil {
-			if markerErr != nil || reg.DefinitionHash == "" || reg.DefinitionHash != digest(string(data)) {
-				return errors.New("runtime_service_definition_changed")
-			}
-			definition = path
-		} else if !errors.Is(e, os.ErrNotExist) {
-			return e
+		stamp, e := privateDataStamp(path)
+		if errors.Is(e, os.ErrNotExist) {
+			return files, nil
 		}
+		if e != nil {
+			return files, errors.New("runtime_service_definition_changed")
+		}
+		data, _, e := secureReadWithMode(path, 64<<10)
+		if e != nil || files.marker == "" || reg.DefinitionHash != digest(string(data)) {
+			return files, errors.New("runtime_service_definition_changed")
+		}
+		files.definition, files.definitionStamp = path, stamp
+	}
+	return files, nil
+}
+
+func removeRuntimeService(ctx context.Context, s Store, key string, r runtimeRecord, token string) error {
+	files, err := verifiedRuntimeServiceFiles(s, key, r, token)
+	if err != nil {
+		return err
 	}
 	st, err := inspectRuntimeService(ctx, s, key, token)
 	if err != nil {
 		return err
 	}
 	if st.exists {
-		if markerErr != nil {
+		if files.marker == "" {
 			return errors.New("runtime_service_scope_unverified")
 		}
 		if st.pid != 0 {
 			birth, e := processIdentity(st.pid)
-			if e != nil || reg.PID != st.pid || birth != reg.Birth || !runtimeProcessImage(ctx, st.pid, r.Executable) {
+			if e != nil || files.registration.PID != st.pid || birth != files.registration.Birth || !runtimeProcessImage(ctx, st.pid, r.Executable) {
 				return errors.New("runtime_service_process_unverified")
 			}
 		}
@@ -477,13 +499,18 @@ func removeRuntimeService(ctx context.Context, s Store, key string, r runtimeRec
 			return errors.New("runtime_service_stop_unconfirmed")
 		}
 	}
-	if definition != "" {
-		if err = os.Remove(definition); err != nil {
+	// Inspecting and stopping the manager can outlive the original file reads.
+	current, err := verifiedRuntimeServiceFiles(s, key, r, token)
+	if err != nil || current != files {
+		return errors.New("runtime_service_scope_unverified")
+	}
+	if files.definition != "" {
+		if err = os.Remove(files.definition); err != nil {
 			return err
 		}
 	}
-	if err = os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if files.marker != "" {
+		return os.Remove(files.marker)
 	}
 	return nil
 }

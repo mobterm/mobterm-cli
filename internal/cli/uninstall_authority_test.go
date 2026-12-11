@@ -12,6 +12,99 @@ import (
 	"time"
 )
 
+func TestUninstallRejectsChangedRuntimeServiceFiles(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerInstallScope(t.Context(), installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://fixture.invalid"
+	key := digest(origin)
+	owner, err := runtimeOwner(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runtimeRecord{V: 1, APIURL: origin, Installation: id, Owner: owner, ID: newRuntimeUUID(), Connector: randomID(),
+		Grants: map[string]runtimeGrant{}, Executable: bin, SupervisionRevision: newRuntimeUUID(), ServiceToken: newRuntimeUUID()}
+	if err := os.MkdirAll(filepath.Dir(runtimeStateFile(s, key)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	dir, unlock, err := lockRuntimeRegistry(t.Context(), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	definition, err := servicePlist(s, key, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := runtimePlist(s, key, r.ServiceToken)
+	if platformOS == "darwin" {
+		if err := atomicWrite(path, definition, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRegistration := func(record runtimeRecord) {
+		t.Helper()
+		if err := sessionRegistration(s, key, record, r.ServiceToken, 0, "", digest(string(definition))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRegistration(r)
+	for _, mode := range []string{"standard", "purge"} {
+		p := inventoryUninstall(t.Context(), s, bin, mode, newRuntimeUUID())
+		if len(p.Blockers) != 0 || !slices.Contains(p.Services, r.ID) {
+			t.Fatal(p.uninstallPlan)
+		}
+		other := r
+		other.ID = newRuntimeUUID()
+		writeRegistration(other)
+		assertBlocked := func() {
+			t.Helper()
+			if preview := inventoryUninstall(t.Context(), s, bin, mode, p.Operation); !slices.Contains(preview.Blockers, "runtime_unverified") {
+				t.Fatal("preview accepted a changed service", preview.uninstallPlan)
+			}
+			got := executeUninstall(t.Context(), s, bin, confirmUninstall(p))
+			if got.State != "blocked" || !slices.Contains(got.Blockers, "runtime_unverified") {
+				t.Fatal(got)
+			}
+			if _, err := os.Stat(filepath.Join(s.Dir, uninstallFence)); !os.IsNotExist(err) {
+				t.Fatal("uninstall fenced a changed service", err)
+			}
+		}
+		assertBlocked()
+		writeRegistration(r)
+		if got := executeUninstall(t.Context(), s, bin, confirmUninstall(p)); got.State != "plan_changed" {
+			t.Fatal("old confirmation accepted a replacement registration", got)
+		}
+		if platformOS == "darwin" {
+			p = inventoryUninstall(t.Context(), s, bin, mode, newRuntimeUUID())
+			edited := []byte("user edited service")
+			if err := atomicWrite(path, edited, 0600); err != nil {
+				t.Fatal(err)
+			}
+			assertBlocked()
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, edited) {
+				t.Fatal("changed service definition lost", err)
+			}
+			if err := atomicWrite(path, definition, 0600); err != nil {
+				t.Fatal(err)
+			}
+			replaced := executeUninstall(t.Context(), s, bin, confirmUninstall(p))
+			if replaced.State != "plan_changed" || !slices.Contains(replaced.Blockers, "impact_changed") {
+				t.Fatal("old confirmation accepted a replacement definition", replaced)
+			}
+		}
+	}
+}
+
 func TestUninstallRejectsReplacedIdentitiesBeforePreview(t *testing.T) {
 	for _, kind := range []string{"binary", "directory", "installation", "legacy"} {
 		t.Run(kind, func(t *testing.T) {

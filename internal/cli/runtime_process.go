@@ -296,6 +296,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	var closeNetwork context.CancelFunc
 	var networkCredential string
 	var networkGeneration int64
+	var networkConfirmation string
 	// Consent changes wake the server over local IPC. A changed grant set
 	// only reopens the network if its first grant appears or its last goes away.
 	waitForDrain := func(done <-chan struct{}) bool {
@@ -316,7 +317,12 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 				break
 			}
 		}
-		if closeNetwork != nil && (!wanted || networkCredential != r.Connector || networkGeneration != r.Generation && (connected.Reason() == "authorization_required" || connected.Reason() == "protocol_rejected")) {
+		// A refusal from a dial in flight may arrive after confirmation. Drain
+		// the old dial before using the committed binding, but leave a healthy
+		// shared connection serving its other Pairs.
+		confirmedWhileOffline := networkConfirmation != r.RelayConfirmation && !connected.connected.Load()
+		networkConfirmation = r.RelayConfirmation
+		if closeNetwork != nil && (!wanted || networkCredential != r.Connector || confirmedWhileOffline || networkGeneration != r.Generation && (connected.Reason() == "authorization_required" || connected.Reason() == "protocol_rejected")) {
 			closeNetwork()
 			if !waitForDrain(networkDone) {
 				return errors.New("runtime_worker_drain_timeout")

@@ -248,10 +248,19 @@ func readMessageBody(ctx context.Context, s Store, in io.Reader) (bodyResponse, 
 	if err := readFrameContext(ctx, in, &f); err != nil {
 		return bodyResponse{}, err
 	}
-	res := bodyResponse{bodyIdentity: f.bodyIdentity, Status: "denied"}
-	now := time.Now().Unix()
+	return readBoundMessageBody(ctx, s, f, 0, bodyLimit)
+}
+
+func (f bodyRequest) valid(now int64) bool {
 	identity := RetirePacket{V: f.V, APIURL: f.Origin, PairID: f.Pair, InstallationID: f.Installation}
-	if identity.validate() != nil || strings.ContainsAny(f.Origin, "\r\n") || strings.HasSuffix(f.Origin, "/") || !opaqueID.MatchString(f.Event) || !bodyHashPattern.MatchString(f.Envelope) || !opaqueID.MatchString(f.Nonce) || f.Expires <= now || f.Expires > now+60 {
+	return identity.validate() == nil && !strings.ContainsAny(f.Origin, "\r\n") && !strings.HasSuffix(f.Origin, "/") &&
+		opaqueID.MatchString(f.Event) && bodyHashPattern.MatchString(f.Envelope) && opaqueID.MatchString(f.Nonce) &&
+		f.Expires > now && f.Expires <= now+60
+}
+
+func readBoundMessageBody(ctx context.Context, s Store, f bodyRequest, offset, limit int) (bodyResponse, error) {
+	res := bodyResponse{bodyIdentity: f.bodyIdentity, Status: "denied"}
+	if !f.valid(time.Now().Unix()) {
 		return bodyResponse{}, errors.New("invalid_message_body_request")
 	}
 	unlock, err := s.lockBodyRead(ctx)
@@ -260,6 +269,9 @@ func readMessageBody(ctx context.Context, s Store, in io.Reader) (bodyResponse, 
 		return res, nil
 	}
 	defer unlock()
+	if err := checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
+		return bodyResponse{}, err
+	}
 	id, err := s.existingInstallation()
 	if err != nil {
 		res.Status = "unavailable"
@@ -352,8 +364,11 @@ func readMessageBody(ctx context.Context, s Store, in io.Reader) (bodyResponse, 
 		res.Status = "unavailable"
 		return res, nil
 	}
+	if offset < 0 || offset >= len(raw) || limit <= 0 || limit > bodyLimit {
+		return bodyResponse{}, errors.New("runtime_body_offset_invalid")
+	}
 	res.Status = "available"
-	res.Base64 = base64.StdEncoding.EncodeToString(raw)
+	res.Base64 = base64.StdEncoding.EncodeToString(raw[offset:min(len(raw), offset+limit)])
 	res.Digest = r.Digest
 	res.Bytes = r.Bytes
 	res.Expires = r.Created + bodyTTL

@@ -151,6 +151,60 @@ func TestRuntimeTokenBeforeServiceRegistration(t *testing.T) {
 	assertUnregisteredRuntime(t, s, q)
 }
 
+func TestRuntimeDisableSupervisionKeepsExitedRuntimeStopped(t *testing.T) {
+	s, q, key, record := supervisedFixture(t)
+	record.Epoch = newRuntimeUUID()
+	record.Recovery.CooldownUntil = time.Now().Unix() + 300
+	if err := saveRuntimeRecord(s, key, record); err != nil {
+		t.Fatal(err)
+	}
+	q.OperationID, q.Generation = randomID(), &record.Generation
+	receipt, err := manageRuntime(t.Context(), s, "disable-supervision", q, false)
+	// A host without an accessible session manager can persist the opt-out,
+	// but cannot confirm retirement of the previous service.
+	if err != nil && err.Error() != "runtime_service_unverified" {
+		t.Fatal(err)
+	}
+	current, readErr := readRuntimeRecord(s, key)
+	if readErr != nil || current.ServiceToken != "" || current.SupervisionRevision != "" || current.Epoch != record.Epoch ||
+		current.ManualStop || current.Recovery.CooldownUntil != 0 || current.Generation != record.Generation+1 {
+		t.Fatal(current.Generation, current.Epoch, readErr)
+	}
+	if err != nil {
+		if current.RetiredService != record.ServiceToken {
+			t.Fatal("lost pending retirement")
+		}
+		return
+	}
+	if receipt.State != "stopped" || receipt.Health != "stopped" || receipt.SupervisionMode != "detached" || current.RetiredService != "" {
+		t.Fatal(receipt)
+	}
+	replayed, err := manageRuntime(t.Context(), s, "disable-supervision", q, false)
+	if err != nil || replayed.State != "stopped" || replayed.Generation != receipt.Generation {
+		t.Fatal(replayed, err)
+	}
+}
+
+func TestRuntimeLegacyManualStopSurvivesDisableSupervision(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://legacy.invalid")
+	key := digest(q.APIURL)
+	record, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Records written before rotation and supervision had neither field.
+	record.CredentialGeneration, record.ManualStop = 0, true
+	if err := saveRuntimeRecord(s, key, record); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"disable-supervision", "ensure"} {
+		got, err := manageRuntime(t.Context(), s, op, q, true)
+		if err != nil || !got.ManualStop || got.State != "stopped" || got.SupervisionMode != "detached" || got.CredentialGeneration != 1 {
+			t.Fatal(op, got, err)
+		}
+	}
+}
+
 func TestRuntimeSupervisionPersistentCrashBudget(t *testing.T) {
 	s, q, key, r := supervisedFixture(t)
 	for i := 0; i < 4; i++ {

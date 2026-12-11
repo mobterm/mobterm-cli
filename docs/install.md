@@ -210,6 +210,12 @@ and installation ID. A path-only historical registration cannot authorize
 automated removal. Standard keeps receipts already handed off to the service.
 Deliveries still waiting for a local submission block removal.
 
+Both previews check the recorded ownership of session services. On macOS they
+also verify the private launchd definition against its recorded contents.
+A changed definition or mismatched registration blocks removal before the CLI
+places the installation under maintenance. Check the affected service and run
+the preview again after resolving its ownership.
+
 For irreversible removal of verified private records, preview
 `mobterm-cli uninstall --dry-run --purge`, revoke active pairs in the App,
 complete pending decisions/jobs/deliveries and run `mobterm-cli uninstall --purge`.

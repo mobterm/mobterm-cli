@@ -1,0 +1,43 @@
+{
+  "description": "Synthetic selected notification body page. Pair key and native request come from message-body-v1.json.",
+  "key_fixture": "message-body-v1.json",
+  "origin": "https://fixture.invalid",
+  "request_plaintext": "{\"capability\":\"notification.body/v1\",\"operation\":\"read\",\"frame\":{\"request\":{\"v\":1,\"api_url\":\"https://fixture.invalid\",\"installation_id\":\"install_fixture_0000000000000001\",\"pair_id\":\"pair_fixture_000000000000000001\",\"event_id\":\"event_fixture_00000000000000001\",\"envelope_digest\":\"9a9d154f45149a5c2fbf8953b53414b967fa89f086b5841c4bc4a234ada1e0f5\",\"nonce\":\"nonce_fixture_00000001\",\"expires_at\":2000000030,\"proof\":\"UXyNs0dxEdnskYtu5QOJG6VfhULZfuPAfPYMKnPmvYs=\"},\"offset\":0}}",
+  "request": {
+    "type": "business_request",
+    "v": 1,
+    "runtime_id": "11111111-1111-4111-8111-111111111111",
+    "installation_id": "install_fixture_0000000000000001",
+    "pair_id": "pair_fixture_000000000000000001",
+    "request_id": "22222222-2222-4222-8222-222222222222",
+    "credential_generation": 2,
+    "grant_generation": 3,
+    "run_epoch": "33333333-3333-4333-8333-333333333333",
+    "stop_generation": 4,
+    "capability": "notification.body/v1",
+    "operation": "read",
+    "issued_at": 1999999990,
+    "deadline": 2000000020,
+    "nonce": "Z2dnZ2dnZ2dnZ2dn",
+    "ciphertext": "5CJb79wd08Zy2yqxm1NfH9SuT4nZyboInC-sKF1oM4NlbUpK7pfb76gYhWnt5f7yzc5A9PfoyQ_yjqJ35ACcZfX7EB0nbAR6b_xMm86wyAPuJQC-u8-2FmxqbHGhMx5piNLcD9qIMzUz6H9t8tXW2FlYzcA83CIDRrlrURBEi_HNHmA0DCqJWbzdU9UJGbOyrPwUAOrwWD9h91BveIlQKvq2qyvybXtq3WrJ08u5191dKia29CUeibzqaBAyO7cDt3qKJSUdWXqc8ZRXj6aVDOGX9_zdpuNB54zAOFUIQAw3zODf62WLo9eGloLjSx7g6MhPtBmX1I5XAMSvlugMFg75oSCWeiqQdNk6aRtS1JJ1_drE9YsGAwZew8aAWDt-5wkJ2yU2b8QXo2j8slcKZcGvZGnYF-VsEodU8XJqVoG5CdXgmXEK3yGxg7lXZKZNViuOa6FYHmTjDp6-O8uc5mpkhL-yDf1e5ibsEnoFLlBjdIGO6GnKj1Z4IhdWzaYyEpphsrGRi6Dueb1eVmEKym_kYvAnyyjQ72gq3f-2nWvV5h7fOykcAogIXF68JmOBQZ9sv4Vu-WUGKWR9uJGwds7T9pgYXLSPyv2-P9PqHy8pwKLdbGJa09LTMNNGSyX4EPoMaSAA"
+  },
+  "receipt_plaintext": "{\"ok\":true,\"result\":{\"v\":1,\"api_url\":\"https://fixture.invalid\",\"installation_id\":\"install_fixture_0000000000000001\",\"pair_id\":\"pair_fixture_000000000000000001\",\"event_id\":\"event_fixture_00000000000000001\",\"envelope_digest\":\"9a9d154f45149a5c2fbf8953b53414b967fa89f086b5841c4bc4a234ada1e0f5\",\"nonce\":\"nonce_fixture_00000001\",\"status\":\"available\",\"byte_count\":31,\"digest\":\"2fc0219ad077727611baf9d0d650b14a5c881902296d7091242f67520888f97b\",\"body_base64\":\"bm90aWZpY2F0aW9uIGJvZHkgZml4dHVyZSDwn5mCCg==\",\"expires_at\":2000003630,\"offset\":0}}",
+  "receipt": {
+    "type": "business_receipt",
+    "v": 1,
+    "runtime_id": "11111111-1111-4111-8111-111111111111",
+    "installation_id": "install_fixture_0000000000000001",
+    "pair_id": "pair_fixture_000000000000000001",
+    "request_id": "22222222-2222-4222-8222-222222222222",
+    "credential_generation": 2,
+    "grant_generation": 3,
+    "run_epoch": "33333333-3333-4333-8333-333333333333",
+    "stop_generation": 4,
+    "capability": "notification.body/v1",
+    "operation": "read",
+    "issued_at": 1999999990,
+    "deadline": 2000000020,
+    "nonce": "aGhoaGhoaGhoaGho",
+    "ciphertext": "xxDL1ah5fTyySuVQGH7AZPwDAvRlPPro632GOL0ZiaRQKLcm0eQUzcsM9-AsVORvXEVeX5GLmX7KCexu_4gs8vdYdeh3VpzrGiw54CvS97PfQo_beNqCSqxkYHgZGT1mRq1p_GNdQJKz_s1-mRxqP3bQ6guJTNywMaAg9mn4SA6h8H-6IbwF_Undeu3MrwH6Dn20UBDKA8rZmFAymEqSxuTmHcBZeYpBjs7cJ2WtGfr1irjyfHbXeRJhyOdPayBz0SHWxP58fj1MsdGbNv6GxGh4uiqQ4IUa4TP5SJwjO2ck4PSYwWF5u4tVIltP-F690SaWrKqxc-Lbls1RAr_tJej8HClJnbyasqRGn-qsOmp03OlVEC7YN95Eq4WeZs_Yr9ZAjEL0JDl6WJCnD8Y7-hh1KYsbOF7FQozTVlNIjiputhY_wc7i56_otyE4ZaZZpXgLeGyWvj3Qvz_Wv-w6K7iV-BBLW2YnIhTuUEDIsAxXeAncpAPQ3WeklMGtd6Bn-sJ0pnzTiBFpwLKGkIeRTUkgfqb3Fi8iPCjsaf4I876Sgk5erF97UuFU5W74XFkZg81j4mLaZYmMwXoiQJQ4WJXmI5zado0ZHjutqD_vPaCb9ykUeVON-zEuFF6ZgBxAU0A5gJ1TmMNFhBIu0z2YeG_szvqjkwNWG8Z1NkqwJkDuQv-v8gw0ygzt3X2dr9n-tf37YjJua5sji_rM2pl8U_pwo4fD"
+  }
+}

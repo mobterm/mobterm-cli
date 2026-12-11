@@ -166,6 +166,10 @@ the user's intent. Confirm exit from the observed state. A healthy control loop 
 `health=ready` while the relay is offline. Only fresh signed Pair evidence verifies
 that a business route is available.
 
+Disabling supervision after a supervised process has exited retires its service
+and clears the old cooldown. The result is a stopped, detached instance. A
+previous manual stop still suppresses `ensure`; use `start` to run it again.
+
 **Current supervision policy.** The following timings bound local work and automatic recovery. Any tuning must still honor manual stop, verify the service identity on each admission and prevent restart storms.
 
 While the configuration store is busy, a session-managed process retries admission
@@ -202,7 +206,7 @@ and connector_hash (lowercase hex SHA-256 of the connector token text).
 Replaying the latest identical grant action returns its descriptor even after
 a lifecycle operation. A Pair must be active and match the installation and
 origin to enroll. All other cloud grants are managed independently. See
-[Remote Runtime presence v1](runtime-presence-v1.md).
+[Remote Runtime presence v1](runtime-presence-v1.md). After committing the binding, clients that read `confirm_enrollment:true` send the same Pair, enrollment ID, grant generation and capabilities using `daemon confirm-enrollment --stdin-frame --json`. The idempotent acknowledgment wakes the current connector and leaves the daemon lifecycle unchanged.
 
 Run `daemon rotate-connector --origin HTTPS_ORIGIN --json` from the owning
 account to rotate the shared connector secret. This affects all enrolled
@@ -216,7 +220,7 @@ The result reports the active `credential_generation`.
 
 Business-capable installations additionally advertise `runtime_business_protocols:[1]`
 and `runtime_capabilities`. An explicit enrollment can include a sorted, unique
-`capabilities` list containing `agent.append/v2` and/or `agent.reply/v1`. Missing
+`capabilities` list selected from `agent.append/v2`, `agent.reply/v1`, `notification.body/v1` and `runtime.status/v1`. The body capability reads one signed notification in pages of up to 32 KiB. Missing
 or empty means presence only. A new enrollment generation replaces the full set;
 it does not inherit prior business rights. Enrollment receipts echo the effective
 set, omitting it when empty. These optional capabilities never replace native

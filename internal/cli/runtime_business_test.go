@@ -21,7 +21,14 @@ import (
 )
 
 func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
-	raw, err := os.ReadFile(testdataDir + "/runtime-business-v1.json")
+	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json"} {
+		t.Run(file, func(t *testing.T) { checkRuntimeBusinessVector(t, file) })
+	}
+}
+
+func checkRuntimeBusinessVector(t *testing.T, file string) {
+	t.Helper()
+	raw, err := os.ReadFile(testdataDir + "/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +45,23 @@ func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
 	if err = json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	key, _ := decode64(v.Key, 32)
+	if file == "runtime-status-v1.json" {
+		original, err := os.ReadFile(testdataDir + "/runtime-business-v1.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var base struct {
+			Key string `json:"key_base64"`
+		}
+		if err := json.Unmarshal(original, &base); err != nil {
+			t.Fatal(err)
+		}
+		v.Key = base.Key
+	}
+	key, err := decode64(v.Key, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		e          runtimeBusinessEnvelope
 		plain, aad string
@@ -69,7 +92,7 @@ func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
 		func(e *runtimeBusinessEnvelope) { e.GrantGeneration++ },
 		func(e *runtimeBusinessEnvelope) { e.StopGeneration++ },
 		func(e *runtimeBusinessEnvelope) { e.Capability = "agent.append/v2" },
-		func(e *runtimeBusinessEnvelope) { e.Operation = "status" },
+		func(e *runtimeBusinessEnvelope) { e.Operation = "inspect" },
 		func(e *runtimeBusinessEnvelope) { e.IssuedAt-- },
 		func(e *runtimeBusinessEnvelope) { e.Deadline-- },
 		func(e *runtimeBusinessEnvelope) { e.Nonce = strings.Repeat("A", 16) },
@@ -125,7 +148,7 @@ func businessRequestFixture(t *testing.T, r runtimeRecord, p Pair, capability, o
 	t.Helper()
 	key, _ := decode64(p.EncryptionKey, 32)
 	f.Proof, _ = replyMAC(key, operation, f)
-	raw, err := json.Marshal(runtimeBusinessRequest{capability, operation, f})
+	raw, err := json.Marshal(runtimeBusinessRequest{Capability: capability, Operation: operation, Frame: f})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,6 +422,23 @@ func TestRuntimeBusinessAppendClaimGateAndStatus(t *testing.T) {
 	if !reply.OK || got.State != "admitted" || got.Decision != f.DecisionID || got.ClientID != f.ClientID || !got.AckConfirmed {
 		t.Fatal("Runtime append status lost native receipt", reply, got)
 	}
+	ssh, err := replyRequest(ctx, fx.s, fx.api, p, "status", f)
+	if err != nil || ssh.State != got.State || ssh.ClientID != got.ClientID || ssh.QueueID != got.QueueID {
+		t.Fatal("framed SSH status lost the append receipt", ssh.State, err)
+	}
+	r.Epoch, r.Generation = newRuntimeUUID(), r.Generation+1
+	if err := saveRuntimeRecord(fx.s, gate.Key, r); err != nil {
+		t.Fatal(err)
+	}
+	f.Nonce = randomID()
+	fresh := businessRequestFixture(t, r, p, "agent.append/v2", "status", f)
+	receipt := readBusinessWebSocket(t, fx, r, fresh)
+	reply, got = businessResultFixture(t, p, &receipt)
+	if fresh.RequestID == status.RequestID || receipt.RequestID != fresh.RequestID || !reply.OK ||
+		got.State != ssh.State || got.Decision != f.DecisionID || got.Digest != f.ResponseDigest ||
+		got.ClientID != ssh.ClientID || got.QueueID != ssh.QueueID || !got.AckConfirmed {
+		t.Fatal("new epoch's status query lost the original append decision", got.State, reply.Error)
+	}
 }
 
 func TestRuntimeBusinessSharesSourceClaimAndRecoversLostReceipt(t *testing.T) {
@@ -454,10 +494,27 @@ func TestRuntimeBusinessConcurrentSSHClaim(t *testing.T) {
 	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
 	f := replySendFrame(fx.frames[0], fx.record, "cloud")
 	e := businessRequestFixture(t, r, fx.pairs[0], "agent.reply/v1", "send", f)
+	// Both participants have seen the source unclaimed before either can
+	// complete its policy read and take the native source lock.
+	waiting := make(chan struct{}, 2)
+	release := make(chan struct{})
+	base := fx.api.Client.Transport
+	fx.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/interaction-capabilities") {
+			waiting <- struct{}{}
+			select {
+			case <-release:
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		}
+		return base.RoundTrip(req)
+	})
 	var states [2]string
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, v, n := callBusinessFixture(t, fx, r, e)
+		receipt := readBusinessWebSocket(t, fx, r, e)
+		v, n := businessResultFixture(t, fx.pairs[0], &receipt)
 		if !v.OK {
 			t.Error(v)
 		}
@@ -471,6 +528,18 @@ func TestRuntimeBusinessConcurrentSSHClaim(t *testing.T) {
 		}
 		states[1] = n.State
 	})
+	timer := time.NewTimer(6 * time.Second)
+	defer timer.Stop()
+	for range 2 {
+		select {
+		case <-waiting:
+		case <-timer.C:
+			close(release)
+			wg.Wait()
+			t.Fatal("both transports did not reach the policy check")
+		}
+	}
+	close(release)
 	wg.Wait()
 	if !reflect.DeepEqual(states[:], []string{"decision_recorded", "other_decision"}) &&
 		!reflect.DeepEqual(states[:], []string{"other_decision", "decision_recorded"}) {
@@ -660,7 +729,66 @@ func TestRuntimeBusinessWebSocketAndOriginalHandler(t *testing.T) {
 	fx := newReplyFixture(t)
 	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
 	p := fx.pairs[0]
-	requests := make(chan runtimeBusinessEnvelope, 1)
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	// An unknown operation must not terminate the connector for the valid one.
+	bad := e
+	bad.Operation = "configure"
+	receipt := readBusinessWebSocket(t, fx, r, bad, e)
+	result, native := businessResultFixture(t, p, &receipt)
+	if !result.OK || native.State != "eligible" {
+		t.Fatal(result, native)
+	}
+}
+
+func TestRuntimeBusinessWebSocketRecoversSSHDecisionAfterRestart(t *testing.T) {
+	fx := newReplyFixture(t)
+	prior := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	decision := replySendFrame(fx.frames[0], fx.record, "source-bound reply")
+	// The framed SSH handler receives the only send. Discard its acknowledgement.
+	if _, err := replyRequest(t.Context(), fx.s, fx.api, p, "send", decision); err != nil {
+		t.Fatal(err)
+	}
+	q := runtimeRequest{V: 1, APIURL: p.APIURL, InstallationID: p.InstallationID}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := manageRuntime(ctx, fx.s, "stop", q, true); err != nil {
+			t.Error(err)
+		}
+	})
+	started, err := manageRuntime(t.Context(), fx.s, "restart", q, true)
+	if err != nil || started.State != "running" || started.Epoch == prior.Epoch {
+		t.Fatal(started, err)
+	}
+	current, err := readRuntimeRecord(fx.s, digest(p.APIURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision.Text, decision.Nonce = "", randomID()
+	query := businessRequestFixture(t, current, p, "agent.reply/v1", "status", decision)
+	raw, err := json.Marshal(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := handleRuntimeBusiness(t.Context(), fx.s, digest(p.APIURL), prior, fx.api, raw)
+	if err == nil || stale != nil {
+		t.Fatal("previous connector issued a receipt for the replacement's epoch", err)
+	}
+	receipt := readBusinessWebSocket(t, fx, current, query)
+	recovered, native := businessResultFixture(t, p, &receipt)
+	if !recovered.OK || receipt.RequestID != query.RequestID || receipt.RunEpoch != started.Epoch ||
+		native.State != "decision_recorded" || native.Decision != decision.DecisionID || native.Digest != decision.ResponseDigest {
+		t.Fatal("new connector lost the original SSH Decision", native.State, recovered.Error)
+	}
+	journal, err := loadRuntimeBusinessJournal(fx.s, digest(p.APIURL), runtimeSendJournal, time.Now().Unix())
+	if err != nil || len(journal.Attempts) != 0 {
+		t.Fatal("receipt recovery submitted a relay mutation", err)
+	}
+}
+
+func readBusinessWebSocket(t *testing.T, fx replyFixture, r runtimeRecord, requests ...runtimeBusinessEnvelope) runtimeBusinessEnvelope {
+	t.Helper()
 	results := make(chan runtimeBusinessEnvelope, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -674,12 +802,8 @@ func TestRuntimeBusinessWebSocketAndOriginalHandler(t *testing.T) {
 			return
 		}
 		defer c.CloseNow()
-		e := <-requests
-		// An unknown business operation must not reach a handler or terminate
-		// the connector used by the subsequent valid request.
-		bad := e
-		bad.Operation = "configure"
-		for _, value := range []runtimeBusinessEnvelope{bad, e} {
+		c.SetReadLimit(runtimeBusinessLimit)
+		for _, value := range requests {
 			raw, _ := json.Marshal(value)
 			if err = c.Write(ctx, websocket.MessageText, raw); err != nil {
 				t.Error(err)
@@ -709,24 +833,20 @@ func TestRuntimeBusinessWebSocketAndOriginalHandler(t *testing.T) {
 		copy.URL.Host = endpoint.Host
 		return transport.RoundTrip(copy)
 	})}
-	e := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
-	requests <- e
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &runtimeRelayHealth{}, fx.api)
 	}()
+	var receipt runtimeBusinessEnvelope
 	select {
-	case receipt := <-results:
-		result, native := businessResultFixture(t, p, &receipt)
-		if !result.OK || native.State != "eligible" {
-			t.Fatal(result, native)
-		}
+	case receipt = <-results:
 	case <-ctx.Done():
 		t.Fatal("business WSS handler did not reply")
 	}
 	cancel()
 	<-done
+	return receipt
 }
 
 func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {
@@ -746,5 +866,55 @@ func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {
 	}
 	if j.hasRoom(pair) || !j.hasRoom("second-pair") {
 		t.Fatal("byte reservations do not isolate Pairs")
+	}
+}
+
+func TestRuntimeStatusRequiresExplicitLocalGrantAndEmptyParameters(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, []string{runtimeStatusCapability})
+	pair := fx.pairs[0]
+	pairKey, err := decode64(pair.EncryptionKey, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	e := runtimeBusinessEnvelope{Type: "business_request", V: 1, RuntimeID: r.ID, InstallationID: r.Installation,
+		PairID: pair.PairID, RequestID: newRuntimeUUID(), CredentialGeneration: r.CredentialGeneration,
+		GrantGeneration: 1, RunEpoch: r.Epoch, StopGeneration: r.Generation, Capability: runtimeStatusCapability,
+		Operation: "status", IssuedAt: now, Deadline: now + 30}
+	run := func(frame string) runtimeBusinessReply {
+		t.Helper()
+		e.RequestID = newRuntimeUUID()
+		plain := []byte(`{"capability":"runtime.status/v1","operation":"status","frame":` + frame + `}`)
+		request, err := sealRuntimeBusiness(pairKey, r.APIURL, e, plain, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, result, _ := callBusinessFixture(t, fx, r, request)
+		return result
+	}
+	result := run(`{"v":1}`)
+	var status map[string]any
+	if !result.OK || json.Unmarshal(result.Result, &status) != nil ||
+		!reflect.DeepEqual(status, map[string]any{"v": float64(1), "state": "running", "running_version": version}) {
+		t.Fatal("unexpected runtime status", result)
+	}
+	for _, invalid := range []string{`{}`, `{"v":0}`, `{"v":1,"path":"untrusted"}`, `{"v":1,"v":1}`, `{"V":1}`, `null`} {
+		if result := run(invalid); result.OK || result.Error != "runtime_business_request_invalid" {
+			t.Fatal(invalid, result)
+		}
+	}
+	grant := r.Grants[pair.PairID]
+	grant.Capabilities = nil
+	r.Grants[pair.PairID] = grant
+	if err = saveRuntimeRecord(fx.s, digest(r.APIURL), r); err != nil {
+		t.Fatal(err)
+	}
+	if result := run(`{"v":1}`); result.OK || result.Error != "runtime_capability_not_authorized" {
+		t.Fatal("presence-only Pair read host status", result)
+	}
+	e.Operation = "send"
+	if _, _, err = e.aad(r.APIURL); err == nil {
+		t.Fatal("runtime status accepted a mutation")
 	}
 }

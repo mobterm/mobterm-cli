@@ -29,6 +29,7 @@ type runtimeRequest struct {
 }
 
 type runtimeGrant struct {
+	Confirmed    bool     `json:"confirmed,omitempty"`
 	Generation   int64    `json:"generation"`
 	OperationID  string   `json:"operation_id"`
 	KeyDigest    string   `json:"key_digest,omitempty"`
@@ -41,6 +42,7 @@ type runtimeRotation struct {
 }
 
 type runtimeRecord struct {
+	RelayConfirmation    string                  `json:"relay_confirmation,omitempty"`
 	SupervisionRevision  string                  `json:"supervision_revision,omitempty"`
 	ServiceToken         string                  `json:"service_token,omitempty"`
 	RetiredService       string                  `json:"retired_service,omitempty"`
@@ -63,6 +65,7 @@ type runtimeRecord struct {
 }
 
 type runtimeStatus struct {
+	ConfirmEnrollment    bool     `json:"confirm_enrollment,omitempty"`
 	SupervisionMode      string   `json:"supervision_mode,omitempty"`
 	SupervisionBackend   string   `json:"supervision_backend,omitempty"`
 	Health               string   `json:"health,omitempty"`
@@ -162,7 +165,7 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 		return runtimeInstallerUpdate(ctx, s, args[1:])
 	}
 	switch op {
-	case "start", "stop", "restart", "status", "ensure", "enable-supervision", "disable-supervision", "enroll", "revoke", "rotate-connector":
+	case "start", "stop", "restart", "status", "ensure", "enable-supervision", "disable-supervision", "enroll", "confirm-enrollment", "revoke", "rotate-connector":
 	default:
 		return nil, errors.New("invalid_runtime_operation")
 	}
@@ -192,11 +195,11 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	if q.V != 1 || !validRuntimeOrigin(q.APIURL) || !opaqueID.MatchString(q.InstallationID) {
 		return nil, errors.New("invalid_runtime_scope")
 	}
-	hasGrant := op == "enroll" || op == "revoke"
+	hasGrant := op == "enroll" || op == "revoke" || op == "confirm-enrollment"
 	if hasGrant && (!opaqueID.MatchString(q.PairID) || q.GrantGeneration <= 0) || !hasGrant && (q.PairID != "" || q.GrantGeneration != 0) {
 		return nil, errors.New("invalid_runtime_grant")
 	}
-	if !validRuntimeCapabilities(q.Capabilities) || op != "enroll" && len(q.Capabilities) != 0 {
+	if !validRuntimeCapabilities(q.Capabilities) || op != "enroll" && op != "confirm-enrollment" && len(q.Capabilities) != 0 {
 		return nil, errors.New("invalid_runtime_capability")
 	}
 	if framed && op != "status" && (!opaqueID.MatchString(q.OperationID) || !opaqueID.MatchString(q.RuntimeID) || q.Generation == nil || *q.Generation < 0) {
@@ -292,6 +295,18 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
 		return result, nil
 	}
+	if op == "confirm-enrollment" {
+		current, err := confirmRuntimeEnrollment(ctx, s, key, q)
+		if err != nil {
+			return runtimeStatus{}, err
+		}
+		if live != nil {
+			if _, err = runtimeIPC(s, key, current); err != nil {
+				return runtimeStatus{}, err
+			}
+		}
+		return addRuntimeEnrollment(result, current, op, q), nil
+	}
 	if op == "enroll" || op == "revoke" {
 		g := r.Grants[q.PairID]
 		if q.RuntimeID == r.ID && g.OperationID == q.OperationID && g.Generation == q.GrantGeneration && (op == "enroll") == (g.KeyDigest != "") && slices.Equal(g.Capabilities, q.Capabilities) {
@@ -317,13 +332,14 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if op == "enable-supervision" && runtimeSupervisionBackend(ctx) == "unavailable" {
 		return result, errors.New("runtime_supervision_unavailable")
 	}
-	restart := op == "restart" || modeChange && (live != nil || r.ServiceToken != "" || unresponsive) && !r.ManualStop
+	restart := op == "restart" || modeChange && (live != nil || unresponsive) && !r.ManualStop
 	wantStart := op == "start" || restart || op == "ensure" && !r.ManualStop
 	if op == "enable-supervision" && modeChange {
 		r.SupervisionRevision = newRuntimeUUID()
 	}
 	if op == "disable-supervision" {
 		r.SupervisionRevision = ""
+		r.Recovery.CooldownUntil = 0
 	}
 	if op == "ensure" && r.SupervisionRevision != "" && (r.ServiceToken != "" || r.Recovery.CooldownUntil > time.Now().Unix()) {
 		// The session manager owns this attempt. An ensure must not reset its budget.
@@ -376,7 +392,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 			}
 		}
 	}
-	if op == "stop" || restart || wantStart && live == nil {
+	if op == "stop" || restart || wantStart && live == nil || modeChange && old.ServiceToken != "" {
 		r.RetiredService, r.ServiceToken = old.ServiceToken, ""
 		if wantStart && r.SupervisionRevision != "" {
 			r.ServiceToken = newRuntimeUUID()
@@ -426,8 +442,37 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	return addRuntimeEnrollment(runtimeProjection(ctx, s, key, r, live, unresponsive), r, op, q), nil
 }
 
+// A trusted SSH confirmation may wake the exact grant that was committed at
+// the API. It cannot create a grant, undo a revocation or start the process.
+func confirmRuntimeEnrollment(ctx context.Context, s Store, key string, q runtimeRequest) (runtimeRecord, error) {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return runtimeRecord{}, err
+	}
+	defer unlock()
+	current, err := readRuntimeRecord(s, key)
+	if err != nil {
+		return runtimeRecord{}, err
+	}
+	grant := current.Grants[q.PairID]
+	pair, err := replyPair(s, q.PairID)
+	if err != nil || current.Installation != q.InstallationID || current.ID != q.RuntimeID ||
+		pair.InstallationID != current.Installation || strings.TrimSuffix(pair.APIURL, "/") != current.APIURL ||
+		grant.KeyDigest != digest(pair.EncryptionKey) || grant.Generation != q.GrantGeneration ||
+		grant.OperationID != q.OperationID || !slices.Equal(grant.Capabilities, q.Capabilities) {
+		return runtimeRecord{}, errors.New("runtime_grant_changed")
+	}
+	if grant.Confirmed {
+		return current, nil
+	}
+	grant.Confirmed = true
+	current.Grants[q.PairID] = grant
+	current.RelayConfirmation = newRuntimeUUID()
+	return current, saveRuntimeRecord(s, key, current)
+}
+
 func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q runtimeRequest) runtimeStatus {
-	if op == "enroll" || op == "revoke" {
+	if op == "enroll" || op == "revoke" || op == "confirm-enrollment" {
 		result.EnrollmentID = q.OperationID
 		result.ConnectorHash = digest(r.Connector)
 		result.CredentialGeneration = r.CredentialGeneration
@@ -440,6 +485,7 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration, BusinessProtocols: []int{1}, RuntimeCapabilities: slices.Clone(runtimeBusinessCapabilities)}
 	result.SupervisionMode, result.Health = "detached", "stopped"
+	result.ConfirmEnrollment = !unresponsive && (live == nil || live.Version == version)
 	if r.SupervisionRevision != "" {
 		result.SupervisionMode = "user_session"
 	}

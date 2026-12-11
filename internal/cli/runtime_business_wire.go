@@ -20,20 +20,35 @@ import (
 const runtimeBusinessLimit = 256 << 10
 const runtimeBusinessInnerLimit = 128 << 10
 
-// Both routes share the native inspect/send/status dispatcher and its source
-// claim. Only the signed frame schema and verifier vary by capability.
+const runtimeStatusCapability = "runtime.status/v1"
+const runtimeBodyCapability = "notification.body/v1"
+const runtimeBodyPageBytes = 32 << 10
+
+// Agent routes share the native verifier. Runtime status has its own
+// parameterless schema and request/receipt key domains.
 type runtimeBusinessRoute struct {
 	version int
 	verify  func(string, replyFrame, Pair) error
 }
 
 var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
-	"agent.append/v2": {2, verifyAppend},
-	"agent.reply/v1":  {1, verifyReply},
+	"agent.append/v2":       {2, verifyAppend},
+	"agent.reply/v1":        {1, verifyReply},
+	runtimeStatusCapability: {version: 1},
+	runtimeBodyCapability:   {version: 1},
 }
 var runtimeBusinessCapabilities = slices.Sorted(maps.Keys(runtimeBusinessRoutes))
 
-func validRuntimeOperation(op string) bool {
+func validRuntimeOperation(capability, op string) bool {
+	if _, ok := runtimeBusinessRoutes[capability]; !ok {
+		return false
+	}
+	if capability == runtimeStatusCapability {
+		return op == "status"
+	}
+	if capability == runtimeBodyCapability {
+		return op == "read"
+	}
 	return op == "inspect" || op == "send" || op == "status"
 }
 
@@ -62,6 +77,17 @@ type runtimeBusinessRequest struct {
 	Capability string     `json:"capability"`
 	Operation  string     `json:"operation"`
 	Frame      replyFrame `json:"frame"`
+	bodyPage   *runtimeBodyPage
+}
+
+type runtimeBodyPage struct {
+	request bodyRequest
+	offset  int
+}
+
+type runtimeBodyPageResponse struct {
+	bodyResponse
+	Offset int `json:"offset"`
 }
 
 type runtimeBusinessReply struct {
@@ -81,12 +107,16 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 		!runtimeBusinessUUID(e.RequestID) || !runtimeBusinessUUID(e.RunEpoch) ||
 		e.CredentialGeneration < 1 || e.CredentialGeneration > maxExact ||
 		e.GrantGeneration < 1 || e.GrantGeneration > maxExact || e.StopGeneration < 0 || e.StopGeneration > maxExact ||
-		runtimeBusinessRoutes[e.Capability].verify == nil ||
-		!validRuntimeOperation(e.Operation) ||
+		!validRuntimeOperation(e.Capability, e.Operation) ||
 		e.IssuedAt <= 0 || e.IssuedAt > maxExact-30 || e.Deadline-e.IssuedAt != 30 {
 		return nil, "", errors.New("runtime_envelope_invalid")
 	}
 	domain := "mobterm/runtime/business/1/"
+	if e.Capability == runtimeStatusCapability {
+		domain = "mobterm/runtime/status/1/"
+	} else if e.Capability == runtimeBodyCapability {
+		domain = "mobterm/runtime/notification-body/1/"
+	}
 	switch e.Type {
 	case "business_request":
 		domain += "request"
@@ -205,7 +235,7 @@ func validRuntimeCapabilities(values []string) bool {
 	}
 	last := ""
 	for _, value := range values {
-		if runtimeBusinessRoutes[value].verify == nil || value <= last {
+		if _, ok := runtimeBusinessRoutes[value]; !ok || value <= last {
 			return false
 		}
 		last = value

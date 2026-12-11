@@ -221,11 +221,36 @@ func TestRuntimePresenceConnectionAndGrant(t *testing.T) {
 	if err != nil || replayed.ConnectorHash != enrolled.ConnectorHash || replayed.Generation != enrolled.Generation {
 		t.Fatal(replayed, err)
 	}
+	confirmation := q
+	mismatched := q
+	mismatched.Capabilities = []string{runtimeStatusCapability}
+	if _, err := manageRuntime(ctx, s, "confirm-enrollment", mismatched, false); err == nil {
+		t.Fatal("confirmation accepted a different capability set")
+	}
+	confirmed, err := manageRuntime(ctx, s, "confirm-enrollment", confirmation, false)
+	if err != nil || confirmed.ConnectorHash != enrolled.ConnectorHash || confirmed.Generation != enrolled.Generation ||
+		confirmed.State != "stopped" || confirmed.EnrollmentID != confirmation.OperationID {
+		t.Fatal(confirmed, err)
+	}
+	recorded, err := readRuntimeRecord(s, digest(server.URL))
+	if err != nil || recorded.RelayConfirmation == "" {
+		t.Fatal("first confirmation did not wake connector", err)
+	}
+	if _, err = manageRuntime(ctx, s, "confirm-enrollment", confirmation, false); err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := readRuntimeRecord(s, digest(server.URL))
+	if err != nil || repeated.RelayConfirmation != recorded.RelayConfirmation {
+		t.Fatal("duplicate confirmation reset connector", err)
+	}
 	q.OperationID = newRuntimeUUID()
 	q.GrantGeneration = 2
 	revoked, err := manageRuntime(ctx, s, "revoke", q, false)
 	if err != nil || revoked.EnrollmentID != q.OperationID || revoked.ConnectorHash != enrolled.ConnectorHash {
 		t.Fatal(revoked, err)
+	}
+	if _, err = manageRuntime(ctx, s, "confirm-enrollment", confirmation, false); err == nil {
+		t.Fatal("confirmed a revoked enrollment")
 	}
 	if _, err = answerRuntimePresence(ctx, s, digest(server.URL), r, ch, map[string]int64{}); err == nil {
 		t.Fatal("revoked challenge got a proof")

@@ -2,6 +2,23 @@
 
 Presence authenticates one host response to a fresh controller challenge. A route hint or a previous connection cannot establish that the same host is reachable now. Presence grants are per Pair, independent of notifications and native interaction permissions. This presence protocol defines only the two schemas below and carries no terminal content, business request or Agent reply. The separately authorized [business wire v1](runtime-business-v1.md) uses its own encrypted schemas and domains on compatible connectors. Batch hints carry a per-target `availability` of `connected`, `disconnected` or `unknown`. Older clients receive the existing `connected` boolean; only a connected route sets it to true. An unknown outcome does not revoke another target's unexpired proof.
 
+## Confirming enrollment
+
+When authenticated host status advertises `confirm_enrollment:true`, persist the
+original host enrollment receipt, commit the identical binding at the API, and
+verify the returned Pair, installation, grant, credential and capabilities. Then
+send `daemon confirm-enrollment --stdin-frame --json` over the trusted connection
+with the original enrollment identity and capability set. Mark setup complete
+after matching the host confirmation. A lost API or host receipt can be recovered
+by repeating the same transaction. An older CLI without this advertisement keeps
+the original enrollment exchange.
+
+The confirmation wakes a connector whose initial dial encountered an unregistered
+binding. A matching grant can trigger one wake across retries. A revoked,
+replaced or mismatched grant is rejected. A healthy shared socket continues
+serving its other Pairs, and a stopped daemon stays stopped. A new signed
+challenge is still required to prove that the daemon is online.
+
 ## Authentication
 
 Use a new random lowercase UUID for each challenge nonce and the exact canonical HTTPS origin verified at enrollment. Pair and installation IDs retain their original case. Times are Unix seconds. Set the deadline to exactly 30 seconds after issuance and accept them only within the half-open interval from issued_at to deadline. The controller matches the exact outstanding nonce, ownership, generations and target at receipt time.
