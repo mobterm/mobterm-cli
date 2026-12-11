@@ -113,7 +113,7 @@ cannot send notifications, retry jobs, replay approvals or remove pairings.
 
 ## Sharing
 
-The normal wire report is local to the trusted SSH operation. It contains a
+The normal wire report is available locally, through trusted SSH, or encrypted to a Pair with the [Doctor management grant](runtime-business-v1.md#doctor-inspection-and-scoped-repair). It contains a
 target identifier, scoped observations and may include private paths. Only an
 explicit `doctor --report` or App share creates a shareable summary. The CLI
 allowlists the overall state, completeness, counts by check/feature state, and counts for fixed support reason codes such as DNS or TLS failure.

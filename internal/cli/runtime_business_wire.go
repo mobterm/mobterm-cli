@@ -20,6 +20,13 @@ import (
 const runtimeBusinessLimit = 256 << 10
 const runtimeBusinessInnerLimit = 128 << 10
 
+const runtimeSourceCapability = "notification.source/v1"
+const runtimeInteractionCapability = "agent.interaction/v1"
+const runtimeDeliveryCapability = "notification.delivery/v1"
+const runtimeIntegrationCapability = "management.integrations/v1"
+const runtimeDoctorCapability = "management.doctor/v1"
+const runtimeWorkspaceCapability = "workspace.directory/v1"
+const runtimeInventoryCapability = "management.inventory/v1"
 const runtimeStatusCapability = "runtime.status/v1"
 const runtimeBodyCapability = "notification.body/v1"
 const runtimeBodyPageBytes = 32 << 10
@@ -27,29 +34,34 @@ const runtimeBodyPageBytes = 32 << 10
 // Agent routes share the native verifier. Runtime status has its own
 // parameterless schema and request/receipt key domains.
 type runtimeBusinessRoute struct {
-	version int
-	verify  func(string, replyFrame, Pair) error
+	version    int
+	domain     string
+	operations []string
+	verify     func(string, replyFrame, Pair) error
 }
 
+var nativeOperations = []string{"inspect", "send", "status"}
 var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
-	"agent.append/v2":       {2, verifyAppend},
-	"agent.reply/v1":        {1, verifyReply},
-	runtimeStatusCapability: {version: 1},
-	runtimeBodyCapability:   {version: 1},
+	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
+	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel"}, nil},
+	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
+	runtimeSourceCapability:      {1, "notification-source", []string{"read"}, nil},
+	runtimeInteractionCapability: {1, "agent-interaction", nativeOperations, nil},
+	"agent.append/v2":            {2, "business", nativeOperations, verifyAppend},
+	"agent.reply/v1":             {1, "business", nativeOperations, verifyReply},
+	runtimeStatusCapability:      {1, "status", []string{"status"}, nil},
+	runtimeBodyCapability:        {1, "notification-body", []string{"read"}, nil},
+	runtimeDeliveryCapability:    {1, "notification-delivery", []string{"inspect", "send", "sync", "status"}, nil},
+	runtimeDoctorCapability:      {1, "doctor", nativeOperations, nil},
+	runtimeIntegrationCapability: {1, "integrations", nativeOperations, nil},
+	runtimeInventoryCapability:   {1, "inventory", []string{"inspect"}, nil},
+	runtimeWorkspaceCapability:   {1, "workspace-directory", []string{"read"}, nil},
 }
 var runtimeBusinessCapabilities = slices.Sorted(maps.Keys(runtimeBusinessRoutes))
 
 func validRuntimeOperation(capability, op string) bool {
-	if _, ok := runtimeBusinessRoutes[capability]; !ok {
-		return false
-	}
-	if capability == runtimeStatusCapability {
-		return op == "status"
-	}
-	if capability == runtimeBodyCapability {
-		return op == "read"
-	}
-	return op == "inspect" || op == "send" || op == "status"
+	route, ok := runtimeBusinessRoutes[capability]
+	return ok && slices.Contains(route.operations, op)
 }
 
 // Only routing identity, capability and operation are public. Source, native
@@ -74,10 +86,19 @@ type runtimeBusinessEnvelope struct {
 }
 
 type runtimeBusinessRequest struct {
-	Capability string     `json:"capability"`
-	Operation  string     `json:"operation"`
-	Frame      replyFrame `json:"frame"`
-	bodyPage   *runtimeBodyPage
+	access        *accessFrame
+	jobLookup     *runtimeJobLookup
+	source        *runtimeSourceFrame
+	event         *runtimeEventFrame
+	lifecycle     *lifecycleFrame
+	workspace     *runtimeWorkspaceFrame
+	Capability    string     `json:"capability"`
+	Operation     string     `json:"operation"`
+	Frame         replyFrame `json:"frame"`
+	bodyPage      *runtimeBodyPage
+	doctorFrame   *runtimeDoctorFrame
+	integration   *runtimeIntegrationFrame
+	deliveryFrame *runtimeDeliveryFrame
 }
 
 type runtimeBodyPage struct {
@@ -111,12 +132,7 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 		e.IssuedAt <= 0 || e.IssuedAt > maxExact-30 || e.Deadline-e.IssuedAt != 30 {
 		return nil, "", errors.New("runtime_envelope_invalid")
 	}
-	domain := "mobterm/runtime/business/1/"
-	if e.Capability == runtimeStatusCapability {
-		domain = "mobterm/runtime/status/1/"
-	} else if e.Capability == runtimeBodyCapability {
-		domain = "mobterm/runtime/notification-body/1/"
-	}
+	domain := "mobterm/runtime/" + runtimeBusinessRoutes[e.Capability].domain + "/1/"
 	switch e.Type {
 	case "business_request":
 		domain += "request"

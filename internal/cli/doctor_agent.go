@@ -323,6 +323,10 @@ func (req doctorRepairRequest) valid() bool {
 }
 
 func doctorRepair(ctx context.Context, s Store, exe string, req doctorRepairRequest) doctorRepairReceipt {
+	return doctorRepairWithClaim(ctx, s, exe, req, nil)
+}
+
+func doctorRepairWithClaim(ctx context.Context, s Store, exe string, req doctorRepairRequest, claim *doctorClaim) doctorRepairReceipt {
 	c, _ := componentFor(req.Scope)
 	r := doctorRepairReceipt{V: 1, Scope: req.Scope, Status: "stale"}
 	target, safe := doctorTarget(s, exe)
@@ -336,10 +340,10 @@ func doctorRepair(ctx context.Context, s Store, exe string, req doctorRepairRequ
 	if p.status != probeOK || p.reason != "" {
 		return r
 	}
-	return applyDoctorPlan(ctx, s, exe, c, p, req)
+	return applyDoctorPlan(ctx, s, exe, c, p, req, claim)
 }
 
-func applyDoctorPlan(ctx context.Context, s Store, exe string, c doctorComponent, p agentProbe, req doctorRepairRequest) doctorRepairReceipt {
+func applyDoctorPlan(ctx context.Context, s Store, exe string, c doctorComponent, p agentProbe, req doctorRepairRequest, claim *doctorClaim) doctorRepairReceipt {
 	r := doctorRepairReceipt{V: 1, Status: "stale", Scope: c.scope()}
 	matches := func(plan any, files []string) bool {
 		if ctx.Err() != nil {
@@ -356,15 +360,21 @@ func applyDoctorPlan(ctx context.Context, s Store, exe string, c doctorComponent
 	if row.Status != "available" || !matches(plan, files) {
 		return r
 	}
+	if claim != nil && !claim.prepare(ctx) {
+		return r
+	}
+	authorize := func(plan any, files []string) bool {
+		return matches(plan, files) && (claim == nil || claim.acquire(ctx))
+	}
 	started := false
 	if c.kind == "hooks" {
 		row = reconcileClassicAuthorized(ctx, s, c.agent, exe, p, false, func(tx hookTransaction) bool {
-			started = matches(tx, c.classicFiles(s, tx))
+			started = authorize(tx, c.classicFiles(s, tx))
 			return started
 		})
 	} else {
 		row = reconcileNativeAuthorized(ctx, s, c.agent, exe, p, false, func(plan nativeReconcilePlan) bool {
-			started = matches(c.nativeEvidence(plan), c.nativeFiles(s, plan))
+			started = authorize(c.nativeEvidence(plan), c.nativeFiles(s, plan))
 			return started
 		})
 	}

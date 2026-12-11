@@ -42,7 +42,7 @@ func runtimeProcessImage(ctx context.Context, pid int, executable string) bool {
 		case 'i':
 			inode, _ = strconv.ParseUint(line[1:], 10, 64)
 		case 'n':
-			if line[1:] == executable && inode != 0 && st.Ino == inode && uint64(st.Dev) == device {
+			if inode != 0 && st.Ino == inode && uint64(st.Dev) == device && sameInstalledPath(line[1:], executable) {
 				return true
 			}
 		}

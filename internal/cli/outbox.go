@@ -18,6 +18,7 @@ const outboxByteLimit = 80 * 1024 * 1024
 const outboxShardLimit = 2 * 1024 * 1024
 
 type delivery struct {
+	EnvelopeDigest     string           `json:"envelope_digest,omitempty"`
 	Navigation         *navigationOwner `json:"navigation,omitempty"`
 	VisibleSession     string           `json:"visible_session,omitempty"`
 	Reply              *replyBinding    `json:"reply,omitempty"`
@@ -232,8 +233,12 @@ func cloneShard(sh outboxShard) outboxShard {
 	}
 	return out
 }
-func pruneShard(sh *outboxShard, now int64) {
+func pruneShard(sh *outboxShard, now int64) { prunePairShard(sh, now, "") }
+func prunePairShard(sh *outboxShard, now int64, pair string) {
 	for k, d := range sh.Records {
+		if pair != "" && pair != d.PairID {
+			continue
+		}
 		if d.Created+outboxRetention <= now {
 			delete(sh.Records, k)
 			continue
@@ -335,6 +340,9 @@ func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity s
 		return delivery{}, err
 	}
 	defer unlock()
+	if err = checkDeliveryGrant(ctx, s); err != nil {
+		return delivery{}, err
+	}
 	if err = s.migrateOutbox(); err != nil {
 		return delivery{}, err
 	}
@@ -407,7 +415,7 @@ func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity s
 			ref = s.freezeBody(p, *body, now)
 		}
 	}
-	d := delivery{Reply: bindReply(reply, e), Body: bindBody(ref, e), PairID: p.PairID, EventID: eventID, Kind: kind, LocatorHash: hash, Created: now, Expires: e.ExpiresAt, State: "pending", Envelope: &e}
+	d := delivery{EnvelopeDigest: envelopeBodyDigest(e), Reply: bindReply(reply, e), Body: bindBody(ref, e), PairID: p.PairID, EventID: eventID, Kind: kind, LocatorHash: hash, Created: now, Expires: e.ExpiresAt, State: "pending", Envelope: &e}
 	return s.insertDeliveryLocked(ctx, key, old, sh, d)
 }
 
@@ -491,6 +499,10 @@ func deliveryResult(d delivery) map[string]any {
 	return v
 }
 func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string]any, error) {
+	ctx, grantErr := deliveryGrantContext(ctx, s, a)
+	if grantErr != nil {
+		return deliveryResult(d), grantErr
+	}
 	if d.Approval != nil {
 		if err := reconcileApprovalHint(s, d.Approval); err != nil {
 			return nil, err
@@ -500,6 +512,9 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 	now := time.Now().Unix()
 	var path string
 	claimed, err := updateDelivery(ctx, s, d.PairID, d.EventID, func(current *delivery) error {
+		if err := checkDeliveryGrant(ctx, s); err != nil {
+			return err
+		}
 		if current.State != "pending" || current.Next > now || current.Lease > now {
 			return errors.New("outbox_not_due")
 		}
@@ -690,6 +705,9 @@ func outboxRecords(ctx context.Context, s Store, pair string, mutate bool) ([]de
 		return nil, err
 	}
 	defer unlock()
+	if err = checkDeliveryGrant(ctx, s); err != nil {
+		return nil, err
+	}
 	if mutate {
 		if err = s.migrateOutbox(); err != nil {
 			return nil, err
@@ -711,7 +729,7 @@ func outboxRecords(ctx context.Context, s Store, pair string, mutate bool) ([]de
 		}
 		if mutate {
 			old := cloneShard(sh)
-			pruneShard(&sh, time.Now().Unix())
+			prunePairShard(&sh, time.Now().Unix(), pair)
 			a, _ := json.Marshal(old)
 			b, _ := json.Marshal(sh)
 			if string(a) != string(b) {
@@ -856,6 +874,10 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 	return map[string]any{"v": 1, "results": results, "outbox": summary}, failure
 }
 func refreshDelivery(ctx context.Context, s Store, a API, d delivery) (map[string]any, error) {
+	ctx, grantErr := deliveryGrantContext(ctx, s, a)
+	if grantErr != nil {
+		return deliveryResult(d), grantErr
+	}
 	pairs, err := s.pairs()
 	if err != nil {
 		return nil, err
@@ -867,6 +889,9 @@ func refreshDelivery(ctx context.Context, s Store, a API, d delivery) (map[strin
 	response, requestErr := a.pairQuery(ctx, s, p, "GET", "/v1/pairs/"+p.PairID+"/events/"+d.EventID, nil)
 	state, _ := response["state"].(string)
 	updated, err := updateDelivery(ctx, s, d.PairID, d.EventID, func(current *delivery) error {
+		if err := checkDeliveryGrant(ctx, s); err != nil {
+			return err
+		}
 		if current.State != "handed_off" {
 			return nil
 		}

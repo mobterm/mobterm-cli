@@ -30,7 +30,7 @@ def build(out, version, commit):
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags",
                         f"-s -w -X main.version={version} -X main.commit={commit}",
                         "-o", str(binary), "."], cwd=ROOT, env=env, check=True)
-        metadata = dict(version=version, commit=commit, os=system, arch=arch, install_index=1)
+        metadata = dict(version=version, commit=commit, os=system, arch=arch, install_index=1, runtime_install=1)
         entries = [("mobterm-cli", binary.read_bytes(), 0o755)]
         entries.extend((doc, (ROOT / doc).read_bytes(), 0o644) for doc in DOCUMENTS)
         entries.append(("build-info.json", json.dumps(metadata, sort_keys=True).encode() + b"\n", 0o644))
@@ -72,7 +72,7 @@ def verify(out, version, commit, *, exact_files):
                 if archive.extractfile(doc).read() != (ROOT / doc).read_bytes():
                     raise ValueError(f"{path.name}: {doc} differs from the checked-out source")
             metadata = json.load(archive.extractfile("build-info.json"))
-            if metadata != dict(version=version, commit=commit, os=system, arch=arch, install_index=1):
+            if metadata != dict(version=version, commit=commit, os=system, arch=arch, install_index=1, runtime_install=1):
                 raise ValueError(f"{path.name}: incorrect build-info.json")
     print(f"Verified four archives for {version} at {commit}")
     for line in expected:

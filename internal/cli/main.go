@@ -26,6 +26,7 @@ func flags(name string, args []string, defs func(*flag.FlagSet)) (*flag.FlagSet,
 }
 func installationStatus(id string) map[string]any {
 	r := map[string]any{"v": 1, "installation_id": id, "version": version, "commit": commit, "interaction_protocols": []int{1}, "message_body_protocols": []int{1}, "reply_protocols": []int{1, 2}, "reply_modes": []string{appendMode}, "read_only_target_protocols": []int{1}, "uninstall_retirement_protocols": []int{1}, "uninstall_partial_protocols": []int{1}, "uninstall_cancel_protocols": []int{1}, "uninstall_protocols": []int{1}, "runtime_lifecycle_protocols": []int{1}, "runtime_supervision_protocols": []int{1}, "runtime_business_protocols": []int{1}, "runtime_capabilities": runtimeBusinessCapabilities}
+	r["runtime_persistent_service_protocols"] = []int{1}
 	r["support_policy"] = agentSupportPolicy
 	r["remote_access_protocols"] = []int{1}
 	r["approval_receipt_protocols"] = []int{1}
@@ -208,7 +209,7 @@ func commandTimeout(args []string) time.Duration {
 		}
 		return networkCommandTimeout
 	case "outbox":
-		if len(args) > 1 && (args[1] == "flush" || args[1] == "refresh") {
+		if len(args) > 1 && (args[1] == "flush" || args[1] == "refresh" || args[1] == "operation") {
 			return networkCommandTimeout
 		}
 	case "pairs":
@@ -220,6 +221,18 @@ func commandTimeout(args []string) time.Duration {
 }
 
 func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
+	if len(args) == 5 && args[0] == "daemon" && args[1] == "maintenance-worker" {
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		s := Store{Dir: args[2]}
+		if !safeUninstallPath(s.Dir) {
+			return 1
+		}
+		if err := runMaintenanceWorker(ctx, s, args[3], args[4], API{Client: runtimeHTTPClient()}); err != nil {
+			return 1
+		}
+		return 0
+	}
 	if len(args) == 4 && args[0] == "daemon" && (args[1] == "supervised" || args[1] == "supervised-loop") {
 		return runRuntimeService(args[1], args[2], args[3])
 	}
@@ -503,6 +516,11 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			value, err = status(ctx, s, a, pair, installation)
 		}
 	case "outbox":
+		if len(args) == 4 && args[1] == "operation" && (args[2] == "status" || args[2] == "send" || args[2] == "sync") && args[3] == "--stdin-frame" {
+			human = false
+			value, err = deliveryOperationFrame(ctx, s, a, args[2], in)
+			break
+		}
 		if len(args) < 2 || (args[1] != "flush" && args[1] != "refresh" && args[1] != "status") {
 			err = errors.New("outbox requires flush, refresh or status")
 			break
@@ -572,6 +590,11 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			}
 		}
 	case "hooks":
+		if len(args) == 4 && args[1] == "operation" && (args[2] == "inspect" || args[2] == "status" || args[2] == "send" || args[2] == "sync") && args[3] == "--stdin-frame" {
+			human = false
+			value, err = integrationOperationFrame(ctx, s, a, args[2], in)
+			break
+		}
 		if len(args) < 2 {
 			err = errors.New("hooks requires install, uninstall or reconcile")
 			break
@@ -611,25 +634,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			err = e
 			break
 		}
-		if finishOnly {
-			err = finishPendingHooks(ctx, s, agent, executable)
-		} else {
-			err = changeHooks(ctx, s, agent, args[1], "", executable, true)
-		}
-		receipt := map[string]any{"v": 1, "agent": agent, "action": args[1], "ok": err == nil}
-		if finishOnly && err == nil {
-			receipt["recovered"] = true
-		}
-		if !finishOnly && err == nil && args[1] == "install" && (agent == "opencode" || agent == "pi") {
-			receipt["activation"] = "restart_required"
-		}
-		if !finishOnly && err == nil && args[1] == "install" && agent == "codex" {
-			var record HookRecord
-			if s.readJSON("hooks-codex.json", &record) == nil && (record.CodexNative != "" || record.CodexJSON != "") {
-				receipt["activation"] = "native_review_required"
-			}
-		}
-		value = receipt
+		value, err = changeManagedHooks(ctx, s, agent, args[1], finishOnly, executable)
 	case "notify":
 		var source string
 		var chain bool

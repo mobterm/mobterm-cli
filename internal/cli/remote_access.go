@@ -371,14 +371,19 @@ func accessCommand(ctx context.Context, s Store, api API, op string, in io.Reade
 		}
 	}
 	lock := s.lockBodyRead
+	checkAuthority := checkFreshRuntimeBusinessGrant
 	if op == "apply" {
 		lock = s.lock
+		checkAuthority = runtimeBusinessClaim
 	}
 	unlock, err := lock(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	if err := checkAuthority(ctx, s); err != nil {
+		return nil, err
+	}
 	current, err := replyPair(s, f.Pair)
 	if err != nil || current != p || f.Expires <= time.Now().Unix() {
 		return nil, errors.New("access_identity_changed")
@@ -392,6 +397,16 @@ func accessCommand(ctx context.Context, s Store, api API, op string, in io.Reade
 		return nil, errors.New("access_identity_changed")
 	}
 	if op == "apply" {
+		if g, managed := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); managed && *f.Enabled {
+			// A management grant can remove the existing Pi gate. It cannot
+			// activate a legacy or disabled native policy.
+			if !unified || !r.Enabled || *f.PiGate || (!r.PiGate && r.Operation != f.Operation) {
+				return nil, errors.New("access_grant_unconfirmed")
+			}
+			if g.Capability != runtimeAccessCapability {
+				return nil, errors.New("runtime_capability_not_authorized")
+			}
+		}
 		if *f.Enabled {
 			// A muted Pair may remove its existing Pi gate or confirm an
 			// already committed standard configuration without that gate.

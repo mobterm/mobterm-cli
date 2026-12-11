@@ -131,7 +131,13 @@ func download(ctx context.Context, transport http.RoundTripper, raw, media strin
 }
 
 func extractBinary(archive []byte) ([]byte, error) { return extractInstallPackage(archive, nil) }
-func extractInstallPackage(archive []byte, indexed *bool) ([]byte, error) {
+
+type packageRuntimeFeatures struct {
+	Index          int `json:"install_index"`
+	RuntimeInstall int `json:"runtime_install"`
+}
+
+func extractInstallPackage(archive []byte, features *packageRuntimeFeatures) ([]byte, error) {
 	g, e := gzip.NewReader(bytes.NewReader(archive))
 	if e != nil {
 		return nil, e
@@ -160,18 +166,14 @@ func extractInstallPackage(archive []byte, indexed *bool) ([]byte, error) {
 				return nil, e
 			}
 		case "build-info.json":
-			if indexed != nil {
+			if features != nil {
 				if h.Size > 4096 {
 					return nil, errors.New("invalid package metadata")
 				}
-				var meta struct {
-					Index int `json:"install_index"`
-				}
 				raw, e := io.ReadAll(t)
-				if e != nil || json.Unmarshal(raw, &meta) != nil {
+				if e != nil || json.Unmarshal(raw, features) != nil {
 					return nil, errors.New("invalid package metadata")
 				}
-				*indexed = meta.Index == 1
 			}
 		case "LICENSE", "README.md", "THIRD_PARTY.md":
 		default:
@@ -282,8 +284,8 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 		return e
 	}
 	progress.begin("Extracting executable", "Extract")
-	var indexed bool
-	binary, e := extractInstallPackage(archive, &indexed)
+	var features packageRuntimeFeatures
+	binary, e := extractInstallPackage(archive, &features)
 	if e != nil {
 		return e
 	}
@@ -310,10 +312,13 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	// A lifecycle transition may report a failed restore after swapping.
 	hash, e := runtimeBinaryDigest(destination)
 	if report.installedFileID != "" && report.installedFileID == imageFileID(destination) && e == nil && hash == nativeDigest(binary) {
-		if !indexed {
+		if features.Index != 1 {
 			prior.Generation = "untracked"
 		}
 		replaceErr = errors.Join(replaceErr, atomicWrite(filepath.Join(installMetadataDir(destination), "image"), []byte(hash+" "+prior.Generation+" "+report.installedFileID+"\n"), 0600))
+	}
+	if replaceErr == nil && features.RuntimeInstall == 1 {
+		return adoptUpgradedScopes(ctx, s, destination)
 	}
 	return replaceErr
 }

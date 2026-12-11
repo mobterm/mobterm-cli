@@ -950,6 +950,20 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.assertEqual(self.destination.read_bytes(), PAYLOAD)
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
 
+    def legacy_package(self, package):
+        # Exercise upgrade from packages predating install-time service setup.
+        # Their binaries still support explicit local lifecycle commands.
+        with tarfile.open(package, "r:gz") as source, tarfile.open(self.assets / package.name, "w:gz") as target:
+            for member in source:
+                data = source.extractfile(member).read()
+                if member.name == "build-info.json":
+                    info = json.loads(data)
+                    del info["runtime_install"]
+                    data = json.dumps(info, sort_keys=True).encode()
+                    member.size = len(data)
+                target.addfile(member, io.BytesIO(data))
+        self.update_checksums()
+
     def test_runtime_reinstall(self):
         if DIST is None or os.geteuid() == 0:
             self.skipTest("requires a native package and an unprivileged runtime")
@@ -958,8 +972,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
                         ARCH="arm64" if arch == "arm64" else "x86_64")
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
-        shutil.copyfile(archive, self.assets / archive.name)
-        shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
+        self.legacy_package(archive)
         self.run_install("--version", DIST_VERSION)
         Path(self.env["MOBTERM_CONFIG_DIR"]).chmod(0o700)
 
@@ -1101,8 +1114,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         system = platform.system().lower()
         arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
-        shutil.copyfile(archive, self.assets / archive.name)
-        shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
+        self.legacy_package(archive)
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
                         ARCH=platform.machine(), MOBTERM_CONFIG_DIR=str(self.root / "alias-store"))
         target = self.root / "managed bin"
@@ -1137,6 +1149,71 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.assertFalse(self.destination.exists())
         self.assertTrue(self.destination.parent.is_symlink())
 
+    def test_install_default_service(self):
+        if DIST is None or os.geteuid() == 0:
+            self.skipTest("requires native package and unprivileged runtime")
+        system = platform.system().lower()
+        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
+        shutil.copyfile(archive, self.assets / archive.name)
+        shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
+        self.env.update(FIXTURE_VERSION=DIST_VERSION, SYSTEM=platform.system(), ARCH=platform.machine())
+        store = Path(self.env["MOBTERM_CONFIG_DIR"])
+        store.chmod(0o700)
+        origin = "https://managed.invalid"
+        install = [shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION, "--runtime-origin", origin]
+        def daemon(op):
+            result = subprocess.run([self.destination, "daemon", op, "--origin", origin, "--json"],
+                                    env=self.env, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+        self.addCleanup(lambda: daemon("stop") if self.destination.exists() else None)
+        first = subprocess.run(install, env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        status = daemon("status")
+        self.assertEqual((status["policy_source"], status["state"], status["running_version"]), ("install", "running", DIST_VERSION))
+        self.assertFalse(status.get("relay_connected"))
+        record_path = store / "runtime-v1" / (hashlib.sha256(origin.encode()).hexdigest() + ".json")
+        record = json.loads(record_path.read_bytes())
+        self.assertEqual(record["grants"], {})
+        definition = record.get("service_definition")
+        if status["supervision_backend"] != "unavailable":
+            self.assertIn(status["service_level"], ("boot", "login"))
+            path = Path(definition["path"])
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), definition["sha256"])
+            self.assertNotIn(record["connector"].encode(), path.read_bytes())
+            label = "com.mobterm.runtime." + hashlib.sha256(definition["token"].encode()).hexdigest()[:32]
+            if system == "darwin":
+                domain = f"gui/{os.geteuid()}"
+                stop, start = ["/bin/launchctl", "bootout", domain + "/" + label], ["/bin/launchctl", "bootstrap", domain, str(path)]
+            else:
+                stop, start = (["/usr/bin/systemctl", "--user", op, label + ".service"] for op in ("stop", "start"))
+            subprocess.run(stop, capture_output=True, check=True, timeout=12)
+            deadline = time.monotonic() + 8
+            while daemon("status")["state"] == "running" and time.monotonic() < deadline:
+                time.sleep(.05)
+            # Only this test installation's ephemeral records are removed.
+            registry = Path("/tmp") / f"mobterm-runtime-{os.geteuid()}" / hashlib.sha256(str(self.destination.resolve()).encode()).hexdigest()
+            shutil.rmtree(registry)
+            subprocess.run(start, capture_output=True, check=True, timeout=12)
+            while time.monotonic() < deadline:
+                fresh = daemon("status")
+                if fresh["state"] == "running": break
+                time.sleep(.05)
+            self.assertEqual(fresh["state"], "running")
+            self.assertNotEqual(fresh["run_epoch"], status["run_epoch"])
+            self.assertTrue((registry / "manager").is_file())
+            print("Verified", system, status["service_level"], "service and cold registry recovery", flush=True)
+        else:
+            self.assertEqual((status["service_level"], status["service_reason"]), ("manual", "manager_unavailable"))
+        stopped = daemon("stop")
+        self.assertTrue(stopped["manual_stop"])
+        if definition: self.assertFalse(Path(definition["path"]).exists())
+        again = subprocess.run(install, env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        ensured = daemon("ensure")
+        self.assertEqual((ensured["state"], ensured["manual_stop"]), ("stopped", True))
+
     def test_real_packages(self):
         if DIST is None:
             self.skipTest("pass --dist and --commit to test real package outputs")
@@ -1159,7 +1236,11 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
                         self.assertEqual(archive.getmember("mobterm-cli").mode, 0o755)
                         binary = archive.extractfile("mobterm-cli").read()
                         metadata = json.load(archive.extractfile("build-info.json"))
-                        self.assertEqual(metadata, dict(version=DIST_VERSION, commit=COMMIT, os=system, arch=arch, install_index=1))
+                        self.assertEqual(metadata, dict(version=DIST_VERSION, commit=COMMIT, os=system, arch=arch, install_index=1, runtime_install=1))
+                    # A foreign image cannot be launched by this host. Exercise
+                    # archive placement with a legacy package and check launch
+                    # with the native, unchanged release archive below.
+                    self.legacy_package(path)
                     self.run_install("--version", DIST_VERSION)
                     self.assertEqual(self.destination.read_bytes(), binary)
                     self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)

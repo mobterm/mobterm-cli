@@ -298,7 +298,7 @@ bounded nonce cache covers the current epoch and survives reconnects within
 it. The relay cannot sign a receipt. Read the [presence contract](runtime-presence-v1.md).
 
 Explicit per-Pair grants select ordinary reply, Codex append, runtime version
-and notification body operations through [business wire v1](runtime-business-v1.md).
+installation inventory, Doctor, notification delivery and body operations through [business wire v1](runtime-business-v1.md).
 The authenticated running process advertises its supported operations through
 a versioned local status exchange before a new business grant is accepted.
 Requests and receipts use independent HKDF/AES-GCM domains; business plaintext
@@ -322,6 +322,15 @@ requires current cloud authorization and rechecks the local grant and epoch
 under the same lock used for Pair revocation and body eviction. Only bytes from
 the matching event and envelope are included in the encrypted page receipt.
 The original body expiry applies to every page.
+
+A Pair with `management.doctor/v1` can inspect the host and select an action
+offered by Doctor for an existing managed integration. A repair must match
+the host-derived target, plan digest and current ownership checks. The
+logical claim binds the confirmed input to the original Pair and installation.
+The host rechecks connector authority before entering the mutation lock, then
+checks local grant, run epoch, stop intent and the expiry at the write.
+Only inspection and the original operation query are appropriate after a
+possible write whose receipt was lost.
 
 ### Local uninstall authority
 
@@ -350,3 +359,13 @@ A verified cancellation of an unstarted operation invalidates older plan
 digests under the same exclusive installation lock. Presence or absence of
 the executable alone cannot resolve an interrupted action.
 See [uninstall](install.md#uninstall).
+
+
+A `notification.source/v1` read joins the original notification evidence
+to its Pair and installation before probing its exact terminal. The
+`agent.interaction/v1` grant permits a human response to a named native
+question or form. It preserves the original Agent policy, waiter, target,
+expiry, answer schema, Decision identity and action-specific HMAC. Native
+tool execution approvals and grouped decisions remain on the original
+Agent. The host records the selected Decision and its source fingerprint
+under the same native CAS lock used by trusted SSH.

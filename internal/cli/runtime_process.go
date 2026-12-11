@@ -185,6 +185,13 @@ func runtimeEnvironment(s Store) []string {
 			environment = append(environment, name+"="+v)
 		}
 	}
+	// A supervised integration resolves the same account-selected Agent roots
+	// as its installer. Relative roots would acquire a new meaning under /.
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		if path := os.Getenv(name); safeUninstallPath(path) && strings.IndexFunc(path, func(c rune) bool { return c < 32 || c == 127 }) < 0 {
+			environment = append(environment, name+"="+path)
+		}
+	}
 	// Go on macOS uses the platform verifier by default. Keep an explicit
 	// custom CA opt-in, without inheriting unrelated runtime debug settings.
 	for _, opt := range strings.Split(os.Getenv("GODEBUG"), ",") {
@@ -224,14 +231,37 @@ func serveRuntimeLoop(ctx context.Context, s Store, key, epoch, service string, 
 		if initial.ServiceToken != service || initial.ManualStop {
 			return errServiceInactive
 		}
-		if initial.Recovery.StartedAt != 0 {
+		// A cold boot can lose the entire executable inventory. Serialize its
+		// reconstruction with upgrades before taking the scope management lock.
+		// The original launch already published a session registration while
+		// its parent holds these locks and waits for readiness.
+		cold := false
+		if serviceDefinition(initial, service) != nil {
+			dir, e := runtimeRegistryPath(initial.Executable)
+			if e != nil {
+				return errServiceInactive
+			}
+			_, e = os.Lstat(filepath.Join(dir, "session-"+service))
+			cold = errors.Is(e, os.ErrNotExist)
+		}
+		if initial.Recovery.StartedAt != 0 || cold {
 			check, cancel := context.WithTimeout(ctx, 3*time.Second)
+			releaseRegistry := func() {}
+			if cold {
+				_, release, e := lockRuntimeRegistry(check, initial.Executable)
+				if e != nil {
+					cancel()
+					return errServiceAdmissionPending
+				}
+				releaseRegistry = release
+			}
 			unlock, e := lockFile(check, filepath.Join(filepath.Dir(runtimeStateFile(s, key)), ".control"))
 			cancel()
 			if e != nil {
+				releaseRegistry()
 				return errServiceAdmissionPending
 			}
-			return startAndServeRuntime(ctx, s, key, epoch, service, ready, unlock)
+			return startAndServeRuntime(ctx, s, key, epoch, service, ready, func() { unlock(); releaseRegistry() })
 		}
 	}
 	return startAndServeRuntime(ctx, s, key, epoch, service, ready, func() {})

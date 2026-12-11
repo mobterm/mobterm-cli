@@ -106,6 +106,9 @@ func quickStatus(ctx context.Context, s Store, id quickResultIdentity, stop bool
 		if !sameQuickProcess(r.Worker, r.WorkerBirth) {
 			r.State = "unknown"
 		} else if stop {
+			if err := runtimeBusinessClaim(ctx, s); err != nil {
+				return empty, err
+			}
 			r.Stop = true
 			if err := r.save(s); err != nil {
 				return empty, err

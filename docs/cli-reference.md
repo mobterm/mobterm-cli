@@ -131,6 +131,25 @@ mobterm-cli daemon restart --origin https://api.example.invalid --json
 mobterm-cli daemon stop --origin https://api.example.invalid --json
 ```
 
+Installed builds advertising `runtime_persistent_service_protocols:[1]` accept the
+local installer’s `daemon adopt-install --origin HTTPS_ORIGIN --json`. A
+manually stopped scope can request an administrator-owned definition through
+`daemon prepare-system --origin HTTPS_ORIGIN --json`. The plan contains
+`system_service.path`, `definition`, `uid` and `sha256`. Administrator registration
+and cleanup are separate actions described in the [installation guide](install.md#administrator-provisioned-boot-service).
+These two operations require local arguments. They accept no stdin frame.
+
+On status, `service_level` reports `boot`, `login`, `session` (legacy service)
+or `manual`. Optional `policy_source` records install, explicit enable, disable
+or administrator selection (`install`, `explicit`, `disabled`, `administrator`).
+An older record may omit the source. `service_reason` reports a missing manager,
+unconfirmed linger, disabled service or pending administrator registration where
+applicable. Older clients can continue decoding `supervision_mode`.
+
+After a paired service stop or restart, trusted SSH can read the saved operation
+using `daemon maintenance-status --stdin-frame --json`. Supply the same Pair ID
+and frozen lifecycle frame. See [installed service maintenance](runtime-business-v1.md#installed-service-maintenance).
+
 The JSON result has `v`, `api_url`, `installation_id`, `runtime_id`,
 `run_epoch`, `stop_generation`, `manual_stop`, `installed_version` and
 `state`. A verified running child also supplies `running_version` and an optional `relay_connected` socket hint.

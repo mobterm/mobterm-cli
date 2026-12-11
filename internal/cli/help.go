@@ -31,7 +31,7 @@ func replyHelp(name, summary string) helpTopic {
 
 var helpGroups = []helpGroup{
 	{"Common commands", []helpTopic{
-		{name: "doctor", summary: "Diagnose this installation and review scoped repairs.", usage: "[--scope MODULE] [--agent NAME] [--pair ID] [--offline] [--deep] [--json | --report]\n[--scope MODULE] [--agent NAME] --fix\n--fix --stdin-frame\n--protocol", human: true, example: "doctor --scope network"},
+		{name: "doctor", summary: "Diagnose this installation and review scoped repairs.", usage: "[--scope MODULE] [--agent NAME] [--pair ID] [--offline] [--deep] [--json | --report]\n[--scope MODULE] [--agent NAME] --fix\n--fix --stdin-frame\n--operation send|status --stdin-frame\n--protocol", human: true, example: "doctor --scope network"},
 		{name: "status", summary: "Show pairing and Agent integration status.", usage: "[--pair ID] [--json]\n--installation-json [--read-only]\n--agents-json", human: true, example: "status --agents-json"},
 		{name: "hooks", summary: "Manage Agent integrations.", children: []helpTopic{
 			{name: "install", summary: "Write the hook configuration for one Agent.", usage: "--agent NAME [--finish-pending] [--json]", human: true, example: "hooks install --agent codex"},
@@ -45,10 +45,12 @@ var helpGroups = []helpGroup{
 		{name: "help", summary: "Show help for a command or subcommand.", usage: "[command [subcommand]]", example: "help hooks install"},
 	}},
 	{"Maintenance", []helpTopic{
-		{name: "daemon", summary: "Manage the optional per-installation runtime.", children: []helpTopic{
+		{name: "daemon", summary: "Manage the per-installation runtime.", children: []helpTopic{
 			{name: "status", summary: "Read the current local process and stop intent.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "start", summary: "Explicitly start the current user's runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
-			{name: "enable-supervision", summary: "Opt in to recovery in this user session.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
+			{name: "adopt-install", summary: "Apply the installed package’s local service policy.", usage: "--origin HTTPS_ORIGIN --json"},
+			{name: "prepare-system", summary: "Prepare a fixed-account definition for an administrator after an explicit stop.", usage: "--origin HTTPS_ORIGIN --json"},
+			{name: "enable-supervision", summary: "Enable local service recovery for this scope.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "disable-supervision", summary: "Return to on-demand startup.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "ensure", summary: "Start only when the runtime is not manually stopped.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "stop", summary: "Persist the stop intent and stop the verified runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
@@ -58,6 +60,7 @@ var helpGroups = []helpGroup{
 			{name: "revoke", summary: "Withdraw local runtime authorization for a pair.", usage: "--stdin-frame --json"},
 		}},
 		{name: "outbox", summary: "Inspect or retry queued notifications.", children: []helpTopic{
+			{name: "operation", summary: "Apply or recover one paired notification operation.", usage: "send|sync|status --stdin-frame"},
 			{name: "status", summary: "Show the local delivery queue.", usage: "[--pair ID] [--json]", example: "outbox status --json"},
 			{name: "flush", summary: "Retry pending deliveries.", usage: "[--pair ID] [--json]", example: "outbox flush --pair PAIR_ID"},
 			{name: "refresh", summary: "Refresh delivery receipts.", usage: "[--pair ID] [--json]", example: "outbox refresh --pair PAIR_ID"},

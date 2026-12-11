@@ -56,6 +56,20 @@ const finishPendingInstall = "finish_pending_install"
 var errNoPendingInstall = errors.New("no pending hook installation to finish")
 
 func (s Store) lockHookChange(ctx context.Context, agent, component string, finishOnly bool) (func(), error) {
+	unlock, err := s.lockHookStore(ctx, agent, component, finishOnly)
+	if err != nil {
+		return nil, err
+	}
+	if gate, ok := ctx.Value(integrationGateKey{}).(func() error); ok {
+		if err := gate(); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
+	return unlock, nil
+}
+
+func (s Store) lockHookStore(ctx context.Context, agent, component string, finishOnly bool) (func(), error) {
 	if !finishOnly {
 		return s.lock(ctx)
 	}
@@ -104,6 +118,29 @@ func finishPendingHooks(ctx context.Context, s Store, agent, executable string) 
 		return nil
 	}
 	return errNoPendingInstall
+}
+
+func changeManagedHooks(ctx context.Context, s Store, agent, action string, finishOnly bool, executable string) (map[string]any, error) {
+	var err error
+	if finishOnly {
+		err = finishPendingHooks(ctx, s, agent, executable)
+	} else {
+		err = changeHooks(ctx, s, agent, action, "", executable, true)
+	}
+	receipt := map[string]any{"v": 1, "agent": agent, "action": action, "ok": err == nil}
+	if finishOnly && err == nil {
+		receipt["recovered"] = true
+	}
+	if !finishOnly && err == nil && action == "install" && (agent == "opencode" || agent == "pi") {
+		receipt["activation"] = "restart_required"
+	}
+	if !finishOnly && err == nil && action == "install" && agent == "codex" {
+		var record HookRecord
+		if s.readJSON("hooks-codex.json", &record) == nil && (record.CodexNative != "" || record.CodexJSON != "") {
+			receipt["activation"] = "native_review_required"
+		}
+	}
+	return receipt, err
 }
 
 func changeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {

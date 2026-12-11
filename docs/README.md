@@ -6,7 +6,7 @@
 | --- | --- |
 | Install on a remote host, upgrade, or remove the CLI | [Installation](install.md) |
 | Pair a connection, activate an Agent, or diagnose a missing notification | [Usage and troubleshooting](usage.md) |
-| Enable the optional Runtime, check its health or recover a connection | [Remote Runtime](usage.md#optional-remote-runtime) |
+| Manage the Runtime, check its service level or recover a connection | [Remote Runtime](usage.md#optional-remote-runtime) |
 | Find a command or interpret its output and timeouts | [CLI reference](cli-reference.md) |
 | Check an Agent version, session mode, or navigation requirement | [Agent compatibility](compatibility.md) |
 | Check which approvals, questions and replies an Agent supports | [Native interaction support](native-interactions.md) |

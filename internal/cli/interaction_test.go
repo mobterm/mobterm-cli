@@ -32,6 +32,11 @@ func interactionTestSetup(t *testing.T) (Store, API, []Pair, InteractionRecord) 
 }
 func interactionTestSetupWithApprovals(t *testing.T, openCodeAllowed bool) (Store, API, []Pair, InteractionRecord) {
 	t.Helper()
+	return interactionTestSetupWithServer(t, openCodeAllowed, false)
+}
+
+func interactionTestSetupWithServer(t *testing.T, openCodeAllowed, secure bool) (Store, API, []Pair, InteractionRecord) {
+	t.Helper()
 	claudeNotifyEnvironment(t)
 	s := testStore(t)
 	id, e := s.installation()
@@ -52,10 +57,18 @@ func interactionTestSetupWithApprovals(t *testing.T, openCodeAllowed bool) (Stor
 	p2 := p
 	p2.PairID = "pair_fixture_000000000000000002"
 	pairs := []Pair{p, p2}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serve := httptest.NewServer
+	if secure {
+		serve = httptest.NewTLSServer
+	}
+	server := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pair := pairs[0]
 		if strings.Contains(r.URL.Path, pairs[1].PairID) {
 			pair = pairs[1]
+		}
+		if secure && r.URL.Path == "/v1/pairs/"+pair.PairID {
+			printJSON(w, map[string]any{"status": "active", "pair_id": pair.PairID, "installation_id": pair.InstallationID})
+			return
 		}
 		if strings.HasSuffix(r.URL.Path, "interaction-capabilities") {
 			printJSON(w, interactionTestGrant(pair))

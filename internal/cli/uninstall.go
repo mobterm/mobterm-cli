@@ -247,6 +247,23 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 		}
 		return p.uninstallPlan
 	}
+	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok {
+		if g.Capability != runtimeLifecycleCapability || q.Mode != "standard" || !q.RetireRoutes || !ownsUninstallScope(s, g, p) {
+			return reject("blocked", "runtime_shared_installation")
+		}
+		if err := refreshRuntimeBusinessGrant(ctx, s, API{Client: client}); err != nil {
+			return reject("blocked", "runtime_cloud_grant_unconfirmed")
+		}
+		unlock, err := s.lock(ctx)
+		if err != nil {
+			return reject("blocked", "configuration_busy")
+		}
+		err = runtimeBusinessClaim(ctx, s)
+		unlock()
+		if err != nil {
+			return reject("blocked", "runtime_capability_not_authorized")
+		}
+	}
 	if p.purge == nil {
 		// Installer checks this marker while holding the same directory lock.
 		// It survives a crash and prevents an accidental reinstall mid-operation.

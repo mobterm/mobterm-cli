@@ -270,7 +270,7 @@ func TestDoctorNativeRepairRespectsNewDisabledSettings(t *testing.T) {
 	if err := os.WriteFile(settings, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	got := applyDoctorPlan(t.Context(), s, exe, c, p, req)
+	got := applyDoctorPlan(t.Context(), s, exe, c, p, req, nil)
 	if got.Status != "stale" {
 		t.Fatal(got)
 	}
@@ -285,7 +285,7 @@ func TestDoctorNativeRepairRespectsNewDisabledSettings(t *testing.T) {
 		t.Fatal(r)
 	}
 	req.Plan = r.Actions[0].Plan
-	got = applyDoctorPlan(t.Context(), s, exe, c, p, req)
+	got = applyDoctorPlan(t.Context(), s, exe, c, p, req, nil)
 	if got.Status != "manual_required" {
 		t.Fatal(got)
 	}
@@ -369,7 +369,7 @@ func TestDoctorInstallationGeneration(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer unlock()
-					go func() { done <- applyDoctorPlan(t.Context(), s, exe, c, probe, req) }()
+					go func() { done <- applyDoctorPlan(t.Context(), s, exe, c, probe, req, nil) }()
 					// The old plan passed preflight and now owns the store
 					// lock, but cannot yet enter the config write section.
 					for doctorLock(s).Reason != "store_busy" {
@@ -400,7 +400,7 @@ func TestDoctorInstallationGeneration(t *testing.T) {
 				if current.Target == req.Target {
 					t.Fatal("replaced identity retained target")
 				}
-				got := applyDoctorPlan(t.Context(), s, exe, c, probe, req)
+				got := applyDoctorPlan(t.Context(), s, exe, c, probe, req, nil)
 				if got.Status != "stale" {
 					t.Fatalf("obsolete plan %+v", got)
 				}
@@ -410,7 +410,7 @@ func TestDoctorInstallationGeneration(t *testing.T) {
 				}
 				req = current
 			}
-			got := applyDoctorPlan(t.Context(), s, exe, c, probe, req)
+			got := applyDoctorPlan(t.Context(), s, exe, c, probe, req, nil)
 			if got.Status != "manual_required" {
 				t.Fatal(got)
 			}

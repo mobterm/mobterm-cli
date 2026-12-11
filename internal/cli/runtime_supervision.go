@@ -39,6 +39,12 @@ type runtimeRecovery struct {
 }
 
 func validRuntimeSupervision(r runtimeRecord) bool {
+	if r.PolicySource != "" && r.PolicySource != "install" && r.PolicySource != "explicit" && r.PolicySource != "disabled" && r.PolicySource != "administrator" {
+		return false
+	}
+	if d := r.Definition; d != nil && (d.Token == "" || d.Token != r.ServiceToken && d.Token != r.RetiredService || !bodyHashPattern.MatchString(d.Hash)) {
+		return false
+	}
 	for _, id := range []string{r.SupervisionRevision, r.ServiceToken, r.RetiredService} {
 		if id != "" && !opaqueID.MatchString(id) {
 			return false
@@ -134,6 +140,34 @@ func admitSupervisedRuntime(ctx context.Context, s Store, key, token string) (ru
 	if r.Recovery.StartedAt != 0 && checkRuntimeInstallerGuard(bin) != nil {
 		return r, errServiceAdmissionPending
 	}
+	if d := serviceDefinition(r, token); d != nil {
+		if _, err := verifyRuntimeDefinition(d); err != nil {
+			return r, errServiceInactive
+		}
+		dir, err := runtimeRegistryPath(bin)
+		if err != nil {
+			return r, errServiceAdmissionPending
+		}
+		if _, err = os.Lstat(filepath.Join(dir, "session-"+token)); errors.Is(err, os.ErrNotExist) {
+			// Rebuild volatile registrations from the installed image, durable
+			// account record and exact manager definition after a cold start.
+			if _, err = verifiedUpgradeImage(bin); err != nil {
+				return r, errServiceInactive
+			}
+			if err = ensureDir(dir, true); err != nil || doctorDirectory(filepath.Dir(dir)) != nil || doctorDirectory(dir) != nil {
+				return r, errServiceAdmissionPending
+			}
+			if err = rememberRuntimeBinary(s, bin); err != nil {
+				return r, errServiceAdmissionPending
+			}
+			if err = sessionRegistration(s, key, r, token, 0, "", d.Hash); err != nil {
+				return r, errServiceAdmissionPending
+			}
+			if err = checkRuntimeInstallerGuard(bin); err != nil {
+				return r, errServiceAdmissionPending
+			}
+		}
+	}
 	if !r.Recovery.accept(time.Now().Unix()) {
 		r.Generation++
 		if err = saveRuntimeRecord(s, key, r); err != nil {
@@ -223,7 +257,7 @@ func runtimeSupervisionBackend(ctx context.Context) string {
 			return "launchd"
 		}
 	case "linux":
-		if _, err := os.Stat("/usr/bin/systemd-run"); err == nil && runtimeManagerCommand(c, "/usr/bin/systemctl", "--user", "show", "--property=Version").Run() == nil {
+		if runtimeManagerCommand(c, "/usr/bin/systemctl", "--user", "show", "--property=Version").Run() == nil {
 			return "systemd"
 		}
 	}
@@ -252,7 +286,22 @@ func servicePlist(s Store, key string, r runtimeRecord) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>`)
 	b.WriteString(runtimeServiceLabel(r.ServiceToken))
-	b.WriteString(`</string><key>AbandonProcessGroup</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>ProgramArguments</key><array>`)
+	b.WriteString(`</string>`)
+	if r.PolicySource == "administrator" {
+		name, err := systemServiceUser()
+		if err != nil {
+			return nil, err
+		}
+		v, err := serviceXMLText(name)
+		if err != nil {
+			return nil, err
+		}
+		b.WriteString("<key>UserName</key><string>" + v + "</string>")
+	}
+	if r.PolicySource != "" {
+		b.WriteString(`<key>RunAtLoad</key><true/>`)
+	}
+	b.WriteString(`<key>AbandonProcessGroup</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>ProgramArguments</key><array>`)
 	for _, arg := range []string{r.Executable, "daemon", "supervised", key, r.ServiceToken} {
 		v, err := serviceXMLText(arg)
 		if err != nil {
@@ -280,33 +329,50 @@ func startDesiredRuntime(ctx context.Context, s Store, key string, r *runtimeRec
 	definitionHash := ""
 	label := runtimeServiceLabel(r.ServiceToken)
 	var cmd *exec.Cmd
-	switch runtimeSupervisionBackend(ctx) {
-	case "systemd":
-		args := []string{"--user", "--quiet", "--collect", "--no-block", "--unit=" + label, "--description=" + label,
-			"--property=Type=notify", "--property=WatchdogSec=30s", "--property=TimeoutStopSec=3s", "--property=KillMode=process",
-			"--property=Restart=on-failure", "--property=RestartSec=5s", "--property=OOMPolicy=continue", "--property=StartLimitIntervalSec=60s", "--property=StartLimitBurst=5",
-			"--property=StandardOutput=null", "--property=StandardError=null"}
-		for _, v := range runtimeEnvironment(s) {
-			args = append(args, "--setenv="+v)
-		}
-		if strings.ContainsAny(r.Executable, "%$\n\r") {
-			return nil, errors.New("runtime_service_path_invalid")
-		}
-		args = append(args, "--", r.Executable, "daemon", "supervised", key, r.ServiceToken)
-		cmd = runtimeManagerCommand(ctx, "/usr/bin/systemd-run", args...)
-	case "launchd":
-		b, err := servicePlist(s, key, *r)
-		if err != nil {
+	backend := runtimeSupervisionBackend(ctx)
+	persistent := r.PolicySource != "" && officialInstallPath(r.Executable) && backend != "unavailable"
+	if persistent {
+		if err := installRuntimeDefinition(ctx, s, key, r); err != nil {
 			return nil, err
 		}
-		definitionHash = digest(string(b))
-		path := runtimePlist(s, key, r.ServiceToken)
-		if err = atomicWrite(path, b, 0600); err != nil {
-			return nil, err
+		definitionHash = r.Definition.Hash
+		if backend == "launchd" {
+			cmd = runtimeManagerCommand(ctx, "/bin/launchctl", "bootstrap", sessionDomain(), r.Definition.Path)
+		} else {
+			if runtimeManagerCommand(ctx, "/usr/bin/systemctl", "--user", "daemon-reload").Run() != nil {
+				return nil, errors.New("runtime_service_reload_unconfirmed")
+			}
+			cmd = runtimeManagerCommand(ctx, "/usr/bin/systemctl", "--user", "--no-block", "start", label+".service")
 		}
-		cmd = runtimeManagerCommand(ctx, "/bin/launchctl", "bootstrap", sessionDomain(), path)
-	default:
-		return nil, errors.New("runtime_supervision_unavailable")
+	} else {
+		switch backend {
+		case "systemd":
+			args := []string{"--user", "--quiet", "--collect", "--no-block", "--unit=" + label, "--description=" + label,
+				"--property=Type=notify", "--property=WatchdogSec=30s", "--property=TimeoutStopSec=3s", "--property=KillMode=process",
+				"--property=Restart=on-failure", "--property=RestartSec=5s", "--property=OOMPolicy=continue", "--property=StartLimitIntervalSec=60s", "--property=StartLimitBurst=5",
+				"--property=StandardOutput=null", "--property=StandardError=null"}
+			for _, v := range runtimeEnvironment(s) {
+				args = append(args, "--setenv="+v)
+			}
+			if strings.ContainsAny(r.Executable, "%$\n\r") {
+				return nil, errors.New("runtime_service_path_invalid")
+			}
+			args = append(args, "--", r.Executable, "daemon", "supervised", key, r.ServiceToken)
+			cmd = runtimeManagerCommand(ctx, "/usr/bin/systemd-run", args...)
+		case "launchd":
+			b, err := servicePlist(s, key, *r)
+			if err != nil {
+				return nil, err
+			}
+			definitionHash = digest(string(b))
+			path := runtimePlist(s, key, r.ServiceToken)
+			if err = atomicWrite(path, b, 0600); err != nil {
+				return nil, err
+			}
+			cmd = runtimeManagerCommand(ctx, "/bin/launchctl", "bootstrap", sessionDomain(), path)
+		default:
+			return nil, errors.New("runtime_supervision_unavailable")
+		}
 	}
 	if err := sessionRegistration(s, key, *r, r.ServiceToken, 0, "", definitionHash); err != nil {
 		return nil, err
@@ -359,12 +425,21 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 	var result serviceInspection
 	label := runtimeServiceLabel(token)
 	unverified := errors.New("runtime_service_unverified")
+	record, e := readRuntimeRecord(s, key)
+	if e != nil {
+		return result, unverified
+	}
+	def := serviceDefinition(record, token)
 	if platformOS == "linux" {
-		cmd := runtimeManagerCommand(ctx, "/usr/bin/systemctl", "--user", "show", label+".service", "--property=LoadState,MainPID,Transient,Description")
+		domain := "--user"
+		if def != nil && def.System {
+			domain = "--system"
+		}
+		cmd := runtimeManagerCommand(ctx, "/usr/bin/systemctl", domain, "show", label+".service", "--property=LoadState,MainPID,Transient,Description,FragmentPath")
 		out := &limitBuffer{limit: 4096}
 		cmd.Stdout = out
 		err := cmd.Run()
-		fields := strings.Fields(string(out.Bytes()))
+		fields := strings.Split(strings.TrimSpace(string(out.Bytes())), "\n")
 		for _, field := range fields {
 			if field == "LoadState=not-found" {
 				return result, nil
@@ -393,12 +468,20 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 				pidKnown = true
 			}
 		}
-		if !result.exists || !owned || !transient || !pidKnown {
+		matched := transient
+		if def != nil {
+			matched = !transient && strings.Contains("\n"+string(out.Bytes()), "\nFragmentPath="+def.Path+"\n")
+		}
+		if !result.exists || !owned || !matched || !pidKnown {
 			return result, unverified
 		}
 		return result, nil
 	}
-	cmd := runtimeManagerCommand(ctx, "/bin/launchctl", "print", sessionDomain()+"/"+label)
+	domain := sessionDomain()
+	if def != nil && def.System {
+		domain = "system"
+	}
+	cmd := runtimeManagerCommand(ctx, "/bin/launchctl", "print", domain+"/"+label)
 	out := &limitBuffer{limit: 65536}
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -415,8 +498,15 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 			continue
 		}
 		field := strings.TrimSpace(line)
-		if field == "path = "+runtimePlist(s, key, token) {
-			validPath = true
+		if path, ok := strings.CutPrefix(field, "path = "); ok {
+			expected := runtimePlist(s, key, token)
+			if def != nil {
+				expected = def.Path
+			}
+			// launchd canonicalizes the two Darwin temporary-directory aliases.
+			if nativeRealParents(path) == nil && nativeRealParents(expected) == nil && sameInstalledPath(path, expected) {
+				validPath = true
+			}
 		}
 		if v, ok := strings.CutPrefix(field, "pid = "); ok {
 			n, e := strconv.Atoi(v)
@@ -461,6 +551,22 @@ func verifiedRuntimeServiceFiles(s Store, key string, r runtimeRecord, token str
 		}
 		files.marker = marker
 	}
+	if d := serviceDefinition(r, token); d != nil {
+		stamp, err := verifyRuntimeDefinition(d)
+		if errors.Is(err, os.ErrNotExist) {
+			return files, nil
+		}
+		if err != nil {
+			return files, err
+		}
+		if !d.System && platformOS == "linux" {
+			if _, err = verifyEnableLink(d.Path); err != nil {
+				return files, err
+			}
+		}
+		files.definition, files.definitionStamp = d.Path, stamp
+		return files, nil
+	}
 	if platformOS == "darwin" {
 		path := runtimePlist(s, key, token)
 		stamp, e := privateDataStamp(path)
@@ -488,15 +594,36 @@ func removeRuntimeService(ctx context.Context, s Store, key string, r runtimeRec
 	if err != nil {
 		return err
 	}
-	if st.exists {
-		if files.marker == "" {
-			return errors.New("runtime_service_scope_unverified")
+	if d := serviceDefinition(r, token); d != nil && d.System {
+		if st.exists || files.definition != "" {
+			return errors.New("runtime_service_administrator_required")
 		}
-		if st.pid != 0 {
-			birth, e := processIdentity(st.pid)
-			if e != nil || files.registration.PID != st.pid || birth != files.registration.Birth || !runtimeProcessImage(ctx, st.pid, r.Executable) {
-				return errors.New("runtime_service_process_unverified")
-			}
+		if files.marker != "" {
+			return os.Remove(files.marker)
+		}
+		return nil
+	}
+	// The lifetime lock can close before the manager reaps its PID. Wait
+	// briefly while image lookup and the manager's process view disagree;
+	// signal only a verified target, or unload an independently verified idle job.
+	check, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for st.exists && st.pid != 0 {
+		birth, e := processIdentity(st.pid)
+		if e == nil && files.marker != "" && files.registration.PID == st.pid && birth == files.registration.Birth && runtimeProcessImage(check, st.pid, r.Executable) {
+			break
+		}
+		if !sleepRuntime(check, 70*time.Millisecond) {
+			return errors.New("runtime_service_process_unverified")
+		}
+		st, err = inspectRuntimeService(check, s, key, token)
+		if err != nil {
+			return err
+		}
+	}
+	if st.exists {
+		if files.marker == "" && (files.definition == "" || st.pid != 0) {
+			return errors.New("runtime_service_scope_unverified")
 		}
 		label := runtimeServiceLabel(token)
 		var cmd *exec.Cmd
@@ -514,9 +641,25 @@ func removeRuntimeService(ctx context.Context, s Store, key string, r runtimeRec
 	if err != nil || current != files {
 		return errors.New("runtime_service_scope_unverified")
 	}
+	if d := serviceDefinition(r, token); d != nil && platformOS == "linux" {
+		enabled, e := verifyEnableLink(d.Path)
+		if e != nil {
+			return e
+		}
+		if enabled {
+			if e = os.Remove(runtimeEnableLink(d.Path)); e != nil {
+				return e
+			}
+		}
+	}
 	if files.definition != "" {
 		if err = os.Remove(files.definition); err != nil {
 			return err
+		}
+	}
+	if serviceDefinition(r, token) != nil && platformOS == "linux" {
+		if runtimeManagerCommand(ctx, "/usr/bin/systemctl", "--user", "daemon-reload").Run() != nil {
+			return errors.New("runtime_service_reload_unconfirmed")
 		}
 	}
 	if files.marker != "" {
@@ -549,6 +692,9 @@ func retireRuntimeService(ctx context.Context, s Store, key string, r *runtimeRe
 	current, err := readRuntimeRecord(s, key)
 	if err != nil || current.RetiredService != r.RetiredService || current.Generation != r.Generation {
 		return errors.New("runtime_intent_changed")
+	}
+	if serviceDefinition(current, current.RetiredService) != nil {
+		current.Definition = nil
 	}
 	current.RetiredService = ""
 	if err = saveRuntimeRecord(s, key, current); err == nil {

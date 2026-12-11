@@ -164,6 +164,7 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 		var caps struct {
 			Version              string   `json:"version"`
 			Protocols            []int    `json:"runtime_lifecycle_protocols"`
+			PersistentProtocols  []int    `json:"runtime_persistent_service_protocols"`
 			SupervisionProtocols []int    `json:"runtime_supervision_protocols"`
 			BusinessProtocols    []int    `json:"runtime_business_protocols"`
 			Capabilities         []string `json:"runtime_capabilities"`
@@ -172,6 +173,17 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 			return errors.New("runtime_target_incompatible_stop_first")
 		}
 		for _, scope := range running {
+			if d := scope.record.Definition; d != nil {
+				if d.System {
+					return errors.New("runtime_service_administrator_required")
+				}
+				if !slices.Contains(caps.PersistentProtocols, 1) {
+					return errors.New("runtime_target_incompatible_stop_first")
+				}
+				if enabled, err := serviceEnabled(ctx, d); err != nil || !enabled {
+					return errors.New("runtime_service_disabled_or_unverified_stop_first")
+				}
+			}
 			if scope.record.SupervisionRevision != "" && !slices.Contains(caps.SupervisionProtocols, 1) {
 				return errors.New("runtime_target_incompatible_stop_first")
 			}

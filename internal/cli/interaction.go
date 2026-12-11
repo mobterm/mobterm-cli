@@ -56,6 +56,7 @@ type InteractionOutput struct {
 	RequestID string
 }
 type InteractionRecord struct {
+	RuntimeSource        *runtimeDecisionSource  `json:"runtime_source,omitempty"`
 	LegacyApproval       *openCodeLegacyApproval `json:"legacy_approval,omitempty"`
 	PermissionGroup      string                  `json:"permission_group,omitempty"`
 	LogicalSession       string                  `json:"logical_session,omitempty"`
@@ -421,11 +422,17 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if e = approvalTarget(ctx, s, r.Locator); e != nil {
 		return nil, e
 	}
+	if e = refreshRuntimeBusinessGrant(ctx, s, api); e != nil {
+		return nil, e
+	}
 	unlock, e := s.lock(ctx)
 	if e != nil {
 		return nil, e
 	}
 	defer unlock()
+	if e = checkNativeEventGrant(ctx, s, mutation); e != nil {
+		return nil, e
+	}
 	r, e = interactionRead(s, f.RequestID)
 	if e != nil {
 		return nil, e
@@ -468,6 +475,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if r.Agent == "opencode" && f.Action == "deny" {
 		r.PermissionGroup = openCodeDispatchGroup(s, r, spec)
 	}
+	r.RuntimeSource = eventClaim(ctx, p.PairID)
 	r.Frame = &f
 	r.State = "decision_recorded"
 	if command == "release" {

@@ -281,11 +281,13 @@ func TestMessageBodyClaudeTargetAndStopOwnership(t *testing.T) {
 		return a
 	}
 	event("UserPromptSubmit", "p", "", "")
-	event("Stop", "p", "", "正文\n\n  🐱")
+	// Establish the expected occupant before the optional, 750ms Stop probe.
+	// macOS may spend that entire budget launching the newly created tmux fixture for the first time.
 	l, err := captureTarget(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	event("Stop", "p", "", "正文\n\n  🐱")
 	idle := event("Notification", "p", "", "")
 	ref := s.claudeBodies(idle, l)[p.PairID]
 	if ref == nil || ref.Digest != digest("正文\n\n  🐱") {

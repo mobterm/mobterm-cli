@@ -54,7 +54,7 @@ func (r InteractionRecord) legacyApprovalView() (ApprovalRequest, error) {
 	if r.Agent != "opencode" || r.Kind != "approval" || r.LegacyApproval == nil {
 		return ApprovalRequest{}, errors.New("invalid_approval_context")
 	}
-	v := ApprovalRequest{SharedInteraction: true, V: 3, RequestID: r.RequestID, Digest: r.LegacyApproval.Digest, Agent: r.Agent, Locator: r.Locator,
+	v := ApprovalRequest{RuntimeSource: r.RuntimeSource, SharedInteraction: true, V: 3, RequestID: r.RequestID, Digest: r.LegacyApproval.Digest, Agent: r.Agent, Locator: r.Locator,
 		ExpiresAt: r.ExpiresAt, CreatedAt: r.CreatedAt, PID: r.PID, Birth: r.Birth, ParentPID: r.ParentPID, ParentBirth: r.ParentBirth, LogicalSession: r.LogicalSession,
 		State: r.State, Pairs: r.LegacyApproval.Pairs}
 	if r.RequestJSON != "" {
@@ -86,6 +86,7 @@ func recordLegacyInteractionLocked(s Store, v ApprovalRequest, f ApprovalFrame) 
 		r.LegacyApproval.Pairs[f.PairID] != f.PolicyGeneration || !accessGenerationCurrent(s, f.PairID, f.PolicyGeneration) || (f.Action != "allow_once" && f.Action != "release") || !interactionSourceCurrent(s, r) {
 		return nil, errors.New("approval_conflict")
 	}
+	r.RuntimeSource = v.RuntimeSource
 	r.Frame = &InteractionFrame{PairID: f.PairID, DecisionID: f.DecisionID, PolicyGeneration: f.PolicyGeneration, Action: f.Action, ResponseJSON: "{}", ResponseDigest: digest("{}")}
 	r.State = "decision_recorded"
 	if f.Action == "release" {

@@ -1,7 +1,7 @@
 # Remote Runtime business wire v1
 
 This optional transport carries the existing ordinary reply v1 and Codex thread
-append v2 operations, runtime status and reads of a selected notification body through an outbound WSS connector. Trusted SSH remains
+append v2 operations, scoped Doctor inspections and repairs, installation inventory, runtime status and paired notification delivery and body reads through an outbound WSS connector. Trusted SSH remains
 available. A running process, a paired device or a presence grant alone never
 authorizes business requests. The cloud routes authenticated ciphertext; native
 authorization, source verification and final execution stay on the host.
@@ -10,7 +10,7 @@ authorization, source verification and final execution stay on the host.
 
 Installation status and `capabilities --json` advertise
 `runtime_business_protocols:[1]` and `runtime_capabilities` containing
-`agent.append/v2`, `agent.reply/v1`, `notification.body/v1` and `runtime.status/v1`. Runtime status reports the same protocol
+`agent.append/v2`, `agent.reply/v1`, `management.doctor/v1`, `management.inventory/v1`, `notification.body/v1`, `notification.delivery/v1` and `runtime.status/v1`. Runtime status reports the same protocol
 support separately from any Pair's effective grant.
 
 The existing trusted `daemon enroll --stdin-frame --json` request may additionally
@@ -43,6 +43,123 @@ of the outer tuple, AES-GCM, nonce requirements, expiry and read-journal rules
 follow the envelope below. The [status vector](../testdata/runtime-status-v1.json)
 contains independent request and receipt samples. Deploy capability support on
 the relay and host before granting it from a compatible controller.
+
+## Doctor inspection and scoped repair
+
+The `management.doctor/v1` grant uses `mobterm/runtime/doctor/1/request` and
+`mobterm/runtime/doctor/1/receipt` for HKDF info and the first AAD field.
+The host checks the current Pair and confirms this grant with the relay on
+every request. Installing a newer binary keeps existing grants intact.
+
+| Operation | Encrypted frame | Success result |
+| --- | --- | --- |
+| `inspect` | `{"v":1,"scope":"all"}` | Doctor v1 report for the host and the requesting Pair |
+| `inspect` | `{"v":1,"scope":"agent","agent":"codex"}` | Scoped Doctor v1 report for Codex, Claude, OpenCode or Pi |
+| `inspect` | `{"v":1,"scope":"agents"}` | Existing `status --agents-json` discovery, including local versions and integration health |
+| `inspect` | `{"v":1,"scope":"diagnostics"}` | Integration health, selected Pair status and its own outbox counts for the advanced maintenance page |
+| `inspect` | `{"v":1,"scope":"integrations"}` | Existing `hooks reconcile --check --json` inventory |
+| `send` or `status` | `{"v":1,"operation_id":"…","expires_at":2000000025,"repair":{…}}` | `v`, original `operation_id`, `state` and, for `completed`, original `receipt` |
+
+Use a lowercase UUID for the logical operation. Freeze the five fields of
+the selected [Doctor repair](doctor-v1.md) and the Unix-seconds execution deadline after user confirmation. A new claim must occur before the original deadline and within 30 seconds of the host check. Status carries the original deadline even after expiry. The host
+recalculates the plan from the local installation, current executable,
+owned files and their current identities. Under the same lock as the native
+write, it verifies the grant and saves the operation claim before applying
+that single plan. Check integration state independently after the receipt.
+
+When delivery is uncertain, submit a fresh authenticated `status` request for
+the original operation and repair. Status never applies a repair. `unknown`
+means that a durable claim exists without its final receipt. `not_seen`
+also leaves the outcome unconfirmed. `expired` reports that the original deadline passed and no retained claim was found. Check current configuration with
+`inspect`. An expired transport receipt, missing logical record or lost
+reply never authorizes a new send. Logical records are retained for 24 hours
+in a separate bounded private host journal, keyed to the original Pair and
+input. A trusted caller using `doctor --operation status --stdin-frame` reads
+that same result. The corresponding `send` path uses the same native claim.
+A paired `inspect` supports independent readback after a transport failure. These commands accept a length-prefixed `{"v":1,"pair_id":"…","frame":{…}}` request
+and verify the active cloud/local grant. Existing unpaired SSH/local Doctor
+commands keep their previous semantics.
+
+The [Doctor vector](../testdata/runtime-doctor-v1.json) gives synthetic
+request and receipt ciphertext, AAD and plaintext for a selected repair.
+
+## Notification source and human decisions
+
+The explicit `notification.source/v1` grant accepts only `read` and uses
+`mobterm/runtime/notification-source/1/{request,receipt}`. The inner frame
+has `v:1`, a `request` containing the original signed reply-v1 `latest`
+frame and an optional `locator`. Without a locator, the host checks the
+latest visible notice and challenges the original live observer. With a
+locator, it matches the original host-stored locator hash before resolving
+the exact existing occupant. Replacement is a structured `{"v":1,"status":"invalid"}`.
+A successful probe returns the same validated locator as the native target
+resolver. Selecting or attaching the terminal still uses the original SSH
+or Mosh session. See the [source wire vector](../testdata/runtime-notification-source-v1.json).
+
+`agent.interaction/v1` uses `mobterm/runtime/agent-interaction/1/{request,receipt}`.
+Each encrypted frame has `v:1`, `family` (`approval` or `interaction`),
+`command`, the original `event_id` and `envelope_digest`, and `request`
+containing the existing approval-v3 or interaction-v1 native frame.
+
+| Operation | Command | Native effect |
+| --- | --- | --- |
+| `inspect` | `inspect` | Read the original request and its eligible choices. |
+| `status` | `status` | Query that request. Approval receipts require the original signed status frame. |
+| `send` | `release` | Return the named request to its original terminal or Agent. |
+| `send` | `decide` or `respond` | Single-request denial, question/form answer or cancellation, or elicitation decline/cancellation. |
+
+A decision goes through the native policy, source, target, expiry and
+atomic claim checks. A Pi request still requires its native opt-in. The
+original terminal owns tool execution approvals, plan acceptance,
+OpenCode grouped actions and free-standing follow-up messages. Notification
+receipt checks use the Pair and the original envelope fingerprint saved by
+the host. Each run retains up to eight recent snapshot bindings per Pair.
+For older reminders the host can use the authenticated body, reply, visible
+notice or retained envelope. A newly recorded runtime Decision retains its
+own source fingerprint for later queries within native retention. A source
+without verifiable evidence returns `notification_source_unconfirmed`.
+
+The App stores a device-only query record before sending the Decision. It
+contains the original identity, Decision ID and any signed query proof, and
+excludes operation contents and answers. Reopening the detail queries the
+same Decision over an authorized channel, including after notification
+mute or process restart if the original Pair and host identity remain
+valid. A missing receipt leaves the outcome unconfirmed. See the
+[interaction wire vector](../testdata/runtime-agent-interaction-v1.json).
+
+## Paired notification delivery
+
+Grant `notification.delivery/v1` explicitly. The [delivery wire vector](../testdata/runtime-notification-delivery-v1.json) covers the status request and response. Both directions use the
+`mobterm/runtime/notification-delivery/1/` prefix for request and receipt
+key derivation and authentication. The host takes the Pair and destination
+from the authenticated envelope. The controller supplies no destinations,
+event contents, shell commands or credentials in the frame.
+
+| Operation | Frame | Effect |
+| --- | --- | --- |
+| `inspect` | `{"v":1}` | Read this Pair’s bounded outbox summary |
+| `send` | `v:1`, `operation_id`, `expires_at`, `action:"test"` or `"flush"` | Submit one test event or dispatch already eligible events for this Pair |
+| `sync` | Same fields with `action:"refresh"` | Query receipt updates for events already handed off |
+| `status` | The same original input, including the original deadline | Query the operation’s recorded outcome |
+
+The `send` path confirms the connector grant with
+`?purpose=notification-send` and the service enforces the Pair’s actual
+notification permission. The host invokes the ordinary Pair-authenticated
+delivery API with the original event ID and envelope. A test uses its frozen
+operation ID as source identity. API handoff, APNs acceptance and user
+confirmation remain separate states. A `sync` checks previously submitted
+events even if the Pair's push subscription is currently disabled.
+
+The operation result has `v`, `operation_id`, `state` and, for `completed`,
+a receipt with `pair_id`, `action`, and either the native `event` receipt
+or `outbox` summary. A failed native operation may include a bounded `error`
+code. The host keeps claims and receipts under the same bounds and expiry
+rules as Doctor. The trusted SSH form `outbox operation send|sync|status
+--stdin-frame` accepts the same paired wrapper as Doctor. After a lost ACK,
+query the original action. Only an authenticated host `not_seen` within the
+original deadline and unchanged authorization and run can recover the
+missing claim for the same operation. A late or missing receipt cannot
+establish physical display or authorize a second logical send.
 
 ## Read a selected notification body
 
@@ -94,8 +211,8 @@ Send UTF-8 JSON text messages, without compression, with exactly these fields:
 | `installation_id`, `pair_id` | original opaque, case-sensitive identities |
 | `credential_generation`, `grant_generation` | positive exact JSON integers |
 | `stop_generation` | nonnegative exact JSON integer |
-| `capability` | `agent.reply/v1`, `agent.append/v2`, `notification.body/v1` or `runtime.status/v1` |
-| `operation` | Agent routes accept `inspect`, `send` and `status`. Runtime status accepts `status`. Notification body accepts `read`. |
+| `capability` | One explicitly granted capability from the discovery list above |
+| `operation` | Agent and Doctor routes accept `inspect`, `send` and `status`. Installation inventory accepts `inspect`. Runtime status accepts `status`. Notification body accepts `read`. Delivery accepts `inspect`, `send`, `sync` and `status`. Source accepts `read`. Native human interaction accepts `inspect`, `send` and `status`. |
 | `issued_at`, `deadline` | positive Unix seconds; deadline is exactly 30 seconds after issuance |
 | `nonce` | canonical unpadded base64url of a fresh 12-byte cryptographic nonce |
 | `ciphertext` | canonical unpadded base64url of AES-GCM ciphertext followed by its 16-byte tag |
@@ -217,7 +334,7 @@ After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
 Per host scope, native sends, native Decision queries (inspect/status), and
-read-only runtime version/body requests have three separate admission budgets
+read-only runtime version, body and Doctor inspection requests have three separate admission budgets
 of 1,024 attempts and 4 MiB each. Each reserves response space before
 admission. Query IDs and encrypted receipts expire after ten minutes. Send
 digest tombstones survive for 24 hours. Every journal checks request identity against the other pools before admission.
@@ -253,3 +370,26 @@ capabilities until both sides advertise this protocol. Deploy the compatible rel
 schema and routes before enabling compatible clients; installing code alone is
 not deployment or user consent. Disable the business grant before rollback and
 preserve all native decisions, receipts and replay fences.
+
+
+### Managed Agent integrations
+
+A trusted Pair may separately grant `management.integrations/v1`. Its request and receipt key domains use `integrations`. A preview uses outer operation `inspect` and frame `{v:1,agent,action}`, where the agent is Codex, Claude, OpenCode or Pi (lowercase wire names) and the action is `install`, `reinstall`, `uninstall` or `finish_pending_install`. The result includes `v`, the host-generated opaque `plan` and the existing Agent `discovery` object.
+
+Use `send` once with the same fields plus the original plan, UUID `operation_id` and `expires_at` (Unix seconds, within 30 seconds). The host resolves its own executable and configuration, checks installation and ownership, and claims the operation under the native configuration lock. `status` accepts the same frozen frame to retrieve the original `completed`, `unknown`, `not_seen` or `expired` result. A completed result carries the existing hook change receipt. Applications inspect the current configuration again before presenting success. Trusted SSH can present the same identity using `hooks operation inspect|send|status --stdin-frame` with the Pair and inner frame.
+
+## Directory, account settings and existing jobs
+
+`workspace.directory/v1` admits `read` for `tmux.discovery`, `herdr.list`, `herdr.probe` and `herdr.snapshot`. The host resolves the standard tool under its service PATH. For a custom executable or tmux socket, the account owner can create `workspace-tools.json` in the CLI configuration directory with mode 0600. The optional fields are `tmux`, `herdr` (absolute paths), and `tmux_sockets` (an array of absolute socket paths). A caller can select a bound tool or socket. Each encrypted page contains its offset, total size, full SHA-256 and up to 48 KiB of bytes. The client verifies the complete directory within the 4 MiB limit. Concurrent changes to a directory may require refreshing it. Terminal attachment still uses SSH or Mosh.
+
+`management.access/v1` supports `inspect` and `restrict`. Both use the existing signed Pair-specific native access frame, including its nonce and expiry. Disabling native access or removing an existing Pi gate uses the saved operation ID and expected revision. Granting native access continues through the trusted configuration flow.
+
+`quick.result/v1` permits `status`, `cancel` and `read` on an existing job using its original identity and 32-byte result key inside the encrypted frame. A job associated with a notification destination also requires the same Pair. The host returns the native status or the original encrypted terminal output receipt, which the caller opens with the original key. Creating a new job uses the existing submission path.
+
+## Installed service maintenance
+
+A separate `management.lifecycle/v1` grant binds the same Pair, installation, credential generation and active run to service operations. Request and receipt domains use `mobterm/runtime/lifecycle/1/{request,receipt}`. An `inspect` frame has `v:1` and an `action` of `status` or `uninstall`. Status returns the verified official executable, platform, installation generation and local runtime projection. Uninstall returns the existing standard removal plan, including its native digest and route-retirement scope. A shared multi-configuration installation requires the trusted local management path.
+
+After explicit confirmation, submit `send` once with `v:1`, `action` of `stop`, `restart` or `uninstall`, `operation_id`, `installation_id`, `runtime_id`, `run_epoch`, `stop_generation` and Unix `expires_at` within 30 seconds. Uninstall also requires the preview's original operation ID and `plan_digest`. A fixed-purpose same-account worker rechecks the installed image, native state and live grant before taking the original claim. On macOS it uses a temporary one-shot launchd job. On Linux a supervised instance uses a separate transient user unit. The worker either verifies the resulting local process state or reports the unconfirmed stage.
+
+For stop and restart the worker caches the final encrypted receipt and submits it to the relay for the original request while the grant and deadline are valid. Query the original request ID after a lost acknowledgement. The `status` operation takes the frozen input and reads its durable record. Trusted SSH can query the same original record using `daemon maintenance-status --stdin-frame --json` with `{v:1,pair_id,frame}` after a stop. Starting a stopped runtime requires a trusted host action. Standard uninstall may first return `accepted`; the device owner's original retirement receipt verifies cloud withdrawal, while the exact private uninstall receipt and binary absence verify host removal.

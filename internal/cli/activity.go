@@ -121,29 +121,30 @@ type Activity struct {
 	retainedRequestState string
 }
 type StoredRun struct {
-	InstanceKey     string                    `json:"instance_key,omitempty"`
-	CodexRuntime    *codexRuntimeSource       `json:"codex_runtime,omitempty"`
-	SourceOrder     int64                     `json:"source_order,omitempty"`
-	LogicalSession  string                    `json:"logical_session,omitempty"`
-	ChildWait       *claudeChildWait          `json:"claude_child_wait,omitempty"`
-	Summary         string                    `json:"summary,omitempty"`
-	CodexRoot       bool                      `json:"codex_root_verified,omitempty"`
-	Interaction     *InteractionHint          `json:"interaction,omitempty"`
-	FirstOccurrence string                    `json:"first_occurrence,omitempty"`
-	Requests        map[string]PendingRequest `json:"requests,omitempty"`
-	Agent           string                    `json:"agent"`
-	Session         string                    `json:"session"`
-	Run             string                    `json:"run"`
-	Instance        string                    `json:"instance"`
-	Locator         Locator                   `json:"locator"`
-	Revision        int64                     `json:"revision"`
-	State           string                    `json:"state"`
-	Updated         int64                     `json:"updated"`
-	Seen            []string                  `json:"seen"`
-	Tools           map[string]RunTool        `json:"tools"`
-	Streams         map[string]string         `json:"streams"`
-	Pending         map[string]Envelope       `json:"pending"`
-	Approval        *ApprovalHint             `json:"approval,omitempty"`
+	RuntimeSnapshots map[string][]runtimeSnapshotBinding `json:"runtime_snapshots,omitempty"`
+	InstanceKey      string                              `json:"instance_key,omitempty"`
+	CodexRuntime     *codexRuntimeSource                 `json:"codex_runtime,omitempty"`
+	SourceOrder      int64                               `json:"source_order,omitempty"`
+	LogicalSession   string                              `json:"logical_session,omitempty"`
+	ChildWait        *claudeChildWait                    `json:"claude_child_wait,omitempty"`
+	Summary          string                              `json:"summary,omitempty"`
+	CodexRoot        bool                                `json:"codex_root_verified,omitempty"`
+	Interaction      *InteractionHint                    `json:"interaction,omitempty"`
+	FirstOccurrence  string                              `json:"first_occurrence,omitempty"`
+	Requests         map[string]PendingRequest           `json:"requests,omitempty"`
+	Agent            string                              `json:"agent"`
+	Session          string                              `json:"session"`
+	Run              string                              `json:"run"`
+	Instance         string                              `json:"instance"`
+	Locator          Locator                             `json:"locator"`
+	Revision         int64                               `json:"revision"`
+	State            string                              `json:"state"`
+	Updated          int64                               `json:"updated"`
+	Seen             []string                            `json:"seen"`
+	Tools            map[string]RunTool                  `json:"tools"`
+	Streams          map[string]string                   `json:"streams"`
+	Pending          map[string]Envelope                 `json:"pending"`
+	Approval         *ApprovalHint                       `json:"approval,omitempty"`
 }
 type RunIntent struct {
 	AppendOrigin   string           `json:"append_origin,omitempty"`
@@ -746,6 +747,20 @@ func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent,
 	current.Kind = intent.Kind
 	current.Payload = intent.Payload
 	current.Envelope = &e
+	if e.Kind == "state" {
+		if run, ok := db.Runs[current.Key]; ok {
+			if run.RuntimeSnapshots == nil {
+				run.RuntimeSnapshots = map[string][]runtimeSnapshotBinding{}
+			}
+			history := run.RuntimeSnapshots[e.PairID]
+			if len(history) >= 8 {
+				history = history[len(history)-7:]
+			}
+			locator, _ := json.Marshal(current.Payload.Locator)
+			run.RuntimeSnapshots[e.PairID] = append(history, runtimeSnapshotBinding{e.EventID, envelopeBodyDigest(e), digest(string(locator)), current.Payload.Interaction, current.Payload.Approval})
+			db.Runs[current.Key] = run
+		}
+	}
 	db.Intents[key] = current
 	return current, saveRuns(s, db)
 }
@@ -774,7 +789,7 @@ func enqueueRunReminder(ctx context.Context, s Store, intent RunIntent) (deliver
 	}
 	old := cloneShard(sh)
 	raw, _ := json.Marshal(intent.Payload.Locator)
-	d := delivery{Navigation: intent.Navigation, Reply: bindReply(intent.Reply, e), Body: bindBody(intent.Body, e), PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: digest(string(raw)), Created: intent.Payload.OccurredAt, Expires: e.ExpiresAt, State: "pending", Envelope: &e, Approval: intent.Payload.Approval, Interaction: intent.Payload.Interaction, InteractionChecked: e.V == 2 && e.Kind == "needs_input"}
+	d := delivery{EnvelopeDigest: envelopeBodyDigest(e), Navigation: intent.Navigation, Reply: bindReply(intent.Reply, e), Body: bindBody(intent.Body, e), PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: digest(string(raw)), Created: intent.Payload.OccurredAt, Expires: e.ExpiresAt, State: "pending", Envelope: &e, Approval: intent.Payload.Approval, Interaction: intent.Payload.Interaction, InteractionChecked: e.V == 2 && e.Kind == "needs_input"}
 	if intent.Payload.Source != nil {
 		d.VisibleSession = intent.Payload.Source.Session
 	}

@@ -20,30 +20,31 @@ import (
 )
 
 type ApprovalRequest struct {
-	SharedInteraction  bool             `json:"-"`
-	DecisionGeneration int64            `json:"decision_generation,omitempty"`
-	LogicalSession     string           `json:"logical_session,omitempty"`
-	Session            string           `json:"session,omitempty"`
-	Run                string           `json:"run,omitempty"`
-	Instance           string           `json:"instance,omitempty"`
-	NativeIdentity     string           `json:"native_identity,omitempty"`
-	V                  int              `json:"v"`
-	RequestID          string           `json:"request_id"`
-	Digest             string           `json:"digest"`
-	Agent              string           `json:"agent"`
-	OperationJSON      string           `json:"operation_json"`
-	Locator            Locator          `json:"locator"`
-	ExpiresAt          int64            `json:"expires_at"`
-	CreatedAt          int64            `json:"created_at"`
-	PID                int              `json:"pid"`
-	Birth              string           `json:"birth"`
-	ParentPID          int              `json:"parent_pid"`
-	ParentBirth        string           `json:"parent_birth"`
-	State              string           `json:"state"`
-	Pairs              map[string]int64 `json:"pairs"`
-	DecisionID         string           `json:"decision_id,omitempty"`
-	Action             string           `json:"action,omitempty"`
-	DecidingPair       string           `json:"deciding_pair,omitempty"`
+	RuntimeSource      *runtimeDecisionSource `json:"runtime_source,omitempty"`
+	SharedInteraction  bool                   `json:"-"`
+	DecisionGeneration int64                  `json:"decision_generation,omitempty"`
+	LogicalSession     string                 `json:"logical_session,omitempty"`
+	Session            string                 `json:"session,omitempty"`
+	Run                string                 `json:"run,omitempty"`
+	Instance           string                 `json:"instance,omitempty"`
+	NativeIdentity     string                 `json:"native_identity,omitempty"`
+	V                  int                    `json:"v"`
+	RequestID          string                 `json:"request_id"`
+	Digest             string                 `json:"digest"`
+	Agent              string                 `json:"agent"`
+	OperationJSON      string                 `json:"operation_json"`
+	Locator            Locator                `json:"locator"`
+	ExpiresAt          int64                  `json:"expires_at"`
+	CreatedAt          int64                  `json:"created_at"`
+	PID                int                    `json:"pid"`
+	Birth              string                 `json:"birth"`
+	ParentPID          int                    `json:"parent_pid"`
+	ParentBirth        string                 `json:"parent_birth"`
+	State              string                 `json:"state"`
+	Pairs              map[string]int64       `json:"pairs"`
+	DecisionID         string                 `json:"decision_id,omitempty"`
+	Action             string                 `json:"action,omitempty"`
+	DecidingPair       string                 `json:"deciding_pair,omitempty"`
 }
 type ApprovalFrame struct {
 	V                int    `json:"v"`
@@ -242,6 +243,9 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	if err = approvalTarget(ctx, s, r.Locator); err != nil {
 		return nil, err
 	}
+	if err = refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
+		return nil, err
+	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return nil, err
@@ -252,6 +256,9 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 			startActivityFlush(s)
 		}
 	}()
+	if err = checkNativeEventGrant(ctx, s, command != "inspect"); err != nil {
+		return nil, err
+	}
 	r, err = approvalRead(s, f.RequestID)
 	if err != nil {
 		return nil, err
@@ -274,6 +281,7 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	if command == "decide" && !nativeRequestCurrent(s, r.Agent, r.Session, r.RequestID, r.Locator, r.LogicalSession) {
 		return nil, errors.New("approval_source_changed")
 	}
+	r.RuntimeSource = eventClaim(ctx, p.PairID)
 	if r.SharedInteraction {
 		return recordLegacyInteractionLocked(s, r, f)
 	}

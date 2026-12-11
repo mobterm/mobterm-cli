@@ -15,8 +15,8 @@ the CLI can verify the original terminal, you can jump back to it from your phon
 The CLI runs on **Linux and macOS, on amd64 and arm64**. This repository
 contains the MIT-licensed Go CLI and its public protocols. The Mobterm App
 and notification service are separate components. Ordinary SSH workflows need no resident daemon.
-The [optional Remote Runtime](docs/usage.md#optional-remote-runtime) opens an outbound
-connection for separately authorized Agent replies, Codex thread appends, reads of the running daemon's version and reads of an archived notification body.
+Packages with install-time service support start the [Remote Runtime](docs/usage.md#optional-remote-runtime) locally. An enrolled runtime opens an outbound
+connection for separately authorized Agent replies, Codex thread appends, installation inventory, the running daemon's version, an archived notification body, scoped Doctor checks and repairs, and tests and recovery for the paired notification outbox.
 The host exposes no public listening port.
 
 <a name="install"></a>

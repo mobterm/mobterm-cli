@@ -18,12 +18,21 @@ const runtimeBusinessJournalLimit = 4 << 20
 type runtimeJournalKind string
 
 const (
-	runtimeSendJournal  runtimeJournalKind = ".business"
-	runtimeQueryJournal runtimeJournalKind = ".queries"
-	runtimeReadJournal  runtimeJournalKind = ".reads"
+	runtimeSendJournal      runtimeJournalKind = ".business"
+	runtimeQueryJournal     runtimeJournalKind = ".queries"
+	runtimeReadJournal      runtimeJournalKind = ".reads"
+	runtimeDirectoryJournal runtimeJournalKind = ".directory"
 )
 
-var runtimeJournals = []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal, runtimeReadJournal}
+var runtimeJournals = []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal, runtimeReadJournal, runtimeDirectoryJournal}
+
+func (k runtimeJournalKind) byteLimit() int {
+	// A 4 MiB directory encoded in 48 KiB pages uses <8 MiB of encrypted receipts.
+	if k == runtimeDirectoryJournal {
+		return 12 << 20
+	}
+	return runtimeBusinessJournalLimit
+}
 
 func (k runtimeJournalKind) retention() int64 {
 	if k != runtimeSendJournal {
@@ -46,10 +55,10 @@ type runtimeBusinessJournal struct {
 
 // Leave one quarter of each journal for another Pair. Older retained entries
 // without an owner still occupy the shared pool until their original expiry.
-func (j runtimeBusinessJournal) hasRoom(pair string) bool {
+func (j runtimeBusinessJournal) hasRoom(pair string, kind runtimeJournalKind) bool {
 	const rows = 1024
 	const reserve = 4*runtimeBusinessLimit + 4096 // concurrent maximum responses and metadata
-	const pairLimit = runtimeBusinessJournalLimit - reserve - 4096
+	pairLimit := kind.byteLimit() - reserve - 4096
 	if len(j.Attempts) >= rows {
 		return false
 	}
@@ -72,7 +81,7 @@ func (j runtimeBusinessJournal) hasRoom(pair string) bool {
 		}
 	}
 	return pairRows < rows*3/4 && pairBytes+reserve <= pairLimit &&
-		totalBytes+reserve <= runtimeBusinessJournalLimit
+		totalBytes+reserve <= kind.byteLimit()
 }
 
 func runtimeBusinessJournalPath(s Store, key string, kind runtimeJournalKind) string {
@@ -86,7 +95,7 @@ func loadRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, no
 
 func readRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, now int64) (runtimeBusinessJournal, bool, int64, error) {
 	j := runtimeBusinessJournal{V: 1, Attempts: make(map[string]runtimeBusinessAttempt)}
-	err := doctorReadJSON(runtimeBusinessJournalPath(s, key, kind), runtimeBusinessJournalLimit, &j)
+	err := doctorReadJSON(runtimeBusinessJournalPath(s, key, kind), int64(kind.byteLimit()), &j)
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
@@ -137,6 +146,9 @@ func compactRuntimeJournal(ctx context.Context, s Store, key string, now int64) 
 		failures = append(failures, err)
 		next = min(next, due)
 	}
+	for _, kind := range []runtimeJournalKind{doctorJournalKind, deliveryJournalKind, integrationJournalKind, lifecycleJournalKind} {
+		failures = append(failures, compactManagementJournal(s, key, kind, now))
+	}
 	return next, errors.Join(failures...)
 }
 
@@ -158,18 +170,30 @@ func runRuntimeJournalCleanup(ctx context.Context, s Store, key string) {
 
 func saveRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, j runtimeBusinessJournal) error {
 	raw, err := json.Marshal(j)
-	if err != nil || len(raw) > runtimeBusinessJournalLimit {
+	if err != nil || len(raw) > kind.byteLimit() {
 		return errors.New("runtime_journal_capacity")
 	}
 	return atomicWrite(runtimeBusinessJournalPath(s, key, kind), raw, 0600)
 }
 
 type runtimeBusinessGate struct {
+	TrustedLocal bool
 	Key          string
 	Envelope     runtimeBusinessEnvelope
 	Capability   string
 	Pair         Pair
 	CloudChecked time.Time
+}
+
+func (g *runtimeBusinessGate) requiresFreshGrant() bool {
+	switch g.Capability {
+	case runtimeStatusCapability:
+		return false
+	case "agent.append/v2", "agent.reply/v1":
+		return g.Envelope.Operation == "send"
+	default:
+		return true
+	}
 }
 
 type runtimeBusinessContextKey struct{}
@@ -189,7 +213,7 @@ func checkFreshRuntimeBusinessGrant(ctx context.Context, s Store) error {
 	if !ok {
 		return nil
 	}
-	if (g.Envelope.Operation == "send" || g.Capability == runtimeBodyCapability) && (g.CloudChecked.IsZero() || time.Since(g.CloudChecked) > 2*time.Second) {
+	if g.requiresFreshGrant() && (g.CloudChecked.IsZero() || time.Since(g.CloudChecked) > 2*time.Second) {
 		return errors.New("runtime_cloud_grant_unconfirmed")
 	}
 	return runtimeBusinessLocalCheck(ctx, s)
@@ -206,7 +230,7 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 	r, err := readRuntimeRecord(s, g.Key)
 	if err != nil || r.ID != g.Envelope.RuntimeID || r.Installation != g.Envelope.InstallationID ||
 		r.Epoch != g.Envelope.RunEpoch || r.Generation != g.Envelope.StopGeneration ||
-		r.CredentialGeneration != g.Envelope.CredentialGeneration || r.ManualStop {
+		r.CredentialGeneration != g.Envelope.CredentialGeneration || r.ManualStop && !(g.TrustedLocal && g.Capability == runtimeLifecycleCapability && g.Envelope.Operation == "status") {
 		return errors.New("runtime_epoch_changed")
 	}
 	p, err := replyPair(s, g.Pair.PairID)
@@ -223,7 +247,7 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 // are not one transaction; a fresh snapshot narrows that unavoidable boundary.
 func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-	if !ok || g.Envelope.Operation != "send" && g.Capability != runtimeBodyCapability {
+	if !ok || !g.requiresFreshGrant() {
 		return nil
 	}
 	r, err := readRuntimeRecord(s, g.Key)
@@ -235,6 +259,9 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	check, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	url := r.APIURL + "/runtime/v1/connect/" + r.ID + "/grants/" + g.Pair.PairID
+	if g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send" {
+		url += "?purpose=notification-send"
+	}
 	raw, err := runtimeCredentialRequest(check, api.Client, http.MethodGet, url, r.Connector, nil)
 	var grant struct {
 		PairID               string   `json:"pair_id"`
@@ -271,6 +298,45 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 	}
 	q.Capability, q.Operation = wire.Capability, wire.Operation
 	route := runtimeBusinessRoutes[q.Capability]
+	if q.Capability == runtimeAccessCapability || q.Capability == runtimeJobCapability {
+		err := parseRuntimeAccountRequest(&q, wire.Frame, e, p)
+		return q, err
+	}
+	if q.Capability == runtimeSourceCapability {
+		f, err := parseRuntimeSource(wire.Frame, p)
+		q.source = f
+		return q, err
+	}
+	if q.Capability == runtimeInteractionCapability {
+		f, err := parseRuntimeEvent(q.Operation, wire.Frame, p)
+		q.event = f
+		return q, err
+	}
+	if q.Capability == runtimeLifecycleCapability {
+		f, err := parseLifecycleFrame(q.Operation, wire.Frame)
+		q.lifecycle = f
+		return q, err
+	}
+	if q.Capability == runtimeDeliveryCapability {
+		frame, err := parseRuntimeDeliveryFrame(q.Operation, wire.Frame)
+		q.deliveryFrame = frame
+		return q, err
+	}
+	if q.Capability == runtimeWorkspaceCapability {
+		frame, err := parseWorkspaceFrame(wire.Frame)
+		q.workspace = frame
+		return q, err
+	}
+	if q.Capability == runtimeIntegrationCapability {
+		frame, err := parseIntegrationFrame(q.Operation, wire.Frame)
+		q.integration = frame
+		return q, err
+	}
+	if q.Capability == runtimeDoctorCapability {
+		frame, err := parseRuntimeDoctorFrame(q.Operation, wire.Frame)
+		q.doctorFrame = frame
+		return q, err
+	}
 	if q.Capability == runtimeBodyCapability {
 		var page struct {
 			Request json.RawMessage `json:"request"`
@@ -288,7 +354,7 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		q.bodyPage = &runtimeBodyPage{request: f, offset: *page.Offset}
 		return q, nil
 	}
-	if q.Capability == runtimeStatusCapability {
+	if q.Capability == runtimeStatusCapability || q.Capability == runtimeInventoryCapability {
 		var status struct {
 			V int `json:"v"`
 		}
@@ -352,12 +418,14 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		return fail(err)
 	}
 	deadline := time.Unix(e.Deadline, 0)
-	if q.bodyPage != nil {
+	if q.source != nil {
+		deadline = time.Unix(min(e.Deadline, q.source.Request.Expires), 0)
+	} else if q.bodyPage != nil {
 		deadline = time.Unix(min(e.Deadline, q.bodyPage.request.Expires), 0)
-	} else if q.Capability != runtimeStatusCapability {
+	} else if runtimeBusinessRoutes[q.Capability].verify != nil {
 		deadline = time.Unix(min(e.Deadline, q.Frame.Expires), 0)
 	}
-	if budget := time.Now().Add(10 * time.Second); budget.Before(deadline) {
+	if budget := time.Now().Add(10 * time.Second); q.integration == nil && q.doctorFrame == nil && budget.Before(deadline) {
 		deadline = budget
 	}
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -370,7 +438,8 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if err != nil {
 		return nil, errors.New("runtime_admission_unconfirmed")
 	}
-	if e.Operation == "send" {
+	mutation := slices.Contains([]string{"send", "sync", "cancel", "restrict"}, e.Operation)
+	if mutation {
 		err = checkUninstallFence(s)
 	}
 	if err == nil {
@@ -381,9 +450,13 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		return fail(err)
 	}
 	kind := runtimeQueryJournal
-	if e.Operation == "send" {
+	switch {
+	case mutation:
 		kind = runtimeSendJournal
-	} else if e.Capability == runtimeBodyCapability || e.Capability == runtimeStatusCapability {
+	case e.Capability == runtimeWorkspaceCapability:
+		kind = runtimeDirectoryJournal
+	case e.Capability == runtimeStatusCapability || e.Operation == "read",
+		e.Operation == "inspect" && e.Capability != runtimeLifecycleCapability && runtimeBusinessRoutes[e.Capability].verify == nil:
 		kind = runtimeReadJournal
 	}
 	j, err := loadRuntimeBusinessJournal(s, key, kind, now)
@@ -415,12 +488,12 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		if attempt.Receipt != nil {
 			return attempt.Receipt, nil
 		}
-		if rejectBusy {
+		if rejectBusy || e.Capability == runtimeLifecycleCapability && e.Operation == "send" {
 			return nil, nil
 		}
 		return fail(errors.New("runtime_delivery_unknown"))
 	}
-	if !j.hasRoom(e.PairID) {
+	if !j.hasRoom(e.PairID, kind) {
 		unlock()
 		if rejectBusy {
 			return nil, errors.New("runtime_journal_capacity")
@@ -449,13 +522,48 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	// arbitrary executables, or caller-selected native endpoints.
 	var result any
 	var operationErr error
-	if page := q.bodyPage; page != nil {
+	if q.source != nil {
+		result, operationErr = readRuntimeSource(requestCtx, s, api, p, *q.source)
+	} else if q.event != nil {
+		result, operationErr = runRuntimeEvent(requestCtx, s, api, p, *q.event)
+	} else if q.lifecycle != nil {
+		result, operationErr = handleManagedLifecycle(requestCtx, s, api, p, q.Operation, *q.lifecycle)
+		if errors.Is(operationErr, errMaintenanceDeferred) {
+			return nil, nil
+		}
+	} else if q.deliveryFrame != nil {
+		result, operationErr = handleRuntimeDelivery(requestCtx, s, api, p, q.Operation, *q.deliveryFrame)
+	} else if q.integration != nil {
+		result, operationErr = handleRuntimeIntegration(requestCtx, s, api, p, q.Operation, *q.integration)
+	} else if q.doctorFrame != nil {
+		result, operationErr = handleRuntimeDoctor(requestCtx, s, api, p, q.Operation, *q.doctorFrame)
+	} else if page := q.bodyPage; page != nil {
 		operationErr = refreshRuntimeBusinessGrant(requestCtx, s, api)
 		if operationErr == nil {
 			var body bodyResponse
 			body, operationErr = readBoundMessageBody(requestCtx, s, page.request, page.offset, runtimeBodyPageBytes)
 			result = runtimeBodyPageResponse{bodyResponse: body, Offset: page.offset}
 		}
+	} else if q.access != nil || q.jobLookup != nil {
+		operationErr = refreshRuntimeBusinessGrant(requestCtx, s, api)
+		if operationErr == nil {
+			if q.access != nil {
+				op := "configuration"
+				if q.Operation == "restrict" {
+					op = "apply"
+				}
+				result, operationErr = accessCommand(requestCtx, s, api, op, bytes.NewReader(interactionFrameBytes(q.access)))
+			} else {
+				result, operationErr = inspectExistingJob(requestCtx, s, p, q.Operation, *q.jobLookup)
+			}
+		}
+	} else if q.workspace != nil {
+		operationErr = refreshRuntimeBusinessGrant(requestCtx, s, api)
+		if operationErr == nil {
+			result, operationErr = readWorkspacePage(requestCtx, s, *q.workspace)
+		}
+	} else if q.Capability == runtimeInventoryCapability {
+		result, operationErr = inspectRuntimeInventory(requestCtx, s, api, key)
 	} else if q.Capability == runtimeStatusCapability {
 		// This code is running inside the authenticated process for this epoch.
 		// It only reports its own version and never invokes a native Agent.

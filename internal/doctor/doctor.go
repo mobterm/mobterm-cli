@@ -292,7 +292,7 @@ func Run(ctx context.Context, checks []Check, scope, target string) (Report, err
 		return Key(r.Features[i].ID, r.Features[i].Scope) < Key(r.Features[j].ID, r.Features[j].Scope)
 	})
 	r.includeBlockedFeatures()
-	r.limitOutput()
+	r.LimitOutput(MaxReportBytes)
 	return r, nil
 }
 
@@ -320,7 +320,8 @@ func (r *Report) includeBlockedFeatures() {
 	}
 }
 
-func (r *Report) limitOutput() {
+// LimitOutput preserves root causes when the transport reserves space for its wrapper.
+func (r *Report) LimitOutput(maxBytes int) {
 	if len(r.Features) > 256 {
 		r.Features = r.Features[:256]
 		r.Complete = false
@@ -329,7 +330,7 @@ func (r *Report) limitOutput() {
 		r.Actions = []Action{}
 		r.Complete = false
 	}
-	fits := func() bool { data, err := json.Marshal(r); return err == nil && len(data)+1 <= MaxReportBytes }
+	fits := func() bool { data, err := json.Marshal(r); return err == nil && len(data)+1 <= maxBytes }
 	if fits() {
 		return
 	}

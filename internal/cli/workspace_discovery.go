@@ -98,6 +98,10 @@ func discoverWorkspace(ctx context.Context, operation string, in io.Reader) (map
 			return nil, errors.New("invalid_request")
 		}
 	}
+	return q.discover(ctx, operation)
+}
+
+func (q workspaceQuery) discover(ctx context.Context, operation string) (map[string]any, error) {
 	validPath := func(s string) bool {
 		return filepath.IsAbs(s) && len(s) <= 4096 && strings.IndexFunc(s, unicode.IsControl) < 0
 	}

@@ -21,7 +21,7 @@ import (
 )
 
 func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
-	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json"} {
+	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json", "runtime-doctor-v1.json", "runtime-notification-source-v1.json", "runtime-agent-interaction-v1.json", "runtime-notification-delivery-v1.json"} {
 		t.Run(file, func(t *testing.T) { checkRuntimeBusinessVector(t, file) })
 	}
 }
@@ -45,7 +45,7 @@ func checkRuntimeBusinessVector(t *testing.T, file string) {
 	if err = json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	if file == "runtime-status-v1.json" {
+	if file != "runtime-business-v1.json" {
 		original, err := os.ReadFile(testdataDir + "/runtime-business-v1.json")
 		if err != nil {
 			t.Fatal(err)
@@ -920,7 +920,7 @@ func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {
 	for i := 0; i < 768; i++ {
 		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{PairID: pair, Digest: digest("cipher"), Recorded: 1}
 	}
-	if j.hasRoom(pair) || !j.hasRoom("second-pair") {
+	if j.hasRoom(pair, runtimeQueryJournal) || !j.hasRoom("second-pair", runtimeQueryJournal) {
 		t.Fatal("row reservations do not isolate Pairs")
 	}
 	j.Attempts = map[string]runtimeBusinessAttempt{}
@@ -929,7 +929,7 @@ func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {
 		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: 1,
 			Receipt: &runtimeBusinessEnvelope{PairID: pair, Ciphertext: strings.Repeat("a", 175000)}}
 	}
-	if j.hasRoom(pair) || !j.hasRoom("second-pair") {
+	if j.hasRoom(pair, runtimeQueryJournal) || !j.hasRoom("second-pair", runtimeQueryJournal) {
 		t.Fatal("byte reservations do not isolate Pairs")
 	}
 }

@@ -227,22 +227,22 @@ SSH installation, including when notifications are off. Keep the original job
 to check its status, read its output or stop it. Completion push uses the Pair
 and notification permission available at submission. See [background jobs](quick-command-job-v1.md).
 
-## Optional Remote Runtime
+<a name="optional-remote-runtime"></a>
 
-Start the runtime for a specific API origin from a trusted SSH session. It
-keeps running after that SSH connection closes. Starting without enrollment
-only enables local status. Each Pair separately authorizes signed online
-presence. An unavailable cloud route does not establish that the process
-has stopped. Multiple saved connections to the same installation and origin
-share one process. A manual stop affects those connections and suppresses
-automatic ensure until explicitly started again. No boot service is installed.
-For recovery after a crash, explicitly select **Recover after abnormal exit** in a
-compatible client or run `daemon enable-supervision` for the same origin. The
-next start uses the current OS user session. Changing modes on a running instance
-restarts it. If the supervised process has exited, `daemon disable-supervision`
-returns it to on-demand startup and leaves it stopped, including during a crash
-cooldown. Check `daemon status` for local readiness and the relay
-reason. An authorization pause needs a verified enrollment or credential repair.
+## Remote Runtime
+
+The current installer starts compatible packages for the installation account and
+selected API origin. A new scope starts with an empty grant set and stays local
+until enrollment. Multiple saved connections to the same scope share a process.
+Read `daemon status` for its running version, service level and relay health.
+The [installation guide](install.md#session-recovery) describes login and boot
+registration and the fallback when a user service manager is unavailable.
+
+Use `daemon stop` to persist a stop across upgrades, ensure and manager restarts.
+An explicit start clears it. Use `daemon disable-supervision` to select detached
+operation. A live scope changes mode with a restart. An exited scope stays
+stopped. Select `daemon enable-supervision` to use the applicable manager again.
+An authorization pause needs a verified enrollment or credential repair.
 A recovering process waits automatically for other configuration writers to finish.
 After a crash loop, wait for the reported cooldown to expire, refresh status
 and explicitly start. A manual stop during recovery keeps automatic recovery disabled.

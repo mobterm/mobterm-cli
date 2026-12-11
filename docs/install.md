@@ -127,21 +127,55 @@ registration from a dead process cannot block replacement. Unverifiable live
 registrations require checking and stopping the owning process before replacement. Before downgrading
 to a version without runtime support, stop each active scope explicitly.
 
-### Session recovery
+<a name="session-recovery"></a>
 
-Supervision-capable builds can use a transient systemd **user** unit on Linux or
-an explicitly loaded launchd job in the current macOS GUI login domain. Enabling
-this for a stopped scope only saves its preference. A start loads the service.
-There is no sudo, login item, system unit or linger change. A container without
-a user bus and a macOS account without a GUI domain report the manager unavailable.
-Do not depend on survival across logout, shutdown or sleep. A new login can start
-the runtime explicitly. Disable supervision before rolling back to a build without
-the feature. If a supervised scope is between restarts, stop it before upgrading.
-A recovery waiting on the configuration lock rechecks the persisted stop or
-replacement intent before it can start.
-If a previous service switch was interrupted, a subsequent stop also fences
-the pending replacement. An uninstall that cannot verify the old service
-keeps the stop intent and reports incomplete cleanup.
+### Runtime startup and service registration
+
+Packages declaring `runtime_install: 1` in their verified release metadata apply
+local runtime policy after installation. The default origin is
+`https://api.mobterm.app`. Use `--runtime-origin HTTPS_ORIGIN` when installing
+for a different environment. The unpaired runtime stays local. Older packages keep
+their original startup behavior. A new installation or user-initiated install/update
+adopts eligible local state. Status queries leave the policy alone. Explicit stop,
+recorded supervision opt-outs, maintenance fences and revoked grants survive adoption.
+
+| Host state | Registration and observed level |
+| --- | --- |
+| Linux user manager available | Private unit under the account's systemd user configuration, enabled under default.target. `boot` requires verified existing linger. Otherwise `login`. |
+| macOS GUI domain available | A persistent plist under the account’s Library/LaunchAgents. It starts at login and reports `login`. |
+| User manager unavailable | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
+| Effective UID zero | Runtime returns `unsupported`. Use the nonprivileged installation account. |
+
+The user installer leaves linger and system configuration to the host administrator.
+The service starts with a restricted environment and revalidates the installation,
+scope, current service and stop intent on each launch. The installed definition
+and its private digest survive temporary runtime directory cleanup. Stop and
+uninstall verify the manager's exact definition before removing user-owned assets.
+If a definition has changed, inspect the local changes before retrying cleanup.
+
+#### Administrator-provisioned boot service
+
+For unattended startup with a Linux system manager or macOS system launchd,
+the installation account first runs `daemon stop --origin HTTPS_ORIGIN --json`,
+then explicitly selects `daemon prepare-system --origin HTTPS_ORIGIN --json`.
+This records a new desired start and returns the proposed definition, absolute
+destination, SHA-256 and target UID. A system administrator must independently
+verify the definition, executable, accessible home/configuration, fixed non-root
+account and permissions before installing or enabling anything. Create a
+root-owned, non-group/world-writable file at the returned path. For systemd,
+reload the system manager and enable/start the named service. For launchd,
+bootstrap the plist into the system domain. Each manager runs the supervised
+foreground process under the specified account. Check `daemon status` for the
+verified service level, actual running version and local health. Account
+permissions and any encrypted home must support access before user login.
+
+The CLI keeps the root-owned definition under administrator control. Before
+replacing its executable or removing the installation, persist a stop. The
+administrator then unloads/disables the service and removes the exact definition.
+Retry the local stop or uninstall to finish pending cleanup. Manual stops fence
+previous definitions even when the administrator is unavailable. A stopped
+scope can select normal user supervision again with `enable-supervision`.
+
 See the [management commands](cli-reference.md#local-remote-runtime-management).
 
 ## Updating existing Agent integrations

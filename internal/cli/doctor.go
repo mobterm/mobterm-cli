@@ -27,9 +27,11 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 		return 0
 	}
 	var o doctorOptions
+	var operation string
 	var machine, fix, frame, report bool
 	f, err := flags("doctor", args, func(f *flag.FlagSet) {
 		f.StringVar(&o.Scope, "scope", "all", "")
+		f.StringVar(&operation, "operation", "", "")
 		f.StringVar(&o.Agent, "agent", "", "")
 		f.StringVar(&o.Pair, "pair", "", "")
 		f.BoolVar(&o.Offline, "offline", false, "")
@@ -41,7 +43,8 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 	})
 	if err != nil || f.NArg() != 0 || !slices.Contains([]string{"all", "core", "storage", "network", "pair", "agent", "workspace", "delivery", "interaction", "job"}, o.Scope) ||
 		o.Agent != "" && !interactionAgent(o.Agent) || o.Pair != "" && !opaqueID.MatchString(o.Pair) ||
-		machine && report || frame && (!fix || f.NFlag() != 2) || fix && (machine || report || o.Offline) {
+		machine && report || operation != "" && (!frame || operation != "inspect" && operation != "send" && operation != "status") ||
+		frame && (!fix && operation == "" || f.NFlag() != 2) || fix && (machine || report || o.Offline) {
 		fmt.Fprintln(diagnostic, "mobterm-cli: invalid Doctor request. See mobterm-cli doctor --help.")
 		return 1
 	}
@@ -63,6 +66,19 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 	defer cancel()
 	s, storeErr := defaultStore()
 	exe, _ := os.Executable()
+	if operation != "" {
+		if storeErr != nil {
+			fmt.Fprintln(diagnostic, "mobterm-cli: Doctor store unavailable")
+			return 1
+		}
+		result, err := doctorOperationFrame(run, s, newAPI(), operation, in)
+		if err != nil {
+			fmt.Fprintln(diagnostic, "mobterm-cli:", safeCode(err.Error()))
+			return 1
+		}
+		printJSON(out, result)
+		return 0
+	}
 	if frame {
 		var req doctorRepairRequest
 		if err := readStrictFrame(run, in, &req, 4096); err != nil || !req.valid() {
@@ -79,31 +95,10 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 		}
 		return doctorRepairExit(receipt)
 	}
-	var checks []doctor.Check
-	if storeErr != nil {
-		checks = []doctor.Check{
-			{ID: "core.environment", Scope: "host", Run: doctorEnvironment},
-			{ID: "storage.directory", Scope: "host", Run: func(context.Context) doctor.Result {
-				return doctor.Result{Status: "fail", Reason: "store_path_unavailable", Evidence: "process"}
-			}},
-		}
-		if o.Scope != "all" && o.Scope != "core" && o.Scope != "storage" {
-			checks = append(checks, doctor.Check{ID: o.Scope + ".availability", Scope: "host", Depends: []string{doctor.Key("storage.directory", "host")}, Run: func(context.Context) doctor.Result {
-				return doctor.Result{Status: "unknown", Reason: "store_path_unavailable", Evidence: "process"}
-			}})
-		}
-	} else {
-		checks = append(doctorProviders(s, newAPI(), o), doctorAgentChecks(s, exe, o)...)
-	}
-	target, _ := doctorTarget(s, exe)
-	r, err := doctor.Run(run, checks, o.Scope, target)
+	r, err := diagnose(run, s, storeErr, newAPI(), exe, o)
 	if err != nil {
 		fmt.Fprintln(diagnostic, "mobterm-cli: invalid Doctor checks")
 		return 1
-	}
-	if storeErr != nil {
-		r.Complete = false
-		r.Overall = "fail"
 	}
 	switch {
 	case report:
@@ -130,6 +125,35 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 		return 2
 	}
 	return 0
+}
+
+func diagnose(ctx context.Context, s Store, storeErr error, api API, exe string, o doctorOptions) (doctor.Report, error) {
+	var checks []doctor.Check
+	if storeErr != nil {
+		checks = []doctor.Check{
+			{ID: "core.environment", Scope: "host", Run: doctorEnvironment},
+			{ID: "storage.directory", Scope: "host", Run: func(context.Context) doctor.Result {
+				return doctor.Result{Status: "fail", Reason: "store_path_unavailable", Evidence: "process"}
+			}},
+		}
+		if o.Scope != "all" && o.Scope != "core" && o.Scope != "storage" {
+			checks = append(checks, doctor.Check{ID: o.Scope + ".availability", Scope: "host", Depends: []string{doctor.Key("storage.directory", "host")}, Run: func(context.Context) doctor.Result {
+				return doctor.Result{Status: "unknown", Reason: "store_path_unavailable", Evidence: "process"}
+			}})
+		}
+	} else {
+		checks = append(doctorProviders(s, api, o), doctorAgentChecks(s, exe, o)...)
+	}
+	target, _ := doctorTarget(s, exe)
+	r, err := doctor.Run(ctx, checks, o.Scope, target)
+	if err != nil {
+		return r, err
+	}
+	if storeErr != nil {
+		r.Complete = false
+		r.Overall = "fail"
+	}
+	return r, nil
 }
 
 // Only counts indexed by fixed protocol vocabulary cross the share boundary. Scope,

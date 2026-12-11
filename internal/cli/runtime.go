@@ -42,58 +42,64 @@ type runtimeRotation struct {
 }
 
 type runtimeRecord struct {
-	Retirement           *runtimeRetirement      `json:"retirement,omitempty"`
-	RelayConfirmation    string                  `json:"relay_confirmation,omitempty"`
-	SupervisionRevision  string                  `json:"supervision_revision,omitempty"`
-	ServiceToken         string                  `json:"service_token,omitempty"`
-	RetiredService       string                  `json:"retired_service,omitempty"`
-	Recovery             runtimeRecovery         `json:"recovery,omitzero"`
-	CredentialGeneration int64                   `json:"credential_generation,omitempty"`
-	PendingRotation      *runtimeRotation        `json:"pending_rotation,omitempty"`
-	V                    int                     `json:"v"`
-	APIURL               string                  `json:"api_url"`
-	Installation         string                  `json:"installation_id"`
-	Owner                string                  `json:"owner"`
-	ID                   string                  `json:"runtime_id"`
-	Epoch                string                  `json:"run_epoch"`
-	Generation           int64                   `json:"stop_generation"`
-	ManualStop           bool                    `json:"manual_stop"`
-	Connector            string                  `json:"connector"`
-	Grants               map[string]runtimeGrant `json:"grants"`
-	LastOperation        string                  `json:"last_operation"`
-	LastDigest           string                  `json:"last_digest"`
-	Executable           string                  `json:"executable,omitempty"`
+	PolicySource         string                    `json:"policy_source,omitempty"`
+	Definition           *runtimeServiceDefinition `json:"service_definition,omitempty"`
+	Retirement           *runtimeRetirement        `json:"retirement,omitempty"`
+	RelayConfirmation    string                    `json:"relay_confirmation,omitempty"`
+	SupervisionRevision  string                    `json:"supervision_revision,omitempty"`
+	ServiceToken         string                    `json:"service_token,omitempty"`
+	RetiredService       string                    `json:"retired_service,omitempty"`
+	Recovery             runtimeRecovery           `json:"recovery,omitzero"`
+	CredentialGeneration int64                     `json:"credential_generation,omitempty"`
+	PendingRotation      *runtimeRotation          `json:"pending_rotation,omitempty"`
+	V                    int                       `json:"v"`
+	APIURL               string                    `json:"api_url"`
+	Installation         string                    `json:"installation_id"`
+	Owner                string                    `json:"owner"`
+	ID                   string                    `json:"runtime_id"`
+	Epoch                string                    `json:"run_epoch"`
+	Generation           int64                     `json:"stop_generation"`
+	ManualStop           bool                      `json:"manual_stop"`
+	Connector            string                    `json:"connector"`
+	Grants               map[string]runtimeGrant   `json:"grants"`
+	LastOperation        string                    `json:"last_operation"`
+	LastDigest           string                    `json:"last_digest"`
+	Executable           string                    `json:"executable,omitempty"`
 }
 
 type runtimeStatus struct {
-	CleanupPending       bool     `json:"service_cleanup_pending,omitempty"`
-	ConfirmEnrollment    bool     `json:"confirm_enrollment,omitempty"`
-	SupervisionMode      string   `json:"supervision_mode,omitempty"`
-	SupervisionBackend   string   `json:"supervision_backend,omitempty"`
-	Health               string   `json:"health,omitempty"`
-	RelayReason          string   `json:"relay_reason,omitempty"`
-	RecoveryCount        int      `json:"recovery_count,omitempty"`
-	LastRecoveryAt       int64    `json:"last_recovery_at,omitempty"`
-	CooldownUntil        int64    `json:"cooldown_until,omitempty"`
-	RelayConnected       bool     `json:"relay_connected,omitempty"`
-	V                    int      `json:"v"`
-	APIURL               string   `json:"api_url"`
-	Installation         string   `json:"installation_id"`
-	ID                   string   `json:"runtime_id"`
-	Epoch                string   `json:"run_epoch"`
-	Generation           int64    `json:"stop_generation"`
-	ManualStop           bool     `json:"manual_stop"`
-	State                string   `json:"state"`
-	InstalledVersion     string   `json:"installed_version"`
-	RunningVersion       string   `json:"running_version,omitempty"`
-	Reason               string   `json:"reason,omitempty"`
-	ConnectorHash        string   `json:"connector_hash,omitempty"`
-	EnrollmentID         string   `json:"enrollment_id,omitempty"`
-	GrantGeneration      int64    `json:"grant_generation,omitempty"`
-	CredentialGeneration int64    `json:"credential_generation,omitempty"`
-	BusinessProtocols    []int    `json:"runtime_business_protocols,omitempty"`
-	RuntimeCapabilities  []string `json:"runtime_capabilities,omitempty"`
-	Capabilities         []string `json:"capabilities,omitempty"`
+	SystemService        *runtimeSystemServicePlan `json:"system_service,omitempty"`
+	PolicySource         string                    `json:"policy_source,omitempty"`
+	ServiceLevel         string                    `json:"service_level,omitempty"`
+	ServiceReason        string                    `json:"service_reason,omitempty"`
+	CleanupPending       bool                      `json:"service_cleanup_pending,omitempty"`
+	ConfirmEnrollment    bool                      `json:"confirm_enrollment,omitempty"`
+	SupervisionMode      string                    `json:"supervision_mode,omitempty"`
+	SupervisionBackend   string                    `json:"supervision_backend,omitempty"`
+	Health               string                    `json:"health,omitempty"`
+	RelayReason          string                    `json:"relay_reason,omitempty"`
+	RecoveryCount        int                       `json:"recovery_count,omitempty"`
+	LastRecoveryAt       int64                     `json:"last_recovery_at,omitempty"`
+	CooldownUntil        int64                     `json:"cooldown_until,omitempty"`
+	RelayConnected       bool                      `json:"relay_connected,omitempty"`
+	V                    int                       `json:"v"`
+	APIURL               string                    `json:"api_url"`
+	Installation         string                    `json:"installation_id"`
+	ID                   string                    `json:"runtime_id"`
+	Epoch                string                    `json:"run_epoch"`
+	Generation           int64                     `json:"stop_generation"`
+	ManualStop           bool                      `json:"manual_stop"`
+	State                string                    `json:"state"`
+	InstalledVersion     string                    `json:"installed_version"`
+	RunningVersion       string                    `json:"running_version,omitempty"`
+	Reason               string                    `json:"reason,omitempty"`
+	ConnectorHash        string                    `json:"connector_hash,omitempty"`
+	EnrollmentID         string                    `json:"enrollment_id,omitempty"`
+	GrantGeneration      int64                     `json:"grant_generation,omitempty"`
+	CredentialGeneration int64                     `json:"credential_generation,omitempty"`
+	BusinessProtocols    []int                     `json:"runtime_business_protocols,omitempty"`
+	RuntimeCapabilities  []string                  `json:"runtime_capabilities,omitempty"`
+	Capabilities         []string                  `json:"capabilities,omitempty"`
 }
 
 func newRuntimeUUID() string {
@@ -168,11 +174,22 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 		return nil, errors.New("invalid_runtime_operation")
 	}
 	op := args[0]
+	if op == "maintenance-status" && len(args) == 3 && args[1] == "--stdin-frame" && args[2] == "--json" {
+		raw, p, scope, err := pairedManagementFrame(ctx, s, runtimeLifecycleCapability, "status", in)
+		if err != nil {
+			return nil, err
+		}
+		f, err := parseLifecycleFrame("status", raw)
+		if err != nil {
+			return nil, err
+		}
+		return handleManagedLifecycle(scope, s, newAPI(), p, "status", *f)
+	}
 	if op == "install-update" {
 		return runtimeInstallerUpdate(ctx, s, args[1:])
 	}
 	switch op {
-	case "start", "stop", "restart", "status", "ensure", "enable-supervision", "disable-supervision", "enroll", "confirm-enrollment", "revoke", "rotate-connector":
+	case "prepare-system", "adopt-install", "start", "stop", "restart", "status", "ensure", "enable-supervision", "disable-supervision", "enroll", "confirm-enrollment", "revoke", "rotate-connector":
 	default:
 		return nil, errors.New("invalid_runtime_operation")
 	}
@@ -188,6 +205,9 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	}
 	var q runtimeRequest
 	if framed {
+		if op == "adopt-install" || op == "prepare-system" {
+			return nil, errors.New("invalid_runtime_operation")
+		}
 		var frame json.RawMessage
 		if readStrictFrame(ctx, in, &frame, 4096) != nil || decodeQuickResultObject(frame, &q) != nil {
 			return nil, errors.New("invalid_runtime_frame")
@@ -299,10 +319,22 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 			return result, err
 		}
 	}
+	if op == "adopt-install" || op == "prepare-system" {
+		// Only the installed executable in its verified slot may adopt a scope.
+		if _, err := verifiedUpgradeImage(binary); err != nil || r.Executable != "" && r.Executable != binary {
+			return result, errors.New("runtime_installation_unverified")
+		}
+	}
 	if r.RetiredService != "" && op != "status" && op != "revoke" && op != "stop" && !(op == "ensure" && r.ManualStop) {
 		if err := retireRuntimeService(ctx, s, key, &r); err != nil {
 			return result, err
 		}
+	}
+	if op == "prepare-system" {
+		return prepareSystemRuntime(ctx, s, key, r, binary)
+	}
+	if r.Definition != nil && r.Definition.System && (op == "restart" || op == "start" || op == "enable-supervision") {
+		return result, errors.New("runtime_service_administrator_required")
 	}
 	if interactive && op != "status" {
 		g := r.Generation
@@ -316,9 +348,16 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		return result, err
 	}
 	result = runtimeProjection(ctx, s, key, r, live, unresponsive)
-	if op == "status" {
+	if op == "status" || op == "adopt-install" {
+		setRuntimeServiceLevel(ctx, s, key, r, &result)
 		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
-		return result, nil
+		if op == "status" {
+			return result, nil
+		}
+		retry, err := shouldAdoptInstalledService(ctx, s, key, r, result, live != nil)
+		if err != nil || !retry {
+			return result, err
+		}
 	}
 	if op == "confirm-enrollment" && !result.ConfirmEnrollment {
 		return runtimeStatus{}, errors.New("runtime_enrollment_confirmation_unavailable")
@@ -370,16 +409,41 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		return runtimeStatus{}, errors.New("runtime_generation_changed")
 	}
 	old := r
-	modeChange := op == "enable-supervision" && r.SupervisionRevision == "" || op == "disable-supervision" && r.SupervisionRevision != ""
+	if d := serviceDefinition(r, r.ServiceToken); d != nil && (op == "stop" || op == "restart" || op == "start" && live == nil) {
+		enabled, e := serviceEnabled(ctx, d)
+		if e == nil && !enabled {
+			r.PolicySource = "disabled"
+			r.SupervisionRevision = ""
+		} else if e != nil && op != "stop" {
+			return result, e
+		}
+	}
+	adopt := op == "adopt-install"
+	persistent := adopt && runtimeSupervisionBackend(ctx) != "unavailable"
+	if adopt {
+		r.PolicySource = "install"
+		if legacyDisabledSupervision(r) {
+			r.PolicySource = "disabled"
+			persistent = false
+		}
+		if persistent {
+			r.SupervisionRevision = newRuntimeUUID()
+		}
+	}
+	modeChange := persistent || op == "enable-supervision" && r.SupervisionRevision == "" || op == "disable-supervision" && r.SupervisionRevision != ""
 	if op == "enable-supervision" && runtimeSupervisionBackend(ctx) == "unavailable" {
 		return result, errors.New("runtime_supervision_unavailable")
 	}
 	restart := op == "restart" || modeChange && (live != nil || unresponsive) && !r.ManualStop
-	wantStart := op == "start" || restart || op == "ensure" && !r.ManualStop
+	wantStart := adopt && r.PolicySource != "disabled" && !r.ManualStop || op == "start" || restart || op == "ensure" && !r.ManualStop
+	if op == "enable-supervision" {
+		r.PolicySource = "explicit"
+	}
 	if op == "enable-supervision" && modeChange {
 		r.SupervisionRevision = newRuntimeUUID()
 	}
 	if op == "disable-supervision" {
+		r.PolicySource = "disabled"
 		r.SupervisionRevision = ""
 		r.Recovery.CooldownUntil = 0
 	}
@@ -450,9 +514,21 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	r.LastDigest = content
 	// A stop or local revocation and the signing of a presence receipt serialize
 	// on the same store lock. Network and process waits are outside that lock.
+	gate, managed := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	if managed && gate.Capability == runtimeLifecycleCapability {
+		if err := refreshRuntimeBusinessGrant(ctx, s, API{Client: runtimeHTTPClient()}); err != nil {
+			return runtimeStatus{}, err
+		}
+	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return runtimeStatus{}, err
+	}
+	if managed && gate.Capability == runtimeLifecycleCapability {
+		if err := runtimeBusinessClaim(ctx, s); err != nil {
+			unlock()
+			return runtimeStatus{}, err
+		}
 	}
 	latest, e := readRuntimeRecord(s, key)
 	if e != nil || latest.Generation != old.Generation || latest.ServiceToken != old.ServiceToken {
@@ -485,7 +561,11 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if live != nil && (op == "enroll" || op == "revoke" || op == "rotate-connector") {
 		_, _ = runtimeIPC(s, key, r)
 	}
-	return addRuntimeEnrollment(runtimeProjection(ctx, s, key, r, live, unresponsive), r, op, q), nil
+	result = runtimeProjection(ctx, s, key, r, live, unresponsive)
+	if adopt {
+		setRuntimeServiceLevel(ctx, s, key, r, &result)
+	}
+	return addRuntimeEnrollment(result, r, op, q), nil
 }
 
 // A trusted SSH confirmation may wake the exact grant that was committed at
@@ -530,6 +610,7 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 
 func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration}
+	result.PolicySource = r.PolicySource
 	result.CleanupPending = r.ManualStop && r.RetiredService != ""
 	result.SupervisionMode, result.Health = "detached", "stopped"
 	business := installedRuntimeBusiness()

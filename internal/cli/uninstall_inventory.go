@@ -694,7 +694,7 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if name == ".control" || ownedServiceFiles[name] {
 			continue
 		}
-		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal)} {
+		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal), string(runtimeDirectoryJournal), string(doctorJournalKind), string(deliveryJournalKind), string(integrationJournalKind), string(lifecycleJournalKind)} {
 			key, ok := strings.CutSuffix(name, ext)
 			if !ok || !bodyHashPattern.MatchString(key) {
 				continue
@@ -702,7 +702,32 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 			if _, e := readRuntimeRecord(s, key); e != nil {
 				return e
 			}
-			if ext != ".lifetime" {
+			if ext == string(lifecycleJournalKind) {
+				ops, err := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
+				if err != nil {
+					return err
+				}
+				for _, a := range ops.Entries {
+					w := a.Receipt
+					if w == nil {
+						p.block("outstanding_decision")
+						continue
+					}
+					if (w.Result.State == "accepted" || w.Result.State == "executing") && w.Frame.ID != p.Operation && w.Frame.Expires > time.Now().Unix() {
+						p.block("outstanding_decision")
+					}
+				}
+			} else if ext == string(doctorJournalKind) || ext == string(deliveryJournalKind) || ext == string(integrationJournalKind) {
+				j, err := loadManagementOperations[json.RawMessage](s, key, runtimeJournalKind(ext), time.Now().Unix())
+				if err != nil {
+					return err
+				}
+				for _, entry := range j.Entries {
+					if entry.Receipt == nil && entry.Created+600 > time.Now().Unix() {
+						p.block("outstanding_decision")
+					}
+				}
+			} else if ext != ".lifetime" {
 				j, e := loadRuntimeBusinessJournal(s, key, runtimeJournalKind(ext), time.Now().Unix())
 				if e != nil {
 					return e
