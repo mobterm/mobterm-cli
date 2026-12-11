@@ -297,8 +297,10 @@ activation state and the current epoch are checked for each proof. A
 bounded nonce cache covers the current epoch and survives reconnects within
 it. The relay cannot sign a receipt. Read the [presence contract](runtime-presence-v1.md).
 
-Explicit per-Pair business consent can additionally enable only ordinary reply
-and Codex append inspect/send/status through [business wire v1](runtime-business-v1.md).
+Explicit per-Pair grants select ordinary reply, Codex append, runtime version
+and notification body operations through [business wire v1](runtime-business-v1.md).
+The authenticated running process advertises its supported operations through
+a versioned local status exchange before a new business grant is accepted.
 Requests and receipts use independent HKDF/AES-GCM domains; business plaintext
 never enters relay storage or logs. Native source, lease, Agent grant and activation
 checks remain shared with trusted SSH. A persisted transport digest prevents a

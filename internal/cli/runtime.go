@@ -295,6 +295,16 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
 		return result, nil
 	}
+	if op == "confirm-enrollment" && !result.ConfirmEnrollment {
+		return runtimeStatus{}, errors.New("runtime_enrollment_confirmation_unavailable")
+	}
+	if op == "enroll" || op == "confirm-enrollment" {
+		for _, capability := range q.Capabilities {
+			if !slices.Contains(result.RuntimeCapabilities, capability) {
+				return runtimeStatus{}, errors.New("runtime_capability_unavailable")
+			}
+		}
+	}
 	if op == "confirm-enrollment" {
 		current, err := confirmRuntimeEnrollment(ctx, s, key, q)
 		if err != nil {
@@ -483,9 +493,21 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 }
 
 func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
-	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration, BusinessProtocols: []int{1}, RuntimeCapabilities: slices.Clone(runtimeBusinessCapabilities)}
+	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration}
 	result.SupervisionMode, result.Health = "detached", "stopped"
-	result.ConfirmEnrollment = !unresponsive && (live == nil || live.Version == version)
+	business := installedRuntimeBusiness()
+	if live != nil {
+		business = live.Business
+	}
+	if !unresponsive && business != nil && business.Protocol == 1 {
+		result.ConfirmEnrollment = business.ConfirmEnrollment
+		result.BusinessProtocols = []int{1}
+		for _, capability := range runtimeBusinessCapabilities {
+			if slices.Contains(business.Capabilities, capability) {
+				result.RuntimeCapabilities = append(result.RuntimeCapabilities, capability)
+			}
+		}
+	}
 	if r.SupervisionRevision != "" {
 		result.SupervisionMode = "user_session"
 	}

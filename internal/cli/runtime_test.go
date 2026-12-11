@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +36,61 @@ func runtimeFixture(t *testing.T, origin string) (Store, runtimeRequest, runtime
 	q.RuntimeID = v.ID
 	return s, q, v
 }
+func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
+	s, q, initial := runtimeFixture(t, "https://fixture.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(runtimeSocket(r))
+	if err := ensureDir(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(dir) })
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: runtimeSocket(r), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A legacy daemon can have exactly the same version string. Like the
+	// historical server it writes its strict response and never reads input.
+	birth, err := processIdentity(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := runtimeLive{ID: r.ID, Epoch: r.Epoch, PID: os.Getpid(), Birth: birth, Version: version}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := listener.AcceptUnix()
+			if err != nil {
+				return
+			}
+			_ = json.NewEncoder(c).Encode(live)
+			c.Close()
+		}
+	}()
+	defer func() { listener.Close(); <-done }()
+	release, err := lockFile(t.Context(), runtimeLockPath(s, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	got, err := manageRuntime(t.Context(), s, "status", q, false)
+	if err != nil || got.State != "running" || got.RunningVersion != version || len(got.RuntimeCapabilities) != 0 || got.ConfirmEnrollment {
+		t.Fatal("legacy peer capabilities were fabricated", got, err)
+	}
+	q.PairID, q.OperationID, q.GrantGeneration, q.Generation = randomID(), randomID(), 1, &initial.Generation
+	q.Capabilities = []string{runtimeBodyCapability, runtimeStatusCapability}
+	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err == nil || err.Error() != "runtime_capability_unavailable" {
+		t.Fatal("old peer accepted new capability", err)
+	}
+	if got, err := readRuntimeRecord(s, key); err != nil || got.Generation != r.Generation || len(got.Grants) != 0 {
+		t.Fatal("refused grant changed state", err)
+	}
+}
+
 func TestRuntimeLifecycleProcesses(t *testing.T) {
 	s, q, v := runtimeFixture(t, "https://fixture.invalid")
 	t.Cleanup(func() {
@@ -67,6 +124,17 @@ func TestRuntimeLifecycleProcesses(t *testing.T) {
 	now, err := manageRuntime(t.Context(), s, "status", q, false)
 	if err != nil || now.State != "running" {
 		t.Fatal(now, err)
+	}
+	if !slices.Equal(now.RuntimeCapabilities, runtimeBusinessCapabilities) || !now.ConfirmEnrollment {
+		t.Fatal("running capabilities missing", now)
+	}
+	record, err := readRuntimeRecord(s, digest(q.APIURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := readRuntimePeer(record, false)
+	if err != nil || legacy == nil || legacy.Business != nil || legacy.Epoch != now.Epoch {
+		t.Fatal("passive client received an incompatible response", legacy, err)
 	}
 	stale := q
 	stale.Generation = &v.Generation

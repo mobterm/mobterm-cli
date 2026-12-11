@@ -20,10 +20,13 @@ type runtimeJournalKind string
 const (
 	runtimeSendJournal  runtimeJournalKind = ".business"
 	runtimeQueryJournal runtimeJournalKind = ".queries"
+	runtimeReadJournal  runtimeJournalKind = ".reads"
 )
 
+var runtimeJournals = []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal, runtimeReadJournal}
+
 func (k runtimeJournalKind) retention() int64 {
-	if k == runtimeQueryJournal {
+	if k != runtimeSendJournal {
 		return 600
 	}
 	return 86400
@@ -126,7 +129,7 @@ func compactRuntimeJournal(ctx context.Context, s Store, key string, now int64) 
 	defer unlock()
 	next := now + 600
 	var failures []error
-	for _, kind := range []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal} {
+	for _, kind := range runtimeJournals {
 		j, changed, due, err := readRuntimeBusinessJournal(s, key, kind, now)
 		if err == nil && changed {
 			err = saveRuntimeBusinessJournal(s, key, kind, j)
@@ -377,18 +380,25 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		unlock()
 		return fail(err)
 	}
-	kind, other := runtimeSendJournal, runtimeQueryJournal
-	if e.Operation != "send" {
-		kind, other = other, kind
+	kind := runtimeQueryJournal
+	if e.Operation == "send" {
+		kind = runtimeSendJournal
+	} else if e.Capability == runtimeBodyCapability || e.Capability == runtimeStatusCapability {
+		kind = runtimeReadJournal
 	}
 	j, err := loadRuntimeBusinessJournal(s, key, kind, now)
 	attempt, exists := j.Attempts[id]
-	if err == nil && !exists {
-		// Old journals mixed operations. A retained ID in either store owns
-		// its original ciphertext, including across restart and migration.
-		var prior runtimeBusinessJournal
-		prior, err = loadRuntimeBusinessJournal(s, key, other, now)
-		attempt, exists = prior.Attempts[id]
+	// Retained IDs may predate an isolated pool. Preserve their original
+	// receipt, lifetime and cross-operation ciphertext conflict checks.
+	for _, other := range runtimeJournals {
+		if err != nil || exists {
+			break
+		}
+		if other != kind {
+			var prior runtimeBusinessJournal
+			prior, err = loadRuntimeBusinessJournal(s, key, other, now)
+			attempt, exists = prior.Attempts[id]
+		}
 	}
 	if err != nil {
 		unlock()

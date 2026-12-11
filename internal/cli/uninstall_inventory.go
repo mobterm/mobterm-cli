@@ -686,7 +686,7 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if name == ".control" || ownedServiceFiles[name] {
 			continue
 		}
-		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal)} {
+		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal)} {
 			key, ok := strings.CutSuffix(name, ext)
 			if !ok || !bodyHashPattern.MatchString(key) {
 				continue

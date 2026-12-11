@@ -696,6 +696,71 @@ func TestRuntimeQueryCapacityLeavesSendResponsibilityAvailable(t *testing.T) {
 	}
 }
 
+func TestRuntimeReadCapacityPreservesDecisionQueriesAndOldReceipts(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	key, now := digest(r.APIURL), time.Now().Unix()
+	p := fx.pairs[0]
+	query := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
+	typed := query
+	typed.Capability, typed.Operation, typed.RequestID = runtimeStatusCapability, "status", newRuntimeUUID()
+	pairKey, _ := decode64(p.EncryptionKey, 32)
+	status := func(id string) runtimeBusinessEnvelope {
+		t.Helper()
+		typed.RequestID = id
+		raw := []byte(`{"capability":"runtime.status/v1","operation":"status","frame":{"v":1}}`)
+		e, err := sealRuntimeBusiness(pairKey, r.APIURL, typed, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	first := status(newRuntimeUUID())
+	firstReceipt, result, _ := callBusinessFixture(t, fx, r, first)
+	if !result.OK {
+		t.Fatal(result)
+	}
+	reads, err := loadRuntimeBusinessJournal(fx.s, key, runtimeReadJournal, now)
+	if err != nil || len(reads.Attempts) != 1 {
+		t.Fatal("missing isolated read", err)
+	}
+	// Move the first receipt into the older shared query journal. Retrying
+	// an earlier build's request must find its original ciphertext and nonce.
+	if err = saveRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, reads); err != nil {
+		t.Fatal(err)
+	}
+	reads.Attempts = map[string]runtimeBusinessAttempt{}
+	for i := 0; i < 1024; i++ {
+		reads.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("page"), Recorded: now}
+	}
+	if err = saveRuntimeBusinessJournal(fx.s, key, runtimeReadJournal, reads); err != nil {
+		t.Fatal(err)
+	}
+	if got, res, _ := callBusinessFixture(t, fx, r, first); !res.OK || *got != *firstReceipt {
+		t.Fatal("lost legacy receipt", res)
+	}
+	if _, res, _ := callBusinessFixture(t, fx, r, status(newRuntimeUUID())); res.Error != "runtime_journal_capacity" {
+		t.Fatal("read budget bypass", res)
+	}
+	if _, res, _ := callBusinessFixture(t, fx, r, query); !res.OK {
+		t.Fatal("read pressure blocked native inspect", res)
+	}
+	if _, res, _ := callBusinessFixture(t, fx, r, status(query.RequestID)); res.Error != "runtime_request_conflict" {
+		t.Fatal("ID reused across pools", res)
+	}
+	if _, err := compactRuntimeJournal(t.Context(), fx.s, key, now+600); err != nil {
+		t.Fatal(err)
+	}
+	reads, err = loadRuntimeBusinessJournal(fx.s, key, runtimeReadJournal, now)
+	if err != nil || len(reads.Attempts) != 0 {
+		t.Fatal("read pool not compacted", err)
+	}
+	plan := uninstallInventory{uninstallPlan: uninstallPlan{Mode: "purge"}, remove: map[string]string{}}
+	if err := plan.scanRuntimes(t.Context(), fx.s); err != nil || !reflect.DeepEqual(plan.Blockers, []string{"pair_revocation_required"}) || plan.remove[runtimeBusinessJournalPath(fx.s, key, runtimeReadJournal)] == "" {
+		t.Fatal("purge did not recognize the owned read journal", plan.Blockers, err)
+	}
+}
+
 func TestRuntimeBusinessJournalBoundsAndRetention(t *testing.T) {
 	fx := newReplyFixture(t)
 	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)

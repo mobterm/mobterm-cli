@@ -106,6 +106,10 @@ func TestRuntimeNotificationBodyReadsOnlyBoundPages(t *testing.T) {
 		}
 		assembled = append(assembled, b...)
 	}
+	readPool, err := loadRuntimeBusinessJournal(fx.s, digest(r.APIURL), runtimeReadJournal, time.Now().Unix())
+	if err != nil || len(readPool.Attempts) != 2 {
+		t.Fatal("pages did not use their isolated read budget", err)
+	}
 	if string(assembled) != text || digest(string(assembled)) != original.Digest {
 		t.Fatal("byte ranges changed multi-byte UTF-8")
 	}

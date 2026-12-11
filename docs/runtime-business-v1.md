@@ -216,18 +216,19 @@ occupied or cannot confirm admission, the controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
-Per host scope, sends and queries (inspect/status) have separate admission
-budgets of 1,024 attempts and 4 MiB each. Each reserves response space before
+Per host scope, native sends, native Decision queries (inspect/status), and
+read-only runtime version/body requests have three separate admission budgets
+of 1,024 attempts and 4 MiB each. Each reserves response space before
 admission. Query IDs and encrypted receipts expire after ten minutes. Send
-digest tombstones survive for 24 hours. Both journals enforce ciphertext
-identity across operations. Entries from the older mixed journal keep their original
-retention in the send budget. New admissions reserve a share of each local journal for other Pairs,
+digest tombstones survive for 24 hours. Every journal checks request identity against the other pools before admission.
+Earlier receipts retain their original location and lifetime, including status or body
+receipts in a shared query journal and queries in the original send journal. New admissions reserve a share of each local journal for other Pairs,
 including space for their maximum responses. The host associates new records
 with their originating Pair. Historical tombstones without a known owner count
 toward the total until their normal expiry. An old full journal can temporarily
 refuse sends until its earlier attempts expire. A relay may also return HTTP
 429 with `runtime_daily_limit` and a `Retry-After` delay for new work. The
-original request lookup remains available under the current transport grant. Newly issued queries use only the query budget.
+original request lookup remains available under the current transport grant. New body pages and version reads cannot consume the native Decision query budget.
 An inspect may establish a native append lease, and status may update evidence
 for an existing Decision; their native lifetimes remain independent of query
 correlation. Expired entries are

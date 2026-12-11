@@ -16,7 +16,7 @@ The CLI runs on **Linux and macOS, on amd64 and arm64**. This repository
 contains the MIT-licensed Go CLI and its public protocols. The Mobterm App
 and notification service are separate components. Ordinary SSH workflows need no resident daemon.
 The [optional Remote Runtime](docs/usage.md#optional-remote-runtime) opens an outbound
-connection so authorized Agent replies can also travel over encrypted HTTPS relay.
+connection for separately authorized Agent replies, Codex thread appends, reads of the running daemon's version and reads of an archived notification body.
 The host exposes no public listening port.
 
 <a name="install"></a>
@@ -55,7 +55,7 @@ integration. See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 
 Mobterm encrypts a bounded response excerpt for the phone. When available,
-the full reply stays on the host for authorized reading over SSH. Quick
+the full reply stays on the host for authorized reading over SSH or in encrypted pages through the Remote Runtime. Quick
 Command output also stays out of notification payloads.
 [Security and privacy](docs/security.md) describes the data and trust boundaries.
 

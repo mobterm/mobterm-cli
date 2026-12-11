@@ -17,15 +17,28 @@ import (
 	"time"
 )
 
+// An explicit, read-only IPC greeting selects this extension. Passive clients
+// continue to receive the original strict status object.
+type runtimeLiveBusiness struct {
+	Protocol          int      `json:"protocol"`
+	Capabilities      []string `json:"capabilities"`
+	ConfirmEnrollment bool     `json:"confirm_enrollment"`
+}
+
+func installedRuntimeBusiness() *runtimeLiveBusiness {
+	return &runtimeLiveBusiness{Protocol: 1, Capabilities: runtimeBusinessCapabilities, ConfirmEnrollment: true}
+}
+
 type runtimeLive struct {
-	WorkHealth     string `json:"work_health,omitempty"`
-	RelayReason    string `json:"relay_reason,omitempty"`
-	RelayConnected bool   `json:"relay_connected"`
-	ID             string `json:"runtime_id"`
-	Epoch          string `json:"run_epoch"`
-	PID            int    `json:"pid"`
-	Birth          string `json:"birth"`
-	Version        string `json:"version"`
+	Business       *runtimeLiveBusiness `json:"business,omitempty"`
+	WorkHealth     string               `json:"work_health,omitempty"`
+	RelayReason    string               `json:"relay_reason,omitempty"`
+	RelayConnected bool                 `json:"relay_connected"`
+	ID             string               `json:"runtime_id"`
+	Epoch          string               `json:"run_epoch"`
+	PID            int                  `json:"pid"`
+	Birth          string               `json:"birth"`
+	Version        string               `json:"version"`
 }
 
 func runtimeSocket(r runtimeRecord) string {
@@ -57,9 +70,17 @@ func runtimeHeld(s Store, key string) (bool, error) {
 	}
 }
 
-// Connecting is the only local IPC request. The daemon reloads its private
-// intent and either exits, or sends its own status. The client supplies no data.
+// The only IPC input selects a status format. A pre-negotiation daemon may
+// close with an unread greeting, so retry its original passive exchange once.
 func runtimeIPC(s Store, key string, r runtimeRecord) (*runtimeLive, error) {
+	live, err := readRuntimePeer(r, true)
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return readRuntimePeer(r, false)
+	}
+	return live, err
+}
+
+func readRuntimePeer(r runtimeRecord, negotiate bool) (*runtimeLive, error) {
 	path := runtimeSocket(r)
 	if err := doctorDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
@@ -74,13 +95,21 @@ func runtimeIPC(s Store, key string, r runtimeRecord) (*runtimeLive, error) {
 	if err != nil || uid != os.Geteuid() {
 		return nil, errors.New("runtime_peer_unverified")
 	}
+	if negotiate {
+		if _, err := c.Write([]byte{1}); err != nil {
+			return nil, err
+		}
+	}
 	birth, err := processIdentity(pid)
 	if err != nil {
 		return nil, errors.New("runtime_peer_unverified")
 	}
 	raw, err := io.ReadAll(io.LimitReader(c, 2049))
 	var live runtimeLive
-	if err != nil || len(raw) > 2048 || interactionJSON(raw, &live) != nil || live.ID != r.ID || live.Epoch != r.Epoch || live.PID != pid || live.Birth != birth || live.Version == "" {
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 2048 || interactionJSON(raw, &live) != nil || live.ID != r.ID || live.Epoch != r.Epoch || live.PID != pid || live.Birth != birth || live.Version == "" {
 		return nil, errors.New("runtime_peer_unverified")
 	}
 	return &live, nil
@@ -383,7 +412,13 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 				live.RelayConnected = connected.connected.Load()
 				live.RelayReason = connected.Reason()
 				live.WorkHealth = connected.WorkHealth()
-				_ = json.NewEncoder(c).Encode(live)
+				status := live
+				var greeting [1]byte
+				c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+				if _, err := io.ReadFull(c, greeting[:]); err == nil && greeting[0] == 1 {
+					status.Business = installedRuntimeBusiness()
+				}
+				_ = json.NewEncoder(c).Encode(status)
 			}
 			c.Close()
 		}

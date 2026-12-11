@@ -2,6 +2,15 @@
 
 Presence authenticates one host response to a fresh controller challenge. A route hint or a previous connection cannot establish that the same host is reachable now. Presence grants are per Pair, independent of notifications and native interaction permissions. This presence protocol defines only the two schemas below and carries no terminal content, business request or Agent reply. The separately authorized [business wire v1](runtime-business-v1.md) uses its own encrypted schemas and domains on compatible connectors. Batch hints carry a per-target `availability` of `connected`, `disconnected` or `unknown`. Older clients receive the existing `connected` boolean; only a connected route sets it to true. An unknown outcome does not revoke another target's unexpired proof.
 
+A management CLI checks the running daemon's PID, UID, birth identity, scope
+and epoch on its private status socket. A single byte of value 1 asks the peer
+to append its supported business protocol, operations and enrollment-confirmation
+support. A passive reader receives the original strict status format. A legacy
+peer returning only that format can still report its running state. Until a
+compatible daemon starts, its business capabilities are unknown and the CLI
+refuses additional business grants. A stopped scope advertises the installed
+CLI's next-start capabilities. Matching version strings do not establish support.
+
 ## Confirming enrollment
 
 When authenticated host status advertises `confirm_enrollment:true`, persist the
