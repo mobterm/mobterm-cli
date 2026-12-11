@@ -42,6 +42,7 @@ type runtimeRotation struct {
 }
 
 type runtimeRecord struct {
+	Retirement           *runtimeRetirement      `json:"retirement,omitempty"`
 	RelayConfirmation    string                  `json:"relay_confirmation,omitempty"`
 	SupervisionRevision  string                  `json:"supervision_revision,omitempty"`
 	ServiceToken         string                  `json:"service_token,omitempty"`
@@ -65,6 +66,7 @@ type runtimeRecord struct {
 }
 
 type runtimeStatus struct {
+	CleanupPending       bool     `json:"service_cleanup_pending,omitempty"`
 	ConfirmEnrollment    bool     `json:"confirm_enrollment,omitempty"`
 	SupervisionMode      string   `json:"supervision_mode,omitempty"`
 	SupervisionBackend   string   `json:"supervision_backend,omitempty"`
@@ -130,6 +132,11 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 		return r, err
 	}
 	// The first record format predated rotation and always used generation 1.
+	if j := r.Retirement; j != nil && (!runtimeBusinessUUID(j.Operation) || j.Generation < 1 ||
+		j.Next != "" && (len(j.Next) != 43 || j.Generation != r.CredentialGeneration) ||
+		j.Next == "" && j.Generation+1 != r.CredentialGeneration) {
+		return r, errors.New("runtime_retirement_unverified")
+	}
 	if !validRuntimeSupervision(r) {
 		return r, errors.New("runtime_supervision_unverified")
 	}
@@ -269,12 +276,15 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if err != nil || r.Installation != id {
 		return result, errors.New("runtime_identity_changed")
 	}
+	if j := r.Retirement; j != nil && j.Next != "" && op != "status" && op != "stop" && op != "revoke" {
+		return result, errors.New("runtime_retirement_pending")
+	}
 	if op != "status" && op != "stop" && op != "revoke" && op != "disable-supervision" {
 		if err := checkUninstallFence(s); err != nil {
 			return result, err
 		}
 	}
-	if r.RetiredService != "" && op != "status" && op != "revoke" {
+	if r.RetiredService != "" && op != "status" && op != "revoke" && op != "stop" && !(op == "ensure" && r.ManualStop) {
 		if err := retireRuntimeService(ctx, s, key, &r); err != nil {
 			return result, err
 		}
@@ -329,6 +339,13 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		if r.LastDigest != content {
 			return runtimeStatus{}, errors.New("runtime_operation_conflict")
 		}
+		if op == "stop" && r.RetiredService != "" {
+			if err := retireRuntimeService(ctx, s, key, &r); err != nil {
+				return runtimeStatus{}, err
+			}
+			live, err = observeRuntime(s, key, r)
+			return runtimeProjection(ctx, s, key, r, live, err != nil), nil
+		}
 		return addRuntimeEnrollment(result, r, op, q), nil
 	}
 	if q.RuntimeID == r.ID && op == "ensure" && (r.ManualStop || live != nil) {
@@ -363,6 +380,9 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	}
 	switch {
 	case op == "rotate-connector":
+		if r.Retirement != nil {
+			return runtimeStatus{}, errors.New("runtime_enrollment_required")
+		}
 		if err = rotateRuntimeConnector(ctx, s, key, &r, runtimeHTTPClient()); err != nil {
 			return runtimeStatus{}, err
 		}
@@ -375,6 +395,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 				return runtimeStatus{}, errors.New("runtime_pair_unavailable")
 			}
 			keyHash = digest(p.EncryptionKey)
+			r.Retirement = nil
 		}
 		// The owner can revoke through the service while this host is offline.
 		if q.GrantGeneration <= g.Generation {
@@ -403,7 +424,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		}
 	}
 	if op == "stop" || restart || wantStart && live == nil || modeChange && old.ServiceToken != "" {
-		r.RetiredService, r.ServiceToken = old.ServiceToken, ""
+		r.fenceService()
 		if wantStart && r.SupervisionRevision != "" {
 			r.ServiceToken = newRuntimeUUID()
 			r.Recovery = runtimeRecovery{}
@@ -494,6 +515,7 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 
 func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration}
+	result.CleanupPending = r.ManualStop && r.RetiredService != ""
 	result.SupervisionMode, result.Health = "detached", "stopped"
 	business := installedRuntimeBusiness()
 	if live != nil {

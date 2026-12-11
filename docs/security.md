@@ -340,6 +340,12 @@ credentials or business payloads. Standard preserves cloud and local pairing
 responsibilities. Purge blocks on unresolved decisions, jobs or active pairs.
 The local CLI cannot revoke other devices. Purge checks the filename, request
 identity, native record and installation of each approval or interaction.
+An uninstall that includes runtime route withdrawal sends a host-authenticated
+request to each confirmed origin. It disables management bindings for that
+runtime across its Pairs. Pair, notification and other installation
+credentials keep their existing authority. The replacement connector stays
+in the private local runtime record. Local and cloud uninstall receipts
+contain no connector or controller credentials.
 A verified cancellation of an unstarted operation invalidates older plan
 digests under the same exclusive installation lock. Presence or absence of
 the executable alone cannot resolve an interrupted action.

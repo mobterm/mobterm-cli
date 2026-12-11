@@ -38,6 +38,9 @@ type uninstallPlan struct {
 	Blockers          []string `json:"blockers"`
 	Retained          []string `json:"retained"`
 	Steps             []string `json:"steps"`
+
+	RetireRoutes bool             `json:"retire_routes,omitempty"`
+	Retirements  []uninstallRoute `json:"route_retirements,omitempty"`
 }
 
 func (p uninstallPlan) retainedInstallation() bool {
@@ -222,13 +225,7 @@ func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, 
 	if len(p.Configs) > 32 || len(p.Pairs) > 128 || len(p.Runtimes) > 128 {
 		p.block("inventory_capacity")
 	}
-	sized := p.uninstallPlan
-	if p.AllowPartial {
-		for _, h := range p.hooks {
-			sized.Steps = append(sized.Steps, "removed "+h.agent+" "+h.path+": hook_cleanup_incomplete")
-		}
-	}
-	if wire, _ := json.Marshal(sized); len(wire) > 44<<10 {
+	if p.exceedsReceiptBudget() {
 		// Scope discovery failed the machine budget. Return a bounded preview
 		// and no executable plan rather than truncating an executable scope.
 		p.block("inventory_capacity")
@@ -257,6 +254,17 @@ func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, 
 		p.Digest = digest(p.scopeDigest + "\n" + prior.Digest)
 	}
 	return p
+}
+
+func (p *uninstallInventory) exceedsReceiptBudget() bool {
+	sized := p.uninstallPlan
+	if p.AllowPartial {
+		for _, h := range p.hooks {
+			sized.Steps = append(sized.Steps, "removed "+h.agent+" "+h.path+": hook_cleanup_incomplete")
+		}
+	}
+	wire, _ := json.Marshal(sized)
+	return len(wire) > 44<<10
 }
 
 func sameInstallScope(a, b string) bool {

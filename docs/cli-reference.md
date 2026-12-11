@@ -146,6 +146,11 @@ length followed by one JSON object (at most 4096 bytes) and EOF. Read
 observed stop_generation and a fresh operation_id for a lifecycle mutation.
 A stale operation returns an error. After an uncertain outcome read status.
 A successful manual stop suppresses ensure until explicit start/restart.
+After scope and generation checks, stop saves this intent before retiring
+any pending session service. If cleanup fails, status reports
+`manual_stop=true` and `service_cleanup_pending=true`. Retry the original
+stop request to finish cleanup. The optional cleanup field is omitted after
+verified retirement and in older builds.
 Checks of a running or manually stopped scope through ensure are idempotent.
 Builds advertising `runtime_supervision_protocols:[1]` accept `enable-supervision`
 and `disable-supervision` with the same scope, operation and generation checks.
@@ -236,6 +241,25 @@ The bounded JSON preview includes the operation UUID, SHA-256 plan digest,
 mode, binary and receipt paths, registered configurations and installation IDs,
 pairs, origins, integrations, runtime/service IDs, blockers and retained items.
 A blocked preview still exits 0. It does not write a plan or initialize state.
+
+CLI builds advertising `uninstall_retirement_protocols:[1]` support
+`uninstall --dry-run --json --retire-routes`. Confirm the listed routes and
+echo `retire_routes:true` in the confirmation frame. Each entry in
+`route_retirements` identifies the API origin, installation, runtime and
+credential generation. Its state is `pending`, `unknown` or `retired`.
+The interactive terminal includes route withdrawal by default. Use
+`--retire-routes=false` for an explicitly local-only terminal uninstall.
+An existing operation keeps its original scope on resume. Older JSON
+clients retain the local-only uninstall contract.
+
+When all listed routes have confirmed retirement, `steps` includes
+`runtime_routes_retired`. A partial receipt with
+`runtime_retirement_unconfirmed` retains the executable, recovery state and
+original operation ID. Resume that operation to reconcile the API receipt.
+A changed route identity blocks further withdrawal. A retained installation
+with unresolved hook dependencies keeps its routes. The host-bound
+[withdrawal protocol](runtime-presence-v1.md#host-initiated-route-retirement)
+specifies authentication, retry and receipt expiry.
 
 After explicit confirmation, run `uninstall --stdin-frame --json` once. Send
 a four-byte big-endian length, then the UTF-8 JSON object (at most 2 KiB),

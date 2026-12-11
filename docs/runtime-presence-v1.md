@@ -40,3 +40,38 @@ Both messages contain type, runtime_id, installation_id, pair_id, nonce, credent
 4. Compute HMAC-SHA256 over the resulting bytes. Encode the tag as canonical unpadded base64url. Check the full tag using constant-time comparison.
 
 The host checks the locally granted Pair and its current key, runtime identity and enabled generation before signing. Consumer and connector credentials authenticate distinct roles at the relay. Anyone with the Pair secret can produce a Pair proof. Restart and revocation invalidate cached evidence. A session-supervised recovery acquires the installation lifetime lock and advances the epoch and stop generation before a new proof can be signed. The [synthetic vector](../testdata/runtime-presence-v1.json) contains a request and its matching receipt.
+
+## Host-initiated route retirement
+
+A trusted local or SSH uninstall can withdraw all remote management
+bindings for a particular runtime. The terminal or client previews the
+affected routes and obtains the user's confirmation. The API does not
+initiate local uninstall.
+
+With the current connector bearer, send
+`POST /runtime/v1/connect/{runtime_id}/retire` with `v:1`, the lowercase
+UUID `operation_id`, `installation_id`, the original `credential_generation`
+and `next_connector_hash` (SHA-256 of the locally journaled new connector,
+lowercase hex). The host freezes the same request for retries. A 200
+receipt contains exactly `v:1`, `operation_id`, `installation_id`,
+`runtime_id`, the original `credential_generation` and `state:"retired"`.
+The relay advances the shared credential and each binding generation and
+disables those bindings. Ordinary notification Pairs stay registered.
+
+For 24 hours the original bearer can recover this receipt with
+`GET /runtime/v1/connect/{runtime_id}/retire/{operation_id}`. An
+authenticated owner of a bound Pair can also read the scoped receipt at
+`GET /runtime/v1/pairs/{pair_id}/retirements/{operation_id}`. After the
+short-lived receipt expires, the journaled replacement connector can query
+the same host endpoint while that runtime still records this exact retirement.
+On a lost acknowledgment, the host checks the original receipt and can retry only
+the same persisted request. An unavailable route, a mismatched receipt,
+or missing receipts under both credentials leave the result unconfirmed.
+The host preserves its recovery state and verifies each affected origin
+before removing the executable. A completed, private local receipt
+remains usable after cloud receipt expiry.
+
+Deploy the retirement API and its migration before enabling route-aware
+uninstall. Compatible clients negotiate the host's uninstall retirement
+capability independently of other uninstall features. Earlier clients keep
+their existing local uninstall behavior.

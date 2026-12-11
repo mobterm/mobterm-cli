@@ -39,7 +39,7 @@ var helpGroups = []helpGroup{
 			{name: "uninstall", summary: "Remove Mobterm's hook configuration for one Agent.", usage: "--agent NAME [--json]", human: true, example: "hooks uninstall --agent codex"},
 		}},
 		{name: "test", summary: "Send a test notification to active pairs.", usage: "[--pair ID] [--json]", human: true, example: "test --pair PAIR_ID"},
-		{name: "uninstall", summary: "Preview or remove the managed CLI installation.", usage: "[--dry-run] [--purge | --resume OPERATION_ID] [--allow-partial] [--json]\n[--cancel-pending | --cancel-status] --stdin-frame --json", example: "uninstall --dry-run"},
+		{name: "uninstall", summary: "Preview or remove the managed CLI installation.", usage: "[--dry-run] [--purge | --resume OPERATION_ID] [--allow-partial] [--retire-routes] [--json]\n[--cancel-pending | --cancel-status] --stdin-frame --json", example: "uninstall --dry-run"},
 		{name: "upgrade", summary: "Install a specific stable CLI release.", usage: "--version TAG [--with-integrations] [--json] [--progress=MODE]", human: true, example: "upgrade --version v1.2.3"},
 		{name: "version", summary: "Print the version, commit and platform.", example: "version"},
 		{name: "help", summary: "Show help for a command or subcommand.", usage: "[command [subcommand]]", example: "help hooks install"},

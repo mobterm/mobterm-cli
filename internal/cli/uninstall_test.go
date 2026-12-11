@@ -34,7 +34,7 @@ func testUninstallInstall(t *testing.T) (Store, string) {
 }
 
 func confirmUninstall(p uninstallInventory) uninstallConfirm {
-	return uninstallConfirm{1, p.Mode, p.Operation, p.Digest, true, p.AllowPartial}
+	return uninstallConfirm{V: 1, Mode: p.Mode, Operation: p.Operation, Digest: p.Digest, Confirm: true, AllowPartial: p.AllowPartial, RetireRoutes: p.RetireRoutes}
 }
 
 func TestUninstallDryRunAndStandard(t *testing.T) {

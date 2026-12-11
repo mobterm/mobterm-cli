@@ -246,6 +246,8 @@ reason. An authorization pause needs a verified enrollment or credential repair.
 A recovering process waits automatically for other configuration writers to finish.
 After a crash loop, wait for the reported cooldown to expire, refresh status
 and explicitly start. A manual stop during recovery keeps automatic recovery disabled.
+If stop reports a service cleanup error, check local status for the process
+state and retry stop once the session service can be verified.
 Without a session manager, use an explicit start or the next permitted SSH ensure.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 

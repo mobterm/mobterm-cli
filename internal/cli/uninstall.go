@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 )
 
 type uninstallConfirm struct {
+	RetireRoutes bool   `json:"retire_routes,omitempty"`
 	V            int    `json:"v"`
 	Mode         string `json:"mode"`
 	Operation    string `json:"operation_id"`
@@ -33,19 +35,20 @@ func (q uninstallConfirm) valid() bool {
 }
 
 func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int {
-	var dry, purge, asJSON, framed, cancelPending, cancelStatus, allowPartial bool
+	var retireRoutes, dry, purge, asJSON, framed, cancelPending, cancelStatus, allowPartial bool
 	var resume string
 	f, err := flags("uninstall", args, func(f *flag.FlagSet) {
 		f.BoolVar(&cancelPending, "cancel-pending", false, "")
 		f.BoolVar(&cancelStatus, "cancel-status", false, "")
 		f.BoolVar(&allowPartial, "allow-partial", false, "")
+		f.BoolVar(&retireRoutes, "retire-routes", false, "")
 		f.BoolVar(&dry, "dry-run", false, "")
 		f.BoolVar(&purge, "purge", false, "")
 		f.BoolVar(&asJSON, "json", false, "")
 		f.StringVar(&resume, "resume", "", "")
 		f.BoolVar(&framed, "stdin-frame", false, "")
 	})
-	if err != nil || f.NArg() != 0 || (cancelPending || cancelStatus) && (!framed || cancelPending == cancelStatus) || framed && (!asJSON || dry || purge || resume != "" || allowPartial) || resume != "" && !notificationUUID.MatchString(resume) {
+	if err != nil || f.NArg() != 0 || (cancelPending || cancelStatus) && (!framed || cancelPending == cancelStatus) || framed && (!asJSON || dry || purge || resume != "" || allowPartial || retireRoutes) || resume != "" && !notificationUUID.MatchString(resume) {
 		fmt.Fprintln(diag, "Invalid uninstall arguments. See uninstall --help.")
 		return 1
 	}
@@ -64,7 +67,16 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 	if purge {
 		mode = "purge"
 	}
-	q := uninstallConfirm{V: 1, Mode: mode, Operation: newRuntimeUUID(), AllowPartial: allowPartial || !asJSON}
+	retirementSpecified := false
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "retire-routes" {
+			retirementSpecified = true
+		}
+	})
+	if !retirementSpecified {
+		retireRoutes = !asJSON
+	}
+	q := uninstallConfirm{V: 1, RetireRoutes: retireRoutes, Mode: mode, Operation: newRuntimeUUID(), AllowPartial: allowPartial || !asJSON}
 	if framed {
 		q = uninstallConfirm{}
 		var raw json.RawMessage
@@ -79,11 +91,16 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 				fmt.Fprintln(diag, "No matching interrupted operation.")
 				return 1
 			}
+			if retirementSpecified && retireRoutes != prior.RetireRoutes {
+				fmt.Fprintln(diag, "Resume the original uninstall scope.")
+				return 1
+			}
+			q.RetireRoutes = prior.RetireRoutes
 			q.Mode = prior.Mode
 			mode = prior.Mode
 			q.Operation = prior.Operation
 		}
-		p := previewUninstallPlan(ctx, s, bin, mode, q.Operation, q.AllowPartial)
+		p := previewUninstallConfirmation(ctx, s, bin, q)
 		if dry {
 			printUninstall(out, p.uninstallPlan, asJSON)
 			return 0
@@ -130,6 +147,12 @@ func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 			fmt.Fprintf(out, "%s: %s\n", v.label, terminalText(strings.Join(v.values, ", ")))
 		}
 	}
+	if len(p.Retirements) > 0 {
+		fmt.Fprintln(out, "Removing this installation withdraws remote management for all Pairs on these runtime routes. A retained installation keeps its routes. Notification pairing stays in place.")
+		for _, route := range p.Retirements {
+			fmt.Fprintf(out, "  %s %s (%s)\n", terminalText(route.APIURL), terminalText(route.RuntimeID), route.State)
+		}
+	}
 	if p.Mode == "purge" {
 		fmt.Fprintln(out, "Purge irreversibly deletes verified local data. Revoke active pairs from the app first.")
 	}
@@ -139,7 +162,10 @@ func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 }
 
 func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfirm) uninstallPlan {
-	p := previewUninstallPlan(ctx, s, bin, q.Mode, q.Operation, q.AllowPartial)
+	return executeUninstallWithClient(ctx, s, bin, q, runtimeHTTPClient())
+}
+func executeUninstallWithClient(ctx context.Context, s Store, bin string, q uninstallConfirm, client *http.Client) uninstallPlan {
+	p := previewUninstallConfirmation(ctx, s, bin, q)
 	reject := func(state, code string) uninstallPlan {
 		p.State = state
 		if code != "" {
@@ -170,7 +196,7 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 	if checkRuntimeInstallerGuard(bin) != nil {
 		return reject("blocked", "installer_active")
 	}
-	p = previewUninstallPlan(ctx, s, bin, q.Mode, q.Operation, q.AllowPartial)
+	p = previewUninstallConfirmation(ctx, s, bin, q)
 	if p.Digest != q.Digest {
 		return reject("plan_changed", "impact_changed")
 	}
@@ -289,6 +315,12 @@ func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfi
 			}
 			return finishRetainedUninstall(ctx, p.uninstallPlan)
 
+		}
+		if len(p.Retirements) > 0 {
+			if err := settleUninstallRoutes(ctx, &p, client, persist); err != nil {
+				return fail(err.Error())
+			}
+			p.Steps = append(p.Steps, "runtime_routes_retired")
 		}
 		p.Steps = append(p.Steps, "integrations_removed")
 		if persist("running") != nil {

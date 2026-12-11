@@ -205,6 +205,56 @@ func TestRuntimeLegacyManualStopSurvivesDisableSupervision(t *testing.T) {
 	}
 }
 
+func TestRuntimeStopPersistsBeforePendingServiceCleanup(t *testing.T) {
+	for _, op := range []string{"stop", "uninstall"} {
+		t.Run(op, func(t *testing.T) {
+			s, q, key, r := supervisedFixture(t)
+			// A previous service switch fenced the old registration and
+			// reserved a replacement token but never finished its cleanup.
+			r.RetiredService, r.ServiceToken = r.ServiceToken, newRuntimeUUID()
+			if err := saveRuntimeRecord(s, key, r); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := runtimeRegistryPath(r.Executable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(dir, "session-"+r.RetiredService)
+			if err := atomicWrite(marker, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			q.OperationID, q.Generation = randomID(), &r.Generation
+			stop := func() error {
+				if op == "uninstall" {
+					return stopRuntimeForMaintenance(t.Context(), s, key, r)
+				}
+				_, err := manageRuntime(t.Context(), s, op, q, false)
+				return err
+			}
+			if err := stop(); err == nil || err.Error() != "runtime_service_scope_unverified" {
+				t.Fatal("unverified service cleanup", err)
+			}
+			record, err := readRuntimeRecord(s, key)
+			if err != nil || !record.ManualStop || record.Generation != r.Generation+1 ||
+				record.RetiredService != r.RetiredService || record.ServiceToken != "" {
+				t.Fatal("lost stop or retirement identity", err)
+			}
+			if err := stop(); err == nil || err.Error() != "runtime_service_scope_unverified" {
+				t.Fatal("same request must retry cleanup", err)
+			}
+			status, err := manageRuntime(t.Context(), s, "ensure", q, true)
+			if err != nil || !status.ManualStop || !status.CleanupPending || status.State != "stopped" || status.Generation != record.Generation {
+				t.Fatal("ensure after pending stop", status, err)
+			}
+			for _, token := range []string{r.ServiceToken, r.RetiredService} {
+				if _, err := admitSupervisedRuntime(t.Context(), s, key, token); !errors.Is(err, errServiceInactive) {
+					t.Fatal("stopped token accepted", err)
+				}
+			}
+		})
+	}
+}
+
 func TestRuntimeSupervisionPersistentCrashBudget(t *testing.T) {
 	s, q, key, r := supervisedFixture(t)
 	for i := 0; i < 4; i++ {

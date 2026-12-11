@@ -47,6 +47,16 @@ func validRuntimeSupervision(r runtimeRecord) bool {
 	return (r.ServiceToken == "" || r.SupervisionRevision != "") && r.Recovery.Count >= 0 && r.Recovery.Count <= 3
 }
 
+// A replacement token is only registered after its predecessor is retired.
+// A stop during that handoff must keep the old cleanup target and discard
+// the unlaunched replacement before contacting the session manager.
+func (r *runtimeRecord) fenceService() {
+	if r.RetiredService == "" {
+		r.RetiredService = r.ServiceToken
+	}
+	r.ServiceToken = ""
+}
+
 // Count consecutive short-lived incarnations on disk. A full minute of
 // continuous operation resets the count; merely creating a new PID cannot.
 func (r *runtimeRecovery) accept(now int64) bool {
@@ -549,11 +559,6 @@ func retireRuntimeService(ctx context.Context, s Store, key string, r *runtimeRe
 
 // Caller holds the executable registry and configuration management locks.
 func stopRuntimeForMaintenance(ctx context.Context, s Store, key string, r runtimeRecord) error {
-	if r.RetiredService != "" {
-		if err := retireRuntimeService(ctx, s, key, &r); err != nil {
-			return err
-		}
-	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return err
@@ -562,10 +567,11 @@ func stopRuntimeForMaintenance(ctx context.Context, s Store, key string, r runti
 	if err == nil && (current.ID != r.ID || current.Installation != r.Installation) {
 		err = errors.New("runtime_intent_changed")
 	}
-	if err == nil {
+	if err == nil && (!current.ManualStop || current.ServiceToken != "" || current.SupervisionRevision != "") {
 		current.ManualStop = true
 		current.Generation++
-		current.RetiredService, current.ServiceToken, current.SupervisionRevision = current.ServiceToken, "", ""
+		current.fenceService()
+		current.SupervisionRevision = ""
 		err = saveRuntimeRecord(s, key, current)
 	}
 	unlock()

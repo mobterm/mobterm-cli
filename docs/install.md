@@ -139,6 +139,9 @@ the runtime explicitly. Disable supervision before rolling back to a build witho
 the feature. If a supervised scope is between restarts, stop it before upgrading.
 A recovery waiting on the configuration lock rechecks the persisted stop or
 replacement intent before it can start.
+If a previous service switch was interrupted, a subsequent stop also fences
+the pending replacement. An uninstall that cannot verify the old service
+keeps the stop intent and reports incomplete cleanup.
 See the [management commands](cli-reference.md#local-remote-runtime-management).
 
 ## Updating existing Agent integrations
@@ -201,6 +204,11 @@ mobterm-cli uninstall
 Confirm the displayed mode at the terminal to remove the verified binary,
 stop its registered runtimes and user-session services, and remove its managed
 hook entries. Standard retains credentials, history, results and configuration.
+On a supporting build the terminal preview lists each previously enrolled
+runtime whose remote-management access will be withdrawn from every bound
+Pair. Confirming this scope rotates its connector credential. Reinstalling
+and starting the process requires a new explicit enrollment to use that
+route again. A local status probe alone creates no route to withdraw.
 It does not revoke cloud pairs. The account-local scope index covers at most
 32 configurations registered by an indexed release installed with the official
 installer. A copied executable, changed image, legacy unindexed installation,
