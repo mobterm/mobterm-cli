@@ -72,6 +72,10 @@ its pending write. Supervision tests hold the store beyond one admission timeout
 then verify local recovery or a superseding stop. These bounded
 samples measure cleanup of the exercised paths.
 
+`TestRuntimeSupervisedChildCrashFreezeAndFences` freezes a verified child
+and holds the configuration lock throughout a status query. The existing
+scope must report unresponsive IPC while that lock is still held.
+
 ## Release packages and installer
 
 ```sh

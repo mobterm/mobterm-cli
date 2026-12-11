@@ -219,6 +219,43 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	return result, nil
 }
 
+// Existing scopes are read under the lifecycle locks. The shared store lock
+// is only needed to choose and publish the first identity for this origin.
+func ensureRuntimeRecord(ctx context.Context, s Store, key string, q runtimeRequest) error {
+	path := runtimeStateFile(s, key)
+	dir := filepath.Dir(path)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return doctorDirectory(dir)
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := ensureDir(dir, true); err != nil {
+		return err
+	}
+	if err := doctorDirectory(dir); err != nil {
+		return err
+	}
+	if _, err := readRuntimeRecord(s, key); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	owner, err := runtimeOwner(s)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) >= 160 {
+		return errors.New("runtime_scope_capacity")
+	}
+	r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: q.InstallationID, Connector: randomID(), Grants: map[string]runtimeGrant{}}
+	return saveRuntimeRecord(s, key, r)
+}
+
 func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, interactive bool) (runtimeStatus, error) {
 	var result runtimeStatus
 	id, err := s.existingInstallation()
@@ -230,32 +267,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	}
 	key := digest(q.APIURL)
 	dir := filepath.Dir(runtimeStateFile(s, key))
-	unlock, err := s.lock(ctx)
-	if err != nil {
-		return result, err
-	}
-	err = ensureDir(dir, true)
-	if err == nil {
-		err = doctorDirectory(dir)
-	}
-	if err == nil {
-		_, err = readRuntimeRecord(s, key)
-		if errors.Is(err, os.ErrNotExist) {
-			var owner string
-			owner, err = runtimeOwner(s)
-			if err == nil {
-				entries, listErr := os.ReadDir(dir)
-				if listErr != nil || len(entries) >= 160 {
-					err = errors.New("runtime_scope_capacity")
-				} else {
-					r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: id, Connector: randomID(), Grants: map[string]runtimeGrant{}}
-					err = saveRuntimeRecord(s, key, r)
-				}
-			}
-		}
-	}
-	unlock()
-	if err != nil {
+	if err := ensureRuntimeRecord(ctx, s, key, q); err != nil {
 		return result, err
 	}
 	binary, err := os.Executable()
@@ -273,7 +285,10 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	}
 	defer control()
 	r, err := readRuntimeRecord(s, key)
-	if err != nil || r.Installation != id {
+	if err != nil {
+		return result, err
+	}
+	if r.Installation != id {
 		return result, errors.New("runtime_identity_changed")
 	}
 	if j := r.Retirement; j != nil && j.Next != "" && op != "status" && op != "stop" && op != "revoke" {
@@ -435,7 +450,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	r.LastDigest = content
 	// A stop or local revocation and the signing of a presence receipt serialize
 	// on the same store lock. Network and process waits are outside that lock.
-	unlock, err = s.lock(ctx)
+	unlock, err := s.lock(ctx)
 	if err != nil {
 		return runtimeStatus{}, err
 	}

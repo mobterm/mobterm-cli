@@ -95,13 +95,24 @@ func TestRuntimeSupervisedChildCrashFreezeAndFences(t *testing.T) {
 	if now.Epoch == prior.Epoch || now.Generation <= prior.Generation || now.Recovery.Count != 1 || live.RelayConnected {
 		t.Fatal("fresh isolated recovery required")
 	}
-	if err := second.Process.Signal(syscall.SIGSTOP); err != nil {
+	// Keep the store lock unavailable throughout the frozen status probe. This
+	// models SIGSTOP landing in a store transaction without relying on timing.
+	releaseStore, err := s.lock(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := manageRuntime(t.Context(), s, "status", q, false)
-	if err != nil || status.State == "running" || status.Health != "unresponsive" {
-		t.Fatalf("frozen status: %+v %v", status, err)
-	}
+	func() {
+		defer releaseStore()
+		if err := second.Process.Signal(syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		probe, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		status, err := manageRuntime(probe, s, "status", q, false)
+		if err != nil || status.State != "starting" || status.Health != "unresponsive" {
+			t.Fatalf("frozen status: %+v %v", status, err)
+		}
+	}()
 	if err = second.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
