@@ -34,7 +34,7 @@ func parseLifecycleFrame(op string, raw []byte) (*lifecycleFrame, error) {
 		if op == "inspect" && f.PlanDigest == "" && (f.Action == "status" || f.Action == "uninstall") && f.ID == "" && f.Installation == "" && f.Runtime == "" && f.Epoch == "" && f.Generation == nil && f.Expires == 0 {
 			return &f, nil
 		}
-		if (op == "send" || op == "status") && ((f.Action == "restart" || f.Action == "stop") && f.PlanDigest == "" || f.Action == "uninstall" && bodyHashPattern.MatchString(f.PlanDigest)) && runtimeBusinessUUID(f.ID) && opaqueID.MatchString(f.Installation) && runtimeBusinessUUID(f.Runtime) && runtimeBusinessUUID(f.Epoch) && f.Generation != nil && *f.Generation >= 0 && f.Expires > 0 && f.Expires <= 1<<53-1 {
+		if (op == "send" || op == "status") && ((f.Action == "restart" || f.Action == "stop" || f.Action == "disable-supervision") && f.PlanDigest == "" || f.Action == "uninstall" && bodyHashPattern.MatchString(f.PlanDigest)) && runtimeBusinessUUID(f.ID) && opaqueID.MatchString(f.Installation) && runtimeBusinessUUID(f.Runtime) && runtimeBusinessUUID(f.Epoch) && f.Generation != nil && *f.Generation >= 0 && f.Expires > 0 && f.Expires <= 1<<53-1 {
 			return &f, nil
 		}
 	}
@@ -98,11 +98,12 @@ func inspectManagedLifecycle(ctx context.Context, s Store, g *runtimeBusinessGat
 		return nil, err
 	}
 	return struct {
-		Status     runtimeStatus `json:"status"`
-		Executable string        `json:"executable"`
-		Platform   string        `json:"platform"`
-		Generation string        `json:"install_generation"`
-	}{status, bin, platformOS + "/" + platformArch, prov.Generation}, runtimeBusinessLocalCheck(ctx, s)
+		Status             runtimeStatus `json:"status"`
+		Executable         string        `json:"executable"`
+		Platform           string        `json:"platform"`
+		Generation         string        `json:"install_generation"`
+		DisableSupervision bool          `json:"supports_disable_supervision"`
+	}{status, bin, platformOS + "/" + platformArch, prov.Generation, true}, runtimeBusinessLocalCheck(ctx, s)
 }
 
 var errMaintenanceDeferred = errors.New("runtime_maintenance_deferred")
@@ -220,8 +221,9 @@ func inspectLifecycleOperation(ctx context.Context, s Store, key string, work li
 	if found.Generation != r.Generation || found.Epoch != r.Epoch || found.ID != q.RuntimeID || found.CleanupPending {
 		return out, nil
 	}
+	replacedRun := found.State == "running" && !found.ManualStop && found.Epoch != work.Frame.Epoch
 	if work.Frame.Action == "stop" && found.State == "stopped" && found.ManualStop ||
-		work.Frame.Action == "restart" && found.State == "running" && !found.ManualStop && found.Epoch != work.Frame.Epoch {
+		work.Frame.Action == "restart" && replacedRun || work.Frame.Action == "disable-supervision" && replacedRun && found.SupervisionMode == "detached" && found.PolicySource == "disabled" {
 		out.State = "completed"
 		out.Status = &found
 	}

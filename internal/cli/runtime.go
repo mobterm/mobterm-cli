@@ -325,6 +325,9 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 			return result, errors.New("runtime_installation_unverified")
 		}
 	}
+	if op == "disable-supervision" && (r.PolicySource == "administrator" || r.Definition != nil && r.Definition.System) {
+		return result, errors.New("runtime_service_administrator_required")
+	}
 	if r.RetiredService != "" && op != "status" && op != "revoke" && op != "stop" && !(op == "ensure" && r.ManualStop) {
 		if err := retireRuntimeService(ctx, s, key, &r); err != nil {
 			return result, err
@@ -407,6 +410,9 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	}
 	if q.RuntimeID != r.ID || q.Generation == nil || *q.Generation != r.Generation {
 		return runtimeStatus{}, errors.New("runtime_generation_changed")
+	}
+	if _, managed := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); managed && op == "disable-supervision" && (live == nil || r.ManualStop || r.SupervisionRevision == "") {
+		return runtimeStatus{}, errors.New("runtime_lifecycle_scope_changed")
 	}
 	old := r
 	if d := serviceDefinition(r, r.ServiceToken); d != nil && (op == "stop" || op == "restart" || op == "start" && live == nil) {

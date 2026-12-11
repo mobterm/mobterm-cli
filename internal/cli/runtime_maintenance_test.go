@@ -24,6 +24,41 @@ import (
 
 // Exercise the installed executable and its actual host service manager. The
 // relay is local TLS and the only management grant belongs to this fixture.
+func TestManagedDisableSupervisionRespectsAdministratorAndStoppedScopes(t *testing.T) {
+	s, q, status := runtimeFixture(t, "https://fixture.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ManualStop = true
+	r.SupervisionRevision = newRuntimeUUID()
+	r.PolicySource = "administrator"
+	if err := saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	q.OperationID, q.Generation = newRuntimeUUID(), &status.Generation
+	managed := context.WithValue(t.Context(), runtimeBusinessContextKey{}, &runtimeBusinessGate{})
+	if _, err := manageRuntime(managed, s, "disable-supervision", q, false); err == nil || err.Error() != "runtime_service_administrator_required" {
+		t.Fatalf("administrator policy: %v", err)
+	}
+	unchanged, err := readRuntimeRecord(s, key)
+	if err != nil || unchanged.Generation != r.Generation || unchanged.PolicySource != r.PolicySource || unchanged.SupervisionRevision != r.SupervisionRevision {
+		t.Fatal("administrator policy changed", err)
+	}
+	r.PolicySource = "install"
+	if err := saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manageRuntime(managed, s, "disable-supervision", q, false); err == nil || err.Error() != "runtime_lifecycle_scope_changed" {
+		t.Fatalf("stopped managed scope: %v", err)
+	}
+	after, err := manageRuntime(t.Context(), s, "disable-supervision", q, false)
+	if err != nil || after.Generation != r.Generation+1 || after.State != "stopped" || !after.ManualStop || after.SupervisionMode != "detached" || after.PolicySource != "disabled" {
+		t.Fatal("trusted disable altered the manual stop", err)
+	}
+}
+
 func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires non-root installation account")
@@ -213,7 +248,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 		return wrapped.Result
 	}
 	// An independently submitted job waits for this fixture to release it,
-	// across both original managed service exits. No Runtime operation submits it.
+	// across managed service exits. No Runtime operation submits it.
 	job := quickTestStart(pair, 91, `while [ ! -f "$HOME/release-job" ]; do sleep .1; done; printf survived`)
 	job.TimeoutSeconds, job.SubmitProtocol, job.PairID, job.EventID = 60, 2, "", ""
 	job.RequestDigest = job.digest()
@@ -246,7 +281,11 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	if err != nil || readErr != nil || json.Unmarshal(acceptedJob, &ack) != nil || ack.JobID != job.JobID || ack.State != "accepted" || submit.Wait() != nil {
 		t.Fatal("local job handoff", err, readErr, string(acceptedJob))
 	}
-	for _, action := range []string{"restart", "stop"} {
+	actions := []string{"restart"}
+	if initial.SupervisionMode == "user_session" {
+		actions = append(actions, "disable-supervision")
+	}
+	for _, action := range append(actions, "stop") {
 		status := cli("status")
 		conn := nextConnection()
 		now := time.Now().Unix()
@@ -268,6 +307,9 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 		}
 		if action == "restart" && (current.State != "running" || current.Epoch == initial.Epoch) {
 			t.Fatal("original service remained")
+		}
+		if action == "disable-supervision" && (current.State != "running" || current.Epoch == status.Epoch || current.ManualStop || current.SupervisionMode != "detached" || current.PolicySource != "disabled") {
+			t.Fatal("disabling recovery did not preserve a running detached daemon")
 		}
 		if action == "stop" && (!current.ManualStop || current.State != "stopped" || cli("ensure").State != "stopped") {
 			t.Fatal("explicit stop not preserved")
@@ -324,7 +366,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	if err != nil || string(openQuickTestResult(t, job, outputReceipt).Output) != "survived" {
 		t.Fatal("missing original job output", err)
 	}
-	t.Log("same locally admitted job continued across both service exits and returned its encrypted output")
+	t.Log("same locally admitted job continued across managed service exits and returned its encrypted output")
 	started := cli("start")
 	conn := nextConnection()
 	// Installation-level retirement at the same origin can include a second
