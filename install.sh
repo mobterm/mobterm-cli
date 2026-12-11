@@ -13,10 +13,11 @@ fail() {
     fi
     exit 1
 }
-usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
+usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
 
 version=
 expected_id=
+runtime_origin=
 expected_install_dir=
 expected_install_state=
 recovering_checkpoint=0
@@ -32,6 +33,9 @@ while [ "$#" -gt 0 ]; do
             [ -z "$expected_id" ] || usage
             case $2 in 0*|*[!0-9]*) usage ;; esac
             expected_id=$2 ;;
+        --runtime-origin)
+            [ -z "$runtime_origin" ] || usage
+            case $2 in https://?*) runtime_origin=$2 ;; *) usage ;; esac ;;
         --expected-install-dir)
             [ -z "$expected_install_dir" ] || usage
             case $2 in /*) expected_install_dir=$2 ;; *) usage ;; esac ;;
@@ -708,9 +712,11 @@ phase=unknown
 # Only packages that register every configuration may create a complete
 # fresh-install index. A pre-existing, unindexed binary stays unmanaged.
 tracked=0
+runtime_install=0
 if awk '$0=="build-info.json" {found=1} END {exit !found}' "$work/names"; then
     (ulimit -f 8 && exec tar -xOzf "$work/$asset" build-info.json) > "$work/build-info" || fail 'Cannot verify package build information.'
     if awk '/"install_index": 1[,}]/ {found=1} END {exit !found}' "$work/build-info"; then tracked=1; fi
+    if awk '/"runtime_install": 1[,}]/ {found=1} END {exit !found}' "$work/build-info"; then runtime_install=1; fi
 fi
 generation=${staged##*/}
 image_hash=$(sha256 "$staged") || fail 'Cannot verify installation image.'
@@ -863,6 +869,33 @@ defer_signals=0
 [ "$interrupted" = 0 ] || exit 1
 
 printf 'Installed mobterm-cli %s (%s/%s)\nPath: %s\n' "$version" "$system" "$arch" "$logical_dir/mobterm-cli"
+if [ "$runtime_install" = 1 ]; then
+    phase=after_replace
+    code=runtime_start
+    # A shared installation lock admits the new CLI's own scope checks while
+    # excluding a second installer or uninstall between verification and exec.
+    exec 7< "$meta"
+    if command -v flock >/dev/null 2>&1; then
+        flock -s -n 7 || fail 'Installed image busy; check daemon status.'
+    elif command -v perl >/dev/null 2>&1; then
+        perl -MFcntl=:flock -e 'open(my $f,"<&=7") or exit 1; flock($f,LOCK_SH|LOCK_NB) or exit 1' ||
+            fail 'Installed image busy; check daemon status.'
+    else
+        fail 'Cannot verify the installation maintenance lock for runtime setup.'
+    fi
+    check_runtime_owner "$destination" file && [ "$(installed_file_id "$destination")" = "$image_id" ] ||
+        fail 'Installed image changed before runtime setup.'
+    selected_hash=$(sha256 "$destination") || fail 'Cannot verify the installed runtime image.'
+    [ "${selected_hash%% *}" = "$image_hash" ] || fail 'Installed image changed before runtime setup.'
+    if [ -n "$runtime_guard" ]; then
+        exec 8>&-
+        rm -f "$runtime_guard" || fail 'Cannot release replacement guard.'
+        runtime_guard=
+    fi
+    printf 'Applying local runtime policy for this installation.\n'
+    "$destination" daemon adopt-install --origin "${runtime_origin:-https://api.mobterm.app}" --json 7<&- ||
+        fail 'Executable installed; runtime setup incomplete. Check daemon status for this origin.'
+fi
 printf 'Check version: "%s" version\n' "$logical_dir/mobterm-cli"
 case :${PATH:-}: in
     *:"$logical_dir":*) ;;
