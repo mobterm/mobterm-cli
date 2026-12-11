@@ -312,6 +312,25 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 			}
 			t.Fatal(action, "receipt", string(result))
 		}
+		op := newManagementClaim[lifecycleWork](s, API{}, pair, lifecycleJournalKind, f.ID, f.Expires, f)
+		if action == "disable-supervision" && platformOS == "linux" {
+			// The receipt is uploaded before the worker exits. Verify the new
+			// process only after systemd has completed the worker unit's stop.
+			unit := "com.mobterm.maintenance." + op.id[:32] + ".service"
+			wait, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			for {
+				raw, err := runtimeManagerCommand(wait, "/usr/bin/systemctl", "--user", "show", unit, "--property=LoadState,ActiveState,MainPID").Output()
+				fields := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				if slices.Contains(fields, "LoadState=not-found") || err == nil && slices.Contains(fields, "ActiveState=inactive") && slices.Contains(fields, "MainPID=0") {
+					break
+				}
+				if !sleepRuntime(wait, 50*time.Millisecond) {
+					cancel()
+					t.Fatalf("maintenance unit did not exit: %s (%v)", strings.TrimSpace(string(raw)), err)
+				}
+			}
+			cancel()
+		}
 		current := cli("status")
 		if current.Generation != res.Status.Generation {
 			t.Fatal(action, "generation changed")
@@ -343,7 +362,6 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 		}
 		// Simulate losing the worker immediately after the native operation
 		// was persisted. The same lookup can prove its outcome without a write.
-		op := newManagementClaim[lifecycleWork](s, API{}, pair, lifecycleJournalKind, f.ID, f.Expires, f)
 		j, _ := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
 		claimed := j.Entries[op.id]
 		claimed.Receipt.Result = lifecycleResult{V: 1, ID: f.ID, State: "executing"}

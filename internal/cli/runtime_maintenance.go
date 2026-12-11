@@ -184,7 +184,7 @@ func handleManagedLifecycle(ctx context.Context, s Store, api API, p Pair, op st
 	if err != nil || !sameInstalledPath(r.Executable, bin) {
 		return nil, errors.New("runtime_installation_unverified")
 	}
-	if err = launchMaintenanceWorker(ctx, s, r, c.key, c.id); err != nil {
+	if err = launchMaintenanceWorker(ctx, s, r, c.key, c.id, work.Frame.Action); err != nil {
 		return nil, err
 	}
 	if op == "send" && f.Action != "uninstall" && runtimeBusinessUUID(work.Envelope.RequestID) && work.Envelope.RequestID == g.Envelope.RequestID {
@@ -271,7 +271,7 @@ func retireDarwinMaintenance(id string) {
 	}
 }
 
-func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key, id string) error {
+func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key, id, action string) error {
 	args := []string{r.Executable, "daemon", "maintenance-worker", s.Dir, key, id}
 	label := "com.mobterm.maintenance." + id[:32]
 	var cmd *exec.Cmd
@@ -283,6 +283,11 @@ func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key,
 		// An independent manager job has a different service termination scope.
 		if platformOS == "linux" {
 			opts := []string{"--user", "--quiet", "--collect", "--unit=" + label, "--property=Type=exec"}
+			if action == "disable-supervision" {
+				// The verified replacement runs detached without a restart policy.
+				// setsid leaves it in this cgroup when the one-shot worker exits.
+				opts = append(opts, "--property=KillMode=process")
+			}
 			for _, field := range env {
 				opts = append(opts, "--setenv="+field)
 			}
