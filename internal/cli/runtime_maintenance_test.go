@@ -38,6 +38,17 @@ func TestManagedDisableSupervisionRespectsAdministratorAndStoppedScopes(t *testi
 		t.Fatal(err)
 	}
 	q.OperationID, q.Generation = newRuntimeUUID(), &status.Generation
+	frame := lifecycleFrame{V: 1, ID: q.OperationID, Installation: q.InstallationID, Runtime: q.RuntimeID, Epoch: newRuntimeUUID(), Generation: q.Generation, Expires: time.Now().Unix() + 25}
+	for _, action := range []string{"start", "enable-supervision", "prepare-system", "adopt-install"} {
+		frame.Action = action
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseLifecycleFrame("send", raw); err == nil {
+			t.Fatalf("remote %s accepted", action)
+		}
+	}
 	managed := context.WithValue(t.Context(), runtimeBusinessContextKey{}, &runtimeBusinessGate{})
 	if _, err := manageRuntime(managed, s, "disable-supervision", q, false); err == nil || err.Error() != "runtime_service_administrator_required" {
 		t.Fatalf("administrator policy: %v", err)
