@@ -252,6 +252,10 @@ Use the same account and configuration directory as the running installation.
 mobterm-cli daemon stop --origin https://api.example.invalid --json
 ```
 
+Check the receipt for `manual_stop=true` and `state=stopped`. If the
+process is still unconfirmed, keep the executable in place and check
+`daemon status` for that origin before continuing.
+
 Remove each installed integration while its recorded CLI executable is still
 available. Choose the commands for your Agents:
 

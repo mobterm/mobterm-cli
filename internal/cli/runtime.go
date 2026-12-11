@@ -287,12 +287,9 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if unresponsive && op != "status" && op != "stop" && op != "disable-supervision" && !(op == "restart" && r.ServiceToken != "") && op != "revoke" {
 		return result, err
 	}
-	result = runtimeProjection(r, live)
+	result = runtimeProjection(r, live, unresponsive)
 	if op == "status" {
 		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
-		if unresponsive {
-			result.State, result.Health, result.Reason = "starting", "unresponsive", "runtime_ipc_unconfirmed"
-		}
 		return result, nil
 	}
 	if op == "enroll" || op == "revoke" {
@@ -415,6 +412,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 			return runtimeStatus{}, err
 		}
 		live = nil
+		unresponsive = false
 	}
 	if wantStart && live == nil {
 		live, err = startDesiredRuntime(ctx, s, key, &r)
@@ -425,7 +423,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if live != nil && (op == "enroll" || op == "revoke" || op == "rotate-connector") {
 		_, _ = runtimeIPC(s, key, r)
 	}
-	return addRuntimeEnrollment(runtimeProjection(r, live), r, op, q), nil
+	return addRuntimeEnrollment(runtimeProjection(r, live, unresponsive), r, op, q), nil
 }
 
 func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q runtimeRequest) runtimeStatus {
@@ -439,20 +437,24 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 	return result
 }
 
-func runtimeProjection(r runtimeRecord, live *runtimeLive) runtimeStatus {
+func runtimeProjection(r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration, BusinessProtocols: []int{1}, RuntimeCapabilities: slices.Clone(runtimeBusinessCapabilities)}
 	result.SupervisionMode, result.Health = "detached", "stopped"
 	if r.SupervisionRevision != "" {
 		result.SupervisionMode = "user_session"
 	}
 	if r.ServiceToken != "" && !r.ManualStop && live == nil {
-		result.Health = "recovering"
-		if r.Recovery.CooldownUntil > time.Now().Unix() {
+		switch {
+		case r.Recovery.CooldownUntil == 0:
+			result.State, result.Health = "starting", "recovering"
+		case r.Recovery.CooldownUntil > time.Now().Unix():
 			result.Health = "cooldown"
 		}
 	}
 	result.RecoveryCount, result.LastRecoveryAt, result.CooldownUntil = r.Recovery.Count, r.Recovery.LastRecoveryAt, r.Recovery.CooldownUntil
-	if live != nil {
+	if unresponsive {
+		result.State, result.Health, result.Reason = "starting", "unresponsive", "runtime_ipc_unconfirmed"
+	} else if live != nil {
 		result.Health, result.RelayReason = "ready", live.RelayReason
 		if live.WorkHealth == "stalled" || live.WorkHealth == "busy" {
 			result.Health = live.WorkHealth

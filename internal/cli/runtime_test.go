@@ -98,6 +98,34 @@ func TestRuntimeLifecycleProcesses(t *testing.T) {
 	}
 }
 
+func TestRuntimeStopReplayRequiresExitEvidence(t *testing.T) {
+	s, q, initial := runtimeFixture(t, "https://fixture.invalid")
+	q.OperationID, q.Generation = randomID(), &initial.Generation
+	// A durable stop intent alone cannot confirm exit while the lifetime lock
+	// is held and the local process cannot be authenticated.
+	release, err := lockFile(t.Context(), runtimeLockPath(s, digest(q.APIURL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer release()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := manageRuntime(ctx, s, "stop", q, false); err == nil || err.Error() != "runtime_stop_unconfirmed" {
+			t.Fatal("stop must wait for the lifetime lock", err)
+		}
+		replayed, err := manageRuntime(t.Context(), s, "stop", q, false)
+		if err != nil || !replayed.ManualStop || replayed.Generation != initial.Generation+1 ||
+			replayed.State != "starting" || replayed.Health != "unresponsive" || replayed.Reason != "runtime_ipc_unconfirmed" {
+			t.Fatal(replayed, err)
+		}
+	}()
+	stopped, err := manageRuntime(t.Context(), s, "stop", q, false)
+	if err != nil || !stopped.ManualStop || stopped.State != "stopped" || stopped.Generation != initial.Generation+1 {
+		t.Fatal(stopped, err)
+	}
+}
+
 func TestRuntimePresenceConnectionAndGrant(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("runtime requires an unprivileged account")

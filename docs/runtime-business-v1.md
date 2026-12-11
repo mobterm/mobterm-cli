@@ -138,6 +138,11 @@ a Decision, change its body, resend through SSH, or interpret an expired relay
 cache as proof of nonexecution. A relay failure does not remove the original
 Pair/Agent policy API dependency of the SSH path.
 
+A relay can return HTTP 503 with `runtime_delivery_unconfirmed` when the
+attempt was recorded and its connector send failed. The controller can GET
+the original request ID within the receipt window. Older relays can report
+a generic server error in this case. Neither response confirms native delivery.
+
 ## Bounds, lifecycle and compatibility
 
 Outer HTTP/WSS JSON is limited to 256 KiB, decrypted request/receipt to 128 KiB,

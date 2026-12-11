@@ -152,8 +152,14 @@ and `disable-supervision` with the same scope, operation and generation checks.
 The read-only `capabilities --json` also reports `runtime_supervision_backend` without initializing a scope. After a mode change, read status again. Optional fields include `supervision_mode`
 (`detached` or `user_session`), `supervision_backend` on status (`systemd`, `launchd`
 or `unavailable`), local `health`, `relay_reason`, `recovery_count`, `last_recovery_at`
-and `cooldown_until` (Unix seconds). A held lifetime lock and unconfirmed IPC produce
-`state=starting` with `health=unresponsive`. A healthy control loop can report
+and `cooldown_until` (Unix seconds). Between supervised attempts, status reports
+`state=starting` with `health=recovering` while the session service owns recovery.
+If the crash budget is exhausted and the process has exited, status reports
+`state=stopped` with `health=cooldown`. A fresh status after the cooldown expires
+reports `health=stopped`, allowing an explicit start. A held lifetime lock and
+unconfirmed IPC produce `state=starting` with `health=unresponsive`, including
+when a caller repeats the original stop request. The `manual_stop` field records
+the user's intent. Confirm exit from the observed state. A healthy control loop can report
 `health=ready` while the relay is offline. Only fresh signed Pair evidence verifies
 that a business route is available.
 

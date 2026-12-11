@@ -491,7 +491,7 @@ func doctorRuntime(ctx context.Context, s Store) doctor.Result {
 				r.Details["last_recovery_at"] = strconv.FormatInt(record.Recovery.LastRecoveryAt, 10)
 			}
 		}
-		if record.Recovery.CooldownUntil > time.Now().Unix() {
+		if record.ServiceToken != "" && !record.ManualStop && record.Recovery.CooldownUntil > time.Now().Unix() {
 			r.Status, r.Reason = "warn", "runtime_recovery_cooldown"
 			r.Counts["recovery_cooldown"]++
 			if r.Details == nil {

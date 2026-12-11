@@ -88,6 +88,10 @@ func TestRuntimeSupervisedChildCrashFreezeAndFences(t *testing.T) {
 	if err := first.Wait(); err == nil {
 		t.Fatal("fixture must have crashed")
 	}
+	recovering, err := manageRuntime(t.Context(), s, "status", q, false)
+	if err != nil || recovering.State != "starting" || recovering.Health != "recovering" || recovering.ManualStop {
+		t.Fatalf("waiting for session recovery: %+v %v", recovering, err)
+	}
 	second, now, live := start()
 	if now.Epoch == prior.Epoch || now.Generation <= prior.Generation || now.Recovery.Count != 1 || live.RelayConnected {
 		t.Fatal("fresh isolated recovery required")
@@ -130,7 +134,7 @@ func TestRuntimeSupervisedChildCrashFreezeAndFences(t *testing.T) {
 }
 
 func TestRuntimeSupervisionPersistentCrashBudget(t *testing.T) {
-	s, _, key, r := supervisedFixture(t)
+	s, q, key, r := supervisedFixture(t)
 	for i := 0; i < 4; i++ {
 		next, err := admitSupervisedRuntime(t.Context(), s, key, r.ServiceToken)
 		if err != nil || next.Recovery.Count != i || next.Generation <= r.Generation || next.Epoch == r.Epoch {
@@ -145,13 +149,31 @@ func TestRuntimeSupervisionPersistentCrashBudget(t *testing.T) {
 	if e != nil || now.Epoch != r.Epoch || now.Recovery.Count != 3 || now.Recovery.CooldownUntil < time.Now().Unix()+295 {
 		t.Fatal(now.Recovery, e)
 	}
-	status := runtimeProjection(now, nil)
-	if status.Health != "cooldown" || status.SupervisionMode != "user_session" {
-		t.Fatal(status)
+	status, e := manageRuntime(t.Context(), s, "status", q, false)
+	if e != nil || status.State != "stopped" || status.Health != "cooldown" || status.SupervisionMode != "user_session" {
+		t.Fatal(status, e)
 	}
-	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}
 	if _, err := manageRuntime(t.Context(), s, "start", q, true); err == nil || err.Error() != "runtime_recovery_cooldown" {
 		t.Fatal("start bypassed cooldown", err)
+	}
+	if report := doctorRuntime(t.Context(), s); report.Details["next_action"] != "start_after_cooldown" {
+		t.Fatal(report)
+	}
+	now.ManualStop = true
+	if e := saveRuntimeRecord(s, key, now); e != nil {
+		t.Fatal(e)
+	}
+	if report := doctorRuntime(t.Context(), s); report.Counts["manual_stop"] != 1 || report.Details["next_action"] != "" {
+		t.Fatal(report)
+	}
+	now.ManualStop = false
+	now.Recovery.CooldownUntil = time.Now().Unix() - 1
+	if e := saveRuntimeRecord(s, key, now); e != nil {
+		t.Fatal(e)
+	}
+	status, e = manageRuntime(t.Context(), s, "status", q, false)
+	if e != nil || status.State != "stopped" || status.Health != "stopped" || status.ManualStop || status.CooldownUntil != now.Recovery.CooldownUntil {
+		t.Fatal(status, e)
 	}
 	// A manager resuming the stale entry after the cooldown still cannot reset
 	// the persisted budget. A distinct, explicit start is required.
