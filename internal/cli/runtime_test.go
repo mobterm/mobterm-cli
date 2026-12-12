@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,55 @@ func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
 	}
 	if got, err := readRuntimeRecord(s, key); err != nil || got.Generation != r.Generation || len(got.Grants) != 0 {
 		t.Fatal("refused grant changed state", err)
+	}
+}
+
+func TestRuntimeIPCSlowFirstStatus(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://fixture.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(runtimeSocket(r))
+	if err := ensureDir(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(dir)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: runtimeSocket(r), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	birth, err := processIdentity(os.Getpid())
+	if err != nil {
+		l.Close()
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	defer func() { l.Close(); <-done }()
+	go func() {
+		defer close(done)
+		for attempt := range 2 {
+			c, err := l.AcceptUnix()
+			if err != nil {
+				return
+			}
+			c.SetDeadline(time.Now().Add(3 * time.Second))
+			var hello [1]byte
+			if _, err := io.ReadFull(c, hello[:]); err != nil || hello[0] != 1 {
+				c.Close()
+				return
+			}
+			if attempt == 0 {
+				_, _ = io.Copy(io.Discard, c) // Wait for the client's deadline.
+			} else {
+				_ = json.NewEncoder(c).Encode(runtimeLive{ID: r.ID, Epoch: r.Epoch, PID: os.Getpid(), Birth: birth, Version: version})
+			}
+			c.Close()
+		}
+	}()
+	if live, err := runtimeIPC(s, key, r); err != nil || live == nil || live.Epoch != r.Epoch {
+		t.Fatalf("status retry: %+v, %v", live, err)
 	}
 }
 

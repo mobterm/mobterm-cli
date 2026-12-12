@@ -1,8 +1,9 @@
+//go:build darwin || freebsd
+
 package cli
 
 import (
 	"errors"
-
 	"syscall"
 )
 

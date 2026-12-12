@@ -504,3 +504,19 @@ func TestDoctorProvidersPartialJobInventoryKeepsInspectedRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorMissingToolDistribution(t *testing.T) {
+	for _, test := range []struct {
+		name, system, arch string
+		unavailable        bool
+	}{
+		{"codex", "linux", "armv7", true}, {"herdr", "freebsd", "amd64", true},
+		{"claude", "freebsd", "arm64", true}, {"opencode", "linux", "arm64", false},
+		{"pi", "freebsd", "amd64", false}, {"tmux", "linux", "armv7", false},
+	} {
+		details := missingToolDetails(test.name, test.system, test.arch)
+		if (details["reference_package"] == "no_matching_native_binary") != test.unavailable {
+			t.Errorf("unexpected availability for %v: %v", test, details)
+		}
+	}
+}

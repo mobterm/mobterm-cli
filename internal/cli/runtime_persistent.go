@@ -31,6 +31,9 @@ func legacyDisabledSupervision(r runtimeRecord) bool {
 }
 
 func runtimeDefinitionPath(token string) (string, error) {
+	if platformOS == "freebsd" {
+		return "", errors.New("runtime_supervision_unavailable")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", errors.New("runtime_service_path_invalid")
@@ -209,7 +212,7 @@ func verifyRuntimeDefinition(d *runtimeServiceDefinition) (string, error) {
 		return "", err
 	}
 	st := i.Sys().(*syscall.Stat_t)
-	if d.System && (!i.Mode().IsRegular() || i.Mode().Perm()&0022 != 0 || st.Uid != 0) {
+	if d.System && (!i.Mode().IsRegular() || i.Mode().Perm()&0022 != 0 || st.Uid != 0 || platformOS == "freebsd" && i.Mode().Perm()&0001 == 0) {
 		return "", errors.New("runtime_service_definition_changed")
 	}
 	b, _, err := secureReadWithMode(d.Path, 64<<10)
@@ -222,6 +225,9 @@ func verifyRuntimeDefinition(d *runtimeServiceDefinition) (string, error) {
 func serviceEnabled(ctx context.Context, d *runtimeServiceDefinition) (bool, error) {
 	if _, err := verifyRuntimeDefinition(d); err != nil {
 		return false, err
+	}
+	if platformOS == "freebsd" {
+		return rcServiceEnabled(ctx, d)
 	}
 	if platformOS == "linux" {
 		if d.System {
@@ -290,7 +296,7 @@ func setRuntimeServiceLevel(ctx context.Context, s Store, key string, r runtimeR
 			return
 		}
 		if d.System {
-			if svc, e := inspectRuntimeService(ctx, s, key, r.ServiceToken); e == nil && svc.exists {
+			if svc, e := inspectRuntimeService(ctx, s, key, r.ServiceToken); e == nil && svc.exists && (platformOS != "freebsd" || status.State == "running") {
 				status.ServiceLevel = "boot"
 			} else {
 				status.ServiceReason = "administrator_registration_required"

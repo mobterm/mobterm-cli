@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -113,7 +112,7 @@ func doctorSafeDetail(s string) bool {
 
 func doctorExecutable(context.Context) doctor.Result {
 	r := doctorFact("pass", "executable_verified", "process")
-	r.Details = map[string]string{"os": runtime.GOOS, "arch": runtime.GOARCH}
+	r.Details = map[string]string{"os": platformOS, "arch": platformArch}
 	if doctorSafeDetail(version) {
 		r.Details["cli_version"] = version
 	}
@@ -254,10 +253,25 @@ func doctorLock(s Store) doctor.Result {
 	return doctorFact("pass", "lock_available", "filesystem")
 }
 
+// Describe the checked upstream distributions only after local lookup
+// failed. A compatible local build can still pass the normal probes.
+func missingToolDetails(name, system, arch string) map[string]string {
+	if system != "freebsd" && !(system == "linux" && arch == "armv7") {
+		return nil
+	}
+	switch name {
+	case "codex", "claude", "opencode", "herdr":
+		return map[string]string{"platform": system + "/" + arch, "reference_package": "no_matching_native_binary"}
+	}
+	return nil
+}
+
 func doctorWorkspaceTool(ctx context.Context, name string, deep bool) doctor.Result {
 	path, err := exec.LookPath(name)
 	if err != nil {
-		return doctorFact("skipped", "tool_not_found", "process_path")
+		r := doctorFact("skipped", "tool_not_found", "process_path")
+		r.Details = missingToolDetails(name, platformOS, platformArch)
+		return r
 	}
 	r := doctorFact("pass", "tool_on_path", "process_path")
 	if doctorSafeDetail(path) {

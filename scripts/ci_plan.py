@@ -150,9 +150,9 @@ def main():
     descriptions = {
         "superseded": "Obsolete validation skipped; this run cannot establish a passing gate.",
         "docs": "Documentation contract only. No code or packaged inputs changed.",
-        "daily": "Two primary native hosts, short Go suites, adapters and four packages.",
+        "daily": "Two primary native hosts, short Go suites, adapters and all release packages.",
         "integration": "Two primary hosts, unshortened Go suites and pinned real Agent integrations.",
-        "full": "Eight native environments, full Go suites, pinned real Agents and installer coverage.",
+        "full": "Eight native environments, full Go suites, pinned real Agents, installers and target OS guests.",
     }
     report = (f"**{profile}** · {event_name} · `{head}` · attempt {os.environ['GITHUB_RUN_ATTEMPT']}\n\n"
               f"{why}. {descriptions[profile]} Public history is scanned independently.")

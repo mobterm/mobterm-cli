@@ -18,6 +18,9 @@ type runtimeSystemServicePlan struct {
 }
 
 func runtimeSystemPath(token string) string {
+	if platformOS == "freebsd" {
+		return filepath.Join("/usr/local/etc/rc.d", rcServiceName(token))
+	}
 	label := runtimeServiceLabel(token)
 	if platformOS == "linux" {
 		return filepath.Join("/etc/systemd/system", label+".service")
@@ -62,10 +65,15 @@ func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRec
 		r.LastDigest = ""
 	}
 	var raw []byte
-	if platformOS == "linux" {
+	switch platformOS {
+	case "linux":
 		raw, err = serviceUnit(s, key, r)
-	} else {
+	case "freebsd":
+		raw, err = serviceRC(s, key, r)
+	case "darwin":
 		raw, err = servicePlist(s, key, r)
+	default:
+		return status, errors.New("runtime_supervision_unavailable")
 	}
 	if err != nil {
 		return status, err

@@ -272,9 +272,9 @@ func (r *purgeRecovery) inspect(ctx context.Context, s Store, bin string) error 
 			return e
 		}
 		switch {
-		case source == item.Stamp && staged == "" && !(i == c.Next && c.Staged):
+		case source == item.Stamp && staged == "" && (purgeInPlace || !(i == c.Next && c.Staged)):
 			expected[item.Directory][item.Name] = true
-		case i == c.Next && source == "" && staged == item.Stamp:
+		case !purgeInPlace && i == c.Next && source == "" && staged == item.Stamp:
 			expected[item.Directory][filepath.Base(stage)] = true
 		case i == c.Next && c.Staged && source == "" && staged == "":
 		default:
@@ -342,7 +342,7 @@ func previewUninstallPlan(ctx context.Context, s Store, bin, mode, id string, al
 	return p
 }
 
-// A persisted staged cursor proves we verified the moved inode before unlink.
+// A persisted staged cursor proves we verified the target inode before unlink.
 // If the process dies between unlink and cursor advance, both absent paths can
 // then be reconciled. Any unexpected replacement remains untouched.
 func (r *purgeRecovery) run(ctx context.Context, s Store, bin string) error {
@@ -381,25 +381,35 @@ func (r *purgeRecovery) run(ctx context.Context, s Store, bin string) error {
 // Walk only names relative to the pinned parent descriptor, including after
 // rename. The pathname of a directory may change independently of its inode.
 func purgeStampAt(fd int, name string) (string, error) {
+	f, stamp, err := openPurgeItem(fd, name)
+	if f != nil {
+		f.Close()
+	}
+	return stamp, err
+}
+
+func openPurgeItem(fd int, name string) (*os.File, string, error) {
 	child, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(e, unix.ENOENT) {
-		return "", nil
+		return nil, "", nil
 	}
 	if e != nil {
-		return "", e
+		return nil, "", e
 	}
 	f := os.NewFile(uintptr(child), name)
-	defer f.Close()
 	info, e := f.Stat()
 	if e != nil {
-		return "", e
+		f.Close()
+		return nil, "", e
 	}
 	st := info.Sys().(*syscall.Stat_t)
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
-		return "", errPurgeChanged
+		f.Close()
+		return nil, "", errPurgeChanged
 	}
-	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, info.Size(), info.ModTime().UnixNano()), nil
+	return f, fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, info.Size(), info.ModTime().UnixNano()), nil
 }
+
 func (r *purgeRecovery) removeItem(dir *os.File, parent purgeDirectory, item purgeItem, src, stage string) error {
 	i, e := dir.Stat()
 	if e != nil {
@@ -409,28 +419,9 @@ func (r *purgeRecovery) removeItem(dir *os.File, parent purgeDirectory, item pur
 	if fmt.Sprintf("%d:%d", st.Dev, st.Ino) != parent.Identity {
 		return errPurgeChanged
 	}
-	source, e := purgeStampAt(int(dir.Fd()), filepath.Base(src))
+	name, e := stagePurgeItem(int(dir.Fd()), filepath.Base(src), filepath.Base(stage), item.Stamp, r.Cursor.Staged)
 	if e != nil {
 		return e
-	}
-	staged, e := purgeStampAt(int(dir.Fd()), filepath.Base(stage))
-	if e != nil {
-		return e
-	}
-	if source == item.Stamp && staged == "" && !r.Cursor.Staged {
-		if e = purgeRename(int(dir.Fd()), filepath.Base(src), filepath.Base(stage)); e != nil {
-			return e
-		}
-		staged, e = purgeStampAt(int(dir.Fd()), filepath.Base(stage))
-		if e != nil || staged != item.Stamp {
-			// Restore the raced-in entry only if its original name is free.
-			_ = purgeRename(int(dir.Fd()), filepath.Base(stage), filepath.Base(src))
-			return errPurgeChanged
-		}
-		source = ""
-	}
-	if source != "" || staged != "" && staged != item.Stamp || staged == "" && !r.Cursor.Staged {
-		return errPurgeChanged
 	}
 	if !r.Cursor.Staged {
 		if e = dir.Sync(); e != nil {
@@ -441,11 +432,8 @@ func (r *purgeRecovery) removeItem(dir *os.File, parent purgeDirectory, item pur
 			return e
 		}
 	}
-	if staged != "" {
-		if got, e := purgeStampAt(int(dir.Fd()), filepath.Base(stage)); e != nil || got != item.Stamp {
-			return errPurgeChanged
-		}
-		if e = unix.Unlinkat(int(dir.Fd()), filepath.Base(stage), 0); e != nil {
+	if name != "" {
+		if e = unlinkPurgeItem(int(dir.Fd()), name, item.Stamp); e != nil {
 			return e
 		}
 	}

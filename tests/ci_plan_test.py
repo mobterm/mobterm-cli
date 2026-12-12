@@ -17,6 +17,8 @@ class PlanTest(unittest.TestCase):
             "LICENSE": "daily", "THIRD_PARTY.md": "daily", "internal/cli/message_body.go": "daily",
             "internal/cli/outbox.go": "integration", "internal/cli/runtime.go": "full",
             "internal/cli/native_host_linux.go": "full", "internal/cli/message_body_arm64_test.go": "full",
+            "internal/cli/native_host_freebsd.go": "full", "internal/cli/targets.json": "full",
+            "scripts/package.py": "full", "install.sh": "full", "tests/ci_guest.py": "full",
             "internal/cli/native_host_linux_amd64.go": "full", "adapters/sample_darwin_arm64_test.go": "full",
             "internal/cli/help_windows.go": "full", "adapters/shared/tool.py": "full",
             "testdata/compatibility-samples.json": "full",

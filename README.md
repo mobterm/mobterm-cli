@@ -12,7 +12,10 @@ the CLI can verify the original terminal, you can jump back to it from your phon
 - **Find a workspace.** Browse tmux and Herdr directories through an authorized
   Runtime or trusted SSH. Attach using the original terminal connection.
 
-The CLI runs on **Linux and macOS, on amd64 and arm64**. This repository
+Release targets are **Linux (amd64, arm64, ARMv7), macOS and FreeBSD
+(amd64, arm64)**. Check the [host requirements](docs/install.md#host-requirements)
+and [Agent availability](docs/compatibility.md#host-availability) for your release.
+Windows is unsupported. This repository
 contains the MIT-licensed Go CLI and its public protocols. The Mobterm App
 and notification service are separate components. Ordinary SSH workflows need no resident daemon.
 Packages with install-time service support start the [Remote Runtime](docs/usage.md#optional-remote-runtime) locally.

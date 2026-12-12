@@ -10,7 +10,7 @@ on:
         type: boolean
     outputs:
       artifact-id:
-        description: Immutable ID of the packages exercised by the native installer matrix
+        description: Immutable ID of the packages exercised by installers and guests
         value: ${{ jobs.build.outputs.artifact-id }}
 permissions:
   contents: read
@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      vm-matrix: ${{ steps.targets.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,6 +31,11 @@ jobs:
         with:
           go-version-file: go.mod
       - run: python3 tests/package_test.py -v
+      - id: targets
+        if: inputs.full
+        run: |
+          matrix=$(python3 scripts/package.py --vm-matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - name: Package all distribution targets from the checked-out commit
         run: python3 scripts/package.py --version "$PACKAGE_VERSION" --commit "$(git rev-parse HEAD)"
       - name: Verify the complete upload directory
@@ -104,4 +110,64 @@ jobs:
           export MOBTERM_TEST_DIST="$PWD/dist" MOBTERM_TEST_VERSION="$PACKAGE_VERSION"
           MOBTERM_TEST_COMMIT=$(git rev-parse HEAD)
           export MOBTERM_TEST_COMMIT
-          go test -count=1 -v -run '^TestUpgradeDistributionPackage$' ./internal/cli
+          go test -count=1 -v -run '^TestUpgradeDistribution(Package|Images)$' ./internal/cli
+
+  guest:
+    if: inputs.full
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build.outputs.vm-matrix) }}
+    name: Guest (${{ matrix.system }}/${{ matrix.arch }})
+    env:
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+      TARGET_OS: ${{ matrix.system }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          digest-mismatch: error
+          path: dist
+      - name: Bind guest inputs to the verified packages and build only the test harness
+        env:
+          GOOS: ${{ matrix.system }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          python3 scripts/package.py --verify-only --version "$PACKAGE_VERSION" --commit "$commit"
+          bash scripts/ci_guest.sh "$TARGET_ARCH" "$PACKAGE_VERSION" "$commit"
+      - name: Boot FreeBSD and exercise the installed image and rc.d
+        if: matrix.system == 'freebsd'
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: ${{ matrix.arch == 'arm64' && '15.1' || '14.5' }}
+          arch: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}
+          sync: tar
+          copyback: false
+          disable-cache: true
+          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y python3 curl tmux
+          run: |
+            set -eu
+            pw useradd mtci -m -s /bin/sh
+            cp -R vm-fixture /tmp/mtci
+            python3 -B /tmp/mtci/tests/ci_guest.py
+      - name: Boot a 32-bit Linux kernel on Cortex-A15 and exercise the installed image
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm cpio mmdebstrap debian-archive-keyring
+          bash scripts/ci_armv7.sh
+      - name: Record verified guest
+        run: |
+          echo "Guest $TARGET_OS/$TARGET_ARCH verified artifact $ARTIFACT_ID ($PACKAGE_VERSION at $GITHUB_SHA)." >> "$GITHUB_STEP_SUMMARY"

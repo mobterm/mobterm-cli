@@ -146,10 +146,18 @@ func parseReleaseAssets(release map[string]any, base, version string) (map[strin
 		ids[assetID] = true
 	}
 
-	for _, platform := range []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"} {
-		if _, ok := assets["mobterm-cli_"+version+"_"+platform+".tar.gz"]; !ok {
-			return nil, errors.New("release is incomplete")
+	// Historical releases have the legacy set only. New targets must find
+	// their own package before any asset download.
+	for _, target := range distributionTargets() {
+		if target.Legacy {
+			if _, ok := assets[target.archive(version)]; !ok {
+				return nil, errors.New("release is incomplete")
+			}
 		}
+	}
+	target, supported := releaseTarget(platformOS, platformArch)
+	if _, ok := assets[target.archive(version)]; !supported || !ok {
+		return nil, fmt.Errorf("release is incomplete: no package for %s/%s", platformOS, platformArch)
 	}
 	if _, ok := assets["checksums.txt"]; !ok {
 		return nil, errors.New("release checksum unavailable")

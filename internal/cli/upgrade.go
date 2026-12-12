@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"debug/elf"
 	"debug/macho"
 	"encoding/hex"
@@ -130,14 +131,37 @@ func download(ctx context.Context, transport http.RoundTripper, raw, media strin
 	return b, nil
 }
 
-func extractBinary(archive []byte) ([]byte, error) { return extractInstallPackage(archive, nil) }
+func extractBinary(archive []byte) ([]byte, error) { return extractInstallPackage(archive, "", nil) }
 
 type packageRuntimeFeatures struct {
-	Index          int `json:"install_index"`
-	RuntimeInstall int `json:"runtime_install"`
+	Index, RuntimeInstall bool
 }
 
-func extractInstallPackage(archive []byte, features *packageRuntimeFeatures) ([]byte, error) {
+// Build information is part of the checked archive. Older packages may
+// lack individual fields or the whole file. Do not infer capabilities from
+// unrelated keys, nor silently pick the last value of a duplicate key.
+func (features *packageRuntimeFeatures) read(raw []byte, version string) error {
+	var fields map[string]any
+	if interactionJSON(raw, &fields) != nil || fields == nil {
+		return errors.New("invalid package metadata")
+	}
+	expected := map[string]any{"schema": json.Number("1"), "version": version, "os": platformOS, "arch": platformArch, "goarch": runtime.GOARCH}
+	if platformArch == "armv7" {
+		expected["goarm"] = "7"
+	} else if _, ok := fields["goarm"]; ok {
+		return errors.New("unexpected package ARM variant")
+	}
+	for key, value := range expected {
+		if reported, ok := fields[key]; ok && reported != value {
+			return errors.New("release package metadata mismatch")
+		}
+	}
+	features.Index = fields["install_index"] == json.Number("1")
+	features.RuntimeInstall = fields["runtime_install"] == json.Number("1")
+	return nil
+}
+
+func extractInstallPackage(archive []byte, version string, features *packageRuntimeFeatures) ([]byte, error) {
 	g, e := gzip.NewReader(bytes.NewReader(archive))
 	if e != nil {
 		return nil, e
@@ -145,6 +169,7 @@ func extractInstallPackage(archive []byte, features *packageRuntimeFeatures) ([]
 	defer g.Close()
 	t := tar.NewReader(io.LimitReader(g, 128*1024*1024))
 	var binary []byte
+	seen := make(map[string]bool)
 	for {
 		h, e := t.Next()
 		if e == io.EOF {
@@ -156,11 +181,12 @@ func extractInstallPackage(archive []byte, features *packageRuntimeFeatures) ([]
 		if h.Typeflag != tar.TypeReg || h.Name == "" || strings.Contains(h.Name, "/") || h.Size < 0 || h.Size > 64*1024*1024 {
 			return nil, errors.New("unsafe release archive")
 		}
+		if seen[h.Name] {
+			return nil, errors.New("duplicate release entry")
+		}
+		seen[h.Name] = true
 		switch h.Name {
 		case "mobterm-cli":
-			if binary != nil {
-				return nil, errors.New("duplicate binary")
-			}
 			binary, e = io.ReadAll(t)
 			if e != nil {
 				return nil, e
@@ -171,8 +197,11 @@ func extractInstallPackage(archive []byte, features *packageRuntimeFeatures) ([]
 					return nil, errors.New("invalid package metadata")
 				}
 				raw, e := io.ReadAll(t)
-				if e != nil || json.Unmarshal(raw, features) != nil {
-					return nil, errors.New("invalid package metadata")
+				if e != nil {
+					return nil, e
+				}
+				if e = features.read(raw, version); e != nil {
+					return nil, e
 				}
 			}
 		case "LICENSE", "README.md", "THIRD_PARTY.md":
@@ -208,17 +237,32 @@ func verifyChecksum(data, checks []byte, name string) error {
 }
 
 func verifyExecutable(data []byte, system, arch string) error {
-	if system == "linux" {
+	if _, ok := releaseTarget(system, arch); !ok {
+		return errors.New("unsupported executable platform")
+	}
+	if system == "linux" || system == "freebsd" {
 		f, err := elf.NewFile(bytes.NewReader(data))
 		if err != nil {
-			return errors.New("invalid Linux executable")
+			return errors.New("invalid ELF executable")
 		}
 		defer f.Close()
-		want := elf.EM_X86_64
-		if arch == "arm64" {
-			want = elf.EM_AARCH64
+		abi := elf.ELFOSABI_NONE
+		if system == "freebsd" {
+			abi = elf.ELFOSABI_FREEBSD
 		}
-		if f.Class != elf.ELFCLASS64 || f.Machine != want || (f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN) {
+		class, machine := elf.ELFCLASS64, elf.EM_X86_64
+		switch arch {
+		case "arm64":
+			machine = elf.EM_AARCH64
+		case "armv7":
+			class, machine = elf.ELFCLASS32, elf.EM_ARM
+			// e_flags marks EABI5, but not the GOARM level.
+			if len(data) < 40 || data[39] != 5 || !armv7Build(data) {
+				return errors.New("invalid ARMv7 executable")
+			}
+		}
+		if f.Class != class || f.Machine != machine || f.Data != elf.ELFDATA2LSB || f.OSABI != abi ||
+			(f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN) {
 			return errors.New("release executable platform mismatch")
 		}
 		return nil
@@ -240,6 +284,19 @@ func verifyExecutable(data []byte, system, arch string) error {
 	}
 	return errors.New("unsupported executable platform")
 }
+func armv7Build(data []byte) bool {
+	info, err := buildinfo.Read(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "GOARM" {
+			return setting.Value == "7"
+		}
+	}
+	return false
+}
+
 func upgrade(ctx context.Context, version, destination string) error {
 	return upgradeWithProgress(ctx, version, destination, nil, nil)
 }
@@ -249,11 +306,9 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	if !releaseVersion.MatchString(version) {
 		return errors.New("upgrade requires explicit --version vX.Y.Z")
 	}
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	target, supported := releaseTarget(platformOS, platformArch)
+	if !supported {
 		return errors.New("unsupported platform")
-	}
-	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		return errors.New("unsupported architecture")
 	}
 	destination, e := physicalImagePath(destination)
 	if e != nil {
@@ -264,7 +319,7 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 		return e
 	}
 	progress.begin("Fetching release metadata", "Release")
-	name := "mobterm-cli_" + version + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	name := target.archive(version)
 	assets, e := officialReleaseAssets(ctx, version, progress)
 	if e != nil {
 		return e
@@ -285,12 +340,12 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	}
 	progress.begin("Extracting executable", "Extract")
 	var features packageRuntimeFeatures
-	binary, e := extractInstallPackage(archive, &features)
+	binary, e := extractInstallPackage(archive, version, &features)
 	if e != nil {
 		return e
 	}
 	progress.begin("Checking executable platform", "Platform")
-	if e = verifyExecutable(binary, runtime.GOOS, runtime.GOARCH); e != nil {
+	if e = verifyExecutable(binary, platformOS, platformArch); e != nil {
 		return e
 	}
 	if e := ctx.Err(); e != nil {
@@ -310,17 +365,28 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	}
 	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report, prior)
 	// A lifecycle transition may report a failed restore after swapping.
-	hash, e := runtimeBinaryDigest(destination)
-	if report.installedFileID != "" && report.installedFileID == imageFileID(destination) && e == nil && hash == nativeDigest(binary) {
-		if features.Index != 1 {
-			prior.Generation = "untracked"
-		}
-		replaceErr = errors.Join(replaceErr, atomicWrite(filepath.Join(installMetadataDir(destination), "image"), []byte(hash+" "+prior.Generation+" "+report.installedFileID+"\n"), 0600))
+	if report.installedFileID != "" || replaceErr == nil {
+		replaceErr = errors.Join(replaceErr, recordUpgradeImage(destination, prior, nativeDigest(binary), report.installedFileID, features.Index))
 	}
-	if replaceErr == nil && features.RuntimeInstall == 1 {
+	if replaceErr == nil && features.RuntimeInstall {
 		return adoptUpgradedScopes(ctx, s, destination)
 	}
 	return replaceErr
+}
+
+func recordUpgradeImage(dest string, prior installProvenance, hash, installedID string, indexed bool) error {
+	current, err := readInstallProvenance(dest)
+	if err != nil || current != prior || installedID == "" {
+		return errors.New("install_image_changed")
+	}
+	actual, err := runtimeBinaryDigest(dest)
+	if err != nil || actual != hash || imageFileID(dest) != installedID {
+		return errors.New("install_image_changed")
+	}
+	if !indexed {
+		prior.Generation = "untracked"
+	}
+	return atomicWrite(filepath.Join(installMetadataDir(dest), "image"), []byte(hash+" "+prior.Generation+" "+installedID+"\n"), 0600)
 }
 
 func verifiedUpgradeImage(destination string) (installProvenance, error) {
@@ -336,7 +402,15 @@ func verifiedUpgradeImage(destination string) (installProvenance, error) {
 		return prior, errors.New("install_image_changed")
 	}
 	if err := unix.Access(destination, unix.W_OK); err != nil {
-		return prior, errors.New("installed executable is not writable")
+		// FreeBSD refuses in-place writes to a mapped executable. We replace
+		// the verified file by rename from the same directory.
+		var st unix.Stat_t
+		if platformOS != "freebsd" || !errors.Is(err, unix.ETXTBSY) ||
+			unix.Lstat(destination, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG ||
+			st.Uid != uint32(os.Geteuid()) || st.Mode&0200 == 0 ||
+			unix.Access(filepath.Dir(destination), unix.W_OK|unix.X_OK) != nil {
+			return prior, errors.New("installed executable is not writable")
+		}
 	}
 	return prior, nil
 }

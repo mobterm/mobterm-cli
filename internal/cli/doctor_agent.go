@@ -43,10 +43,14 @@ func doctorNode(path string) (string, error) {
 	return fmt.Sprintf("%d.%d.%d.%d.%d.%d", st.Dev, st.Ino, st.Uid, info.Mode(), info.ModTime().UnixNano(), info.Size()), nil
 }
 
+// Repair plans also bind ctime. Renaming the original inode back into
+// place can preserve its contents, inode number and modification time.
+func installationChangeTime(st unix.Stat_t) string {
+	return fmt.Sprintf("%d.%d", st.Ctim.Sec, st.Ctim.Nsec)
+}
+
 // The store directory's device/inode survives our own locks and journals.
-// The installation file also needs ctime: renaming the original inode back
-// into place can preserve its contents, inode number and modification time.
-func doctorInstallationGeneration(s Store) (string, error) {
+func installationGeneration(s Store, stamp func(unix.Stat_t) string) (string, error) {
 	if err := doctorDirectory(s.Dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "store_absent", nil
@@ -88,10 +92,10 @@ func doctorInstallationGeneration(s Store) (string, error) {
 	if err := unix.Lstat(path, &current); err != nil {
 		return "", err
 	}
-	if current.Dev != before.Dev || current.Ino != before.Ino || current.Ctim != before.Ctim {
+	if current.Dev != before.Dev || current.Ino != before.Ino || stamp(current) != stamp(before) {
 		return "", errDoctorUnsafe
 	}
-	return fmt.Sprintf("%s.%d.%d.%d.%d.%s", storeID, before.Dev, before.Ino, before.Ctim.Sec, before.Ctim.Nsec, identity.ID), nil
+	return fmt.Sprintf("%s.%d.%d.%s.%s", storeID, before.Dev, before.Ino, stamp(before), identity.ID), nil
 }
 
 // An unsafe or corrupt identity can still be diagnosed, but cannot authorize
@@ -99,7 +103,7 @@ func doctorInstallationGeneration(s Store) (string, error) {
 func doctorTarget(s Store, executable string) (string, bool) {
 	host, eHost := os.Hostname()
 	node, eNode := doctorNode(executable)
-	generation, eStore := doctorInstallationGeneration(s)
+	generation, eStore := installationGeneration(s, installationChangeTime)
 	safe := s.Dir != "" && executable != "" && eHost == nil && eNode == nil && node != "absent" && eStore == nil
 	data, _ := json.Marshal([]any{"doctor.v1", host, os.Geteuid(), s.Dir, generation, executable, node, version, commit})
 	return nativeDigest(data), safe
@@ -269,7 +273,8 @@ func doctorAgentChecks(s Store, exe string, o doctorOptions) []doctor.Check {
 			_, err := exec.LookPath(agent)
 			if err != nil {
 				probe = agentProbe{status: probeNotFound}
-				return doctor.Result{Status: "skipped", Reason: "missing_agent", Evidence: "exec_path"}
+				return doctor.Result{Status: "skipped", Reason: "missing_agent", Evidence: "exec_path",
+					Details: missingToolDetails(agent, platformOS, platformArch)}
 			}
 			r := doctor.Result{Status: "pass", Reason: "agent_found", Evidence: "exec_path"}
 			needsVersion := o.Deep

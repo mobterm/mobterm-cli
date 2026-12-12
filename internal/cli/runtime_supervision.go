@@ -430,6 +430,9 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 		return result, unverified
 	}
 	def := serviceDefinition(record, token)
+	if platformOS == "freebsd" {
+		return inspectRCService(ctx, s, key, record, def)
+	}
 	if platformOS == "linux" {
 		domain := "--user"
 		if def != nil && def.System {
@@ -693,7 +696,13 @@ func retireRuntimeService(ctx context.Context, s Store, key string, r *runtimeRe
 	if err != nil || current.RetiredService != r.RetiredService || current.Generation != r.Generation {
 		return errors.New("runtime_intent_changed")
 	}
-	if serviceDefinition(current, current.RetiredService) != nil {
+	if d := serviceDefinition(current, current.RetiredService); d != nil {
+		if platformOS == "freebsd" && d.System && current.ManualStop {
+			// There is no FreeBSD user manager to inherit the retired
+			// administrator policy. An explicit start can run detached again.
+			current.SupervisionRevision = ""
+			current.PolicySource = "disabled"
+		}
 		current.Definition = nil
 	}
 	current.RetiredService = ""

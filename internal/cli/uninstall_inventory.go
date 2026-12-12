@@ -289,7 +289,7 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 	id, err := s.existingInstallation()
 	if err == nil {
 		p.Installations = append(p.Installations, id)
-		gen, e := doctorInstallationGeneration(s)
+		gen, e := installationGeneration(s, installationFileVersion)
 		if e != nil {
 			return e
 		}

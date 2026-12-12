@@ -137,6 +137,10 @@ manually stopped scope can request an administrator-owned definition through
 `daemon prepare-system --origin HTTPS_ORIGIN --json`. The plan contains
 `system_service.path`, `definition`, `uid` and `sha256`. Administrator registration
 and cleanup are separate actions described in the [installation guide](install.md#administrator-provisioned-boot-service).
+On FreeBSD the plan supplies an rc.d script for a fixed non-root account.
+Detached operation reports `manual`. A jail does not establish host boot readiness.
+The read-only `capabilities --json` response advertises the same persistent
+service protocol as installation status so live updates can check it before stopping a scope.
 These two operations require local arguments. They accept no stdin frame.
 
 On status, `service_level` reports `boot`, `login`, `session` (legacy service)

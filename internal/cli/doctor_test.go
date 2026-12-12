@@ -410,13 +410,32 @@ func TestDoctorInstallationGeneration(t *testing.T) {
 				}
 				req = current
 			}
-			got := applyDoctorPlan(t.Context(), s, exe, c, probe, req, nil)
-			if got.Status != "manual_required" {
-				t.Fatal(got)
+			before, err := installationGeneration(s, installationFileVersion)
+			if err != nil {
+				t.Fatal(err)
 			}
+			change, err := installationGeneration(s, installationChangeTime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := applyDoctorPlan(t.Context(), s, exe, c, probe, req, nil)
 			target, safe := doctorTarget(s, exe)
-			if !safe || target != req.Target {
+			if !safe {
 				t.Fatal("repair invalidated its target")
+			}
+			if platformOS == "freebsd" && target != req.Target {
+				// UFS may finish unlinking the temporary name while the
+				// repair writes its journal. A ctime change must invalidate
+				// confirmation even if the repaired file is now current.
+				after, err := installationGeneration(s, installationFileVersion)
+				if err != nil || after != before || got.Status != "unknown" {
+					t.Fatalf("changed repair target: %v, %v", got, err)
+				}
+				if now, err := installationGeneration(s, installationChangeTime); err != nil || now == change {
+					t.Fatalf("expected ctime change: %v", err)
+				}
+			} else if target != req.Target || got.Status != "manual_required" {
+				t.Fatal(got)
 			}
 			if current := c.inspect(t.Context(), s, exe, probe, false); current.Status != "pass" || len(current.Actions) != 0 {
 				t.Fatal(current)

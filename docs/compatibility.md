@@ -8,6 +8,26 @@ Each Agent has one minimum stable release for its complete Mobterm integration.
 The [native interaction guide](native-interactions.md) lists the actions implemented
 for each Agent and their runtime conditions.
 
+## Host availability
+
+A [supported CLI target](install.md#host-requirements) can run local commands,
+pairing, notifications, jobs and the Runtime independently of any particular
+Agent. For Linux ARMv7 and FreeBSD amd64/arm64 the upstream distributions
+below impose separate constraints.
+
+| Integration | Availability on those hosts |
+| --- | --- |
+| [Codex 0.171.0](https://registry.npmjs.org/@openai/codex/0.171.0), [Claude Code 2.1.326](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.326), [OpenCode 2.0.6](https://registry.npmjs.org/@opencode/cli/2.0.6) | No matching native binary in the listed npm packages. Installing a JavaScript launcher alone cannot establish a working Agent. |
+| [Pi 1.5.1](https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.5.1) | Requires Node.js 22.19.0 or later and compatible package dependencies. Check the local extension and native session before relying on actions. |
+| [Herdr 0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5) | No matching release asset. Use a supported local build or tmux. |
+| [tmux](https://github.com/tmux/tmux/releases) | Use a local package or source build with client and server 3.2 or later and a verifiable socket and process identity. |
+
+If an executable is absent, Doctor can report
+`reference_package=no_matching_native_binary` for these specific upstream samples.
+This is an availability hint. A locally installed Agent still goes through the
+same full version, loaded integration, permission and live source checks.
+See [native validation](validation.md#native-ci-runners) for tested environments.
+
 ## Notification version policy and fixed samples
 
 The same local SemVer policy covers setup, discovery, notification, interaction
@@ -401,9 +421,9 @@ ownership require review, never wholesale config replacement.
 | Old App + new API | Original generic/test loc-keys remain; added extension flag is ignored. |
 | Old CLI cache | legacy_unknown history/deduplication only; no bulk replay, replacement expiry or synthesized occupant. |
 
-New tmux captures require a readable exact OS process birth identity. Linux and
-Darwin amd64/arm64 are supported without cgo; process query failure safely rejects
-capture/resolve instead of weakening identity. Moves are supported within one
+New tmux captures require a readable exact OS process birth identity.
+Linux uses procfs, macOS and FreeBSD use kernel process data. A failed
+process query rejects capture or resolution. Moves are supported within one
 tmux session; Herdr terminal moves are supported within one namespace/socket
 incarnation. Strong tmux validation needs App and CLI together.
 

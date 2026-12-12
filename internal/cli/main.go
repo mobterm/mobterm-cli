@@ -221,6 +221,15 @@ func commandTimeout(args []string) time.Duration {
 }
 
 func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
+	// FreeBSD lockf(1) holds an exclusive flock on the inherited directory
+	// descriptor. Convert it before the regular shared admission below.
+	if platformOS == "freebsd" && len(args) == 5 && args[0] == "daemon" && args[1] == "adopt-locked-install" {
+		syscall.CloseOnExec(7)
+		if err := syscall.Flock(7, syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+			return 1
+		}
+		args[1] = "adopt-install"
+	}
 	if len(args) == 5 && args[0] == "daemon" && args[1] == "maintenance-worker" {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()

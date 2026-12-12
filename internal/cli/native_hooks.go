@@ -95,18 +95,24 @@ func sameAgentConfigPath(agent, recorded, selected string) bool {
 }
 
 // Verify every existing directory, including ancestors of the destination. The
-// two fixed macOS system aliases are not user configuration links.
+// standard macOS and FreeBSD aliases are not user configuration links.
 func nativeRealParents(path string) error {
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		info, err := os.Lstat(dir)
 		if err == nil {
-			systemAlias := runtime.GOOS == "darwin" && (dir == "/var" || dir == "/tmp")
-			if systemAlias && info.Mode()&os.ModeSymlink != 0 {
+			var alias string
+			switch {
+			case runtime.GOOS == "darwin" && (dir == "/var" || dir == "/tmp"):
+				alias = "/private" + dir
+			case runtime.GOOS == "freebsd" && dir == "/home":
+				alias = "/usr/home"
+			}
+			if alias != "" && info.Mode()&os.ModeSymlink != 0 {
 				target, e := os.Readlink(dir)
 				if !filepath.IsAbs(target) {
 					target = filepath.Join(filepath.Dir(dir), target)
 				}
-				if e != nil || target != "/private"+dir {
+				if e != nil || target != alias {
 					return diagnosticError("unsafe_file_type", errors.New("unsafe system directory alias"))
 				}
 			} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {

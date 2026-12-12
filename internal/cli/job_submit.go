@@ -109,7 +109,7 @@ func quickAccountShell(ctx context.Context) (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		cmd = exec.CommandContext(ctx, "/usr/bin/dscacheutil", "-q", "user", "-a", "uid", uid)
-	case "linux":
+	case "linux", "freebsd":
 		cmd = exec.CommandContext(ctx, "/usr/bin/getent", "passwd", uid)
 	default:
 		return "", errors.New("unsupported_shell")

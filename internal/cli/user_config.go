@@ -444,8 +444,7 @@ func copyUserConfigAttributes(source, dest *os.File, st unix.Stat_t) error {
 	}
 	// Preserve visible xattrs, including Linux access ACLs. Unknown protected
 	// namespaces cannot be silently lost or granted to replacement content.
-	names := make([]byte, 64*1024)
-	n, err := unix.Flistxattr(sfd, names)
+	names, err := configXattrNames(sfd)
 	if errors.Is(err, unix.ENOTSUP) {
 		return nil
 	}
@@ -454,7 +453,7 @@ func copyUserConfigAttributes(source, dest *os.File, st unix.Stat_t) error {
 	}
 	values := map[string][]byte{}
 	totalSize := 0
-	for _, name := range strings.Split(string(names[:n]), "\x00") {
+	for _, name := range names {
 		if name == "" {
 			continue
 		}
@@ -473,11 +472,11 @@ func copyUserConfigAttributes(source, dest *os.File, st unix.Stat_t) error {
 		}
 		values[name] = value
 	}
-	n, err = unix.Flistxattr(dfd, names)
+	names, err = configXattrNames(dfd)
 	if err != nil {
 		return err
 	}
-	for _, name := range strings.Split(string(names[:n]), "\x00") {
+	for _, name := range names {
 		if name == "" {
 			continue
 		}

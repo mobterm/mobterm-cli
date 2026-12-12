@@ -279,7 +279,7 @@ func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key,
 	if platformOS == "linux" {
 		env = append(env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Geteuid()))
 	}
-	if r.ServiceToken != "" {
+	if r.ServiceToken != "" && platformOS != "freebsd" {
 		// An independent manager job has a different service termination scope.
 		if platformOS == "linux" {
 			opts := []string{"--user", "--quiet", "--collect", "--unit=" + label, "--property=Type=exec"}

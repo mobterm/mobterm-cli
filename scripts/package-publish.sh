@@ -13,5 +13,5 @@ remote_tag=$(bash "$(dirname "$0")/package-tag.sh")
 test "$remote_tag" = "$TAG_OBJECT"
 gh release create "$GITHUB_REF_NAME" --verify-tag --target "$RELEASE_COMMIT" \
   --title "mobterm-cli $GITHUB_REF_NAME" \
-  --notes "Linux and macOS, amd64 and arm64. Verify checksums.txt before installation. macOS binaries are unsigned and not notarized." \
+  --notes "Choose the archive for your host from the installation guide. Verify checksums.txt before installation. macOS binaries are unsigned and not notarized." \
   dist/*.tar.gz dist/checksums.txt

@@ -29,11 +29,24 @@ DIST_VERSION = "v0.0.0"
 
 
 def executable_header(system, arch):
-    if system == "linux":
-        machine = 62 if arch == "amd64" else 183
-        return b"\x7fELF\x02\x01\x01" + bytes(9) + bytes((2, 0, machine, 0))
+    if system != "darwin":
+        machine = {"amd64": 62, "arm64": 183, "armv7": 40}[arch]
+        header = b"\x7fELF" + bytes((1 if arch == "armv7" else 2, 1, 1, 9 if system == "freebsd" else 0))
+        header += bytes(8) + bytes((2, 0, machine, 0))
+        if arch == "armv7":
+            header += bytes(19) + b"\x05\nbuild\tGOARM=7\n"
+        return header
     cpu = 7 if arch == "amd64" else 12
     return bytes.fromhex("cf fa ed fe") + bytes((cpu, 0, 0, 1)) + bytes(4) + bytes((2, 0, 0, 0)) + bytes(4)
+
+
+def targets():
+    return json.loads((ROOT / "internal/cli/targets.json").read_text())
+
+
+def native_target():
+    return next((t["os"], t["arch"]) for t in targets()
+                if t["os"] == platform.system().lower() and platform.machine() in t["machines"])
 
 
 PAYLOAD = executable_header("linux", "amd64")
@@ -60,6 +73,10 @@ destination = pathlib.Path(args[args.index("-o") + 1])
 headers.write_text("")
 version = env["FIXTURE_VERSION"]
 release["tag_name"] = version
+legacy = {a["name"].replace("v1.2.3", version) for a in release["assets"]}
+for i, path in enumerate(sorted(assets.glob(f"mobterm-cli_{version}_*.tar.gz")), 200):
+    if path.name not in legacy:
+        release["assets"].append(dict(name=path.name, id=i, url=canonical+"/releases/assets/"+str(i)))
 for item in release["assets"]:
     item["name"] = item["name"].replace("v1.2.3", version)
     path = assets / item["name"]
@@ -125,7 +142,7 @@ class InstallerTests(unittest.TestCase):
         for directory in (self.home, self.bin, self.assets, self.work):
             directory.mkdir()
         for tool in ("awk", "tar", "mktemp", "mkdir", "rmdir", "cat", "chmod", "mv", "rm", "gzip",
-                     "sha256sum", "shasum", "wc", "tr", "cmp", "date", "od", "stat", "id", "perl", "flock", "mkfifo", "readlink", "link", "unlink"):
+                     "sha256sum", "shasum", "sha256", "getfacl", "lockf", "wc", "tr", "cmp", "date", "od", "stat", "id", "perl", "flock", "mkfifo", "readlink", "link", "unlink"):
             source = shutil.which(tool)
             if source:
                 (self.bin / tool).symlink_to(source)
@@ -255,6 +272,67 @@ class InstallerTests(unittest.TestCase):
                 self.env["PATH"] += ":" + str(self.destination.parent)
                 self.assertNotIn("PATH does not include", self.run_install("--version", VERSION).stdout.decode())
 
+    def freebsd_tools(self):
+        if platform.system() == "FreeBSD":
+            return
+        acl = self.bin / "getfacl"
+        acl.unlink(missing_ok=True)
+        acl.write_text("""#!/bin/sh
+printf '%s\\n' "${ACL:-user::rwx
+group::r-x
+other::r-x}"
+""")
+        acl.chmod(0o755)
+        self.write_tool("lockf", "import fcntl,sys\nfcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)")
+
+    def test_distribution_aliases_and_expected_platform(self):
+        self.freebsd_tools()
+        for target in targets():
+            system, arch = target["os"], target["arch"]
+            self.make_archive(system=system, arch=arch)
+            for machine in target["machines"]:
+                with self.subTest(system=system, machine=machine):
+                    self.env.update(SYSTEM="FreeBSD" if system == "freebsd" else system.title(), ARCH=machine)
+                    output = self.run_install("--expected-platform", system+"/"+arch, stdin=True)
+                    self.assertIn(f"({system}/{arch})", output.stdout.decode())
+                    self.assertEqual(self.destination.read_bytes(), executable_header(system, arch))
+        result = self.run_install("--expected-platform", "linux/amd64", "--request-id", REQUEST_ID, success=False)
+        self.assertIn(b"before_replace target_changed", result.stderr)
+
+    def test_new_target_missing_or_wrong(self):
+        self.old_binary()
+        self.freebsd_tools()
+        self.env.update(SYSTEM="Linux", ARCH="armv7l")
+        self.assert_marker("before_replace", "release_unavailable")
+        arm = executable_header("linux", "armv7")
+        for data in (arm.replace(b"GOARM=7", b"GOARM=6"), arm[:39]+b"\x04"+arm[40:], executable_header("linux", "arm64")):
+            self.make_archive([("mobterm-cli", tarfile.REGTYPE, data)], arch="armv7")
+            self.assert_marker("before_replace", "integrity")
+        self.env.update(SYSTEM="FreeBSD", ARCH="amd64")
+        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD)], system="freebsd")
+        self.assert_marker("before_replace", "integrity")
+        self.make_archive(system="freebsd")
+        if platform.system() != "FreeBSD":
+            self.env["ACL"] = "group@:rwxpDdaARWcCos:-------:allow"
+            self.assert_marker("before_replace", "storage")
+
+    def test_package_metadata_before_replacement(self):
+        self.old_binary()
+        for info in (b'{"os":"freebsd"}', b'{"arch":"armv7"}', b'{"schema":2}', b'{"version":"v2.3.4"}',
+                     b'{"runtime_install":0,"runtime_install":1}'):
+            self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD), ("build-info.json", tarfile.REGTYPE, info)])
+            self.assert_marker("before_replace", "integrity")
+        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
+                           ("build-info.json", tarfile.REGTYPE, b'{"other":{"runtime_install": 1}}')])
+        self.run_install("--version", VERSION)
+
+    def test_bsd_sha256_fallback(self):
+        for name in ("sha256sum", "shasum"):
+            (self.bin / name).unlink(missing_ok=True)
+        if platform.system() != "FreeBSD":
+            self.write_tool("sha256", "import hashlib,sys\nassert sys.argv[1]=='-q'\nprint(hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest())")
+        self.run_install("--version", VERSION)
+
     def test_shasum_fallback(self):
         if not (self.bin / "shasum").exists():
             self.skipTest("shasum unavailable on this host")
@@ -263,7 +341,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_no_sha_tool(self):
         self.old_binary()
-        for tool in ("sha256sum", "shasum"):
+        for tool in ("sha256sum", "shasum", "sha256"):
             (self.bin / tool).unlink(missing_ok=True)
         self.assert_preserved()
         self.assertFalse(Path(self.env["REQUESTS"]).exists())
@@ -292,7 +370,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_unknown_platforms(self):
         self.old_binary()
-        for system, arch in (("FreeBSD", "x86_64"), ("Linux", "i686"), ("Darwin", "riscv64")):
+        for system, arch in (("FreeBSD", "armv7l"), ("Linux", "i686"), ("Darwin", "riscv64"),
+                             ("Linux", "armv6l"), ("Linux", "arm"), ("Linux", "armv7b"), ("Darwin", "armv7l")):
             with self.subTest(system=system, arch=arch):
                 self.env.update(SYSTEM=system, ARCH=arch)
                 self.assert_preserved()
@@ -379,7 +458,7 @@ class InstallerTests(unittest.TestCase):
                 ("url", "https://api.github.com/repos/other/cli/releases/assets/101", "source_mismatch"),
                 ("url", API + "/releases/assets/102", "source_mismatch"),
                 ("id", "101", "metadata"), ("id", 0, "metadata"),
-                ("name", "checksums.txt", "metadata"), ("name", "other.tar.gz", "metadata"),
+                ("name", "checksums.txt", "metadata"), ("name", "other.tar.gz", "release_unavailable"),
                 ("digest", "sha256:bad", "metadata"), ("digest", "sha256:" + "0"*64, "integrity")):
             with self.subTest(key=key, val=val):
                 doc = json.loads((ROOT / "testdata/release-stable.json").read_text())
@@ -610,6 +689,10 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
 
     @unittest.skipUnless(platform.system() == "Darwin", "requires native Darwin ACLs")
     def test_install_directory_alias_native_acl(self):
+        # Exercise the real Darwin ACL branch, including its Mach-O check.
+        system, arch = native_target()
+        self.env.update(SYSTEM=platform.system(), ARCH=platform.machine())
+        self.make_archive(system=system, arch=arch)
         target = self.root / "ACL bin"
         target.mkdir(mode=0o700)
         parent = self.destination.parent.parent
@@ -630,7 +713,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
                         f"user:{owner} allow add_file,delete_child"):
                 subprocess.run(["/bin/chmod", "+a", ace, target], check=True)
             self.run_install("--expected-install-dir", str(target))
-            self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+            self.assertEqual(self.destination.read_bytes(), executable_header(system, arch))
         finally:
             subprocess.run(["/bin/chmod", "-N", target], check=True)
 
@@ -967,10 +1050,9 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
     def test_runtime_reinstall(self):
         if DIST is None or os.geteuid() == 0:
             self.skipTest("requires a native package and an unprivileged runtime")
-        system = "darwin" if platform.system() == "Darwin" else "linux"
-        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        system, arch = native_target()
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
-                        ARCH="arm64" if arch == "arm64" else "x86_64")
+                        ARCH=platform.machine())
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
         self.legacy_package(archive)
         self.run_install("--version", DIST_VERSION)
@@ -1111,8 +1193,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
     def test_native_install_directory_alias_lifecycle(self):
         if DIST is None or os.geteuid() == 0:
             self.skipTest("requires native package and unprivileged runtime")
-        system = platform.system().lower()
-        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        system, arch = native_target()
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
         self.legacy_package(archive)
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
@@ -1152,8 +1233,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
     def test_install_default_service(self):
         if DIST is None or os.geteuid() == 0:
             self.skipTest("requires native package and unprivileged runtime")
-        system = platform.system().lower()
-        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
+        system, arch = native_target()
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
         shutil.copyfile(archive, self.assets / archive.name)
         shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
@@ -1206,6 +1286,15 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
             print("Verified", system, status["service_level"], "service and cold registry recovery", flush=True)
         else:
             self.assertEqual((status["service_level"], status["service_reason"]), ("manual", "manager_unavailable"))
+        # A current package must advertise its service compatibility to
+        # the running installation before a live replacement can drain it.
+        live = daemon("status")
+        updated = subprocess.run(install, env=self.env, capture_output=True, timeout=45)
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        restored = daemon("status")
+        self.assertEqual(restored["state"], "running")
+        self.assertNotEqual(restored["run_epoch"], live["run_epoch"])
+        self.assertEqual(restored["service_level"], live["service_level"])
         stopped = daemon("stop")
         self.assertTrue(stopped["manual_stop"])
         if definition: self.assertFalse(Path(definition["path"]).exists())
@@ -1219,36 +1308,38 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
             self.skipTest("pass --dist and --commit to test real package outputs")
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1")
         archives = sorted(DIST.glob(f"mobterm-cli_{DIST_VERSION}_*.tar.gz"))
-        self.assertEqual(len(archives), 4)
+        self.assertEqual(len(archives), len(targets()))
+        self.freebsd_tools()
         shutil.copyfile(DIST / "checksums.txt", self.assets / "checksums.txt")
         for path in archives:
             shutil.copyfile(path, self.assets / path.name)
-        native = ("darwin" if platform.system() == "Darwin" else "linux",
-                  "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64")
-        for system in ("linux", "darwin"):
-            for arch in ("amd64", "arm64"):
-                with self.subTest(system=system, arch=arch):
-                    self.env.update(SYSTEM="Linux" if system == "linux" else "Darwin",
-                                    ARCH="x86_64" if arch == "amd64" else "arm64")
-                    path = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
-                    with tarfile.open(path, "r:gz") as archive:
-                        self.assertEqual(archive.getnames(), ["mobterm-cli", "LICENSE", "README.md", "THIRD_PARTY.md", "build-info.json"])
-                        self.assertEqual(archive.getmember("mobterm-cli").mode, 0o755)
-                        binary = archive.extractfile("mobterm-cli").read()
-                        metadata = json.load(archive.extractfile("build-info.json"))
-                        self.assertEqual(metadata, dict(version=DIST_VERSION, commit=COMMIT, os=system, arch=arch, install_index=1, runtime_install=1))
-                    # A foreign image cannot be launched by this host. Exercise
-                    # archive placement with a legacy package and check launch
-                    # with the native, unchanged release archive below.
-                    self.legacy_package(path)
-                    self.run_install("--version", DIST_VERSION)
-                    self.assertEqual(self.destination.read_bytes(), binary)
-                    self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
-                    if (system, arch) == native:
-                        result = subprocess.run([str(self.destination), "version"], env=self.env,
-                                                capture_output=True, text=True, check=True)
-                        self.assertEqual(result.stdout.strip(), f"mobterm-cli {DIST_VERSION} {COMMIT} {system}/{arch}")
-                        print("Native installed package version:", result.stdout.strip())
+        native = native_target()
+        for target in targets():
+            system, arch = target["os"], target["arch"]
+            with self.subTest(system=system, arch=arch):
+                self.env.update(SYSTEM="FreeBSD" if system == "freebsd" else system.title(), ARCH=target["machines"][0])
+                path = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
+                with tarfile.open(path, "r:gz") as archive:
+                    self.assertEqual(archive.getnames(), ["mobterm-cli", "LICENSE", "README.md", "THIRD_PARTY.md", "build-info.json"])
+                    self.assertEqual(archive.getmember("mobterm-cli").mode, 0o755)
+                    binary = archive.extractfile("mobterm-cli").read()
+                    metadata = json.load(archive.extractfile("build-info.json"))
+                    expected = dict(version=DIST_VERSION, commit=COMMIT, os=system, arch=arch, install_index=1, runtime_install=1)
+                    if arch == "armv7":
+                        expected.update(goarch="arm", goarm="7")
+                    self.assertEqual(metadata, expected)
+                # A foreign image cannot be launched by this host. Exercise
+                # archive placement with a legacy package and check launch
+                # with the native, unchanged release archive below.
+                self.legacy_package(path)
+                self.run_install("--version", DIST_VERSION)
+                self.assertEqual(self.destination.read_bytes(), binary)
+                self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
+                if (system, arch) == native:
+                    result = subprocess.run([str(self.destination), "version"], env=self.env,
+                                            capture_output=True, text=True, check=True)
+                    self.assertEqual(result.stdout.strip(), f"mobterm-cli {DIST_VERSION} {COMMIT} {system}/{arch}")
+                    print("Native installed package version:", result.stdout.strip())
 
 
 if __name__ == "__main__":

@@ -72,6 +72,12 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, e
 	var report runtimeUpdateReport
 	err = replaceRuntimeBinary(ctx, s, dest, data, 0755, args[1], &report, prior)
 	if err != nil {
+		// The installer stops on error. A failed restore after a successful
+		// swap must still leave the verified installation recoverable.
+		if report.installedFileID != "" {
+			indexed := os.Getenv("MOBTERM_INSTALL_INDEX") == "1"
+			err = errors.Join(err, recordUpgradeImage(dest, prior, args[2], report.installedFileID, indexed))
+		}
 		return nil, err
 	}
 	return report, nil

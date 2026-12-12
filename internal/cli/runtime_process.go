@@ -74,6 +74,11 @@ func runtimeHeld(s Store, key string) (bool, error) {
 // close with an unread greeting, so retry its original passive exchange once.
 func runtimeIPC(s Store, key string, r runtimeRecord) (*runtimeLive, error) {
 	live, err := readRuntimePeer(r, true)
+	// A newly started daemon can miss the first status deadline on slow
+	// hosts. Retry only that read against the same authenticated epoch.
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return readRuntimePeer(r, true)
+	}
 	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return readRuntimePeer(r, false)
 	}

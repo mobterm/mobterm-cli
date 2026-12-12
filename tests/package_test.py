@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+TARGETS = json.loads((ROOT / "internal/cli/targets.json").read_text())
 COMMIT = "1" * 40
 VERSION = "v0.0.1"
 
@@ -20,16 +21,21 @@ class DistributionTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.dist = Path(temp.name)
-        for system in ("linux", "darwin"):
-            for arch in ("amd64", "arm64"):
-                self.archive(system, arch)
+        for target in TARGETS:
+            self.archive(target["os"], target["arch"])
         self.checksums()
 
-    def archive(self, system, arch, *, commit=COMMIT, mode=0o755, readme=None, runtime_install=1):
+    def archive(self, system, arch, *, commit=COMMIT, mode=0o755, readme=None, runtime_install=1, goarm="7"):
         path = self.dist / f"mobterm-cli_{VERSION}_{system}_{arch}.tar.gz"
         metadata = dict(version=VERSION, commit=commit, os=system, arch=arch, install_index=1, runtime_install=runtime_install)
         with tarfile.open(path, "w:gz") as archive:
-            entries = [("mobterm-cli", b"binary", mode), ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
+            image = f"build\tGOOS={system}\nbuild\tCGO_ENABLED=0\n"
+            if arch == "armv7":
+                metadata.update(goarch="arm", goarm="7")
+                image += f"build\tGOARCH=arm\nbuild\tGOARM={goarm}\n"
+            else:
+                image += f"build\tGOARCH={arch}\n"
+            entries = [("mobterm-cli", image.encode(), mode), ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
                        ("README.md", readme or (ROOT / "README.md").read_bytes(), 0o644),
                        ("THIRD_PARTY.md", (ROOT / "THIRD_PARTY.md").read_bytes(), 0o644),
                        ("build-info.json", json.dumps(metadata).encode(), 0o644)]
@@ -57,14 +63,26 @@ class DistributionTests(unittest.TestCase):
         self.verify()
         extra = self.dist / "old.tar.gz"
         extra.write_bytes(b"")
-        self.verify("exactly the four expected archives")
+        self.verify("exactly the expected archives")
         extra.unlink()
         path = next(self.dist.glob("*.tar.gz"))
         path.write_bytes(b"damaged")
         self.verify("checksums.txt does not match")
         path.unlink()
         self.checksums()
-        self.verify("exactly the four expected archives")
+        self.verify("exactly the expected archives")
+
+    def test_supported_targets_and_guest_matrix(self):
+        targets = {(t["os"], t["arch"]) for t in TARGETS}
+        guests = {("freebsd", "amd64"), ("freebsd", "arm64"), ("linux", "armv7")}
+        self.assertEqual(targets, guests | {(os, arch) for os in ("darwin", "linux") for arch in ("amd64", "arm64")})
+        matrix = json.loads(subprocess.check_output(["python3", ROOT / "scripts/package.py", "--vm-matrix"]))
+        self.assertEqual({(t["system"], t["arch"]) for t in matrix["include"]}, guests)
+
+    def test_wrong_arm_build_despite_matching_metadata(self):
+        self.archive("linux", "armv7", goarm="6")
+        self.checksums()
+        self.verify("executable build setting mismatch: GOARM=7")
 
     def test_inconsistent_package_despite_valid_digest(self):
         for changes, error in [({"commit": "2" * 40}, "incorrect build-info"),

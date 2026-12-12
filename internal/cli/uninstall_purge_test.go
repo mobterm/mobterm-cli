@@ -93,8 +93,9 @@ func TestUninstallPurgeCrashChild(t *testing.T) {
 			dir.Close()
 			continue
 		}
-		if e = purgeRename(int(dir.Fd()), filepath.Base(src), filepath.Base(stage)); e != nil {
-			t.Fatal(e)
+		name, e := stagePurgeItem(int(dir.Fd()), filepath.Base(src), filepath.Base(stage), item.Stamp, false)
+		if e != nil || name == "" {
+			t.Fatalf("staging: %v, %s", e, name)
 		}
 		if mode == "renamed" {
 			os.Exit(42)
@@ -109,7 +110,7 @@ func TestUninstallPurgeCrashChild(t *testing.T) {
 		if mode == "staged" {
 			os.Exit(42)
 		}
-		if e = os.Remove(stage); e != nil {
+		if e = unlinkPurgeItem(int(dir.Fd()), name, item.Stamp); e != nil {
 			t.Fatal(e)
 		}
 		if mode == "unlinked" {

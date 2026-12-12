@@ -91,7 +91,7 @@ The offline installer suite uses local archives and simulated GitHub API and
 asset responses. The synthetic [repository identity](../testdata/release-repository.json)
 and [stable release](../testdata/release-stable.json) cover a renamed project.
 The suite substitutes mismatched identities, malformed metadata, rejected redirects,
-incorrect digests and interrupted replacement while checking the previous installation. With `--dist` it checks the four Linux/macOS amd64/arm64 packages
+incorrect digests and interrupted replacement while checking the previous installation. With `--dist` it checks every [distribution target](../internal/cli/targets.json)
 and executes the installed native binary. The package script sets `CGO_ENABLED=0`,
 records the source revision, platform and version, normalizes tar/gzip metadata
 and produces the checksum manifest.
@@ -110,15 +110,44 @@ The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request 
 | Profile | Checks |
 | --- | --- |
 | Documentation | Public boundary and the compatibility document's Go contract. Changes to README, LICENSE and THIRD_PARTY also require the distribution packages. |
-| Daily | Linux amd64 short Race suite, macOS ARM short ordinary suite, real tmux on both, formatting, vet, adapter contracts, four release-target builds and native installation on the two primary hosts. |
+| Daily | Linux amd64 short Race suite, macOS ARM short ordinary suite, real tmux on both, formatting, vet, adapter contracts, builds for all targets and native installation on the two primary hosts. |
 | Integration | The two primary hosts run unshortened suites, the minimum Agent sample and installers. Additional Linux minimum/current and Intel macOS configuration jobs exercise official hosts. |
-| Full | All eight native environments above run the unshortened Race suite, real tmux, minimum Agent sample and native installer. The additional fixed Agent samples and adapter contracts also run. |
+| Full | All eight native environments above run the unshortened Race suite, real tmux, minimum Agent sample and native installer. The additional fixed Agent samples, adapter contracts and [guest checks](#full-system-guests) also run. |
 
 The [change planner](../scripts/ci_plan.py) evaluates both sides of a rename and expands Agent, platform and shared input changes. Unknown paths and changes to the workflows or toolchain select full validation. For a push, the comparison starts at a successful ancestor on the same branch whose CI gate recorded code validation. A docs-only or cancelled run cannot establish that baseline. With insufficient history the planner selects full coverage. The stable **CI gate** requires the public scan and the selected checks to succeed.
 
 Use `-short` locally to reproduce the daily Go selection. The unshortened suite exercises the 112,000-entry outbox reopen, real discovery and TLS deadlines and expanded launcher combinations. Both suites use temporary configuration. CI Go summaries show package and individual test timings, skips and failures. The attempt summary distinguishes wall time, job creation offsets, observed creation-to-start waits, and allocated execution time.
 
-A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds four archives once. Every native installer job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its native binary. Ubuntu 24.04 amd64 also feeds that package to the Go upgrader and executes the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same full validation with a rehearsal version. Publication requires a stable tag push. These offline checks cover local installation and Runtime reinstallation; public downloads and end-user Gatekeeper behavior require separate evidence.
+A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds all archives once. Every installer and guest job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its target binary. Ubuntu 24.04 amd64 and the guests also feed their package to the Go upgrader and execute the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same full validation with a rehearsal version. Publication requires a stable tag push. Public downloads and end-user Gatekeeper behavior require separate evidence.
+
+### Full-system guests
+
+`python3 scripts/package.py --vm-matrix` lists the targets without matching
+hosted runners. Each uses one Ubuntu 24.04 job in the full profile, including
+platform changes, weekly runs and release rehearsals. The job has a 40-minute
+limit. Use its actual runner times in the CI attempt summary for cost comparisons.
+
+| Target | Guest | Service check |
+| --- | --- | --- |
+| FreeBSD amd64 | FreeBSD 14.5 VM | Detached fallback and administrator-installed rc.d |
+| FreeBSD arm64 | FreeBSD 15.1 VM | Detached fallback and administrator-installed rc.d |
+| Linux armv7 | [QEMU Cortex-A15](../scripts/ci_armv7.sh), Debian armhf kernel and userspace | Detached fallback without a user manager |
+
+The [guest harness](../tests/ci_guest.py) verifies the kernel, machine and
+archive digest. It runs the installer under an unprivileged account against
+offline GitHub responses, checks the installed bytes, version and commit, and
+exercises status, offline Doctor, running-image replacement, explicit stop,
+reinstall and uninstall. Only the disposable FreeBSD guest administrator
+installs the proposed rc.d service and checks start, restart and retirement.
+The service itself runs as the same unprivileged account.
+
+A [separate target test binary](../scripts/ci_guest.sh) exercises the Go
+updater, real tmux discovery and process identity, background work, pairing
+and notification delivery against local peers. Missing or skipped selected
+tests fail the job. Shared Race coverage stays on the native runners. These
+guests do not establish physical reboot, hardware, external notification
+delivery or third-party Agent availability. See [compatibility](compatibility.md)
+for the conditions on native integrations.
 
 ## Agent lifecycle on Linux and macOS
 

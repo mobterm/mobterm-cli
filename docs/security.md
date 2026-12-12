@@ -234,8 +234,10 @@ In the current source tree, the installer and `upgrade` resolve the repository
 name over the GitHub REST API and check repository ID `1416491919`. A transfer or rename can resolve
 through an HTTPS redirect on `api.github.com`. If the old name belongs to a
 different repository, verification fails. The clients check the current name
-again after reading the Release. The upgrade command requires a manifest with
-all four platform archives and `checksums.txt`. Each selected asset must have its own ID and
+again after reading the Release. The upgrade command checks the legacy
+asset set in the [target list](../internal/cli/targets.json), the local target
+and `checksums.txt`. An additional platform can be absent on an older tag.
+Each selected asset must have its own ID and
 an API URL belonging to that repository. Binary redirects are limited to five
 hops among `api.github.com`, `github.com`, `release-assets.githubusercontent.com`
 and `objects.githubusercontent.com` over HTTPS.
@@ -246,9 +248,13 @@ and checksum file against them. These checks trust the GitHub repository and
 its authorized publishers. A mutable Release can retain its ID while its tag
 or assets change. There is no independent package signature.
 
-The installer checks archive entries and the executable platform before staging
-the binary. It rejects symlink or non-directory installation directories and
-symlink or non-regular destination files. A failure before atomic replacement
+The installer checks archive entries, available build metadata and executable
+platform before staging. Linux and FreeBSD use distinct ELF OS ABI values.
+ARMv7 requires 32-bit ARM EABI5 and the Go ARM level in the image.
+These checks catch accidental mismatches. They do not authenticate the publisher.
+The installer verifies physical directory aliases and rejects symlink or non-regular
+executable destinations. FreeBSD uses native ACLs and an inherited directory
+lock that the verified image converts to shared mode during admission. A failure before atomic replacement
 preserves the existing file and mode. Once replacement succeeds, cleanup or
 output failure cannot roll it back.
 
@@ -260,7 +266,9 @@ changes to installation paths can leave files requiring manual inspection.
 Read back the installed version before retrying and leave unfamiliar files alone.
 
 A caller can pass the installer `--version vX.Y.Z --expected-release-id ID`
-to bind installation to a previously selected tag and Release. An optional
+to bind installation to a previously selected tag and Release. Pass
+`--expected-platform OS/ARCH` to reject a change from the confirmed remote
+platform before fetching the release. An optional
 `--request-id UUID` correlates a handled failure with the caller’s operation.
 On such failures, stderr includes one machine-readable line:
 
@@ -268,10 +276,10 @@ On such failures, stderr includes one machine-readable line:
 MOBTERM_CLI_INSTALL_ERROR_V1 <request-id> <phase> <code>
 ```
 
-The phases are `before_replace` and `unknown`. The installer switches to
+The phases are `before_replace`, `unknown` and `after_replace` for runtime setup. The installer switches to
 `unknown` immediately before attempting the atomic replacement. Codes are
 `source_mismatch`, `release_unavailable`, `network`, `rate_limited`, `integrity`,
-`unsupported`, `dependency`, `storage` and `metadata`. A caller should only
+`unsupported`, `target_changed`, `dependency`, `storage`, `runtime_start` and `metadata`. A caller should only
 use a matching, unique mark from a complete, normally failed invocation of
 its trusted installer. Missing or contradictory output, a signal or a lost
 connection requires a fresh read-only check. On success, read back the reported

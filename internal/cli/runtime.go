@@ -116,7 +116,7 @@ func validRuntimeOrigin(origin string) bool {
 }
 
 func runtimeOwner(s Store) (string, error) {
-	gen, err := doctorInstallationGeneration(s)
+	gen, err := installationGeneration(s, installationFileVersion)
 	if err != nil {
 		return "", errors.New("runtime_store_unverified")
 	}

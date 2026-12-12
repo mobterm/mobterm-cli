@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,11 +9,44 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Check every actual release image with the updater, even on a host which
+// cannot run it. The guest tests exercise native execution separately.
+func TestUpgradeDistributionImages(t *testing.T) {
+	dir := os.Getenv("MOBTERM_TEST_DIST")
+	if dir == "" {
+		t.Skip("requires the full built distribution")
+	}
+	for _, target := range distributionTargets() {
+		t.Run(target.OS+"/"+target.Arch, func(t *testing.T) {
+			path := filepath.Join(dir, target.archive(os.Getenv("MOBTERM_TEST_VERSION")))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			image, err := extractBinary(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = verifyExecutable(image, target.OS, target.Arch); err != nil {
+				t.Fatal(err)
+			}
+			if target.Arch == "armv7" {
+				other := bytes.ReplaceAll(image, []byte("build\tGOARM=7\n"), []byte("build\tGOARM=6\n"))
+				if verifyExecutable(other, target.OS, target.Arch) == nil {
+					t.Error("accepted ARMv6 build settings")
+				}
+			}
+			if target.OS == "freebsd" && verifyExecutable(image, "linux", target.Arch) == nil {
+				t.Error("accepted FreeBSD image on Linux")
+			}
+		})
+	}
+}
 
 // Serve the downloaded distribution through the same offline GitHub routes as
 // the failure fixtures, then execute the image installed by the Go upgrader.
@@ -22,7 +56,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 		t.Skip("requires the package workflow's built distribution")
 	}
 	version, commit := os.Getenv("MOBTERM_TEST_VERSION"), os.Getenv("MOBTERM_TEST_COMMIT")
-	manifest := strings.ReplaceAll(releaseFixture(t, "release-stable.json"), "v1.2.3", version)
+	manifest := strings.ReplaceAll(distributionFixture(t), "v1.2.3", version)
 	const base = repositoryAPI + "example-org/renamed-cli"
 	var release map[string]any
 	if err := interactionJSON([]byte(manifest), &release); err != nil {
@@ -38,7 +72,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 		base:                               {body: repo},
 		base + "/releases/tags/" + version: {body: []byte(manifest)},
 	}
-	name := fmt.Sprintf("mobterm-cli_%s_%s_%s.tar.gz", version, runtime.GOOS, runtime.GOARCH)
+	name := fmt.Sprintf("mobterm-cli_%s_%s_%s.tar.gz", version, platformOS, platformArch)
 	for _, file := range []string{name, "checksums.txt"} {
 		data, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
@@ -71,7 +105,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 		}
 	}
 	got, err := exec.CommandContext(t.Context(), dest, "version").CombinedOutput()
-	want := fmt.Sprintf("mobterm-cli %s %s %s/%s", version, commit, runtime.GOOS, runtime.GOARCH)
+	want := fmt.Sprintf("mobterm-cli %s %s %s/%s", version, commit, platformOS, platformArch)
 	if err != nil || strings.TrimSpace(string(got)) != want {
 		t.Fatalf("upgraded image version: %s, error %v; want %s", got, err, want)
 	}

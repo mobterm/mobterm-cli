@@ -1,12 +1,39 @@
 # Install mobterm-cli
 
-Install on the Linux or macOS host where the Agent runs. Use the same OS account
+Install on the Linux, macOS or FreeBSD host where the Agent runs. Use the same OS account
 for installation, the Agent and the saved SSH connection in Mobterm.
+
+## Host requirements
+
+Choose the [archive](#manual-installation) for the remote host. Each tag has
+its own asset list. Earlier tags with four archives can still be installed
+on their original platforms. FreeBSD and Linux ARMv7 need a release that
+includes the corresponding package and an installer that recognizes the host.
+
+- Linux amd64 and arm64 use the baseline Go CPU targets. Linux ARMv7 uses
+  32-bit little-endian ARM with VFPv3 (`GOARCH=arm GOARM=7`). The installer
+  accepts `armv7l` and 32-bit `armv8l`, never ARMv6, big-endian ARM or a
+  bare `arm`. An `aarch64` or `arm64` kernel selects the arm64 executable.
+- The [Go 1.27 runtime floors](https://go.dev/wiki/MinimumRequirements)
+  are Linux kernel 3.2 and macOS 13. Check the [native test environments](validation.md#native-ci-runners)
+  separately. Process and session verification needs access to the account's
+  processes and on Linux to procfs. Restricted containers and NAS systems
+  can lack those interfaces or a user service manager.
+- FreeBSD amd64 and arm64 target [maintained releases](https://www.freebsd.org/security/)
+  starting with 14.5. Process queries use native sysctl. A jail can restrict
+  visibility and cannot establish host boot policy.
+- Windows is unsupported. Ordinary SSH and Mosh do not depend on the CLI.
+  See [Agent and terminal availability](compatibility.md#host-availability).
 
 ## Install a release
 
-The [installer](../install.sh) runs with POSIX sh, curl, tar, sha256sum or
-shasum, and standard Unix utilities. No Go toolchain, jq or sudo is required.
+The [installer](../install.sh) uses POSIX sh, curl, tar, a SHA-256 utility
+(`sha256sum`, `shasum` or `sha256`) and standard Unix utilities including
+`stat`, `od`, `mkfifo`, `link` and `unlink`. FreeBSD uses base `getfacl`
+and `lockf` and needs curl on PATH. Linux and macOS need `flock` or Perl
+for installation locks. On minimal BusyBox images check the available
+applets and install missing utilities or use the manual archive. No Go
+toolchain, jq or sudo is required by the installer.
 To install the latest published stable release:
 
 ```sh
@@ -72,15 +99,19 @@ in [Releases](https://github.com/mobterm/mobterm-cli/releases).
 
 | Host | Archive |
 | --- | --- |
-| Linux, Intel/AMD 64-bit | `mobterm-cli_vX.Y.Z_linux_amd64.tar.gz` |
-| Linux, ARM 64-bit | `mobterm-cli_vX.Y.Z_linux_arm64.tar.gz` |
-| macOS, Intel | `mobterm-cli_vX.Y.Z_darwin_amd64.tar.gz` |
-| macOS, Apple Silicon | `mobterm-cli_vX.Y.Z_darwin_arm64.tar.gz` |
+| Linux amd64 | `mobterm-cli_vX.Y.Z_linux_amd64.tar.gz` |
+| Linux arm64 | `mobterm-cli_vX.Y.Z_linux_arm64.tar.gz` |
+| macOS amd64 | `mobterm-cli_vX.Y.Z_darwin_amd64.tar.gz` |
+| macOS arm64 | `mobterm-cli_vX.Y.Z_darwin_arm64.tar.gz` |
+| Linux armv7 | `mobterm-cli_vX.Y.Z_linux_armv7.tar.gz` |
+| FreeBSD amd64 | `mobterm-cli_vX.Y.Z_freebsd_amd64.tar.gz` |
+| FreeBSD arm64 | `mobterm-cli_vX.Y.Z_freebsd_arm64.tar.gz` |
 
 Put only those two files in an empty download directory. From that directory,
 run `sha256sum --check --ignore-missing checksums.txt` on Linux or
 `shasum -a 256 --check --ignore-missing checksums.txt` on macOS. Confirm the
-chosen archive reports `OK` before extracting it. Install its `mobterm-cli`
+chosen archive reports `OK`. On FreeBSD compare `sha256 -q ARCHIVE` with the
+single line for that exact filename in `checksums.txt`. Verify before extracting. Install its `mobterm-cli`
 executable with mode 0755 in a user-owned directory and read back its version.
 
 ## Build from source
@@ -143,7 +174,8 @@ recorded supervision opt-outs, maintenance fences and revoked grants survive ado
 | --- | --- |
 | Linux user manager available | Private unit under the account's systemd user configuration, enabled under default.target. `boot` requires verified existing linger. Otherwise `login`. |
 | macOS GUI domain available | A persistent plist under the account’s Library/LaunchAgents. It starts at login and reports `login`. |
-| User manager unavailable | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
+| FreeBSD | Detached by default. An administrator can register an rc.d service for a fixed account. |
+| User manager unavailable (including containers and OpenRC without a systemd user manager) | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
 | Effective UID zero | Runtime returns `unsupported`. Use the nonprivileged installation account. |
 
 The user installer leaves linger and system configuration to the host administrator.
@@ -155,7 +187,7 @@ If a definition has changed, inspect the local changes before retrying cleanup.
 
 #### Administrator-provisioned boot service
 
-For unattended startup with a Linux system manager or macOS system launchd,
+For unattended startup with Linux systemd, macOS system launchd or FreeBSD rc.d,
 the installation account first runs `daemon stop --origin HTTPS_ORIGIN --json`,
 then explicitly selects `daemon prepare-system --origin HTTPS_ORIGIN --json`.
 This records a new desired start and returns the proposed definition, absolute
@@ -168,6 +200,25 @@ bootstrap the plist into the system domain. Each manager runs the supervised
 foreground process under the specified account. Check `daemon status` for the
 verified service level, actual running version and local health. Account
 permissions and any encrypted home must support access before user login.
+
+On FreeBSD the administrator installs the reviewed definition as an executable
+(mode 0755) under `/usr/local/etc/rc.d`. Use its exact basename as `name`
+in the following commands. Check both the service and the account's
+`daemon status` after starting it.
+
+```sh
+sysrc "${name}_enable=YES"
+service "$name" start
+service "$name" status
+```
+
+The system's `daemon(8)` drops privileges before running the account's
+service. A failed child is retried after five seconds subject to Runtime
+admission. A clean stop ends recovery. The CLI checks the enabled definition,
+supervisor PID file, process ancestry and live image before reporting `boot`.
+For maintenance use `service "$name" stop` and `sysrc -x "${name}_enable"`
+before removing the verified script. After an upgrade, repeat the explicit
+preparation and administrator registration to restore boot startup.
 
 The CLI keeps the root-owned definition under administrator control. Before
 replacing its executable or removing the installation, persist a stop. The
