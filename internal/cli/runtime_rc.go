@@ -86,8 +86,12 @@ run_rc_command "$1"
 	return []byte(b.String()), nil
 }
 
+// service(8) and the selected rc.d script each load the host configuration.
+// A slow host can take over a second even with the service already running.
+const rcProbeTimeout = 5 * time.Second
+
 func rcServiceEnabled(ctx context.Context, d *runtimeServiceDefinition) (bool, error) {
-	c, cancel := context.WithTimeout(ctx, time.Second)
+	c, cancel := context.WithTimeout(ctx, rcProbeTimeout)
 	defer cancel()
 	// A jail cannot prove it will be started by the host at boot.
 	jailed, err := runtimeManagerCommand(c, "/sbin/sysctl", "-n", "security.jail.jailed").Output()

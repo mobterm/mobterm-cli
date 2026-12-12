@@ -101,7 +101,11 @@ func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRec
 			return status, err
 		}
 	}
-	probe, cancel := context.WithTimeout(ctx, time.Second)
+	timeout := time.Second
+	if platformOS == "freebsd" {
+		timeout = rcProbeTimeout
+	}
+	probe, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	status = runtimeProjection(probe, s, key, r, live, false)
 	setRuntimeServiceLevel(probe, s, key, r, &status)

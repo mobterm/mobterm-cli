@@ -139,7 +139,9 @@ offline GitHub responses, checks the installed bytes, version and commit, and
 exercises status, offline Doctor, running-image replacement, explicit stop,
 reinstall and uninstall. Only the disposable FreeBSD guest administrator
 installs the proposed rc.d service and checks start, restart and retirement.
-The service itself runs as the same unprivileged account.
+The service itself runs as the same unprivileged account. The guest also
+disables boot startup through a slow per-service rc.conf override and checks
+that the running process stays healthy while its boot status changes.
 
 A [separate target test binary](../scripts/ci_guest.sh) exercises the Go
 updater, real tmux discovery and process identity, background work, pairing

@@ -27,7 +27,7 @@ def check_guest(system, arch):
         assert platform.release().startswith("15.1-" if arch == "arm64" else "14.5-")
 
 
-def check_rc_service(daemon, uid):
+def check_rc_service(daemon, run, uid):
     # This is the only administrator action in the disposable FreeBSD guest.
     # The packaged CLI always runs as the test account.
     plan = daemon("prepare-system")["system_service"]
@@ -43,6 +43,10 @@ def check_rc_service(daemon, uid):
     epoch = ""
     for operation in ("start", "restart"):
         subprocess.run(["service", path.name, operation], check=True, timeout=45)
+        started = time.monotonic()
+        assert run("/sbin/sysctl", "-n", "security.jail.jailed").strip() == b"0"
+        run("/usr/sbin/service", path.name, "enabled")
+        print(f"Unprivileged rc.d probe took {time.monotonic() - started:.2f}s.", flush=True)
         deadline = time.monotonic() + 30
         while True:
             status = daemon("status")
@@ -50,8 +54,24 @@ def check_rc_service(daemon, uid):
                 epoch = status["run_epoch"]
                 break
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"rc.d {operation} failed: {status.get('service_reason')}")
+                raise RuntimeError(f"rc.d {operation} failed: {status.get('state')} {status.get('health')} "
+                                   f"{status.get('reason')} {status.get('service_reason')}")
             time.sleep(0.5)
+    # A slow rc.conf must still distinguish a disabled service from a failed
+    # probe, even when the same process remains healthy and running.
+    override = Path("/etc/rc.conf.d") / path.name
+    override.parent.mkdir(exist_ok=True)
+    with override.open("x") as config:
+        config.write(f"/bin/sleep 1\n{path.name}_enable=NO\n")
+    try:
+        override.chmod(0o644)
+        for query in ("status", "prepare-system"):
+            status = daemon(query)
+            assert status["state"] == "running" and status["run_epoch"] == epoch
+            assert status["service_level"] == "manual" and status["service_reason"] == "service_disabled"
+    finally:
+        override.unlink()
+    print("Verified slow rc.d configuration and disabled boot policy.", flush=True)
     subprocess.run(["service", path.name, "stop"], check=True, timeout=45)
     subprocess.run(["sysrc", "-x", path.name + "_enable"], check=True)
     assert path.read_bytes() == data
@@ -111,7 +131,7 @@ def exercise(system, arch, version, commit, account):
     install()
     assert daemon("ensure")["state"] == "stopped"
     if system == "freebsd":
-        check_rc_service(daemon, account.pw_uid)
+        check_rc_service(daemon, run, account.pw_uid)
     plan = json.loads(run(binary, "uninstall", "--dry-run", "--allow-partial", "--json"))
     assert not plan["blockers"] and plan["binary_path"] == str(binary)
     request = {key: plan[key] for key in ("v", "mode", "operation_id", "plan_digest", "allow_partial")}
