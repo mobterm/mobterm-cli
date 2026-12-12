@@ -9,14 +9,16 @@ the CLI can verify the original terminal, you can jump back to it from your phon
   explicit authorization and depend on the Agent, version and session mode.
 - **Run a Quick Command.** Start an eligible command over SSH and disconnect
   while it runs. The App can notify you on completion and retrieve its result.
-- **Find a workspace.** Discover tmux and Herdr workspaces over your saved SSH
-  connection. Use Doctor to check the CLI installation and Agent integration.
+- **Find a workspace.** Browse tmux and Herdr directories through an authorized
+  Runtime or trusted SSH. Attach using the original terminal connection.
 
 The CLI runs on **Linux and macOS, on amd64 and arm64**. This repository
 contains the MIT-licensed Go CLI and its public protocols. The Mobterm App
 and notification service are separate components. Ordinary SSH workflows need no resident daemon.
-Packages with install-time service support start the [Remote Runtime](docs/usage.md#optional-remote-runtime) locally. An enrolled runtime opens an outbound
-connection for separately authorized Agent replies, Codex thread appends, installation inventory, the running daemon's version, an archived notification body, scoped Doctor checks and repairs, and tests and recovery for the paired notification outbox.
+Packages with install-time service support start the [Remote Runtime](docs/usage.md#optional-remote-runtime) locally.
+After explicit enrollment, its outbound connection supports scoped management,
+Agent interactions and existing job recovery. Starting a Quick Command,
+updating the CLI and granting new permissions still require trusted host access.
 The host exposes no public listening port.
 
 <a name="install"></a>

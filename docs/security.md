@@ -297,8 +297,11 @@ activation state and the current epoch are checked for each proof. A
 bounded nonce cache covers the current epoch and survives reconnects within
 it. The relay cannot sign a receipt. Read the [presence contract](runtime-presence-v1.md).
 
-Explicit per-Pair grants select ordinary reply, Codex append, runtime version
-installation inventory, Doctor, notification delivery and body operations through [business wire v1](runtime-business-v1.md).
+Explicit per-Pair grants select the permitted [business wire v1](runtime-business-v1.md)
+operations. The host can return status and inventory, handle authorized Agent
+and notification requests, manage integrations and service state, list workspaces
+and recover existing jobs. Runtime enrollment does not authorize new shell
+commands, CLI updates or increases in host permissions.
 The authenticated running process advertises its supported operations through
 a versioned local status exchange before a new business grant is accepted.
 Requests and receipts use independent HKDF/AES-GCM domains; business plaintext
@@ -334,7 +337,11 @@ possible write whose receipt was lost.
 
 ### Local uninstall authority
 
-Uninstall runs through the current account's terminal or trusted SSH. The
+The current account can uninstall locally or through trusted SSH. A running
+host can also accept a confirmed standard uninstall under an explicit
+`management.lifecycle/v1` grant. Shared configurations and purge require
+trusted host access. A cloud retirement receipt proves route withdrawal.
+Local cleanup requires separate evidence from the original host. The
 read-only preview binds confirmation to the verified installation image,
 registered configurations, runtime generations, hook ownership and mode.
 The installer records a private image identity next to the managed executable.

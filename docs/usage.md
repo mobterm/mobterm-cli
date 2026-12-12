@@ -80,8 +80,8 @@ notification permissions and display.
 
 A notice can include an encrypted excerpt of the current assistant response.
 On supported sources, the App can retrieve the original response from the
-paired host through trusted SSH. Full responses stay out of the cloud
-notification. See [security and privacy](security.md) for what the CLI reads,
+paired host in encrypted pages through an authorized Runtime or over trusted SSH.
+Full responses stay out of the push notification. See [security and privacy](security.md) for what the CLI reads,
 retains and encrypts. With v2, ordinary state changes do not send a push or
 increase unread counts. Abnormal-end reminders are opt-in.
 
@@ -91,7 +91,8 @@ increase unread counts. Abnormal-end reminders are opt-in.
   same namespace and socket incarnation. Open older tmux notices manually
   if they lack a strong identity. See [target resolution](protocol-v1.md#strong-identity-and-explicit-movement).
 - **Answer or approve.** Enable only the actions you need for this Pair and
-  Agent. A supported native request and trusted SSH inspection are required.
+  Agent. Inspect the original native request over an authorized Runtime or
+  trusted SSH. For decisions outside the Runtime grant, return to the original Agent.
   Reading a message or opening its terminal grants no permission. Available
   actions and host loading requirements are listed in [native interactions](native-interactions.md).
 - **Reply to a completion.** On supported Claude, OpenCode and Pi hosts the
@@ -106,17 +107,20 @@ increase unread counts. Abnormal-end reminders are opt-in.
 
 ## Quick Commands and workspaces
 
-Start a Quick Command from the App over trusted SSH. A foreground run works
-independently of notification setup. To run asynchronously, use a supported
-account shell and compatible App, CLI and service with an eligible notification
-registration for that exact paired installation. The one-shot worker captures
-bounded output from the command itself. The completion notice and the
-[encrypted result](quick-command-result-v1.md) have separate roles.
+Start both foreground and background Quick Commands over trusted SSH. Foreground
+output uses that connection. Background submission protocol 2 works without
+notification setup. Older protocol 1 requires an eligible Pair. A completion
+push is optional. With the original job identity, result key and an explicit
+`quick.result/v1` grant, a compatible client can check status, stop the job or
+read its bounded [encrypted result](quick-command-result-v1.md) after it ends,
+even while SSH is unavailable. After a lost acknowledgement, check the
+original job before deciding whether to run the command again.
 After a transient notification failure, use `mobterm-cli outbox flush --json`
 or let an already running Remote Runtime handle recovery in the original
 scope. See [job submission and recovery](quick-command-job-v1.md).
 
-The App can list tmux sessions and Herdr workspaces through the CLI over SSH.
+The App can list tmux sessions and Herdr workspaces through an authorized
+Runtime or trusted SSH. Attaching still uses the direct terminal connection.
 [Workspace discovery](workspace-discovery.md) reads the available structure
 without attaching a client or creating a session.
 
@@ -124,8 +128,9 @@ without attaching a client or creating a session.
 
 Run `mobterm-cli doctor` in the affected account and environment, even before
 pairing. Its default examination is read-only and can contact services and
-probe Agent versions. A Doctor-capable App also offers these checks from the
-Terminal connection menu over trusted SSH.
+probe Agent versions. In the App, open CLI management for the saved connection.
+An authorized Runtime can run Doctor and apply a confirmed repair. Trusted SSH
+is available for hosts without this capability.
 
 ```sh
 mobterm-cli doctor --offline
@@ -250,6 +255,24 @@ If stop reports a service cleanup error, check local status for the process
 state and retry stop once the session service can be verified.
 Without a session manager, use an explicit start or the next permitted SSH ensure.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
+
+### What the management grant covers
+
+Pair over trusted SSH and review the scope before granting access. A running
+service alone grants no device access. For supported operations, the App
+prefers HTTPS and the host's outbound encrypted connection. The available
+actions depend on the installed version, current grants and account permissions.
+
+| Task | Connection |
+| --- | --- |
+| Inspect status, manage integrations, run Doctor, browse workspaces or recover existing jobs | Authorized Runtime, with trusted SSH available for recovery |
+| Confirm a restart, stop, disable user service recovery or preview and confirm standard removal | Authorized Runtime on an eligible running installation |
+| Install or update the CLI, start a stopped service, enable supervision or expand access | Trusted SSH or local host administration |
+| Start a new Quick Command or open an interactive terminal | SSH for command submission, direct SSH or Mosh for the terminal |
+
+After a refusal or identity mismatch, check the pairing and permissions.
+If a change may have reached the host, check the original operation before
+acting again. A lost connection alone cannot confirm an uninstall.
 
 Compatible clients can request presence and the supported, permitted encrypted
 reply channels together when you enable Runtime remote interaction for a Pair.
