@@ -105,6 +105,12 @@ and produces the checksum manifest.
 | macOS amd64 | `macos-15-intel`, `macos-26-intel` |
 | macOS arm64 | `macos-15`, `macos-26` |
 
+When tmux is missing on Intel macOS, [CI fetches MacPorts binaries](../scripts/ci-intel-tmux.sh)
+into the job's temporary directory. The dependency step has a three-minute
+limit and fails on a missing archive or checksum mismatch. To refresh the
+pins, verify the MacPorts archive signatures, update the SHA-256 values and
+check the linked libraries with `otool -L` before running the live tmux tests.
+
 The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request independently, including committed content removed later in the event range. New daily runs can cancel obsolete validation on the same branch or PR. Each validation attempt owns a separate concurrency group. Newer runs retire only older first-attempt validation groups identified in recent history. If that lookup is unavailable, concurrent validation continues. PRs validate the test merge. A branch with an open PR can have both branch and merge checks. Weekly and manual runs select the full profile.
 
 | Profile | Checks |

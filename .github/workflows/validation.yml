@@ -79,11 +79,17 @@ jobs:
         run: bash scripts/check-native-runner.sh "$LABEL" --go
       - name: Ensure live tmux dependency
         shell: bash
+        timeout-minutes: 3
         run: |
           if ! command -v tmux >/dev/null; then
             if [[ "$RUNNER_OS" == Linux ]]; then
               sudo apt-get update
               sudo apt-get install -y tmux
+            elif [[ "$(uname -m)" == x86_64 ]]; then
+              bin=$(mktemp -d "$RUNNER_TEMP/tmux.XXXXXXXX")
+              bash scripts/ci-intel-tmux.sh "$bin"
+              echo "$bin" >> "$GITHUB_PATH"
+              export PATH="$bin:$PATH"
             else
               brew install tmux
             fi
