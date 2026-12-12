@@ -12,6 +12,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestFreeBSDProcessClockStep(t *testing.T) {
+	bootID := []byte("first-kernel-id1")
+	boot := unix.Timeval{Sec: 100, Usec: 950000}
+	p := freeBSDProcess{startSec: 103, startUsec: 50000}
+	first, err := freeBSDProcessIdentity(bootID, boot, 41, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same uptime (2.1 s), after a step that also crosses a second.
+	boot = unix.Timeval{Sec: 141, Usec: 150000}
+	p.startSec, p.startUsec = 143, 250000
+	if current, err := freeBSDProcessIdentity(bootID, boot, 41, p); err != nil || first != current {
+		t.Fatal("clock step changed process identity", err)
+	}
+	reboot, _ := freeBSDProcessIdentity([]byte("other-kernel-id2"), boot, 41, p)
+	other, _ := freeBSDProcessIdentity(bootID, boot, 42, p)
+	p.startUsec++
+	reused, _ := freeBSDProcessIdentity(bootID, boot, 41, p)
+	for _, id := range []string{reboot, other, reused} {
+		if id == "" || id == first {
+			t.Fatal("different process or kernel reused the original identity")
+		}
+	}
+}
+
 func TestFreeBSDProcessAndFileIdentity(t *testing.T) {
 	ctx, pid := t.Context(), os.Getpid()
 	p, err := freeBSDProc(pid)

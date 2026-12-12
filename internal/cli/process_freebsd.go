@@ -41,15 +41,43 @@ func freeBSDProc(pid int) (freeBSDProcess, error) {
 }
 
 func processIdentity(pid int) (string, error) {
-	p, err := freeBSDProc(pid)
-	if err != nil {
-		return "", err
-	}
-	boot, err := unix.SysctlTimeval("kern.boottime")
-	if err != nil || boot.Sec <= 0 {
+	// FreeBSD adds the current estimated boot time to p_start on each
+	// kinfo_proc read. A wall-clock step changes both published timestamps.
+	// Sample across the process query so we never combine different bases.
+	bootID, err := unix.SysctlRaw("kern.boot_id")
+	if err != nil || len(bootID) != 16 {
 		return "", errors.New("process_boot_identity_unavailable")
 	}
-	return "tmux-proc-v1:" + digest(fmt.Sprintf("freebsd\n%d:%d\n%d\n%d:%d", boot.Sec, boot.Usec, pid, p.startSec, p.startUsec)), nil
+	for range 3 {
+		before, err := unix.SysctlTimeval("kern.boottime")
+		if err != nil {
+			break
+		}
+		p, err := freeBSDProc(pid)
+		if err != nil {
+			return "", err
+		}
+		after, err := unix.SysctlTimeval("kern.boottime")
+		if err != nil {
+			break
+		}
+		if *before == *after {
+			return freeBSDProcessIdentity(bootID, *before, pid, p)
+		}
+	}
+	return "", errors.New("process_boot_identity_unavailable")
+}
+
+func freeBSDProcessIdentity(bootID []byte, boot unix.Timeval, pid int, p freeBSDProcess) (string, error) {
+	sec, usec := int64(p.startSec)-boot.Sec, int64(p.startUsec)-boot.Usec
+	if usec < 0 {
+		sec--
+		usec += 1e6
+	}
+	if sec < 0 || boot.Sec <= 0 || boot.Usec < 0 || boot.Usec >= 1e6 {
+		return "", errors.New("process_birth_unavailable")
+	}
+	return "tmux-proc-v1:" + digest(fmt.Sprintf("freebsd\n%x\n%d\n%d:%d", bootID, pid, sec, usec)), nil
 }
 
 func codexProcessParent(pid int) (int, error) {

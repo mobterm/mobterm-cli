@@ -11,6 +11,7 @@ import platform
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -129,6 +130,8 @@ print(redirect)
 
 
 class InstallerTests(unittest.TestCase):
+    installer = ROOT / "install.sh"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mobterm-install-test-")
         self.addCleanup(self.temp.cleanup)
@@ -219,8 +222,8 @@ class InstallerTests(unittest.TestCase):
         if stdin:
             command += ["-s", "--", *args]
         else:
-            command += [str(ROOT / "install.sh"), *args]
-        result = subprocess.run(command, env=self.env, input=(ROOT / "install.sh").read_bytes() if stdin else None,
+            command += [str(self.installer), *args]
+        result = subprocess.run(command, env=self.env, input=self.installer.read_bytes() if stdin else None,
                                 capture_output=True, timeout=30)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -285,7 +288,46 @@ other::r-x}"
         acl.chmod(0o755)
         self.write_tool("lockf", "import fcntl,sys\nfcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)")
 
+    def arm_cpu_fixture(self):
+        # These tests replace uname. Supply the matching kernel evidence
+        # without a production environment override for either /proc file.
+        self.installer = self.root / "fixture.sh"
+        self.installer.write_text((ROOT / "install.sh").read_text()
+                                  .replace("/proc/self/auxv", '"$ASSETS/auxv"')
+                                  .replace("/proc/cpuinfo", '"$ASSETS/cpuinfo"'))
+        (self.assets / "cpuinfo").write_text("Features : half vfp vfpv3\n")
+
+    def test_arm_hardware_before_download(self):
+        self.arm_cpu_fixture()
+        self.env.update(SYSTEM="Linux", ARCH="armv7l")
+        self.make_archive(arch="armv7")
+        auxv, cpuinfo = self.assets / "auxv", self.assets / "cpuinfo"
+        def caps(bits):
+            return struct.pack("<6I", 6, 4096, 16, bits, 0, 0)
+        for evidence, features in ((None, None), (b"", ""), (None, "CPU architecture : 7"),
+                                   (None, "Features : half vfp"), (caps(64), "Features : vfp vfpv3"),
+                                   (caps(8192), None), (None, "Features : vfp vfpv3\nFeatures : half vfp")):
+            with self.subTest(evidence=evidence, features=features):
+                auxv.unlink(missing_ok=True)
+                cpuinfo.unlink(missing_ok=True)
+                if evidence is not None:
+                    auxv.write_bytes(evidence)
+                if features is not None:
+                    cpuinfo.write_text(features)
+                result = self.run_install("--request-id", REQUEST_ID, success=False)
+                self.assertIn(b"before_replace armv7_vfp", result.stderr)
+                self.assertFalse(Path(self.env["REQUESTS"]).exists())
+                self.assertFalse((self.home / ".local").exists())
+        cpuinfo.unlink()
+        auxv.write_bytes(caps(64 | 8192))
+        self.run_install()
+        self.env["ARCH"] = "armv8l"
+        auxv.unlink()
+        cpuinfo.write_text("Features : vfp vfpv3d16\n")
+        self.run_install()
+
     def test_distribution_aliases_and_expected_platform(self):
+        self.arm_cpu_fixture()
         self.freebsd_tools()
         for target in targets():
             system, arch = target["os"], target["arch"]
@@ -300,6 +342,7 @@ other::r-x}"
         self.assertIn(b"before_replace target_changed", result.stderr)
 
     def test_new_target_missing_or_wrong(self):
+        self.arm_cpu_fixture()
         self.old_binary()
         self.freebsd_tools()
         self.env.update(SYSTEM="Linux", ARCH="armv7l")
@@ -720,7 +763,6 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
     @unittest.skipUnless(platform.system() == "Linux", "requires native POSIX ACLs")
     def test_install_directory_alias_posix_acl_mask(self):
         import errno
-        import struct
         target = self.root / "ACL bin"
         target.mkdir(mode=0o700)
         self.destination.parent.parent.mkdir()
@@ -1304,6 +1346,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.assertEqual((ensured["state"], ensured["manual_stop"]), ("stopped", True))
 
     def test_real_packages(self):
+        self.arm_cpu_fixture()
         if DIST is None:
             self.skipTest("pass --dist and --commit to test real package outputs")
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1")

@@ -100,12 +100,36 @@ mobterm_platform() {
         FreeBSD:arm64|FreeBSD:aarch64) system=freebsd; arch=arm64 ;;
         *) return 1 ;;
     esac
-    if [ "$arch" = armv7 ] && [ -r /proc/cpuinfo ]; then
-        LC_ALL=C command -p awk '/^Features[[:space:]]*:/ && !/[[:space:]](vfpv[34]|asimd)/ { exit 1 }' /proc/cpuinfo || return 1
+    if [ "$arch" = armv7 ]; then mobterm_armv7_float || return 2; fi
+}
+mobterm_armv7_float() {
+    # Match Go's 32-bit Linux checkgoarm: AT_HWCAP needs VFP and VFPv3.
+    # AT_PAGESZ distinguishes native 32-bit pairs from 64-bit auxv words.
+    if [ -r /proc/self/auxv ]; then
+        caps=$(LC_ALL=C command -p od -A n -v -t u4 /proc/self/auxv 2>/dev/null |
+            LC_ALL=C command -p awk '
+                { for (i=1; i<NF; i+=2) {
+                    if ($i==6) page=$(i+1)
+                    if ($i==16) { hw=$(i+1); found=1 }
+                } }
+                END { if (page>0 && found) print (int(hw/64)%2 && int(hw/8192)%2) ? "yes" : "no" }') || return 1
+        case "$caps" in yes) return 0 ;; no) return 1 ;; esac
     fi
+    [ -r /proc/cpuinfo ] && LC_ALL=C command -p awk '
+        /^Features[[:space:]]*:/ {
+            found=1
+            if (!/[[:space:]]vfpv(3(d16)?|4)([[:space:]]|$)/) missing=1
+        }
+        END { exit (!found || missing) }' /proc/cpuinfo
 }
 # END distribution targets
-mobterm_platform "$(uname -s)" "$(uname -m)" || fail 'Unsupported operating system or architecture.'
+mobterm_platform "$(uname -s)" "$(uname -m)" || {
+    if [ "$?" = 2 ]; then
+        code=armv7_vfp
+        fail 'Linux ARMv7 requires VFPv3. Cannot confirm support from /proc/self/auxv or /proc/cpuinfo.'
+    fi
+    fail 'Unsupported operating system or architecture.'
+}
 if [ -n "$expected_platform" ] && [ "$expected_platform" != "$system/$arch" ]; then
     code=target_changed
     fail 'The remote platform changed since confirmation.'

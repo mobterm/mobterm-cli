@@ -30,12 +30,32 @@ def target_block():
         lines.append(f"# target {system}/{arch} {generation}")
         aliases = "|".join(f"{KERNEL[system]}:{m}" for m in t["machines"])
         cases.append(f"        {aliases}) system={system}; arch={arch} ;;")
-    lines.extend(["mobterm_platform() {", '    case "$1:$2" in', *cases, "        *) return 1 ;;",
-                  "    esac",
-                  '    if [ "$arch" = armv7 ] && [ -r /proc/cpuinfo ]; then',
-                  '        LC_ALL=C command -p awk \'/^Features[[:space:]]*:/ && !/[[:space:]](vfpv[34]|asimd)/ { exit 1 }\' /proc/cpuinfo || return 1',
-                  '    fi', "}", "# END distribution targets"])
+    lines.extend(["mobterm_platform() {", '    case "$1:$2" in', *cases, "        *) return 1 ;;", "    esac",
+                  '    if [ "$arch" = armv7 ]; then mobterm_armv7_float || return 2; fi', "}",
+                  ARMV7_FLOAT, "# END distribution targets"])
     return "\n".join(lines)
+
+
+ARMV7_FLOAT = r"""mobterm_armv7_float() {
+    # Match Go's 32-bit Linux checkgoarm: AT_HWCAP needs VFP and VFPv3.
+    # AT_PAGESZ distinguishes native 32-bit pairs from 64-bit auxv words.
+    if [ -r /proc/self/auxv ]; then
+        caps=$(LC_ALL=C command -p od -A n -v -t u4 /proc/self/auxv 2>/dev/null |
+            LC_ALL=C command -p awk '
+                { for (i=1; i<NF; i+=2) {
+                    if ($i==6) page=$(i+1)
+                    if ($i==16) { hw=$(i+1); found=1 }
+                } }
+                END { if (page>0 && found) print (int(hw/64)%2 && int(hw/8192)%2) ? "yes" : "no" }') || return 1
+        case "$caps" in yes) return 0 ;; no) return 1 ;; esac
+    fi
+    [ -r /proc/cpuinfo ] && LC_ALL=C command -p awk '
+        /^Features[[:space:]]*:/ {
+            found=1
+            if (!/[[:space:]]vfpv(3(d16)?|4)([[:space:]]|$)/) missing=1
+        }
+        END { exit (!found || missing) }' /proc/cpuinfo
+}"""
 
 
 def sync_targets(write=False):

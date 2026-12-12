@@ -114,7 +114,9 @@ status and Retry-After even when their body is unreadable, using a fixed fallbac
 code instead of response content.
 
 New tmux occupant proofs hash OS boot identity, pane PID and exact kernel process
-birth; no command line, environment or terminal content is collected. Resolve is
+birth. On FreeBSD this uses the kernel's random `kern.boot_id` and the start time
+relative to boot, so adjusting the wall clock preserves the identity of a live
+process. No command line, environment or terminal content is collected. Resolve is
 restricted to the original tmux session, or Herdr namespace/socket incarnation.
 Missing/ambiguous/replaced identity never falls back to names or guessed panes.
 Optional Agent metadata stays inside authenticated ciphertext and outside target
@@ -279,7 +281,9 @@ MOBTERM_CLI_INSTALL_ERROR_V1 <request-id> <phase> <code>
 The phases are `before_replace`, `unknown` and `after_replace` for runtime setup. The installer switches to
 `unknown` immediately before attempting the atomic replacement. Codes are
 `source_mismatch`, `release_unavailable`, `network`, `rate_limited`, `integrity`,
-`unsupported`, `target_changed`, `dependency`, `storage`, `runtime_start` and `metadata`. A caller should only
+`unsupported`, `armv7_vfp`, `target_changed`, `dependency`, `storage`, `runtime_start` and `metadata`.
+`armv7_vfp` means the installer could not verify ARMv7 floating-point support.
+A caller should only
 use a matching, unique mark from a complete, normally failed invocation of
 its trusted installer. Missing or contradictory output, a signal or a lost
 connection requires a fresh read-only check. On success, read back the reported

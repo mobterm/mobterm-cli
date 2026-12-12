@@ -13,7 +13,10 @@ includes the corresponding package and an installer that recognizes the host.
 - Linux amd64 and arm64 use the baseline Go CPU targets. Linux ARMv7 uses
   32-bit little-endian ARM with VFPv3 (`GOARCH=arm GOARM=7`). The installer
   accepts `armv7l` and 32-bit `armv8l`, never ARMv6, big-endian ARM or a
-  bare `arm`. An `aarch64` or `arm64` kernel selects the arm64 executable.
+  bare `arm`. It checks the 32-bit Linux hardware capabilities in
+  `/proc/self/auxv`, falling back to explicit VFPv3 or VFPv4 features in
+  `/proc/cpuinfo`. If neither confirms support, installation stops before
+  download. An `aarch64` or `arm64` kernel selects the arm64 executable.
 - The [Go 1.27 runtime floors](https://go.dev/wiki/MinimumRequirements)
   are Linux kernel 3.2 and macOS 13. Check the [native test environments](validation.md#native-ci-runners)
   separately. Process and session verification needs access to the account's
