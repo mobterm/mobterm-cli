@@ -1,9 +1,13 @@
 # Remote interaction wire v1
 
 This contract is separate from approval wire v3 and notification envelopes v1/v2.
-The API is a ciphertext relay. Complete requests and responses travel only over
-an authenticated, independently owned SSH exec channel. No terminal input is
-injected and no daemon, port or session owner is created.
+The API is a ciphertext relay. An authorized Pair can inspect a request and
+return supported decisions through an end-to-end encrypted
+[Runtime connection](runtime-business-v1.md#notification-source-and-human-decisions).
+The independently authenticated SSH exec channel supports the full native
+protocol. Both paths require the original native permissions. Push notifications
+omit the complete request and answer. Neither path injects terminal input or
+creates a listener or session owner.
 
 ## Commands and budgets
 

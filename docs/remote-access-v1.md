@@ -74,7 +74,10 @@ independent evidence.
    `/v2/pairs/{pair}/remote-access/{operation_id}` using the
    management identity; compare the result to the current head. A competing
    newer decision supersedes the old one.
-3. Apply once via trusted SSH. For an enable, the CLI checks the current
+3. Apply once. Use trusted SSH to grant or expand access. An authorized
+   [Runtime connection](runtime-business-v1.md#directory-account-settings-and-existing-jobs)
+   also supports disabling access or removing an existing Pi gate.
+   For an enable, the CLI checks the current
    sender-authenticated GET on `/v2/pairs/{pair}/remote-access`: Pair,
    installation, device, exact operation, policy generation, standard profile,
    special consent, notification state and expiration. While notifications
@@ -119,4 +122,6 @@ configure commands cannot manage a migrated Pair. Keep the service-side
 generation fence in place on rollback. CLI downgrade retains records and
 notification/navigation access while new remote actions need a compatible
 binary. Runtime transport grants, daemon startup and the relay allowlist are
-independent; configuration is available only through trusted SSH.
+independent. The `management.access/v1` grant permits only inspection and
+restriction of existing access. Granting or expanding access requires the
+trusted configuration flow.

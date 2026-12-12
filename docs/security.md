@@ -31,15 +31,21 @@ paths; ordinary observations decode explicit lifecycle fields. Completion extrac
 only the current attributed assistant text, cleans it to at most 120 Unicode
 scalars / 512 UTF-8 bytes, and encrypts that bounded excerpt end to end. The
 [original reply](#local-historical-message-bodies) can be retained locally for
-a separate authenticated SSH read. Completion does not collect full conversations, user prompts, reasoning, raw tool output or
+a separate authenticated read over an authorized, end-to-end encrypted
+Runtime connection or trusted SSH. Completion does not collect full conversations, user prompts, reasoning, raw tool output or
 terminal screens. Codex attribution may read only the canonical first session
 metadata record under the resolved Codex home; it never reads subsequent
 conversation records or opens an arbitrary hook transcript path. This bounded
-read-only source header is distinct from conversation collection. The opt-in [v2 approval bridge](protocol-v2.md) additionally keeps
-a bounded full native operation snapshot locally for the short-lived waiter;
-only explicit SSH inspect reads it. It is never included in API/APNs, and terminal
-request transitions scrub it. If a process is killed, the next local approval
-cleanup scrubs expired snapshots; no background cleanup daemon is promised.
+read-only source header is distinct from conversation collection.
+
+The opt-in [v2 approval bridge](protocol-v2.md) keeps a bounded snapshot of
+the full native request locally for the short-lived waiter. With native
+permission, an explicit inspection can retrieve the details over an
+[authorized, end-to-end encrypted Runtime connection](runtime-business-v1.md#notification-source-and-human-decisions)
+or trusted SSH. The relay cannot read the snapshot. The notification payload
+and APNs omit the full request. Terminal request transitions scrub it.
+If the process is killed, the next local approval cleanup scrubs expired
+snapshots. There is no guaranteed background cleanup.
 
 For a default Codex completion with no verified pane, the paired CLI checks the
 private Unix endpoint, kernel peer UID/PID, immediate callback parent and
