@@ -30,6 +30,11 @@ challenge is still required to prove that the daemon is online.
 
 ## Authentication
 
+The CLI accepts a challenge of at most 4096 bytes. For interoperability,
+keep the challenge POST body and WSS presence receipt within the relay’s
+2048-byte limit. The batch hint request has a separate 4096-byte limit and
+accepts up to 20 Pair IDs.
+
 Use a new random lowercase UUID for each challenge nonce and the exact canonical HTTPS origin verified at enrollment. Pair and installation IDs retain their original case. Times are Unix seconds. Set the deadline to exactly 30 seconds after issuance and accept them only within the half-open interval from issued_at to deadline. The controller matches the exact outstanding nonce, ownership, generations and target at receipt time.
 
 Both messages contain type, runtime_id, installation_id, pair_id, nonce, credential_generation, grant_generation, issued_at, deadline and proof. The receipt also supplies run_epoch and stop_generation. Generations and timestamps are JSON integers. The public routing metadata contains no secret key.
@@ -43,8 +48,9 @@ The host checks the locally granted Pair and its current key, runtime identity a
 
 ## Host-initiated route retirement
 
-A trusted local or SSH uninstall can withdraw all remote management
-bindings for a particular runtime. The terminal or client previews the
+The host can withdraw all remote management bindings for one runtime
+during a trusted local or SSH uninstall, or during a confirmed
+[standard uninstall through the Runtime](runtime-business-v1.md#installed-service-maintenance). The terminal or client previews the
 affected routes and obtains the user's confirmation. The API does not
 initiate local uninstall.
 

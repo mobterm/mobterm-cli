@@ -23,12 +23,14 @@ interactions and replies negotiate their versions independently.
 | Receive state, inbox and badge updates or use legacy native approval | [Notification protocol v2](protocol-v2.md) |
 | Receive an asynchronous Quick Command completion | [Notification envelope v3](notification-v3.md) |
 | Submit a Quick Command or read its result | [Job control](quick-command-job-v1.md) and [result receipt](quick-command-result-v1.md) |
-| Discover workspaces over SSH | [Workspace discovery](workspace-discovery.md) |
+| Discover workspaces | [SSH discovery](workspace-discovery.md) and [encrypted directory pages](runtime-business-v1.md#workspace-directory) |
 | Configure remote interactions for one Pair | [Remote access v1](remote-access-v1.md) |
-| Answer a native request | [Interaction wire v1](interaction-v1.md) |
+| Answer a native request | [Interaction wire v1](interaction-v1.md) and [Runtime interaction v1/v2 grants](runtime-business-v1.md#notification-source-and-human-decisions) |
 | Reply to a running Agent or append to a verified Codex thread | [Ordinary replies v1](reply-v1.md) and [Codex thread append v2](reply-v2.md) |
 | Authenticate optional runtime presence | [Presence v1](runtime-presence-v1.md) and [local lifecycle](cli-reference.md#local-remote-runtime-management) |
-| Relay explicitly authorized native replies through the runtime | [Encrypted business wire v1](runtime-business-v1.md) |
+| Check which operations a Pair can relay | [Business wire v1 and capability table](runtime-business-v1.md#capabilities-and-operations) |
+| Manage a verified installation | [Inventory](runtime-business-v1.md#installation-inventory), [integrations](runtime-business-v1.md#managed-agent-integrations) and [service lifecycle](runtime-business-v1.md#installed-service-maintenance) |
+| Check a notification, its delivery or an existing job | [Body pages](runtime-business-v1.md#read-a-selected-notification-body), [delivery](runtime-business-v1.md#paired-notification-delivery) and [job recovery](runtime-business-v1.md#existing-quickcommand-jobs) |
 | Request a diagnostic or a scoped repair | [Doctor v1](doctor-v1.md) |
 
 ## Developing and verifying

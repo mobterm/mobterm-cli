@@ -12,9 +12,10 @@ the CLI can verify the original terminal, you can jump back to it from your phon
 - **Find a workspace.** Browse tmux and Herdr directories through an authorized
   Runtime or trusted SSH. Attach using the original terminal connection.
 
-Release targets are **Linux (amd64, arm64, ARMv7), macOS and FreeBSD
-(amd64, arm64)**. Check the [host requirements](docs/install.md#host-requirements)
-and [Agent availability](docs/compatibility.md#host-availability) for your release.
+This source tree targets **Linux** (amd64, arm64, ARMv7 with VFPv3),
+**macOS** (amd64, arm64) and **FreeBSD** (amd64, arm64). Check that your chosen release includes the
+host archive, then check [host requirements](docs/install.md#host-requirements)
+and [Agent availability](docs/compatibility.md#host-availability).
 Windows is unsupported. This repository
 contains the MIT-licensed Go CLI and its public protocols. The Mobterm App
 and notification service are separate components. Ordinary SSH workflows need no resident daemon.
@@ -44,14 +45,19 @@ PATH setup, see the [installation guide](docs/install.md).
 
 ## Getting started
 
-1. In the Mobterm App, open the remote host's saved connection. Open **Agent
-   Notifications** and pair the installation. The App supplies the pairing
-   secret over host-verified SSH. Keep it out of shell commands and logs.
-2. Configure the integration for the Agent you use. Restart its session and
-   complete any native hook trust review it requests.
-3. Send a test notification from the paired connection. Check that it appears
-   on your phone. To try **Jump to**, complete a real Agent turn in a supported
-   terminal session with a verifiable target.
+1. In the Mobterm App, open **Agent Notifications** for the saved connection
+   and pair the installation. The App passes the secret over host-verified
+   SSH. Keep it out of shell commands and logs.
+2. Allow notifications on the phone, enable delivery for the server and
+   choose the Agent events you want. New event preferences start off.
+3. Configure the Agent integration, restart or reload the Agent and complete
+   any native hook trust review.
+4. Send a test notification and check the phone. To try **Jump to**, complete
+   a real Agent turn in a supported terminal with a verifiable target.
+
+You can also pair from **Manage mobterm CLI** before enabling push.
+Review and grant [host management](docs/usage.md#what-the-management-grant-covers)
+separately. Starting the service or pairing alone grants no Runtime access.
 
 A verified Codex shared-daemon completion can reach the inbox even when it has
 no terminal to jump to. Replying to the original thread requires a separate
@@ -75,8 +81,8 @@ mobterm-cli version
 mobterm-cli doctor
 ```
 
-Doctor can contact the network and probe installed Agents. Use
-`mobterm-cli doctor --offline` for local inspection without those probes.
+Doctor can contact the network and check installed Agent versions. Use
+`mobterm-cli doctor --offline` to skip those probes during local inspection.
 
 <a name="documentation-map"></a>
 

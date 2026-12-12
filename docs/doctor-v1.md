@@ -1,6 +1,8 @@
 # Doctor protocol v1
 
 The CLI serves this protocol over a non-PTY SSH exec or directly to a user.
+An enrolled Pair with [`management.doctor/v1`](runtime-business-v1.md#doctor-inspection-and-scoped-repair)
+can request host diagnostics and confirm a specific repair through Runtime.
 Existing setup, status, Agent, job and notification protocols are independent.
 A new CLI can serve an old App without migration. Install a Doctor-capable CLI
 to enable the new App menu's remote checks. Upgrading the App alone does not

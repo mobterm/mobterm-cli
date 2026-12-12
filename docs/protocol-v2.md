@@ -1,7 +1,6 @@
 # Notification protocol v2
 
-Origin: Round 2 v1.1, 2026-10-31; maintained as the current v2 contract, with
-legacy approval distinctions calibrated on 2026-11-14. This adds encrypted run state, recoverable
+This protocol adds encrypted run state, recoverable
 reminders and an opt-in native approval bridge. [Protocol v1](protocol-v1.md)
 and its golden vectors are unchanged. Native target stdin frames still contain
 only the v1 locator whitelist. The API cannot decrypt or execute approvals.
@@ -13,19 +12,27 @@ The management bearer explicitly enables the device with
 `{v:2,enabled:true,capability_generation:<expected>}`. The generation advances on
 each successful change. Before constructing a new envelope, the Pair sender reads
 `GET /v2/pairs/:pair/capabilities`: `v`, exact `pair_id`, `installation_id`,
-`enabled`, `states`, `inbox`, `capability_generation`, `policy_generation`,
+`enabled`, `states`, `inbox`, `notifications_enabled`, `capability_generation`, `policy_generation`,
 `expires_at` (60-second receipt), `policy:{turn_completed,needs_input,abnormal_end}`
 and `approvals:{codex,claude,opencode,pi:false}`. Missing/malformed receipts or
 network failure are unavailable, not permission to downgrade. An explicit old-API
 404 or a complete disabled receipt permits v1 selection before admission. API
 admission and delivery check the current capability generation again.
 
+For [unified Pairs](remote-access-v1.md), send the committed
+`?access_generation=<policy_generation>` on capability reads to obtain the
+current native grants. The device protocol bit `enabled` and the Pair’s
+delivery gate `notifications_enabled` have separate meanings.
+[QuickCommand completion v3](notification-v3.md) uses its own capability
+and policy generations on the v2 event route.
+
 For legacy Pairs, `PATCH /v2/pairs/:pair/policy` is management-only and requires all policy and
 approval fields plus the expected `policy_generation`. Abnormal end reminders
 and mobile approval default off. Enabling one Agent's approval does not enable
 generic needs-input reminders or another Agent. Since Agent identity is encrypted,
-the API permits a v2 needs-input envelope when generic needs-input or any Agent's
-approval is enabled; the trusted CLI enforces the exact per-Agent distinction.
+the API admits a v2 needs-input envelope for generic needs-input or an
+enabled approval or interaction grant. The trusted CLI enforces the exact
+Agent, kind and local permission.
 Ordinary waits still obey generic needs-input. A disallowed reminder becomes a
 state snapshot before encryption. v1 needs-input remains governed only by its
 original policy.
@@ -223,6 +230,12 @@ single-origin count; instantaneous lock-screen consistency is not promised.
 
 ## Native approval over SSH
 
+An explicitly enrolled Pair can also wrap a named request in the
+[Runtime interaction channel](runtime-business-v1.md#notification-source-and-human-decisions).
+It supports inspection, release, status and a limited set of decisions.
+Tool execution approvals stay with the original Agent on that path.
+The native approval command remains wire v3 under either Runtime grant.
+
 On a legacy Pair, default-off local per-Agent opt-in accompanies remote policy. Unified Pairs use the [Pair-level remote-access profile](remote-access-v1.md) and its local commit. After an explicit
 App change, `approval configure --stdin-frame` accepts
 `{v:2,pair_id,agent,enabled,policy_generation}` and verifies the current remote
@@ -409,5 +422,7 @@ the ciphertext. Retries and later rounds cannot choose a different body or
 renew the retention window. Orphan private files left by an interrupted commit
 have no readable event binding and count toward the same eviction limits.
 An oversized, absent or failed optional body leaves the ordinary notification
-eligible for delivery. Opening this SSH history requires no live terminal or
-unexpired jump authority. See [message read](protocol-v1.md#local-ssh-message-body-protocol-1).
+eligible for delivery. Reading the original reply requires neither a live
+terminal nor unexpired jump authority. A client can use a signed
+[SSH read](protocol-v1.md#local-ssh-message-body-protocol-1) or separately
+authorized [Runtime pages](runtime-business-v1.md#read-a-selected-notification-body).

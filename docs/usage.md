@@ -3,9 +3,19 @@
 ## Pair a saved connection
 
 [Install the CLI](install.md) on the remote host under the same account that
-runs your Agent. In the Mobterm App, open the saved SSH connection's **Agent
-Notifications** screen and pair it. The service operator must have configured
-a compatible notification API and APNs provider.
+runs your Agent. In the Mobterm App, open **Agent Notifications** or
+**Manage mobterm CLI** for the saved connection. Both use the compatible
+service and trusted SSH for pairing.
+
+- **Host management.** You can pair before granting notification permission
+  or receiving an APNs token. Choose whether to grant [host management](#what-the-management-grant-covers)
+  during setup. If enrollment fails after pairing, keep the Pair and resume
+  enrollment. The local service alone grants no remote access.
+- **Notifications.** Allow notifications on the phone and check the server’s
+  delivery switch. A Pair created without push starts muted. Registering a
+  token later preserves that setting. Enable the Agent events you want.
+  Turn completion, input requests, abnormal endings and QuickCommand
+  completions all start off for a new Pair.
 
 The App checks the installation and sends the secret setup packet directly to
 the CLI over an authenticated, host-verified SSH connection. Keep the packet
@@ -61,12 +71,18 @@ different private directory.
 
 ### Check delivery
 
-For a test directed to one phone, replace `PAIR_ID` with its active Pair ID:
+For a test directed to one phone, enable push and server delivery, then
+replace `PAIR_ID` with that phone’s active Pair ID. Tests work independently
+of the Agent event preferences.
 
 ```sh
 mobterm-cli status --json --pair PAIR_ID
 mobterm-cli test --pair PAIR_ID --json
 ```
+
+With [delivery access](runtime-business-v1.md#paired-notification-delivery),
+the App can ask the host to test or flush this Pair’s eligible outbox items.
+Refreshing receipts for events already submitted still works while muted.
 
 Check the API result, then the APNs acceptance field and the actual notice on
 the phone. A test event can be sent over non-PTY SSH and carries no navigation
@@ -192,8 +208,10 @@ finish remote-host cleanup. Older CLIs may need an update. See
 | Retry pending sends during the current command | `mobterm-cli outbox flush --pair PAIR_ID --json` |
 | Look up receipts after handoff to the service | `mobterm-cli outbox refresh --pair PAIR_ID --json` |
 
-Pending events wait for another Agent event or an explicit flush on an idle
-host. Retries preserve the event, ciphertext and original expiry. A full
+Pending Agent events wait for another Agent event or an explicit flush
+on an idle host. A running Runtime can also retry eligible
+[QuickCommand completions](quick-command-job-v1.md) for the original
+installation. Retries preserve the event, ciphertext and original expiry. A full
 queue reports an error and keeps valid pending events. See
 [durable delivery ownership](protocol-v1.md#durable-delivery-ownership) for
 retry, retention and handoff rules.
@@ -257,7 +275,8 @@ After a crash loop, wait for the reported cooldown to expire, refresh status
 and explicitly start. A manual stop during recovery keeps automatic recovery disabled.
 If stop reports a service cleanup error, check local status for the process
 state and retry stop once the session service can be verified.
-Without a session manager, use an explicit start or the next permitted SSH ensure.
+Without a session manager, use an explicit start or an authorized `daemon ensure`.
+Opening or reconnecting a terminal in the App does not start the Runtime.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 
 ### What the management grant covers
@@ -278,15 +297,16 @@ After a refusal or identity mismatch, check the pairing and permissions.
 If a change may have reached the host, check the original operation before
 acting again. A lost connection alone cannot confirm an uninstall.
 
-Compatible clients can request presence and the supported, permitted encrypted
-reply channels together when you enable Runtime remote interaction for a Pair.
-An existing presence-only enrollment requires your consent to add capabilities.
-The original Agent and native adapter permissions still apply to ordinary
-replies and Codex appends. A compatible client can also request separate
-permission to read the full text of an individual selected notification. If a
-submission's result is unknown, query that same decision instead of sending it
-again. Disabling business access can retain signed presence. See the
-[business transport contract](runtime-business-v1.md).
+At first pairing, the optional management grant covers presence and
+supported management capabilities. When configuring an existing Pair,
+the App can also request the reply and append channels its native policy
+permits. Expanding an enrollment requires explicit confirmation. The
+[capability table](runtime-business-v1.md#capabilities-and-operations)
+covers reading a selected notification, verifying its source, delivery
+maintenance and the other operations. Normal replies, Codex appends and
+human decisions still require the original Agent policy and native adapter
+checks. Turning off native interaction can leave presence and host management
+available. Revoking Runtime enrollment withdraws its transport grants.
 
 To answer a supported Claude form or deny a group of OpenCode permission
 requests over the Runtime, update the client and CLI, then confirm the new

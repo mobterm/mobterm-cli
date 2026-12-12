@@ -106,8 +106,8 @@ then commits [result-v1](quick-command-result-v1.md), the original terminal
 identity and notification stage. It releases this job's execution resources
 and leaves user-created files in place. The worker persists the original [completion notification](notification-v3.md)
 intent with the terminal fact. For protocol 1 a worker can capture a short-lived
-eligible receipt before execution. Protocol 2 without a bound authority stays
-local to the SSH installation for its entire lifetime. An unavailable notification
+eligible receipt before execution. A protocol 2 job submitted without a bound
+notification authority cannot acquire completion push later. An unavailable notification
 target at admission leaves the command running without delivery. Without verified
 submission eligibility the command can still finish and its result is readable.
 Older job records without that evidence cannot acquire a new grant on recovery.
@@ -139,7 +139,10 @@ Following the final signal it allows two seconds for the kernel to produce a
 wait status. An uninterruptible process leaves the job unconfirmed. A cancel
 response can still show running. Only a persisted terminal result
 confirms termination. Normal App waiting uses completion events and the
-existing HTTP inbox, with SSH reads reserved for explicit recovery or output.
+existing HTTP inbox. For explicit recovery, an enrolled client can use
+[`quick.result/v1`](runtime-business-v1.md#existing-quickcommand-jobs) to check
+status, cancel or read the original output. Trusted SSH remains available.
+After a possible cancellation, query the same job before taking further action.
 
 Encrypted receipts expire after seven days and are limited to 500 records and
 4 MiB total. Admission maintains a separate seven-day dedup store capped at

@@ -6,6 +6,11 @@ An authenticated SSH client can read a previously sealed receipt with
 field means that the client has no evidence of this capability. Execution
 backends are advertised separately. The [one-shot native worker](quick-command-job-v1.md) seals a receipt from the real shell wait status and the tail of its two output streams before any optional completion notification.
 
+An enrolled Pair can instead request [`quick.result/v1` `read`](runtime-business-v1.md#existing-quickcommand-jobs).
+That encrypted request includes the original lookup identity and result key.
+The host checks the key digest and any original notification Pair binding
+before returning the same sealed receipt.
+
 ## Read request
 
 Send one unsigned four-byte big-endian length, one UTF-8 JSON object of that
@@ -35,9 +40,9 @@ unavailable. The client must retain the original lookup identity when retrying.
 ## Authentication and stream provenance
 
 The producer seals the payload with AES-256-GCM and a fresh random nonce per
-seal, using the original job's independent result key. A reader needs no result
-key, pairing credential or network access to the notification service. The key
-is excluded from the stored receipt, URL, request and response.
+seal, using the original job's independent result key. The SSH reader needs no result
+key, pairing credential or network access to the notification service. The
+stored receipt, URL, SSH request and response all omit the key.
 
 AAD is UTF-8 with these five lines and no trailing newline:
 

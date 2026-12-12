@@ -1,5 +1,10 @@
 # Read-only workspace discovery over SSH
 
+An enrolled Pair with [`workspace.directory/v1`](runtime-business-v1.md#workspace-directory)
+can read the initial directory before opening SSH. The following commands
+describe SSH discovery. Selecting a directory entry still requires a trusted
+connection to attach to the workspace.
+
 ## Capability and directory queries
 
 `capabilities --json` reports `v:1`, binary `version` and `commit`, Unix

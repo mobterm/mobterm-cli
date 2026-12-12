@@ -570,7 +570,9 @@ before reading durable work, and uses at most five seconds for network draining
 within a twelve-second total lifetime. It never launches another child. Crashes
 release the locks; durable intents/outbox survive failed launches, exhausted
 budgets and network failures for a later Hook or explicit `outbox flush`.
-There is no daemon, listener or scheduled future retry. Existing per-Pair
+The dispatcher starts no daemon, listener or scheduled retry. An enrolled
+[Runtime](runtime-business-v1.md#paired-notification-delivery) can handle an
+explicit flush or receipt refresh for its Pair. Existing per-Pair
 fairness, rate limits, retry deadlines, immutable envelopes, terminal latch and
 returned-tool ordering remain authoritative. Existing installation identity is
 securely read from its atomic file without queuing behind the run-store writer;

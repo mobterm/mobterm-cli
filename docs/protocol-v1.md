@@ -1,13 +1,11 @@
 # Mobterm notification protocol v1
 
-[Workspace discovery over SSH](workspace-discovery.md) defines the passive capability probe and structured tmux/Herdr queries.
-
-Codex conversation append uses the paired host’s private delivery mapping and explicit SSH discovery of `reply_protocols:[1,2]` and `reply_modes:["thread_append"]`. The encrypted notification and pairing wire identities have the same format. See [reply wire v2](reply-v2.md).
-
-Latest-source ordinary message replies use trusted SSH [reply wire v1](reply-v1.md)
-and the [native adapter capability matrix](native-interactions.md). Existing
-notifications, envelopes and Jump to use their original contracts.
-
+[Workspace discovery](workspace-discovery.md) defines the passive SSH probe
+and structured tmux/Herdr queries. [Ordinary replies](reply-v1.md) and
+[Codex thread append](reply-v2.md) have independent wire versions and
+[native requirements](native-interactions.md). An enrolled host can also
+carry these operations over the [encrypted Runtime](runtime-business-v1.md#capabilities-and-operations)
+under separate grants. Pair setup still uses trusted SSH.
 
 The optional negotiated [v2 contract](protocol-v2.md) adds run state, inbox/badge
 and native approval. This v1 envelope, AAD, target/setup frames and vectors remain
@@ -373,14 +371,27 @@ routes below. Management requests use the same ID grammar and JSON conventions:
 
 | Request | Body / observable contract |
 | --- | --- |
-| `POST /v1/devices` | `{device_id,apns_token,environment}` with the new management bearer; an owned registration retry retains the existing token |
-| `GET /v1/devices/{device}` | `{device_id,environment,token_generation,sendable}`; sendable is service configuration/known token validity, not a delivery receipt |
-| `PUT /v1/devices/{device}/token` | `{apns_token,environment,token_generation}`; atomically updates only the expected generation, then increments it, including explicit same-token registration |
+| `POST /v1/devices` | `{device_id}` with optional `apns_token` and `environment` supplied together. A matching owner retry keeps the existing token. |
+| `GET /v1/devices/{device}` | `{device_id,environment,token_generation,sendable,push_registered,attest_state}`. The last two fields may be absent on earlier services. |
+| `PUT /v1/devices/{device}/token` | `{apns_token,environment,token_generation}`. The expected generation advances on success, including a same-token registration. |
 | `DELETE /v1/devices/{device}` | No body; HTTP 200 JSON `{device_id,environment,status:"revoked"}`; permanently revokes this device and all its pairs; matching retries return the same terminal state |
 | `POST /v1/devices/{device}/pairs` | `{pair_id,installation_id,send_token_hash,policy}`; pending claim expires after 600 seconds; same binding/credential retry returns current state |
 | `DELETE /v1/devices/{device}/pairs/{pair}` | Device-authenticated exact cancellation; `{device_id,pair_id,status:"revoked"}`, including an admitted never-created Pair |
 | `DELETE /v1/pairs/{pair}` | Returns `{pair_id,status:"revoked"}` for this owner's pair |
 | `PATCH /v1/pairs/{pair}/policy` | `{turn_completed:boolean,needs_input:boolean,notifications_enabled?:boolean,policy_generation?:integer}`; conditional policy commit, including same-value commits; disables subsequent authorization for disabled event types |
+
+The table gives logical paths. The official service uses App Attest for a
+new device, a new Pair, expanded permissions and adding or changing an
+attested device’s token. A proof-bearing management write prefixes the
+original path with `/v1/attested`. The assertion covers the exact request.
+The CLI uses its own sender credential and never handles device proofs.
+
+A management-only registration omits both push fields. The response gives
+the service environment, `push_registered:false` and `sendable:false`.
+`push_registered` reports a stored token. `sendable` also depends on
+known token validity, environment and provider configuration. Neither
+establishes delivery. A later token PUT keeps the original device and Pair
+policies. See the [Pair notification switch](#pair-notification-switch).
 
 Token PUT requires a nonnegative safe integer `token_generation` from the device
 POST/GET response (new devices start at 1). A stale generation returns HTTP 409
@@ -410,9 +421,10 @@ does not grant ownership of another device's pairs. A claimed active pair is not
 expired by its former pending-claim deadline.
 
 `environment` is exactly `sandbox` or `production`, matching the service's APNs
-configuration; provider topic and host cannot be selected by a sender. Actual APNs
-payload shape is `{aps:{alert:{"loc-key":KEY},sound:"default"},mobterm:ENVELOPE}`;
-localization keys are `agentNotificationAlert` and `agentNotificationTestAlert`.
+configuration. The service selects the provider topic and host. The
+[APNs builder](#api-apns-and-rollout-compatibility) wraps the v1 envelope
+with `aps.alert.title`, `aps.alert.loc-key`, `sound` and `mutable-content`.
+The v1 localization keys are `agentNotificationAlert` and `agentNotificationTestAlert`.
 They contain generic copy without terminal/project details. Neither management
 nor event APIs accept SSH credentials, executable commands, plaintext targets,
 decryption keys, or arbitrary webhook destinations.
@@ -454,8 +466,8 @@ or HTTP 410 `pair_revoked`; claim/send/event-state routes also preserve the exis
 Pair terminal contract, never `device_revoked`. Pair DELETE remains management
 authenticated and idempotent. This lets old CLI versions retire local credentials
 on their next reconcile/setup/send interaction. The CLI has no device management
-bearer, device DELETE command, daemon or automatic re-pair action; device revocation
-does not instantly erase credentials on idle remote servers. An unconfirmed
+bearer, device DELETE command or automatic re-pair action. Revocation blocks
+relay access but leaves disconnected hosts responsible for local cleanup. An unconfirmed
 401/403/404/503, timeout or unknown 410 retains local token/key for review or retry,
 and retirement of one device's pairs must not affect another device's pairs.
 
@@ -513,21 +525,25 @@ capability is absent. Compatible services must continue to honor terminal states
 
 #### Pair notification switch
 
-Pair creation, claim, GET and policy receipts expose the top-level boolean
-`notifications_enabled`. Existing Pairs default to true.
-Sending the field in a v1 policy PATCH requires an expected `policy_generation`.
-Omitting it preserves the current gate, including for writes from older Apps.
-The new App commits both base event types as true and retains independent grants
-and abnormal-end preferences. A connection with several matching Pairs has one
-local switch and a separate conditional receipt for each Pair.
+Pair creation accepts `policy:{turn_completed,needs_input}` with optional
+`policy.notifications_enabled`. The gate starts closed without a push
+subscription. With a token, an omitted gate defaults to true. Creation,
+claim, GET and policy responses return `notifications_enabled` at the top
+level. Existing Pairs keep their saved preferences.
 
-Before SSH claim, the new App conditionally sets the desired gate on the pending
-Pair and verifies its identity, status, expiry, generation and all three booleans.
-A replacement inheriting off is therefore closed at its first active instant.
-The setup frame and claim request stay unchanged. With an older API, an enabled
-first pairing may proceed with both base types enabled and migration pending.
-An off replacement cannot be claimed without proof of the gate. A matching GET
-alone cannot acknowledge a pending local write.
+The current App starts both base events, abnormal endings and QuickCommand
+completions off for a new Pair. It chooses the delivery gate separately
+based on push readiness. A replacement carries the saved preferences.
+Before SSH claim the App conditionally writes the desired gate and both
+base preferences on the pending Pair and verifies the committed receipt.
+A missing gate on an older service permits only an enabled legacy pairing
+with migration pending. A Pair intended to start muted requires a verified
+closed gate before claim.
+
+For legacy Pairs, a v1 policy PATCH that includes `notifications_enabled`
+requires `policy_generation`. Omitting the gate preserves it. A migrated
+Pair uses [unified notification preferences](remote-access-v1.md) with an
+independent notification revision. Each Pair has its own conditional receipt.
 
 Closing rejects new reminders with `policy_disabled` and retires unfinished
 deliveries for this Pair atomically. Requests already outbound,
@@ -829,7 +845,8 @@ New tmux locators include `occupant_id:"tmux-proc-v1:<64 lowercase hex>"`.
 SHA-256 input is UTF-8 `os + "\n" + lowercased_boot_id + "\n" + decimal_pid +
 "\n" + birth`. Linux uses boot_id and /proc/PID/stat starttime ticks; Darwin
 uses kern.bootsessionuuid and kern.proc.pid starttime `seconds:microseconds`
-via fixed golang.org/x/sys v0.46.0. PID/name/second-resolution ps alone never
+via golang.org/x/sys. FreeBSD uses `kern.boot_id` and the kernel process
+start time relative to boot. PID/name/second-resolution ps alone never
 proves occupancy. Queries bracket process birth reads with matching pane,
 pane_pid, full server identity and location snapshots. Missing/denied/reused
 process identity fails without fallback.
@@ -873,27 +890,25 @@ new group. The opaque Pair ID already exists in the envelope and is not a secret
 no connection name, account, address or target is included. Grouping is never an
 authentication or navigation identity, and iOS/user settings control its display.
 
-The complete base payload still must fit 4096 UTF-8 bytes or returns the original
-413. Add `thread-id` only if the complete candidate fits both that wire limit and
-the old App Foundation reserialization limit of 4096 bytes. For these validated
-ASCII fields the conservative consumer budget is wire bytes plus the number of
-raw `/` characters, accounting for Foundation's Base64 slash escaping. When either
-candidate budget exceeds the limit, omit only `thread-id` and send the original
-base payload. Do not reject a base payload using the new consumer budget, truncate
-IDs/ciphertext, or drop alert/sound/mutable-content. A base payload already too
-large for the old consumer remains a pre-existing limitation.
+Both the complete wire payload and its conservative Foundation reserialization
+must fit 4096 bytes. For these ASCII fields the second budget counts one
+extra byte per raw `/`. An oversized base payload returns HTTP 413
+`apns_payload_too_large`. If only the grouped candidate exceeds either
+limit, omit `thread-id` and keep the entire base payload unchanged.
 
-`turn_completed`, `needs_input` and `test` keep ordinary Active notifications and
-`sound:"default"`. `apns-priority:10` is transport priority, not Time Sensitive.
-No `aps.badge` or `interruption-level` is sent; this version does not implement a
-system icon count or Time Sensitive opt-in.
+`turn_completed`, `needs_input` and `test` keep ordinary Active notifications
+and `sound:"default"`. `apns-priority:10` sets transport priority. The service
+omits `interruption-level`. Devices enrolled in the [v2 ledger](protocol-v2.md)
+receive the current absolute `aps.badge` even for a v1 envelope. A test adds
+no unread item. Legacy devices receive no badge.
 
 A new API keeps the original envelope/loc-keys for old App/NSE consumers, and
 recovered old queue envelopes use the same optional grouping builder. An old App
 ignores extension flags; an old API still provides generic ungrouped notifications
-but cannot guarantee NSE spool/preview invocation. New NSE detail is opt-in and
-device-decrypted; Agent and separately permitted local connection name are the
-only preview context. A processing-time locked key, missing group, timeout or
+but cannot guarantee NSE spool/preview invocation. The NSE decrypts details on the device.
+Agent preview can include a separately permitted local connection name.
+[Message excerpts](security.md#message-summaries-and-preview-consent) have
+an independent, default-off preview setting. A processing-time locked key, missing group, timeout or
 error falls back to original safe content while retaining the system thread ID.
 
 Optional grouping requires no CLI update, re-pairing or coordinated upgrade.
@@ -966,6 +981,10 @@ alongside CLI; old strict adapters/CLI combinations and activation requirements
 are documented in [compatibility](compatibility.md).
 
 ## Local SSH message body protocol 1
+
+An enrolled Pair with `notification.body/v1` can also carry the signed read
+in [encrypted pages](runtime-business-v1.md#read-a-selected-notification-body).
+The standalone SSH exchange below returns a single response.
 
 A capable installation advertises `message_body_protocols: [1]` in
 `status --installation-json --read-only`. Clients check the actual installation

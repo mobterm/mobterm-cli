@@ -184,18 +184,21 @@ System lock-screen policy retains final control over subsequent presentation.
 ## Local historical message bodies
 
 An attributed original reply stays on the CLI installation in a private 0700
-directory and 0600 file. Neither the cloud envelope nor APNs receives full
-text. The local bounds are 512 KiB of UTF-8 per reply, 500 files and 64 MiB
+directory and 0600 file. The notification envelope and APNs omit the full text. The local bounds are 512 KiB of UTF-8 per reply, 500 files and 64 MiB
 of reply bytes across the installation, including unpublished candidates.
 The original creation time limits reads to seven days. Related writes and
 explicit outbox maintenance prune expired entries and then evict oldest
 entries (filename tie-break). Idle machines can retain expired files until
 maintenance. Pair retirement removes its candidates/files and denies future
 reads even if physical cleanup fails. Installation replacement fences the old
-identity. The read command opens the existing lock and files only; it does
-not initialize, prune, contact the API or update a run, terminal, request or
-read receipt. The App and CLI each enforce locally known binding/revocation:
-a cloud-only revocation has a propagation window until either learns it.
+identity.
+
+The SSH read command opens the existing lock and files only. It does not
+initialize, prune, contact the API or update a run, terminal, request or
+read receipt. This path enforces locally known revocations, so cloud-only
+changes take effect when either endpoint learns of them. An encrypted
+[Runtime read](runtime-business-v1.md#read-a-selected-notification-body)
+requires a current grant for each page.
 A historical read does not grant an approval, answer or navigation right.
 
 ## Latest-source ordinary replies
@@ -213,12 +216,14 @@ clipboard, notification service or APNs. A matching durable receipt can
 advance evidence after delivery uncertainty; losing the result cannot create
 another dispatch. See [reply wire v1](reply-v1.md).
 
-A Codex completion produced by a shared daemon may have trustworthy thread and turn provenance but no current terminal binding. The paired host checks the callback parent, peer and birth, exact user thread, main-session metadata and completed turn before admitting that form. The stable event key covers the installation, canonical configuration entry, thread and completed turn across Pair copies. The host freezes the original daemon incarnation and binds each sealed envelope to the slot before delivery. Its private record survives outbox cleanup. The independent SSH exec reconnects only to that endpoint, checks the kernel peer UID, PID and birth, Codex process image and returned home, and acquires a current scoped grant. A matching native ACK or an unresolved dispatch survives disable and daemon exit. See [reply wire v2](reply-v2.md).
+A Codex completion produced by a shared daemon may have trustworthy thread and turn provenance but no current terminal binding. The paired host checks the callback parent, peer and birth, exact user thread, main-session metadata and completed turn before admitting that form. The stable event key covers the installation, canonical configuration entry, thread and completed turn across Pair copies. The host freezes the original daemon incarnation and binds each sealed envelope to the slot before delivery. Its private record survives outbox cleanup. For an authorized append over SSH or `agent.append/v2`, the host reconnects only to that endpoint, checks the kernel peer UID, PID and birth, Codex process image and returned home, and acquires a current scoped grant. A matching native ACK or an unresolved dispatch survives disable and daemon exit. See [reply wire v2](reply-v2.md).
 
 
 ## Navigation on a visible notice
 
-A signed SSH `reply latest` request names one Pair, event and envelope digest. Only its live native owner, verified as the foreground process-group leader, can return the current strong locator. A four-second nonce in the private store is addressed to the unique registered PID for the original session and physical storage. A real child of that process must sample the native session, verify pane ancestry and controlling session, then confirm the same session after the sample. The requester checks the owner birth, foreground process group, Pair-scoped logical session and visible head again. The receipt is valid for at most five seconds. The marker contains no message body or reply decision. A changed logical session, stale or ambiguous host, mismatched physical storage, expired challenge or ambiguous default Codex session leaves navigation unavailable.
+A signed `reply latest` request names one Pair, event and envelope digest.
+Trusted SSH and [`notification.source/v1`](runtime-business-v1.md#notification-source-and-human-decisions)
+both require evidence for the original source. Only its live native owner, verified as the foreground process-group leader, can return the current strong locator. A four-second nonce in the private store is addressed to the unique registered PID for the original session and physical storage. A real child of that process must sample the native session, verify pane ancestry and controlling session, then confirm the same session after the sample. The requester checks the owner birth, foreground process group, Pair-scoped logical session and visible head again. The receipt is valid for at most five seconds. The marker contains no message body or reply decision. A changed logical session, stale or ambiguous host, mismatched physical storage, expired challenge or ambiguous default Codex session leaves navigation unavailable.
 
 
 Managed adapter revision 6 installs a private per-Agent random credential in its owned asset and local ownership record. Session activation registers through a direct child of the live host. The CLI verifies the installation, credential, owned asset fingerprints, configuration namespace and kernel process birth. Local host state and credentials stay on the paired machine. The trust boundary includes that machine’s user account and installed Agent plugins. A caller that only knows the session ID, storage path and turn cannot register. File metadata identifies the storage without reading the transcript or database. A fresh navigation challenge verifies the current session on both sides of strong terminal sampling. Reply rebind additionally requires the current completed turn, fresh policy, an unclaimed source and a one-time wake marker.
@@ -291,8 +296,9 @@ absolute executable path and verify its version and platform.
 
 ## Optional runtime presence
 
-A trusted local start can launch one same-account, unprivileged process for
-each installation, private configuration identity and HTTPS origin. The
+A supported [installation](install.md) or trusted local start can launch
+one same-account, unprivileged process for each installation, private
+configuration identity and HTTPS origin. Starting it grants no Pair access. The
 process takes a lifetime file lock, detaches from the SSH session and serves
 only its status on a private Unix socket. Both ends verify the peer UID; the
 caller matches the socket peer PID, process birth identity, runtime ID and
@@ -308,8 +314,9 @@ does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
 A presence grant for an active Pair permits an authenticated outbound WSS
-connection. Redirects and compression are disabled. Presence accepts a
-fixed JSON challenge schema, at most 4096 bytes; the signed response
+connection. Redirects and compression are disabled. The CLI accepts a fixed JSON
+challenge schema up to 4096 bytes. The relay caps a proof challenge at
+2048 bytes. The signed response
 contains identity, freshness and process generation. Local Pair keys,
 activation state and the current epoch are checked for each proof. A
 bounded nonce cache covers the current epoch and survives reconnects within
@@ -327,8 +334,16 @@ never enters relay storage or logs. Native source, lease, Agent grant and activa
 checks remain shared with trusted SSH. A persisted transport digest prevents a
 second handler invocation, and the original source store arbitrates all transports.
 Before a new native claim, the host rechecks cloud consent and then local stop,
-epoch and grant under the same lock as the source claim. Uncertain mutations remain
-query-only. This does not make cloud revocation and native consumption atomic.
+epoch and grant under the same lock as the source claim. For an uncertain native
+Decision, query the original outcome. Cloud revocation and native consumption
+are separate transactions.
+
+A [native access grant](runtime-business-v1.md#native-access) permits
+inspection and restriction. Expanding the scope requires trusted SSH.
+[Existing job recovery](runtime-business-v1.md#existing-quickcommand-jobs)
+binds the original identity and result key inside an encrypted request.
+The host checks the key digest and any original Pair binding. Submitting a
+new command requires trusted host access.
 
 A separately granted `runtime.status/v1` accepts only a versioned, parameterless
 request for the running daemon's state and binary version. Its encrypted receipt
@@ -385,6 +400,7 @@ digests under the same exclusive installation lock. Presence or absence of
 the executable alone cannot resolve an interrupted action.
 See [uninstall](install.md#uninstall).
 
+### Notification source and human decisions
 
 A `notification.source/v1` read joins the original notification evidence
 to its Pair and installation before probing its exact terminal. The

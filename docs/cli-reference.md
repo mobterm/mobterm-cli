@@ -228,7 +228,8 @@ verified installation. Its management commands have a ten-second budget.
 
 `enroll` and `revoke` additionally require pair_id and the next per-Pair
 grant_generation (1 for initial enrollment); use a lowercase random UUID
-for operation_id. The grant authorizes signed presence. Both receipts contain
+for operation_id. Enrollment authorizes signed presence and the explicitly
+selected capabilities. Revocation clears both. Both receipts contain
 grant_generation, enrollment_id (the operation ID), credential_generation
 and connector_hash (lowercase hex SHA-256 of the connector token text).
 Replaying the latest identical grant action returns its descriptor even after
@@ -246,14 +247,17 @@ section with each running version, verified IPC state and relay observation
 interrupted rotation, repeat this command to recover the journaled operation.
 The result reports the active `credential_generation`.
 
-Business-capable installations additionally advertise `runtime_business_protocols:[1]`
-and `runtime_capabilities`. An explicit enrollment can include a sorted, unique
-`capabilities` list selected from `agent.append/v2`, `agent.reply/v1`, `notification.body/v1` and `runtime.status/v1`. The body capability reads one signed notification in pages of up to 32 KiB. Missing
-or empty means presence only. A new enrollment generation replaces the full set;
-it does not inherit prior business rights. Enrollment receipts echo the effective
-set, omitting it when empty. These optional capabilities never replace native
-Agent policy or activation. The [business wire](runtime-business-v1.md) specifies
-encryption, delivery, revocation, bounds and query-only handling of uncertainty.
+Business-capable installations advertise `runtime_business_protocols:[1]`
+and `runtime_capabilities`. Select a sorted, unique `capabilities` list from
+the [operation table](runtime-business-v1.md#capabilities-and-operations)
+and the running daemon’s advertised support. Missing or empty means
+presence only. Each new generation replaces the complete set. Enrollment
+receipts echo the effective set, omitting it when empty. An existing
+`agent.interaction/v1` grant requires a new enrollment for
+`agent.interaction/v2`. All native policy and activation checks still apply.
+
+For an uncertain change, [query the original request or operation](runtime-business-v1.md#relay-and-execution-semantics).
+Starting an explicitly stopped service requires trusted host access.
 
 ## Uninstall protocol v1
 

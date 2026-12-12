@@ -9,13 +9,10 @@ authorization, source verification and final execution stay on the host.
 ## Discovery and explicit consent
 
 Installation status and `capabilities --json` advertise
-`runtime_business_protocols:[1]` and `runtime_capabilities` containing
-`agent.append/v2`, `agent.interaction/v1`, `agent.interaction/v2`, `agent.reply/v1`,
-`management.access/v1`, `management.doctor/v1`, `management.integrations/v1`,
-`management.inventory/v1`, `management.lifecycle/v1`, `notification.body/v1`,
-`notification.delivery/v1`, `notification.source/v1`, `quick.result/v1`,
-`runtime.status/v1` and `workspace.directory/v1`. Runtime status reports the same protocol
-support separately from any Pair's effective grant.
+`runtime_business_protocols:[1]` and the supported `runtime_capabilities`.
+Check the [running daemon](runtime-presence-v1.md) separately. Support in an
+installed binary, support in the active process and the Pair’s effective
+grant can differ.
 
 The existing trusted `daemon enroll --stdin-frame --json` request may additionally
 contain a sorted, duplicate-free `capabilities` array drawn from the advertised names.
@@ -30,6 +27,37 @@ Relay binding consent and local consent must agree. Neither replaces the existin
 per-Agent policy, native activation, source eligibility, lease or native endpoint
 checks. A new controller credential is established when replacing the cloud grant.
 Older presence-only clients never acquire business rights by upgrading the CLI.
+
+## Capabilities and operations
+
+The [host route table](../internal/cli/runtime_business_wire.go) accepts these
+exact combinations. Use the domain column in `mobterm/runtime/<domain>/request`
+and `mobterm/runtime/<domain>/receipt` for HKDF info and the first AAD field.
+The outer wire stays at `v:1` for every row. The signed native request keeps
+its own version.
+
+| Capability | Allowed operations | Domain |
+| --- | --- | --- |
+| `agent.reply/v1` | `inspect`, `send`, `status` | `business/1` |
+| `agent.append/v2` | `inspect`, `send`, `status` | `business/1` |
+| `agent.interaction/v1` | `inspect`, `send`, `status` | `agent-interaction/1` |
+| `agent.interaction/v2` | `inspect`, `send`, `status` | `agent-interaction/2` |
+| `management.access/v1` | `inspect`, `restrict` | `access/1` |
+| `management.doctor/v1` | `inspect`, `send`, `status` | `doctor/1` |
+| `management.integrations/v1` | `inspect`, `send`, `status` | `integrations/1` |
+| `management.inventory/v1` | `inspect` | `inventory/1` |
+| `management.lifecycle/v1` | `inspect`, `send`, `status` | `lifecycle/1` |
+| `notification.body/v1` | `read` | `notification-body/1` |
+| `notification.delivery/v1` | `inspect`, `send`, `sync`, `status` | `notification-delivery/1` |
+| `notification.source/v1` | `read` | `notification-source/1` |
+| `quick.result/v1` | `read`, `status`, `cancel` | `quick-result/1` |
+| `runtime.status/v1` | `status` | `status/1` |
+| `workspace.directory/v1` | `read` | `workspace-directory/1` |
+
+Only `agent.reply/v1` and `agent.append/v2` use the shared reply handler.
+`agent.interaction/v2` requires its own explicit grant. A client holding
+only v1 keeps the [v1 action set](#notification-source-and-human-decisions).
+Upgrading the host or relay leaves existing enrollments unchanged.
 
 ## Read-only runtime status
 
@@ -47,6 +75,15 @@ of the outer tuple, AES-GCM, nonce requirements, expiry and read-journal rules
 follow the envelope below. The [status vector](../testdata/runtime-status-v1.json)
 contains independent request and receipt samples. Deploy capability support on
 the relay and host before granting it from a compatible controller.
+
+## Installation inventory
+
+`management.inventory/v1` accepts `inspect` with `{"v":1}`. The encrypted
+result has `v:1`, `running_version`, `runtime_capabilities`, `service_level`
+and optional `policy_source` and `install_generation`. The host supplies the
+generation only for a tracked official installation whose current executable
+matches its recorded file identity. Inventory alone cannot authorize an
+update, lifecycle change or additional capability.
 
 ## Doctor inspection and scoped repair
 
@@ -225,7 +262,7 @@ Send UTF-8 JSON text messages, without compression, with exactly these fields:
 | `credential_generation`, `grant_generation` | positive exact JSON integers |
 | `stop_generation` | nonnegative exact JSON integer |
 | `capability` | One explicitly granted capability from the discovery list above |
-| `operation` | Agent and Doctor routes accept `inspect`, `send` and `status`. Installation inventory accepts `inspect`. Runtime status accepts `status`. Notification body accepts `read`. Delivery accepts `inspect`, `send`, `sync` and `status`. Source accepts `read`. Native human interaction accepts `inspect`, `send` and `status`. |
+| `operation` | One of the [operations allowed for that capability](#capabilities-and-operations) |
 | `issued_at`, `deadline` | positive Unix seconds; deadline is exactly 30 seconds after issuance |
 | `nonce` | canonical unpadded base64url of a fresh 12-byte cryptographic nonce |
 | `ciphertext` | canonical unpadded base64url of AES-GCM ciphertext followed by its 16-byte tag |
@@ -239,7 +276,8 @@ is safe to resend. The handler's effective deadline is the earliest of the outer
 deadline, original inner deadline, native grant/source lease and command budget.
 
 Derive 32 bytes with HKDF-SHA256 from the 32-byte Pair key, UTF-8 Pair ID salt,
-and direction-specific info. The Agent routes use:
+and direction-specific info from the [domain table](#capabilities-and-operations).
+For example, both ordinary reply and Codex append use these strings.
 
 - Request: `mobterm/runtime/business/1/request`
 - Receipt: `mobterm/runtime/business/1/receipt`
@@ -272,7 +310,7 @@ be reused for real messages. Check the GCM tag before parsing the plaintext.
 
 Request plaintext is `{"capability":...,"operation":...,"frame":{...}}`.
 The inner capability and operation must exactly match the authenticated outer
-values. For Agent capabilities the frame is the unchanged [reply v1](reply-v1.md) or [append v2](reply-v2.md)
+values. For `agent.reply/v1` and `agent.append/v2` the frame is the unchanged [reply v1](reply-v1.md) or [append v2](reply-v2.md)
 JSON object, including its original HMAC, source, Decision, policy, activation and
 literal body. Pair, installation, origin and version must match the envelope.
 No alternate commands, handler names, native paths or target selectors are accepted.
@@ -281,7 +319,7 @@ Receipt plaintext is `{"ok":true,"result":{...}}`, containing the original
 handler's JSON, or `{"ok":false,"error":"fixed_code"}`. It keeps the
 original request's tuple, capability, operation and timestamps while using the
 receipt domain and a fresh nonce. A controller matches that exact outstanding
-request and still applies the original reply parser. A legitimate late receipt
+request and applies the parser for its capability and operation. A legitimate late receipt
 can be verified after its request deadline or a later runtime restart; the old
 deadline prevents new execution, not recognition of an already completed action.
 Only the original pending owner can adopt that evidence.
@@ -300,12 +338,17 @@ at `GET /runtime/v1/pairs/:pair/requests/:request_id`: `202` reports `pending`;
 `200 {"request_id":...,"state":"ready","envelope":...}` contains a receipt.
 HTTP acceptance is never native acceptance or consumption.
 
-Only `agent.reply/v1` inspect/send/status and `agent.append/v2`
-inspect/send/status dispatch to the shared native reply handler. The host journals
-an immutable request digest before invoking it. Repeated request IDs must carry
-identical ciphertext during their retention window and return the saved encrypted receipt; interrupted attempts
-remain `runtime_delivery_unknown`. Native source claims are shared with SSH and
-all Pairs. A second Decision cannot reopen an already claimed source.
+The host journals an immutable request digest before invoking the handler.
+Within the retention window, a duplicate must carry the identical encrypted
+request. It can retrieve a saved receipt. An interrupted attempt without a
+receipt remains `runtime_delivery_unknown`. Native source claims are shared
+with SSH and all Pairs. A second Decision cannot reopen a claimed source.
+
+For a [unified Pair](remote-access-v1.md), new `agent.*` inspections and
+sends require the standard profile and an open Pair notification gate.
+The original receipt and `status` can still be queried after a mute or native
+access restriction if the transport grant and its generations remain valid.
+A management grant by itself never enables Agent actions.
 
 Immediately before a new native mutation claim, the host uses its connector
 credential to read `/runtime/v1/connect/:runtime/grants/:pair`. The result must
@@ -316,14 +359,14 @@ snapshot for at most two seconds. The original Agent policy and native checks
 still apply. Cloud revocation and native execution are not a distributed atomic
 transaction; an already accepted native action cannot be recalled.
 
-A controller must select a transport before claiming its immutable Decision.
+For replies and human decisions, select a transport before claiming the immutable Decision.
 Once a send might have been submitted, use the original request/Decision for
 queries, including trusted SSH `reply status` where available. Do not regenerate
 a Decision, change its body, resend through SSH, or interpret an expired relay
 cache as proof of nonexecution. A relay failure does not remove the original
 Pair/Agent policy API dependency of the SSH path.
 
-After a Runtime restart, a fresh status request uses the current verified run
+After a Runtime restart, a fresh reply or append status request uses the current verified run
 epoch and a new transport request ID. Its encrypted inner frame carries the
 original Decision ID, source and response digest, plus the original client
 message ID for append. The connector accepts a business envelope only for its
@@ -337,8 +380,9 @@ a generic server error in this case. Neither response confirms native delivery.
 ## Bounds, lifecycle and compatibility
 
 Outer HTTP/WSS JSON is limited to 256 KiB, decrypted request/receipt to 128 KiB,
-and existing literal reply text to 16 KiB. Presence retains its separate 4096-byte
-limit. The connector runs at most four business handlers concurrently and has no
+and existing literal reply text to 16 KiB. The lifecycle receipt POST has a
+separate 16 KiB body limit. Use the [presence limits](runtime-presence-v1.md#authentication)
+for challenges and proofs. The connector runs at most four business handlers concurrently and has no
 unbounded work queue. One additional refusal worker can authenticate a new
 request and durably record an encrypted `runtime_busy` without calling a native
 handler. A duplicate retains its original outcome. If the refusal worker is
@@ -346,11 +390,19 @@ occupied or cannot confirm admission, the controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
-Per host scope, native sends, native Decision queries (inspect/status), and
-read-only runtime version, body and Doctor inspection requests have three separate admission budgets
-of 1,024 attempts and 4 MiB each. Each reserves response space before
-admission. Query IDs and encrypted receipts expire after ten minutes. Send
-digest tombstones survive for 24 hours. Every journal checks request identity against the other pools before admission.
+Each host scope uses four independent journals. Each holds up to 1,024
+attempts, reserves response space before admission and checks request
+identity across all four journals. The relay has separate capacity limits.
+
+| Host journal | Operations | Byte limit |
+| --- | --- | ---: |
+| Mutations | `send`, `sync`, `cancel` and `restrict` | 4 MiB |
+| Directory | `workspace.directory/v1` pages | 12 MiB |
+| Reads | Other `read` operations, `runtime.status/v1` and inspections except reply, append and lifecycle | 4 MiB |
+| Queries | Remaining `inspect` and `status` operations | 4 MiB |
+
+Encrypted receipts and read correlations expire after ten minutes.
+Mutation digests survive for 24 hours.
 Earlier receipts retain their original location and lifetime, including status or body
 receipts in a shared query journal and queries in the original send journal. New admissions reserve a share of each local journal for other Pairs,
 including space for their maximum responses. The host associates new records
@@ -384,8 +436,7 @@ schema and routes before enabling compatible clients; installing code alone is
 not deployment or user consent. Disable the business grant before rollback and
 preserve all native decisions, receipts and replay fences.
 
-
-### Managed Agent integrations
+## Managed Agent integrations
 
 A trusted Pair may separately grant `management.integrations/v1`. Its request and receipt key domains use `integrations`. A preview uses outer operation `inspect` and frame `{v:1,agent,action}`, where the agent is Codex, Claude, OpenCode or Pi (lowercase wire names) and the action is `install`, `reinstall`, `uninstall` or `finish_pending_install`. The result includes `v`, the host-generated opaque `plan` and the existing Agent `discovery` object.
 
@@ -393,11 +444,43 @@ Use `send` once with the same fields plus the original plan, UUID `operation_id`
 
 ## Directory, account settings and existing jobs
 
-`workspace.directory/v1` admits `read` for `tmux.discovery`, `herdr.list`, `herdr.probe` and `herdr.snapshot`. The host resolves the standard tool under its service PATH. For a custom executable or tmux socket, the account owner can create `workspace-tools.json` in the CLI configuration directory with mode 0600. The optional fields are `tmux`, `herdr` (absolute paths), and `tmux_sockets` (an array of absolute socket paths). A caller can select a bound tool or socket. Each encrypted page contains its offset, total size, full SHA-256 and up to 48 KiB of bytes. The client verifies the complete directory within the 4 MiB limit. Concurrent changes to a directory may require refreshing it. Terminal attachment still uses SSH or Mosh.
+### Workspace directory
 
-`management.access/v1` supports `inspect` and `restrict`. Both use the existing signed Pair-specific native access frame, including its nonce and expiry. Disabling native access or removing an existing Pi gate uses the saved operation ID and expected revision. Granting native access continues through the trusted configuration flow.
+`workspace.directory/v1` accepts `read`. The inner frame contains `v:1`,
+`operation` (`tmux.discovery`, `herdr.list`, `herdr.probe` or `herdr.snapshot`),
+`tool`, `offset`, and the applicable `socket` or `namespace`. Start at offset
+zero without a digest. Each page returns `v:1`, `offset`, total `size`, the
+complete SHA-256 `digest` and standard Base64 `data` for up to 48 KiB.
+Send the same digest and a byte offset in multiples of 48 KiB for subsequent
+pages. Verify the full directory within 4 MiB. Refresh on `server_changed`.
+The host projects only directory fields from a Herdr snapshot.
 
-`quick.result/v1` permits `status`, `cancel` and `read` on an existing job using its original identity and 32-byte result key inside the encrypted frame. A job associated with a notification destination also requires the same Pair. The host returns the native status or the original encrypted terminal output receipt, which the caller opens with the original key. Creating a new job uses the existing submission path.
+The host resolves the standard tool under its service PATH. For a custom
+executable or tmux socket, the account owner can create `workspace-tools.json`
+in the CLI configuration directory with mode 0600. The optional fields are
+`tmux` and `herdr` (absolute paths) and `tmux_sockets` (an array of absolute
+socket paths). A caller can select a bound tool or socket. See also
+[SSH discovery](workspace-discovery.md). Attachment still uses SSH or Mosh.
+
+### Native access
+
+`management.access/v1` supports `inspect` and `restrict`. Both use the
+[signed Pair access frame](remote-access-v1.md#ssh-exchange), including its
+nonce and expiry. Disabling native access or removing an existing Pi gate
+uses the saved operation ID and expected revision. Granting native access
+requires trusted configuration over SSH.
+
+### Existing QuickCommand jobs
+
+`quick.result/v1` permits `status`, `cancel` and `read`. Send `identity`
+(the [original result lookup](quick-command-result-v1.md#read-request)) and
+`result_key` (the original 32-byte result key in standard Base64) inside the
+encrypted frame. The host checks the installation, job and recorded key
+digest. A job bound to a notification destination requires the same Pair.
+The result includes `v:1`, `server_time` and either the native `receipt` or
+an `error` code. Open the encrypted output receipt with the original key.
+A cancel response may still report a running job. Check the original job for
+termination. [New submissions](quick-command-job-v1.md) always use trusted SSH.
 
 ## Installed service maintenance
 
@@ -407,4 +490,19 @@ After explicit confirmation, submit `send` once with `v:1`, `action` of `stop`, 
 
 Hosts that advertise `supports_disable_supervision: true` in the authenticated lifecycle inspection accept `disable-supervision` for a running user-supervised instance. The original operation retires its user service and verifies a running detached process with a new epoch. On Linux this one-shot worker uses `KillMode=process` so its exit leaves that detached process running. The host retains the process lifetime lock and manual-stop checks. An administrator-owned definition requires administrator action. A manually stopped runtime can have its recovery policy disabled through trusted SSH while it remains stopped. Enabling or registering supervision requires the existing trusted host action.
 
-For stop, restart and disable-supervision the worker caches the final encrypted receipt and submits it to the relay for the original request while the grant and deadline are valid. Query the original request ID after a lost acknowledgement. The `status` operation takes the frozen input and reads its durable record. Trusted SSH can query the same original record using `daemon maintenance-status --stdin-frame --json` with `{v:1,pair_id,frame}` after a stop. Starting a stopped runtime requires a trusted host action. Standard uninstall may first return `accepted`; the device owner's original retirement receipt verifies cloud withdrawal, while the exact private uninstall receipt and binary absence verify host removal.
+After a stop, restart or `disable-supervision`, the worker caches the final
+encrypted receipt and submits it with the connector credential to
+`POST /runtime/v1/connect/:runtime/receipts`. The relay verifies the
+original `send` tuple, current grant, connection fence and ten-minute
+receipt window.
+
+Query the original request ID after a lost acknowledgement. The `status`
+operation takes the frozen input and reads its durable record. After a stop,
+trusted SSH can query the same record using
+`daemon maintenance-status --stdin-frame --json` with `{v:1,pair_id,frame}`.
+Starting a stopped runtime requires a trusted host action.
+
+Standard uninstall may first return `accepted`. The device owner's original
+retirement receipt verifies cloud withdrawal. To verify removal on the
+host, check the exact private uninstall receipt and confirm that the
+binary is absent. See [uninstall recovery](install.md#uninstall).

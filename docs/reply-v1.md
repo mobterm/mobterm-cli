@@ -6,8 +6,9 @@ Codex conversation append has its own [reply wire v2](reply-v2.md).
 
 Compatible, explicitly authorized clients may wrap inspect/send/status in
 [Runtime business wire v1](runtime-business-v1.md). This preserves the SSH wire,
-HMAC, original source and native claim/receipt rules described here. Configuration
-and other management operations remain on trusted SSH.
+HMAC, original source and native claim/receipt rules described here. Granting
+or expanding access requires trusted SSH. A separate [native access grant](runtime-business-v1.md#native-access)
+permits inspection and restriction of a unified Pair’s existing permissions.
 
 ## Discovery and local activation
 
@@ -19,7 +20,7 @@ A pre-upgrade interaction opt-in, including Codex async follow-up, contains no o
 
 ## Operations and proof
 
-Use `reply inspect|send|status --stdin-frame` over a dedicated, verified SSH exec channel. Supply one big-endian uint32 byte length followed by strict UTF-8 JSON and EOF. The reply frame limit is 128 KiB. The CLI returns a single JSON object. Duplicate keys, invalid Unicode and trailing data are rejected. No response text, key, helper token or native endpoint belongs in the command line, environment, logs, Worker or APNs. The request operation is determined by the command.
+Use `reply inspect|send|status --stdin-frame` over a dedicated, verified SSH exec channel. Supply one big-endian uint32 byte length followed by strict UTF-8 JSON and EOF. The reply frame limit is 128 KiB. The CLI returns a single JSON object. Duplicate keys, invalid Unicode and trailing data are rejected. Keep response text, keys, helper tokens and native endpoints out of command lines, the environment, logs and APNs. The relay sees only routing metadata and encrypted content. The request operation is determined by the command.
 
 All three operations take `v:1,api_url,installation_id,pair_id,event_id,envelope_digest,nonce,expires_at,proof`. Use the canonical HTTPS origin without a trailing slash. The envelope digest matches message-body wire v1, the lowercase SHA-256 of AAD + LF + nonce-base64 + LF + ciphertext-base64. A fresh nonce and a proof expiring within 60 seconds bind this particular operation. A completed send or status lookup also binds `source_id,cursor,agent,action:"send",response_digest,decision_id,policy_generation`. Only send carries `text`. Retain its exact UTF-8 bytes, including surrounding whitespace and newlines. All-whitespace input and more than 16 KiB are rejected. The content digest is lowercase hex SHA-256 over the original UTF-8 bytes, without normalization.
 
@@ -83,6 +84,6 @@ The store admits up to eight active ordinary waiters and 1,024 source records. R
 
 ### Live navigation evidence
 
-The `latest` operation uses the inspect identity fields and its own operation name in the proof. It checks the named Pair, event, and envelope digest against the local per-audience visible head over trusted SSH. A positive `state: current` response includes the live `locator` and an `expires_at` lease of at most five seconds. A local four-second challenge asks the registered interactive Claude, OpenCode or Pi adapter to read its current native session on either side of terminal sampling. The host checks the recorded process birth, foreground process-group leadership, controlling session, pane ancestry, installation and strong terminal identity. The comparison uses the event's Pair-scoped logical session. The caller must recheck the original Pair and event before selecting the terminal. The verified locator can name a new window, pane or terminal after the user restores a session. A source recorded without physical storage proof still requires its original host and strong terminal.
+The `latest` operation uses the inspect identity fields and its own operation name in the proof. It checks the named Pair, event, and envelope digest against the local per-audience visible head over trusted SSH or through a separately authorized [notification source read](runtime-business-v1.md#notification-source-and-human-decisions). A positive `state: current` response includes the live `locator` and an `expires_at` lease of at most five seconds. A local four-second challenge asks the registered interactive Claude, OpenCode or Pi adapter to read its current native session on either side of terminal sampling. The host checks the recorded process birth, foreground process-group leadership, controlling session, pane ancestry, installation and strong terminal identity. The comparison uses the event's Pair-scoped logical session. The caller must recheck the original Pair and event before selecting the terminal. The verified locator can name a new window, pane or terminal after the user restores a session. A source recorded without physical storage proof still requires its original host and strong terminal.
 
 An absent adapter, a reused shell, a switched session or multiple live matching hosts returns `unavailable` without a locator. Legacy notices without this provenance and a default Codex daemon without an independent live display binding also fail closed. This read-only operation survives the reply-helper lifetime while a unique current foreground host can prove the session. A live navigation receipt samples the host at a point in time. The Agent or multiplexer can still change after the last sample.
