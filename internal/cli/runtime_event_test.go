@@ -7,13 +7,11 @@ import (
 	"time"
 )
 
-func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
-	s, api, pairs, question := interactionTestSetupWithServer(t, false, true)
-	p := pairs[0]
-	fx := replyFixture{s: s, api: api, pairs: pairs}
-	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeSourceCapability})
+func runtimeEventCaller(t *testing.T, fx replyFixture, r runtimeRecord) func(string, string, any) runtimeBusinessReply {
+	t.Helper()
+	p := fx.pairs[0]
 	key, _ := decode64(p.EncryptionKey, 32)
-	call := func(capability, op string, f any) runtimeBusinessReply {
+	return func(capability, op string, f any) runtimeBusinessReply {
 		t.Helper()
 		now := time.Now().Unix()
 		e := runtimeBusinessEnvelope{V: 1, Type: "business_request", RuntimeID: r.ID, InstallationID: r.Installation, PairID: p.PairID, RequestID: newRuntimeUUID(),
@@ -32,6 +30,37 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 		}
 		return reply
 	}
+}
+
+func bindRuntimeInteraction(t *testing.T, s Store, p Pair, record InteractionRecord) (Envelope, delivery) {
+	t.Helper()
+	key, _ := decode64(p.EncryptionKey, 32)
+	// An interaction hint is written only on a host-created encrypted activity.
+	hint := InteractionHint{V: 1, RequestID: record.RequestID, Digest: record.Digest, Kind: record.Kind, ExpiresAt: record.ExpiresAt}
+	now := time.Now().Unix()
+	env := Envelope{V: 2, PairID: p.PairID, EventID: randomID(), StreamID: randomID(), Kind: "needs_input", CapabilityGeneration: 1, Revision: 1, ExpiresAt: now + 3600}
+	content := RunPayload{V: 2, Locator: record.Locator, Agent: record.Agent, SessionID: "session", RunID: "run", StreamID: env.StreamID, Revision: 1, State: "waiting_question", OccurredAt: now, Interaction: &hint, Tools: []RunTool{}}
+	if record.Kind == "approval" {
+		content.State = "waiting_approval"
+	}
+	env, err := sealRun(key, env, content, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := enqueueRunReminder(t.Context(), s, RunIntent{Payload: content, Envelope: &env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env, original
+}
+
+func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
+	s, api, pairs, question := interactionTestSetupWithServer(t, false, true)
+	p := pairs[0]
+	fx := replyFixture{s: s, api: api, pairs: pairs}
+	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeSourceCapability})
+	key, _ := decode64(p.EncryptionKey, 32)
+	call := runtimeEventCaller(t, fx, r)
 	testEvent := "bound_event_00000000000000000001"
 	d, err := enqueueDelivery(t.Context(), s, p, "needs_input", testEvent, question.Locator, "")
 	if err != nil {
@@ -50,19 +79,7 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 		t.Fatal("wrong locator", reply.Error)
 	}
 
-	// An interaction hint is written only on a host-created encrypted activity.
-	var hint = InteractionHint{V: 1, RequestID: question.RequestID, Digest: question.Digest, Kind: question.Kind, ExpiresAt: question.ExpiresAt}
-	now := time.Now().Unix()
-	env := Envelope{V: 2, PairID: p.PairID, EventID: randomID(), StreamID: randomID(), Kind: "needs_input", CapabilityGeneration: 1, Revision: 1, ExpiresAt: now + 3600}
-	content := RunPayload{V: 2, Locator: question.Locator, Agent: question.Agent, SessionID: "session", RunID: "run", StreamID: env.StreamID, Revision: 1, State: "waiting_question", OccurredAt: now, Interaction: &hint, Tools: []RunTool{}}
-	env, err = sealRun(key, env, content, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	original, err := enqueueRunReminder(t.Context(), s, RunIntent{Payload: content, Envelope: &env})
-	if err != nil {
-		t.Fatal(err)
-	}
+	env, original := bindRuntimeInteraction(t, s, p, question)
 	native := InteractionFrame{V: 1, PairID: p.PairID, RequestID: question.RequestID}
 	frame := func(command string, native any) runtimeEventFrame {
 		raw, _ := json.Marshal(native)
@@ -131,9 +148,97 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 	}
 	for _, kind := range []string{"approval", "planApproval", "followupMessage"} {
 		for _, action := range []string{"allow_once", "send_message"} {
-			if runtimeInteractionAction(InteractionRecord{Kind: kind, Agent: "pi"}, action) {
-				t.Fatal("exposed native tool action", kind, action)
+			for _, version := range []int{1, 2} {
+				if runtimeInteractionAction(version, InteractionRecord{Kind: kind, Agent: "pi"}, action) {
+					t.Fatal("exposed native tool action", version, kind, action)
+				}
 			}
 		}
+	}
+}
+
+func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
+	for _, tc := range []struct{ agent, kind, action, body string }{
+		{"claude", "elicitation", "accept", `{"answers":{"confirmed":false}}`},
+		{"opencode", "approval", "deny", "{}"},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			s, api, pairs, record := interactionTestSetupWithServer(t, true, true)
+			p := pairs[0]
+			key, _ := decode64(p.EncryptionKey, 32)
+			record.Agent, record.Kind = tc.agent, tc.kind
+			spec := InteractionSpec{V: 1, Agent: tc.agent, Kind: tc.kind, Locator: record.Locator, RequestID: record.RequestID,
+				SessionID: "session", RunID: "run", ExpiresAt: record.ExpiresAt, SupportedActions: []string{tc.action, "release"}}
+			if tc.agent == "claude" {
+				spec.AgentVersion = "2.1.316"
+				spec.Fields = []InteractionField{{ID: "confirmed", Label: "Confirm", Type: "boolean", Required: true}}
+			} else {
+				spec.V, spec.NativeID, spec.Cwd = 2, "per_one", "/fixture"
+				spec.AgentVersion, spec.ToolName = "2.3.2", "permission"
+				spec.NativeInput = json.RawMessage(`{"id":"per_one","sessionID":"session","action":"edit","resources":["file"]}`)
+				spec.ToolInput = spec.NativeInput
+				spec.DenyScope = &openCodeDenyScope{Kind: "unassociated", ServerVersion: "2.3.2", ServerPID: record.PID, ServerBirth: record.Birth,
+					RouteID: spec.SessionID, Directory: spec.Cwd, PendingIDs: []string{spec.NativeID, "per_two"}}
+				if !spec.openCodeDenyValid() {
+					t.Fatal("invalid scope fixture")
+				}
+			}
+			raw, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.RequestJSON, record.Digest = string(raw), digest(string(raw))
+			if err = s.writeJSON("interaction-"+record.RequestID+".json", record); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.writeJSON("interaction-policy-v1.json", InteractionPolicy{p.PairID: {tc.agent: {tc.kind: 3}}}); err != nil {
+				t.Fatal(err)
+			}
+			fx := replyFixture{s: s, api: api, pairs: pairs}
+			r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeInteractionV2})
+			call := runtimeEventCaller(t, fx, r)
+			env, original := bindRuntimeInteraction(t, s, p, record)
+			signed := interactionTestFrame(p, record)
+			signed.Action, signed.ResponseJSON, signed.ResponseDigest = tc.action, tc.body, digest(tc.body)
+			signed.Proof, _ = interactionMAC(key, signed)
+			frame := runtimeEventFrame{V: 2, Family: "interaction", Command: "respond", Event: env.EventID, Envelope: original.EnvelopeDigest}
+			frame.Request, _ = json.Marshal(signed)
+			if call(runtimeInteractionCapability, "send", frame).OK {
+				t.Fatal("v1 accepted a v2 frame")
+			}
+			frame.V = 1
+			if call(runtimeInteractionCapability, "send", frame).OK {
+				t.Fatal("v1 acquired expanded response")
+			}
+			if call(runtimeInteractionV2, "send", frame).OK {
+				t.Fatal("v2 accepted a v1 frame")
+			}
+			frame.V = 2
+			invalid := signed
+			invalid.ResponseJSON = `{"answers":{"extra":true}}`
+			invalid.ResponseDigest = digest(invalid.ResponseJSON)
+			invalid.Proof, _ = interactionMAC(key, invalid)
+			frame.Request, _ = json.Marshal(invalid)
+			if call(runtimeInteractionV2, "send", frame).OK {
+				t.Fatal("accepted unbound fields")
+			}
+			frame.Request, _ = json.Marshal(signed)
+			if reply := call(runtimeInteractionV2, "send", frame); !reply.OK {
+				t.Fatal("response refused", reply.Error)
+			}
+			saved, err := interactionRead(s, record.RequestID)
+			if err != nil || saved.State != "decision_recorded" || saved.Frame == nil || saved.Frame.DecisionID != signed.DecisionID ||
+				saved.Frame.Action != tc.action || saved.Frame.ResponseJSON != tc.body || saved.RuntimeSource == nil {
+				t.Fatal("missing original response", err)
+			}
+			frame.Command = "status"
+			frame.Request, _ = json.Marshal(InteractionFrame{V: 1, PairID: p.PairID, RequestID: record.RequestID})
+			var receipt struct {
+				Decision string `json:"decision_id"`
+			}
+			if reply := call(runtimeInteractionV2, "status", frame); !reply.OK || json.Unmarshal(reply.Result, &receipt) != nil || receipt.Decision != signed.DecisionID {
+				t.Fatal("response not recoverable", reply.Error)
+			}
+		})
 	}
 }

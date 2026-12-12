@@ -261,4 +261,10 @@ submission's result is unknown, query that same decision instead of sending it
 again. Disabling business access can retain signed presence. See the
 [business transport contract](runtime-business-v1.md).
 
+To answer a supported Claude form or deny a group of OpenCode permission
+requests over the Runtime, update the client and CLI, then confirm the new
+management grant over trusted SSH. Check the affected group before denying
+it. A change in the pending requests invalidates that choice. Existing v1
+enrollments keep their original permissions.
+
 To remove the CLI, run `mobterm-cli uninstall --dry-run` first. Standard retains local data. The preview lists integrations that must be retained. When other integrations can be removed independently, confirmation leaves the executable available for residual hooks. Purge requires explicit confirmation. Check the [uninstall guide and interruption recovery](install.md#uninstall) for blocked jobs, retained data and older installations.

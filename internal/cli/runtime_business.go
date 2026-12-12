@@ -307,8 +307,8 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		q.source = f
 		return q, err
 	}
-	if q.Capability == runtimeInteractionCapability {
-		f, err := parseRuntimeEvent(q.Operation, wire.Frame, p)
+	if q.Capability == runtimeInteractionCapability || q.Capability == runtimeInteractionV2 {
+		f, err := parseRuntimeEvent(route.version, q.Operation, wire.Frame, p)
 		q.event = f
 		return q, err
 	}

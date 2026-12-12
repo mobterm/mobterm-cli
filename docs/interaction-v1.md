@@ -243,7 +243,8 @@ in the same run and activation while all native and policy checks hold.
 
 
 A Pair with explicit [runtime business access](runtime-business-v1.md#notification-source-and-human-decisions)
-can inspect and query a notification-bound native request. Supported
-single-request responses reuse the original signed frame, Decision and
-atomic transition. The set of decisions that can be submitted through
+can inspect and query a notification-bound native request. Responses reuse
+the original signed frame, Decision and atomic transition. Runtime interaction
+v2 additionally permits a confirmed OpenCode denial with the verified affected
+set or a Claude elicitation answer matching the original form. The set of decisions that can be submitted through
 this grant is narrower than the complete native SSH protocol.

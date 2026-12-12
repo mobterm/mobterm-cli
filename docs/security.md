@@ -365,7 +365,8 @@ A `notification.source/v1` read joins the original notification evidence
 to its Pair and installation before probing its exact terminal. The
 `agent.interaction/v1` grant permits a human response to a named native
 question or form. It preserves the original Agent policy, waiter, target,
-expiry, answer schema, Decision identity and action-specific HMAC. Native
-tool execution approvals and grouped decisions remain on the original
-Agent. The host records the selected Decision and its source fingerprint
+expiry, answer schema, Decision identity and action-specific HMAC. The separate
+`agent.interaction/v2` grant also permits Claude form acceptance and OpenCode
+group denial. The host rechecks the original schema or affected set. Native
+tool execution approvals remain with the original Agent. The host records the selected Decision and its source fingerprint
 under the same native CAS lock used by trusted SSH.

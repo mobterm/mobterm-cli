@@ -170,9 +170,9 @@ type runtimeEventFrame struct {
 	interaction InteractionFrame
 }
 
-func parseRuntimeEvent(operation string, raw []byte, p Pair) (*runtimeEventFrame, error) {
+func parseRuntimeEvent(version int, operation string, raw []byte, p Pair) (*runtimeEventFrame, error) {
 	var f runtimeEventFrame
-	if decodeQuickResultObject(raw, &f) != nil || f.V != 1 || !opaqueID.MatchString(f.Event) || !bodyHashPattern.MatchString(f.Envelope) {
+	if decodeQuickResultObject(raw, &f) != nil || f.V != version || !opaqueID.MatchString(f.Event) || !bodyHashPattern.MatchString(f.Envelope) {
 		return nil, errEventBinding
 	}
 	var pair, request string
@@ -243,7 +243,7 @@ func runRuntimeEvent(ctx context.Context, s Store, api API, p Pair, f runtimeEve
 		if err != nil || r.Kind != hint.Kind || r.Digest != hint.Digest || r.ExpiresAt != hint.ExpiresAt || r.Locator.InstallationID != p.InstallationID {
 			return nil, errEventBinding
 		}
-		if f.Command == "respond" && !runtimeInteractionAction(r, f.interaction.Action) {
+		if f.Command == "respond" && !runtimeInteractionAction(f.V, r, f.interaction.Action) {
 			return nil, errors.New("interaction_native_review_required")
 		}
 		result, err = interactionCommand(ctx, s, api, f.Command, bytes.NewReader(interactionFrameBytes(f.interaction)))
@@ -255,14 +255,16 @@ func runRuntimeEvent(ctx context.Context, s Store, api API, p Pair, f runtimeEve
 	return result, err
 }
 
-func runtimeInteractionAction(r InteractionRecord, action string) bool {
+func runtimeInteractionAction(version int, r InteractionRecord, action string) bool {
+	// The native handler verifies the signed request, the original form schema
+	// or v2 deny scope, and the current Agent policy under its claim lock.
 	switch r.Kind {
 	case "approval", "planApproval":
-		return action == "deny" && r.Agent != "opencode"
+		return action == "deny" && (r.Agent != "opencode" || version == 2 && r.Kind == "approval")
 	case "question", "form":
 		return action == "answer" || action == "cancel"
 	case "elicitation":
-		return action == "decline" || action == "cancel"
+		return action == "decline" || action == "cancel" || version == 2 && r.Agent == "claude" && action == "accept"
 	}
 	return false
 }

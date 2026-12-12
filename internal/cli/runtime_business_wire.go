@@ -22,6 +22,7 @@ const runtimeBusinessInnerLimit = 128 << 10
 
 const runtimeSourceCapability = "notification.source/v1"
 const runtimeInteractionCapability = "agent.interaction/v1"
+const runtimeInteractionV2 = "agent.interaction/v2"
 const runtimeDeliveryCapability = "notification.delivery/v1"
 const runtimeIntegrationCapability = "management.integrations/v1"
 const runtimeDoctorCapability = "management.doctor/v1"
@@ -47,6 +48,7 @@ var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
 	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
 	runtimeSourceCapability:      {1, "notification-source", []string{"read"}, nil},
 	runtimeInteractionCapability: {1, "agent-interaction", nativeOperations, nil},
+	runtimeInteractionV2:         {2, "agent-interaction", nativeOperations, nil},
 	"agent.append/v2":            {2, "business", nativeOperations, verifyAppend},
 	"agent.reply/v1":             {1, "business", nativeOperations, verifyReply},
 	runtimeStatusCapability:      {1, "status", []string{"status"}, nil},
@@ -132,7 +134,13 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 		e.IssuedAt <= 0 || e.IssuedAt > maxExact-30 || e.Deadline-e.IssuedAt != 30 {
 		return nil, "", errors.New("runtime_envelope_invalid")
 	}
-	domain := "mobterm/runtime/" + runtimeBusinessRoutes[e.Capability].domain + "/1/"
+	route := runtimeBusinessRoutes[e.Capability]
+	// The legacy append v2 frame still uses the shared business/1 domain.
+	version := 1
+	if route.domain == "agent-interaction" {
+		version = route.version
+	}
+	domain := "mobterm/runtime/" + route.domain + "/" + strconv.Itoa(version) + "/"
 	switch e.Type {
 	case "business_request":
 		domain += "request"

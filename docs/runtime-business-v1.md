@@ -1,7 +1,7 @@
 # Remote Runtime business wire v1
 
-This optional transport carries the existing ordinary reply v1 and Codex thread
-append v2 operations, scoped Doctor inspections and repairs, installation inventory, runtime status and paired notification delivery and body reads through an outbound WSS connector. Trusted SSH remains
+This optional transport uses an outbound WSS connector for paired management,
+notification, native Agent, workspace directory and existing job operations. Trusted SSH remains
 available. A running process, a paired device or a presence grant alone never
 authorizes business requests. The cloud routes authenticated ciphertext; native
 authorization, source verification and final execution stay on the host.
@@ -10,7 +10,11 @@ authorization, source verification and final execution stay on the host.
 
 Installation status and `capabilities --json` advertise
 `runtime_business_protocols:[1]` and `runtime_capabilities` containing
-`agent.append/v2`, `agent.reply/v1`, `management.doctor/v1`, `management.inventory/v1`, `notification.body/v1`, `notification.delivery/v1` and `runtime.status/v1`. Runtime status reports the same protocol
+`agent.append/v2`, `agent.interaction/v1`, `agent.interaction/v2`, `agent.reply/v1`,
+`management.access/v1`, `management.doctor/v1`, `management.integrations/v1`,
+`management.inventory/v1`, `management.lifecycle/v1`, `notification.body/v1`,
+`notification.delivery/v1`, `notification.source/v1`, `quick.result/v1`,
+`runtime.status/v1` and `workspace.directory/v1`. Runtime status reports the same protocol
 support separately from any Pair's effective grant.
 
 The existing trusted `daemon enroll --stdin-frame --json` request may additionally
@@ -108,10 +112,19 @@ containing the existing approval-v3 or interaction-v1 native frame.
 | `send` | `release` | Return the named request to its original terminal or Agent. |
 | `send` | `decide` or `respond` | Single-request denial, question/form answer or cancellation, or elicitation decline/cancellation. |
 
+The separate `agent.interaction/v2` grant keeps these operations and adds two
+`respond` actions. OpenCode approval `deny` requires the confirmed, digest-bound
+native denial scope. Claude `elicitation` can `accept` a supported form after
+validation against the original fields. URL authorization stays in Claude.
+The encrypted event frame uses `v:2` and the key and AAD domains become
+`mobterm/runtime/agent-interaction/2/{request,receipt}`. The outer envelope
+and the signed native request retain their existing versions. Upgrading the
+software leaves v1 grants unchanged. See the [v2 wire vector](../testdata/runtime-agent-interaction-v2.json).
+
 A decision goes through the native policy, source, target, expiry and
 atomic claim checks. A Pi request still requires its native opt-in. The
-original terminal owns tool execution approvals, plan acceptance,
-OpenCode grouped actions and free-standing follow-up messages. Notification
+original terminal owns tool execution approvals, plan acceptance and
+free-standing follow-up messages. Notification
 receipt checks use the Pair and the original envelope fingerprint saved by
 the host. Each run retains up to eight recent snapshot bindings per Pair.
 For older reminders the host can use the authenticated body, reply, visible

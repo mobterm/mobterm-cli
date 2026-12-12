@@ -21,7 +21,7 @@ import (
 )
 
 func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
-	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json", "runtime-doctor-v1.json", "runtime-notification-source-v1.json", "runtime-agent-interaction-v1.json", "runtime-notification-delivery-v1.json"} {
+	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json", "runtime-doctor-v1.json", "runtime-notification-source-v1.json", "runtime-agent-interaction-v1.json", "runtime-agent-interaction-v2.json", "runtime-notification-delivery-v1.json"} {
 		t.Run(file, func(t *testing.T) { checkRuntimeBusinessVector(t, file) })
 	}
 }

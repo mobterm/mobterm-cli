@@ -248,6 +248,10 @@ sensitive data.
 
 ## Remote Runtime
 
+`go test -race ./internal/cli -run '^TestRuntime(BusinessIndependentWireVector|BoundNotificationAndHumanQuestion|InteractionV2BoundResponses)$' -count=1`
+checks both native interaction versions, signed responses, scope and field
+binding, and retrieval of the original Decision over a loopback TLS WebSocket.
+
 `go test ./internal/cli -run TestRuntime -count=1` exercises real detached
 processes, competing ensures, epoch and generation checks, a persistent stop,
 Pair grant retry/revocation and a local TLS WebSocket challenge/receipt. The
