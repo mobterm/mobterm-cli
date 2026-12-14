@@ -81,13 +81,22 @@ func officialRepository(ctx context.Context, locator string, progress *upgradePr
 	return fullName, nil
 }
 
-func officialReleaseAssets(ctx context.Context, version string, progress *upgradeProgress) (map[string]releaseAsset, error) {
+type selectedRelease struct {
+	version string
+	assets  map[string]releaseAsset
+}
+
+func officialRelease(ctx context.Context, requested string, progress *upgradeProgress) (*selectedRelease, error) {
 	fullName, err := officialRepository(ctx, releaseRepo, progress)
 	if err != nil {
 		return nil, err
 	}
 	base := repositoryAPI + fullName + "/releases/"
-	release, err := readReleaseObject(ctx, base+"tags/"+version, progress)
+	path := "latest"
+	if requested != "" {
+		path = "tags/" + requested
+	}
+	release, err := readReleaseObject(ctx, base+path, progress)
 	if err != nil && !errors.Is(err, errReleaseNotFound) {
 		return nil, err
 	}
@@ -103,10 +112,10 @@ func officialReleaseAssets(ctx context.Context, version string, progress *upgrad
 	if errors.Is(err, errReleaseNotFound) {
 		return nil, errors.New("requested release unavailable")
 	}
-	return parseReleaseAssets(release, base, version)
+	return parseReleaseAssets(release, base, requested)
 }
 
-func parseReleaseAssets(release map[string]any, base, version string) (map[string]releaseAsset, error) {
+func parseReleaseAssets(release map[string]any, base, requested string) (*selectedRelease, error) {
 	id, ok := githubID(release)
 	draft, hasDraft := release["draft"].(bool)
 	prerelease, hasPrerelease := release["prerelease"].(bool)
@@ -118,7 +127,7 @@ func parseReleaseAssets(release map[string]any, base, version string) (map[strin
 	if release["url"] != base+strconv.FormatInt(id, 10) {
 		return nil, errReleaseSource
 	}
-	if draft || prerelease || tag != version {
+	if draft || prerelease || !releaseVersion.MatchString(tag) || requested != "" && tag != requested {
 		return nil, errors.New("requested stable release unavailable")
 	}
 
@@ -150,17 +159,17 @@ func parseReleaseAssets(release map[string]any, base, version string) (map[strin
 	// their own package before any asset download.
 	for _, target := range distributionTargets() {
 		if target.Legacy {
-			if _, ok := assets[target.archive(version)]; !ok {
+			if _, ok := assets[target.archive(tag)]; !ok {
 				return nil, errors.New("release is incomplete")
 			}
 		}
 	}
 	target, supported := releaseTarget(platformOS, platformArch)
-	if _, ok := assets[target.archive(version)]; !supported || !ok {
+	if _, ok := assets[target.archive(tag)]; !supported || !ok {
 		return nil, fmt.Errorf("release is incomplete: no package for %s/%s", platformOS, platformArch)
 	}
 	if _, ok := assets["checksums.txt"]; !ok {
 		return nil, errors.New("release checksum unavailable")
 	}
-	return assets, nil
+	return &selectedRelease{version: tag, assets: assets}, nil
 }

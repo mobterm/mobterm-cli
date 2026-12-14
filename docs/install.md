@@ -132,8 +132,19 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 
 ## Upgrade
 
-Replace `vX.Y.Z` with an existing stable tag. Use this command with an installer-recorded executable that your account can
-update. Manual and package-managed installations keep their original update path.
+Run this command as the account that installed the CLI to upgrade to the
+latest stable GitHub Release. The executable must be writable and recorded
+by the installer. Manual and package-managed installations keep their
+original update path.
+
+```sh
+mobterm-cli upgrade
+```
+
+If the installed stable version is already current or newer, the command
+leaves the binary and running services in place. To select a specific
+stable release, including a reinstall or downgrade, replace `vX.Y.Z` with
+its tag. Older CLIs that require a version also accept this form.
 
 ```sh
 mobterm-cli upgrade --version vX.Y.Z
@@ -151,8 +162,10 @@ path. An older App with a bundled installer needs a separate App update.
 
 When this account has started runtimes for the installed executable, upgrade
 checks live registrations for the executable across this account’s config stores. It verifies support
-before draining active processes, atomically replaces the binary and starts
-the previously running scopes with fresh epochs. Manually stopped scopes
+and checks that the user service manager can identify each supervised process
+before draining active processes. After replacing the binary, it starts the
+previously running scopes with fresh epochs before waiting for their relay
+connections. Manually stopped scopes
 stay stopped. The installer uses a recorded digest of the existing absolute
 executable before asking it to coordinate a replacement. A version or
 transition error requires checking both the installed CLI and each scope's
@@ -244,11 +257,13 @@ On a CLI supporting integration migration, opt in to updating existing owned
 components along with the binary:
 
 ```sh
-mobterm-cli upgrade --version vX.Y.Z --with-integrations
+mobterm-cli upgrade --with-integrations
 ```
 
-The CLI runs the new executable at its verified absolute path, checking its
-version and migration capability before updating integrations. If the old CLI
+This also checks and updates integrations when the installed stable CLI is
+already current or newer. Add `--version vX.Y.Z` to choose a specific release.
+The CLI runs the installed executable at its verified absolute path, checking
+its version and migration capability before updating integrations. If the old CLI
 predates this flag, select a published stable tag with migration support and
 use the actual installation path for both commands:
 

@@ -45,7 +45,8 @@ mobterm-cli status --agents-json
 Check the detected version against the Agent’s [complete integration minimum](compatibility.md#notification-version-policy-and-fixed-samples).
 If it is too old, update the Agent before installing or repairing its integration.
 Existing notification history, configuration inspection and uninstall remain available.
-If the App asks for an updated Mobterm CLI, upgrade it on that host and check again. A failed
+If the App asks for an updated Mobterm CLI, run [`mobterm-cli upgrade`](install.md#upgrade)
+on that host for the latest stable release and check again. A failed
 probe needs investigation even if the executable exists. Choose your Agent in
 the App or install its integration on the host. For example, for Codex:
 
@@ -292,6 +293,8 @@ deadline. If the connection drops during a change, query the original
 deciding what to do next.
 
 Use `daemon stop` to persist a stop across upgrades, ensure and manager restarts.
+After a binary update, check `daemon status` for each origin. Local startup
+is verified separately from reconnecting to the relay.
 An explicit start clears it. Use `daemon disable-supervision` to select detached
 operation. A live scope changes mode with a restart. An exited scope stays
 stopped. Select `daemon enable-supervision` to use the applicable manager again.

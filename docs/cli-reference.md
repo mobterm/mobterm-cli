@@ -59,6 +59,17 @@ Disk evidence and runtime loading are reported independently.
 
 ### Upgrade progress
 
+`mobterm-cli upgrade` selects the latest stable Release. Use `--version vX.Y.Z`
+to request a specific stable tag. See [Upgrade](install.md#upgrade) for the
+installation requirements and service checks.
+
+JSON reports the resolved `version` and whether the binary was replaced
+(`upgraded`). When the installed stable version is current or newer, the
+default command returns that version, `upgraded: false` and exit 0.
+`--with-integrations` still runs the requested integration checks and
+updates. Check the exit code as well. A failed latest lookup has an empty
+`version`, and a runtime recovery failure can occur after replacement.
+
 On an interactive run, progress goes to stderr and the installed version and
 path go to stdout. `--progress=auto` draws a single line for slower updates.
 Known response lengths show actual bytes and a percentage. Unknown lengths show
@@ -262,7 +273,10 @@ an enabled binding for an active Pair.
 
 During an upgrade with live processes, the JSON receipt adds a `runtime`
 section with each running version, verified IPC state and relay observation
-(`connected`, `not_observed` or `unconfirmed`).
+(`connected`, `not_observed` or `unconfirmed`). Upgrade checks the manager
+registration of supervised processes before shutdown. Local restarts take
+precedence over waiting for previously connected relays within the shared
+ten-second recovery window.
 
 Business-capable installations advertise `runtime_business_protocols:[1]`
 and `runtime_capabilities`. Select a sorted, unique `capabilities` list from

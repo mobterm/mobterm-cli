@@ -298,39 +298,68 @@ func armv7Build(data []byte) bool {
 }
 
 func upgrade(ctx context.Context, version, destination string) error {
-	return upgradeWithProgress(ctx, version, destination, nil, nil)
+	_, err := upgradeWithProgress(ctx, version, destination, nil, &runtimeUpdateReport{})
+	return err
 }
 
-func upgradeWithProgress(ctx context.Context, version, destination string, progress *upgradeProgress, report *runtimeUpdateReport) error {
+// Stable components have no leading zeroes. Compare them without narrowing
+// an arbitrarily long release number to a machine integer.
+func releaseAtLeast(current, target string) bool {
+	a, b := releaseVersion.FindStringSubmatch(current), releaseVersion.FindStringSubmatch(target)
+	if a == nil || b == nil {
+		return false
+	}
+	for i := 1; i < len(a); i++ {
+		if len(a[i]) != len(b[i]) {
+			return len(a[i]) > len(b[i])
+		}
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return true
+}
+
+func upgradeWithProgress(ctx context.Context, requested, destination string, progress *upgradeProgress, report *runtimeUpdateReport) (string, error) {
 	defer progress.finish()
-	if !releaseVersion.MatchString(version) {
-		return errors.New("upgrade requires explicit --version vX.Y.Z")
+	if requested != "" && !releaseVersion.MatchString(requested) {
+		return requested, errors.New("upgrade --version requires a stable tag in vX.Y.Z form")
 	}
 	target, supported := releaseTarget(platformOS, platformArch)
 	if !supported {
-		return errors.New("unsupported platform")
+		return requested, errors.New("unsupported platform")
 	}
 	destination, e := physicalImagePath(destination)
 	if e != nil {
-		return e
+		return requested, e
 	}
 	prior, e := verifiedUpgradeImage(destination)
 	if e != nil {
-		return e
+		return requested, e
 	}
 	progress.begin("Fetching release metadata", "Release")
-	name := target.archive(version)
-	assets, e := officialReleaseAssets(ctx, version, progress)
+	release, e := officialRelease(ctx, requested, progress)
 	if e != nil {
-		return e
+		return requested, e
 	}
+	if requested == "" && releaseAtLeast(version, release.version) {
+		// --with-integrations can run this image even when no swap is needed.
+		if current, err := verifiedUpgradeImage(destination); err != nil || current != prior {
+			return version, errors.New("install_image_changed")
+		}
+		return version, nil
+	}
+	return release.version, release.install(ctx, destination, target.archive(release.version), prior, progress, report)
+}
+
+func (release *selectedRelease) install(ctx context.Context, destination, name string, prior installProvenance, progress *upgradeProgress, report *runtimeUpdateReport) error {
 	progress.begin("Downloading checksums", "Checksums")
-	checks, e := assets["checksums.txt"].download(ctx, 16384, progress)
+	checks, e := release.assets["checksums.txt"].download(ctx, 16384, progress)
 	if e != nil {
 		return e
 	}
 	progress.begin("Downloading package", "Package")
-	archive, e := assets[name].download(ctx, 64*1024*1024, progress)
+	archive, e := release.assets[name].download(ctx, 64*1024*1024, progress)
 	if e != nil {
 		return e
 	}
@@ -340,7 +369,7 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	}
 	progress.begin("Extracting executable", "Extract")
 	var features packageRuntimeFeatures
-	binary, e := extractInstallPackage(archive, version, &features)
+	binary, e := extractInstallPackage(archive, release.version, &features)
 	if e != nil {
 		return e
 	}
@@ -360,10 +389,7 @@ func upgradeWithProgress(ctx context.Context, version, destination string, progr
 	if e != nil {
 		return e
 	}
-	if report == nil {
-		report = &runtimeUpdateReport{}
-	}
-	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), version, report, prior)
+	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), release.version, report, prior)
 	// A lifecycle transition may report a failed restore after swapping.
 	if report.installedFileID != "" || replaceErr == nil {
 		replaceErr = errors.Join(replaceErr, recordUpgradeImage(destination, prior, nativeDigest(binary), report.installedFileID, features.Index))

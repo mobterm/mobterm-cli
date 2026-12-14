@@ -684,7 +684,13 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		var target string
 		var withIntegrations bool
 		f, e := flags("upgrade", args[1:], func(f *flag.FlagSet) {
-			f.StringVar(&target, "version", "", "")
+			f.Func("version", "", func(tag string) error {
+				if tag == "" {
+					return errors.New("empty release tag")
+				}
+				target = tag
+				return nil
+			})
 			f.BoolVar(&withIntegrations, "with-integrations", false, "")
 			f.Bool("json", false, "")
 		})
@@ -702,10 +708,12 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		}
 		downloadCtx, stopDownload := context.WithTimeout(ctx, 2*time.Minute)
 		var rtReport runtimeUpdateReport
-		err = upgradeWithProgress(downloadCtx, target, dest, progress, &rtReport)
+		target, err = upgradeWithProgress(downloadCtx, target, dest, progress, &rtReport)
 		stopDownload()
+		upgraded := rtReport.InstalledVersion != ""
 		if err == nil && withIntegrations {
 			result := upgradeIntegrations(ctx, dest, target)
+			result.Upgraded = upgraded
 			if len(rtReport.Scopes) > 0 {
 				result.Runtime = &rtReport
 			}
@@ -717,11 +725,15 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		}
 		if human {
 			if err == nil {
-				fmt.Fprintln(out, stdout.style("success", wrapCells("Installed mobterm-cli "+target, stdout.Width)))
+				message := "Installed mobterm-cli " + target
+				if !upgraded {
+					message = "No update needed for mobterm-cli " + target
+				}
+				fmt.Fprintln(out, stdout.style("success", wrapCells(message, stdout.Width)))
 				fmt.Fprintln(out, wrapCells("Path: "+terminalText(dest), stdout.Width))
 			}
 		} else {
-			receipt := map[string]any{"version": target, "upgraded": err == nil || rtReport.InstalledVersion == target}
+			receipt := map[string]any{"version": target, "upgraded": upgraded}
 			if len(rtReport.Scopes) > 0 {
 				receipt["runtime"] = rtReport
 			}

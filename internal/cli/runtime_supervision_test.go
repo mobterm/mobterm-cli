@@ -162,6 +162,59 @@ func TestRuntimeTokenBeforeServiceRegistration(t *testing.T) {
 	assertUnregisteredRuntime(t, s, q)
 }
 
+func TestRuntimeUpgradeRejectsUnverifiedServiceBeforeDrain(t *testing.T) {
+	s, _, key, r := supervisedFixture(t)
+	// Run the child directly without registering a job with the host manager.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	cmd := exec.CommandContext(ctx, r.Executable, "daemon", "supervised", key, r.ServiceToken)
+	cmd.Env = runtimeEnvironment(s)
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+	})
+	for {
+		current, err := readRuntimeRecord(s, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if live, err := observeRuntime(s, key, current); err == nil && live != nil && live.PID == cmd.Process.Pid {
+			r = current
+			break
+		}
+		if !sleepRuntime(ctx, 20*time.Millisecond) {
+			t.Fatal("verified IPC unavailable")
+		}
+	}
+	if runtimeUpgradeServiceReady(ctx, runtimeUpdateScope{store: s, key: key, record: r, version: version}) {
+		t.Fatal("upgrade accepted a child without a registered service")
+	}
+	other := r
+	other.ID = newRuntimeUUID()
+	if err := sessionRegistration(s, key, other, r.ServiceToken, 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The candidate advertises supervision. The updater must reject the
+	// unverified service before changing the epoch or stopping the child.
+	candidate := []byte(`#!/bin/sh
+echo '{"version":"v1.2.3","runtime_lifecycle_protocols":[1],"runtime_supervision_protocols":[1]}'
+`)
+	err := replaceRuntimeBinary(ctx, s, r.Executable, candidate, 0700, "v1.2.3", nil, installProvenance{})
+	if err == nil || err.Error() != "runtime_service_disabled_or_unverified_stop_first" {
+		t.Errorf("expected preflight rejection, got %v", err)
+	}
+	current, err := readRuntimeRecord(s, key)
+	if err != nil || current.Epoch != r.Epoch || current.Generation != r.Generation || current.ServiceToken != r.ServiceToken {
+		t.Fatal("upgrade fenced the running service", err)
+	}
+	if live, err := observeRuntime(s, key, current); err != nil || live == nil || live.PID != cmd.Process.Pid {
+		t.Fatal("upgrade interrupted the original process", err)
+	}
+}
+
 func TestRuntimeDisableSupervisionKeepsExitedRuntimeStopped(t *testing.T) {
 	s, q, key, record := supervisedFixture(t)
 	record.Epoch = newRuntimeUUID()

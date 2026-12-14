@@ -127,6 +127,7 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 	const canonical = repositoryAPI + "example-org/renamed-cli"
 	const repoLookup = "https://api.github.com/repositories/1416491919"
 	const releaseURL = canonical + "/releases/tags/" + version
+	const latestURL = canonical + "/releases/latest"
 	const assetBase = canonical + "/releases/assets/"
 	const cdn = "https://release-assets.githubusercontent.com:443/fixture"
 
@@ -182,6 +183,12 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 	}{
 		{name: "asset-digests", route: releaseURL, body: string(withDigest)},
 		{name: "legacy-checksums"},
+		{name: "latest", route: latestURL, body: string(withDigest)},
+		{name: "latest-draft", route: latestURL, body: replace(manifest, `"draft": false`, `"draft": true`), failure: "requested stable release unavailable"},
+		{name: "latest-prerelease", route: latestURL, body: replace(manifest, `"prerelease": false`, `"prerelease": true`), failure: "requested stable release unavailable"},
+		{name: "latest-invalid-tag", route: latestURL, body: strings.ReplaceAll(manifest, version, "v1.2.3-beta"), failure: "requested stable release unavailable"},
+		{name: "latest-missing", route: latestURL, status: 404, failure: "requested release unavailable"},
+		{name: "latest-mismatched-package", route: latestURL, body: replace(manifest, `"v1.2.3"`, `"v2.0.0"`), failure: "release is incomplete"},
 		{name: "different-repo", route: repoLookup, body: wrongRepo, failure: "unexpected release source"},
 		{name: "changed-owner-during-lookup", route: canonical, body: wrongRepo, failure: "unexpected release source"},
 		{name: "duplicate-repo-id", route: repoLookup, body: `{"id":1416491919,"id":10,"full_name":"example-org/renamed-cli"}`, failure: "invalid GitHub release metadata"},
@@ -229,12 +236,26 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 			if test.name == "wrong-platform" {
 				routes[assetBase+"105"] = releaseRoute{body: []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(invalidArchive), platformAsset))}
 			}
-			http.DefaultTransport = routes.transport(t)
-			err = upgrade(context.Background(), version, dest)
+			requested := version
+			if test.route == latestURL {
+				requested = ""
+				delete(routes, releaseURL)
+			}
+			transport := routes.transport(t)
+			http.DefaultTransport = releaseTransport(func(r *http.Request) (*http.Response, error) {
+				resp, err := transport(r)
+				// A second latest lookup could resolve a newer release mid-upgrade.
+				if r.URL.String() == latestURL {
+					delete(routes, latestURL)
+				}
+				return resp, err
+			})
+			var report runtimeUpdateReport
+			resolved, err := upgradeWithProgress(t.Context(), requested, dest, nil, &report)
 			want := old
 			if test.failure == "" {
-				if err != nil {
-					t.Fatal(err)
+				if err != nil || resolved != version || report.InstalledVersion != version {
+					t.Fatalf("resolved %q, installed %q, error %v", resolved, report.InstalledVersion, err)
 				}
 				want = native
 			} else if err == nil || !strings.Contains(err.Error(), test.failure) {
@@ -245,6 +266,51 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 				t.Fatalf("unexpected binary after upgrade: %v", err)
 			}
 		})
+	}
+}
+
+func TestUpgradeLatestKeepsCurrentOrNewerRelease(t *testing.T) {
+	const base = repositoryAPI + "example-org/renamed-cli"
+	repo := []byte(releaseFixture(t, "release-repository.json"))
+	previous, build := http.DefaultTransport, version
+	t.Cleanup(func() { http.DefaultTransport, version = previous, build })
+	http.DefaultTransport = releaseRoutes{
+		repositoryAPI + releaseRepo: {body: repo},
+		base:                        {body: repo},
+		base + "/releases/latest":   {body: []byte(distributionFixture(t))},
+	}.transport(t)
+	for _, current := range []string{"v1.2.3", "v1.2.10", "v1.10.0", "v2.0.0"} {
+		_, dest := testUninstallInstall(t)
+		version = current
+		before := imageFileID(dest)
+		var report runtimeUpdateReport
+		got, err := upgradeWithProgress(t.Context(), "", dest, nil, &report)
+		if err != nil || got != current || report.InstalledVersion != "" || before != imageFileID(dest) {
+			t.Fatalf("current %s, got %q, report %+v, error %v", current, got, report, err)
+		}
+	}
+	if releaseAtLeast("v1.9.9", "v1.10.0") || releaseAtLeast("v1.2.3", "v1.2.10") {
+		t.Fatal("newer release skipped")
+	}
+}
+
+func TestUpgradeLatestFailureReceipt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MOBTERM_CONFIG_DIR", t.TempDir())
+	for _, args := range [][]string{{"upgrade"}, {"upgrade", "--json"}, {"upgrade", "--with-integrations"}} {
+		var out, diag bytes.Buffer
+		code := run(args, nil, &out, &diag)
+		var receipt map[string]any
+		if code != 1 || json.Unmarshal(out.Bytes(), &receipt) != nil || receipt["upgraded"] != false ||
+			receipt["version"] != "" || !strings.Contains(diag.String(), "unmanaged executable") {
+			t.Fatalf("%v: exit %d, %s / %s", args, code, &out, &diag)
+		}
+	}
+	for _, args := range [][]string{{"upgrade", "--version="}, {"upgrade", "--version", ""}, {"upgrade", "--version"}} {
+		var out, diag bytes.Buffer
+		if run(args, nil, &out, &diag) != 1 || !strings.Contains(diag.String(), "invalid upgrade arguments") {
+			t.Fatalf("empty explicit tag selected latest: %q, %s / %s", args, &out, &diag)
+		}
 	}
 }
 

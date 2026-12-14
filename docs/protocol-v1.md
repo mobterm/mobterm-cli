@@ -284,7 +284,9 @@ A check reads the user configuration and verifies managed content. It does not t
 
 For a combined upgrade, JSON records binary replacement (`upgraded`), version
 readback (`verified`), `integration_state` and an optional `integrations`
-receipt. Exit 2 preserves the fact of replacement even if readback failed,
+receipt. When no tag was requested and the current stable version is at
+least the latest release, the CLI keeps it and runs the requested integration
+step with `upgraded: false`. Exit 2 preserves the replacement result even if readback failed,
 migration is unsupported or the integration result is unconfirmed. Recheck
 the reported installation before continuing; do not automatically replay writes.
 

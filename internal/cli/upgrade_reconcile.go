@@ -167,7 +167,11 @@ func (c reconcileComponent) validUpgrade(agent string) bool {
 
 func (r integrationUpgrade) display(h humanResult) {
 	if !r.Verified {
-		h.line("warning", "CLI replaced; version unconfirmed. Integrations were not run.")
+		if r.Upgraded {
+			h.line("warning", "CLI replaced; version unconfirmed. Integrations were not run.")
+		} else {
+			h.line("warning", "CLI version unconfirmed. Integrations were not run.")
+		}
 		return
 	}
 	h.line("success", "Verified mobterm-cli "+r.Version)

@@ -252,7 +252,10 @@ In the current source tree, the installer and `upgrade` resolve the repository
 name over the GitHub REST API and check repository ID `1416491919`. A transfer or rename can resolve
 through an HTTPS redirect on `api.github.com`. If the old name belongs to a
 different repository, verification fails. The clients check the current name
-again after reading the Release. The upgrade command checks the legacy
+again after reading the Release. With no version specified, both use the
+latest Release endpoint. The upgrader requires a stable `vX.Y.Z` tag,
+rejects drafts and prereleases, and takes the tag and asset IDs from the
+same response. A specified tag must match exactly. The upgrade command checks the legacy
 asset set in the [target list](../internal/cli/targets.json), the local target
 and `checksums.txt`. An additional platform can be absent on an older tag.
 Each selected asset must have its own ID and

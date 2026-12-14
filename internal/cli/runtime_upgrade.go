@@ -118,6 +118,25 @@ func runtimeBusinessUpgradeCompatible(scopes []runtimeUpdateScope, protocols []i
 	return true
 }
 
+// An enabled unit can still be unreachable from the upgrading session. Check
+// its manager and registration before fencing any epoch. Retirement repeats
+// the ownership checks immediately before removing the service.
+func runtimeUpgradeServiceReady(ctx context.Context, scope runtimeUpdateScope) bool {
+	r := scope.record
+	files, err := verifiedRuntimeServiceFiles(scope.store, scope.key, r, r.ServiceToken)
+	if err != nil || files.marker == "" || r.Definition != nil && files.definition == "" {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	service, err := inspectRuntimeService(probe, scope.store, scope.key, r.ServiceToken)
+	if err != nil || !service.exists || service.pid == 0 || service.pid != files.registration.PID {
+		return false
+	}
+	live, err := observeRuntime(scope.store, scope.key, r)
+	return err == nil && live != nil && live.PID == service.pid && live.Birth == files.registration.Birth && live.Version == scope.version
+}
+
 func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance) error {
 	dir, release, err := lockRuntimeRegistry(ctx, dest)
 	if err != nil {
@@ -193,6 +212,9 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 			if scope.record.SupervisionRevision != "" && !slices.Contains(caps.SupervisionProtocols, 1) {
 				return errors.New("runtime_target_incompatible_stop_first")
 			}
+			if scope.record.ServiceToken != "" && !runtimeUpgradeServiceReady(ctx, scope) {
+				return errors.New("runtime_service_disabled_or_unverified_stop_first")
+			}
 		}
 		if !runtimeBusinessUpgradeCompatible(running, caps.BusinessProtocols, caps.Capabilities) {
 			return errors.New("runtime_target_business_incompatible")
@@ -200,50 +222,9 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 	}
 	var drained []runtimeUpdateScope
 	restore := func(expected string) error {
-		var failures []error
 		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		for _, scope := range drained {
-			snapshot := scope.record
-			version := expected
-			if version == "" {
-				version = scope.version
-			}
-			current, readErr := readRuntimeRecord(scope.store, scope.key)
-			if readErr != nil || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch || current.RetiredService != "" || checkUninstallFence(scope.store) != nil {
-				failures = append(failures, errors.New("runtime_intent_changed"))
-				continue
-			}
-			live, e := startDesiredRuntime(recoverCtx, scope.store, scope.key, &snapshot)
-			if e == nil && live != nil && live.Version == version && scope.relayConnected {
-				for !live.RelayConnected && sleepRuntime(recoverCtx, 100*time.Millisecond) {
-					live, e = observeRuntime(scope.store, scope.key, snapshot)
-					if live == nil || e != nil {
-						break
-					}
-				}
-				if live == nil || !live.RelayConnected {
-					failures = append(failures, errors.New("runtime_relay_unconfirmed"))
-				}
-			}
-			if report != nil {
-				check := runtimeVersionCheck{ID: snapshot.ID, Relay: "unconfirmed"}
-				if live != nil {
-					check.IPC = true
-					check.RunningVersion = live.Version
-					if live.RelayConnected {
-						check.Relay = "connected"
-					} else if !scope.relayConnected {
-						check.Relay = "not_observed"
-					}
-				}
-				report.Scopes = append(report.Scopes, check)
-			}
-			if e != nil || live == nil || live.Version != version {
-				failures = append(failures, errors.New("runtime_running_version_unconfirmed"))
-			}
-		}
-		return errors.Join(failures...)
+		return restoreRuntimeScopes(recoverCtx, drained, expected, report)
 	}
 	for _, scope := range running {
 		var unlock func()
@@ -313,4 +294,73 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 		}
 	}
 	return errors.Join(err, restore(target))
+}
+
+// Restart every local scope before spending the shared recovery budget on
+// relay connectivity. A previously connected scope can stay offline indefinitely.
+func restoreRuntimeScopes(ctx context.Context, drained []runtimeUpdateScope, expected string, report *runtimeUpdateReport) error {
+	type restoredScope struct {
+		runtimeUpdateScope
+		live        *runtimeLive
+		err         error
+		verifyRelay bool
+	}
+	var failures []error
+	var restored []restoredScope
+	var pending []int
+	for _, scope := range drained {
+		snapshot := &scope.record
+		current, readErr := readRuntimeRecord(scope.store, scope.key)
+		if readErr != nil || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch || current.RetiredService != "" || checkUninstallFence(scope.store) != nil {
+			failures = append(failures, errors.New("runtime_intent_changed"))
+			continue
+		}
+		if expected != "" {
+			scope.version = expected
+		}
+		// A supervised start updates the snapshot with its admitted epoch.
+		live, err := startDesiredRuntime(ctx, scope.store, scope.key, snapshot)
+		verifyRelay := err == nil && live != nil && live.Version == scope.version && scope.relayConnected && !live.RelayConnected
+		if verifyRelay {
+			pending = append(pending, len(restored))
+		}
+		restored = append(restored, restoredScope{scope, live, err, verifyRelay})
+	}
+	for len(pending) > 0 && sleepRuntime(ctx, 100*time.Millisecond) {
+		next := pending[:0]
+		for _, i := range pending {
+			if ctx.Err() != nil {
+				break
+			}
+			s := &restored[i]
+			s.live, s.err = observeRuntime(s.store, s.key, s.record)
+			if s.err == nil && s.live != nil && s.live.Version == s.version && !s.live.RelayConnected {
+				next = append(next, i)
+			}
+		}
+		pending = next
+	}
+	for _, scope := range restored {
+		live := scope.live
+		if scope.verifyRelay && (live == nil || !live.RelayConnected) {
+			failures = append(failures, errors.New("runtime_relay_unconfirmed"))
+		}
+		if report != nil {
+			check := runtimeVersionCheck{ID: scope.record.ID, Relay: "unconfirmed"}
+			if live != nil {
+				check.IPC = true
+				check.RunningVersion = live.Version
+				if live.RelayConnected {
+					check.Relay = "connected"
+				} else if !scope.relayConnected {
+					check.Relay = "not_observed"
+				}
+			}
+			report.Scopes = append(report.Scopes, check)
+		}
+		if scope.err != nil || live == nil || live.Version != scope.version {
+			failures = append(failures, errors.New("runtime_running_version_unconfirmed"))
+		}
+	}
+	return errors.Join(failures...)
 }

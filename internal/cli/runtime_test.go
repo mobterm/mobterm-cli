@@ -433,6 +433,58 @@ func TestRuntimeStopDrainsOnlyItsBinaryScopes(t *testing.T) {
 	}
 }
 
+func TestRuntimeUpgradeRestoresAllScopesBeforeWaitingForRelay(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drained []runtimeUpdateScope
+	for _, origin := range []string{"https://one.invalid", "https://two.invalid"} {
+		s, q, _ := runtimeFixture(t, origin)
+		key := digest(origin)
+		r, err := readRuntimeRecord(s, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Executable, r.Epoch = bin, newRuntimeUUID()
+		r.Generation++
+		if err := saveRuntimeRecord(s, key, r); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := manageRuntime(ctx, s, "stop", q, true); err != nil {
+				t.Error(err)
+			}
+		})
+		drained = append(drained, runtimeUpdateScope{store: s, key: key, record: r, version: version})
+	}
+	// Simulate a relay that was connected before the drain. Neither replacement
+	// has a grant, so both serve real local IPC without contacting a network.
+	drained[0].relayConnected = true
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var report runtimeUpdateReport
+	err = restoreRuntimeScopes(ctx, drained, version, &report)
+	if err == nil || err.Error() != "runtime_relay_unconfirmed" {
+		t.Errorf("expected only a relay failure, got %v", err)
+	}
+	if len(report.Scopes) != len(drained) {
+		t.Fatal("missing restored scopes", report)
+	}
+	for i, scope := range drained {
+		live, err := observeRuntime(scope.store, scope.key, scope.record)
+		if err != nil || live == nil || live.Version != version {
+			t.Errorf("scope %d did not resume: %+v, %v", i, live, err)
+		}
+		want := runtimeVersionCheck{ID: scope.record.ID, IPC: true, RunningVersion: version, Relay: []string{"unconfirmed", "not_observed"}[i]}
+		if got := report.Scopes[i]; got != want {
+			t.Errorf("scope %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
 func TestRuntimeRotationRecoversConfirmedNewToken(t *testing.T) {
 	var old, proposed string
 	var posts int

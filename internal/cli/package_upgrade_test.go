@@ -62,15 +62,15 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 	if err := interactionJSON([]byte(manifest), &release); err != nil {
 		t.Fatal(err)
 	}
-	assets, err := parseReleaseAssets(release, base+"/releases/", version)
+	selected, err := parseReleaseAssets(release, base+"/releases/", version)
 	if err != nil {
 		t.Fatal(err)
 	}
 	repo := []byte(releaseFixture(t, "release-repository.json"))
 	routes := releaseRoutes{
-		repositoryAPI + releaseRepo:        {body: repo},
-		base:                               {body: repo},
-		base + "/releases/tags/" + version: {body: []byte(manifest)},
+		repositoryAPI + releaseRepo: {body: repo},
+		base:                        {body: repo},
+		base + "/releases/latest":   {body: []byte(manifest)},
 	}
 	name := fmt.Sprintf("mobterm-cli_%s_%s_%s.tar.gz", version, platformOS, platformArch)
 	for _, file := range []string{name, "checksums.txt"} {
@@ -78,7 +78,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		routes[assets[file].url] = releaseRoute{body: data}
+		routes[selected.assets[file].url] = releaseRoute{body: data}
 	}
 	previous := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previous })
@@ -86,7 +86,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 
 	s, dest := testUninstallInstall(t)
 	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
-	if err := upgrade(t.Context(), version, dest); err != nil {
+	if err := upgrade(t.Context(), "", dest); err != nil {
 		t.Fatal(err)
 	}
 	const origin = "https://api.mobterm.app"
