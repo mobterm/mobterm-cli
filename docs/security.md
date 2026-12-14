@@ -338,6 +338,10 @@ rechecks the active Pair at commit. A durable retirement marker prevents a
 late claim or enrollment from reactivating the Pair. A missing Pair alone
 cannot authorize automatic cleanup of an older grant. See
 [Pair recovery](protocol-v1.md#ssh-diagnostics-and-recovery).
+The installation retains its connector identity after the last Pair is
+removed. The [credential check](runtime-presence-v1.md#connector-rotation-recovery)
+can confirm a completed rotation in that state. It grants no connection,
+business operation or new rotation.
 
 Explicit per-Pair grants select the permitted [business wire v1](runtime-business-v1.md)
 operations. The host can return status and inventory, handle authorized Agent
@@ -375,6 +379,13 @@ requires current cloud authorization and rechecks the local grant and epoch
 under the same lock used for Pair revocation and body eviction. Only bytes from
 the matching event and envelope are included in the encrypted page receipt.
 The original body expiry applies to every page.
+
+For [paired delivery](runtime-business-v1.md#paired-notification-delivery),
+each worker checks the Pair, generation and current cloud grant before
+contacting the delivery API. A receipt refresh verifies the grant again
+before updating local state. A confirmed POST handoff remains recorded
+against its original event owner. The host authorizes the summary
+separately and omits counts it cannot verify.
 
 A Pair with `management.doctor/v1` can inspect the host and select an action
 offered by Doctor for an existing managed integration. A repair must match

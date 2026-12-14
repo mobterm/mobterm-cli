@@ -13,7 +13,12 @@ import (
 	"time"
 )
 
-const runtimeBusinessJournalLimit = 4 << 20
+const (
+	runtimeBusinessJournalLimit = 4 << 20
+	runtimeBusinessBudget       = 10 * time.Second
+	runtimeReceiptBudget        = 2 * time.Second
+	runtimeGrantWindow          = 2 * time.Second
+)
 
 type runtimeJournalKind string
 
@@ -25,6 +30,21 @@ const (
 )
 
 var runtimeJournals = []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal, runtimeReadJournal, runtimeDirectoryJournal}
+
+// The mutation fence and retention policy must agree for every admitted route.
+func runtimeJournalFor(capability, operation string) runtimeJournalKind {
+	switch {
+	case slices.Contains([]string{"send", "sync", "cancel", "restrict"}, operation):
+		return runtimeSendJournal
+	case capability == runtimeWorkspaceCapability:
+		return runtimeDirectoryJournal
+	case capability == runtimeStatusCapability || operation == "read",
+		operation == "inspect" && capability != runtimeLifecycleCapability && runtimeBusinessRoutes[capability].verify == nil:
+		return runtimeReadJournal
+	default:
+		return runtimeQueryJournal
+	}
+}
 
 func (k runtimeJournalKind) byteLimit() int {
 	// A 4 MiB directory encoded in 48 KiB pages uses <8 MiB of encrypted receipts.
@@ -213,10 +233,14 @@ func checkFreshRuntimeBusinessGrant(ctx context.Context, s Store) error {
 	if !ok {
 		return nil
 	}
-	if g.requiresFreshGrant() && (g.CloudChecked.IsZero() || time.Since(g.CloudChecked) > 2*time.Second) {
+	if g.requiresFreshGrant() && !g.cloudGrantFresh() {
 		return errors.New("runtime_cloud_grant_unconfirmed")
 	}
 	return runtimeBusinessLocalCheck(ctx, s)
+}
+
+func (g *runtimeBusinessGate) cloudGrantFresh() bool {
+	return !g.CloudChecked.IsZero() && time.Since(g.CloudChecked) <= runtimeGrantWindow
 }
 
 func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
@@ -256,7 +280,7 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	}
 	checkedAt := time.Now()
 	g.CloudChecked = time.Time{}
-	check, cancel := context.WithTimeout(ctx, 2*time.Second)
+	check, cancel := context.WithTimeout(ctx, runtimeGrantWindow)
 	defer cancel()
 	url := r.APIURL + "/runtime/v1/connect/" + r.ID + "/grants/" + g.Pair.PairID
 	if g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send" {
@@ -377,10 +401,10 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 // handler independently arbitrates source/Decision claims with every SSH caller.
 // A disconnected controller, unknown result or daemon crash never causes replay.
 func handleRuntimeBusiness(ctx context.Context, s Store, key string, connected runtimeRecord, api API, raw []byte) (*runtimeBusinessEnvelope, error) {
-	return admitRuntimeBusiness(ctx, s, key, connected, api, raw, false)
+	return admitRuntimeBusiness(ctx, s, key, connected, api, raw, false, nil)
 }
 
-func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected runtimeRecord, api API, raw []byte, rejectBusy bool) (*runtimeBusinessEnvelope, error) {
+func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected runtimeRecord, api API, raw []byte, rejectBusy bool, onAdmit func(time.Time)) (*runtimeBusinessEnvelope, error) {
 	var e runtimeBusinessEnvelope
 	var fields map[string]json.RawMessage
 	if len(raw) > runtimeBusinessLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
@@ -425,7 +449,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	} else if runtimeBusinessRoutes[q.Capability].verify != nil {
 		deadline = time.Unix(min(e.Deadline, q.Frame.Expires), 0)
 	}
-	if budget := time.Now().Add(10 * time.Second); q.integration == nil && q.doctorFrame == nil && budget.Before(deadline) {
+	if budget := time.Now().Add(runtimeBusinessBudget); q.integration == nil && q.doctorFrame == nil && budget.Before(deadline) {
 		deadline = budget
 	}
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -438,8 +462,8 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if err != nil {
 		return nil, errors.New("runtime_admission_unconfirmed")
 	}
-	mutation := slices.Contains([]string{"send", "sync", "cancel", "restrict"}, e.Operation)
-	if mutation {
+	kind := runtimeJournalFor(e.Capability, e.Operation)
+	if kind == runtimeSendJournal {
 		err = checkUninstallFence(s)
 	}
 	if err == nil {
@@ -448,16 +472,6 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if err != nil {
 		unlock()
 		return fail(err)
-	}
-	kind := runtimeQueryJournal
-	switch {
-	case mutation:
-		kind = runtimeSendJournal
-	case e.Capability == runtimeWorkspaceCapability:
-		kind = runtimeDirectoryJournal
-	case e.Capability == runtimeStatusCapability || e.Operation == "read",
-		e.Operation == "inspect" && e.Capability != runtimeLifecycleCapability && runtimeBusinessRoutes[e.Capability].verify == nil:
-		kind = runtimeReadJournal
 	}
 	j, err := loadRuntimeBusinessJournal(s, key, kind, now)
 	attempt, exists := j.Attempts[id]
@@ -517,6 +531,10 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	}
 	if rejectBusy {
 		return attempt.Receipt, nil
+	}
+	if onAdmit != nil {
+		effective, _ := requestCtx.Deadline()
+		onAdmit(effective)
 	}
 	// The dispatcher cannot reach configure, reopen, authorize, navigation,
 	// arbitrary executables, or caller-selected native endpoints.
@@ -580,7 +598,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		return nil, err
 	}
 	// Losing the connection or reaching a deadline does not erase the result.
-	persist, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	persist, done := context.WithTimeout(context.WithoutCancel(ctx), runtimeReceiptBudget)
 	defer done()
 	unlock, err = s.lock(persist)
 	if err != nil {

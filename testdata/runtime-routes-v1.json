@@ -1,0 +1,17 @@
+{
+  "agent.append/v2": {"inspect": "query", "send": "mutation", "status": "query"},
+  "agent.interaction/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "agent.interaction/v2": {"inspect": "query", "send": "mutation", "status": "query"},
+  "agent.reply/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "management.access/v1": {"inspect": "query", "restrict": "mutation"},
+  "management.doctor/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "management.integrations/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "management.inventory/v1": {"inspect": "query"},
+  "management.lifecycle/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "notification.body/v1": {"read": "body"},
+  "notification.delivery/v1": {"inspect": "query", "send": "mutation", "status": "query", "sync": "mutation"},
+  "notification.source/v1": {"read": "query"},
+  "quick.result/v1": {"read": "query", "status": "query", "cancel": "mutation"},
+  "runtime.status/v1": {"status": "query"},
+  "workspace.directory/v1": {"read": "directory"}
+}

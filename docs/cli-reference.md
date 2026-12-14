@@ -220,10 +220,14 @@ attempt records a five-minute cooldown and exits successfully. Explicit start
 after cooldown rearms the service. Each admitted incarnation advances both the
 epoch and generation before serving. On Linux a 30-second systemd watchdog checks
 progress of the same control loop that serves IPC and reconciles network workers.
-A native worker stalled past its bounded operation deadline can make the runtime
-exit after a bounded cancellation/drain. Ordinary work and an offline relay
-keep the process running. launchd monitors abnormal exit; it cannot detect a
-process that is entirely frozen.
+A supervised Runtime can exit after bounded cancellation and drain if a
+worker exceeds its host deadline by more than eight seconds. This allowance
+covers receipt persistence, socket output and scheduling. Ordinary WSS work
+has at most ten seconds. Once authenticated and admitted, Doctor and
+integration work can use the remaining signed request window of up to
+30 seconds. Earlier execution and claim deadlines still apply.
+Ordinary work and an offline relay keep the process running. On macOS,
+launchd monitors abnormal exit and cannot detect a fully frozen process.
 Detached mode relies on a later explicit start or eligible ensure after process death.
 
 While running, the Runtime checks due QuickCommand completion intents in
@@ -249,11 +253,16 @@ Run `daemon rotate-connector --origin HTTPS_ORIGIN --json` from the owning
 account to rotate the shared connector secret. This affects all enrolled
 Pairs for this origin. The CLI journals the proposed secret locally, submits
 the digest with the previous credential, and verifies the new generation
-with the proposed credential before switching its connector. During an upgrade with live processes, the JSON receipt adds a `runtime`
-section with each running version, verified IPC state and relay observation
-(`connected`, `not_observed` or `unconfirmed`). After an
+with the proposed credential before switching its connector. After an
 interrupted rotation, repeat this command to recover the journaled operation.
-The result reports the active `credential_generation`.
+The result reports the active `credential_generation`. The host can
+[confirm a committed rotation](runtime-presence-v1.md#connector-rotation-recovery)
+after the last Pair is removed. Starting a new rotation still requires
+an enabled binding for an active Pair.
+
+During an upgrade with live processes, the JSON receipt adds a `runtime`
+section with each running version, verified IPC state and relay observation
+(`connected`, `not_observed` or `unconfirmed`).
 
 Business-capable installations advertise `runtime_business_protocols:[1]`
 and `runtime_capabilities`. Select a sorted, unique `capabilities` list from

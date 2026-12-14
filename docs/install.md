@@ -188,6 +188,12 @@ and its private digest survive temporary runtime directory cleanup. Stop and
 uninstall verify the manager's exact definition before removing user-owned assets.
 If a definition has changed, inspect the local changes before retrying cleanup.
 
+The supervised Runtime monitors each worker against its
+[request deadline](cli-reference.md#local-remote-runtime-management).
+Doctor and integration probes can take longer than an ordinary request.
+The service allows time for the host to record and return the result
+before treating a worker as stalled.
+
 #### Administrator-provisioned boot service
 
 For unattended startup with Linux systemd, macOS system launchd or FreeBSD rc.d,
@@ -320,6 +326,12 @@ no local Pairs, update the CLI and run `mobterm-cli pairs reconcile --json`
 for the original account and configuration. Preview again to verify the
 result. Complete pending decisions, jobs and deliveries before running
 `mobterm-cli uninstall --purge`.
+
+Removing the last Pair leaves the installation's Runtime identity in place
+for route retirement. If a connector rotation was interrupted, use the
+[original rotation journal](runtime-presence-v1.md#connector-rotation-recovery)
+to check its outcome before removal.
+
 If one integration cannot be removed, the terminal lists its reason among the
 retained items. Confirming a plan with independent work removes only verified
 integrations and stops the listed runtimes. The receipt records completed steps

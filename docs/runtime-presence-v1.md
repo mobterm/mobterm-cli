@@ -55,6 +55,25 @@ Runtime's stop generation to fence outstanding writes. Other Pairs retain
 their grants and can obtain fresh proofs on the same connector. The shared
 connector remains in scope for installation route retirement.
 
+## Connector rotation recovery
+
+The relay retains the installation's Runtime identity and credential generation
+after cleanup of its last Pair. Before rotating, the host journals a proposed
+connector and the current generation. It submits the replacement hash with
+the current connector to `POST /runtime/v1/connect/{runtime_id}/rotate`.
+
+If the response is lost, repeat `daemon rotate-connector --origin HTTPS_ORIGIN --json`
+using the original account and configuration. The host first authenticates
+`GET /runtime/v1/connect/{runtime_id}/credential` with the proposed connector.
+A matching Runtime ID and the expected next `credential_generation` confirm
+the rotation even if the last Pair has since been removed. The host adopts
+the confirmed credential without another rotation. An older relay may leave
+that result unconfirmed. Keep the private journal for recovery.
+
+This read proves only the installed credential generation. A new rotation,
+WSS connection and ordinary business traffic still require an enabled binding
+for an active Pair on a live device. Recovery restores no grants.
+
 ## Host-initiated route retirement
 
 The host can withdraw all remote management bindings for one runtime

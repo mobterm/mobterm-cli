@@ -467,7 +467,15 @@ func TestRuntimeRotationRecoversConfirmedNewToken(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	s, _, v := runtimeFixture(t, server.URL)
+	s, q, v := runtimeFixture(t, server.URL)
+	p := testPair(q.InstallationID, server.URL)
+	if err := s.savePair(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	q.PairID, q.OperationID, q.Generation, q.GrantGeneration = p.PairID, newRuntimeUUID(), &v.Generation, 1
+	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err != nil {
+		t.Fatal(err)
+	}
 	key := digest(server.URL)
 	r, err := readRuntimeRecord(s, key)
 	if err != nil {
@@ -477,6 +485,11 @@ func TestRuntimeRotationRecoversConfirmedNewToken(t *testing.T) {
 	loseReads = true
 	if err = rotateRuntimeConnector(t.Context(), s, key, &r, server.Client()); err == nil {
 		t.Fatal("unconfirmed rotation adopted")
+	}
+	// Removing the last Pair must preserve the installation and its pending
+	// rotation. Recovery authenticates only the proposed connector.
+	if err = s.retirePair(t.Context(), p.PairID, "revoked", false); err != nil {
+		t.Fatal(err)
 	}
 	disk, err := readRuntimeRecord(s, key)
 	if err != nil || disk.CredentialGeneration != 1 || disk.Connector != old || disk.PendingRotation == nil {
@@ -488,5 +501,8 @@ func TestRuntimeRotationRecoversConfirmedNewToken(t *testing.T) {
 	}
 	if posts != 1 || disk.PendingRotation != nil || disk.CredentialGeneration != 2 || disk.Connector == old || digest(disk.Connector) != proposed || disk.ID != v.ID {
 		t.Fatal("lost acknowledgment rotated again or changed runtime identity")
+	}
+	if g := disk.Grants[p.PairID]; g.Generation != 2 || g.KeyDigest != "" || g.Confirmed {
+		t.Fatal("credential recovery changed the retired Pair grant")
 	}
 }

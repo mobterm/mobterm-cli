@@ -31,10 +31,17 @@ func parseRuntimeDeliveryFrame(op string, raw []byte) (*runtimeDeliveryFrame, er
 	return nil, errors.New("runtime_delivery_frame_invalid")
 }
 
+func deliveryGate(ctx context.Context) *runtimeBusinessGate {
+	if gate, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok && gate.Capability == runtimeDeliveryCapability {
+		return gate
+	}
+	return nil
+}
+
 // Outbox workers may refresh grants concurrently. Each keeps its own
 // freshness timestamp and checks it under the native event lock.
 func deliveryGrantContext(ctx context.Context, s Store, api API) (context.Context, error) {
-	if gate, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok && gate.Capability == runtimeDeliveryCapability {
+	if gate := deliveryGate(ctx); gate != nil {
 		copy := *gate
 		ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &copy)
 		return ctx, refreshRuntimeBusinessGrant(ctx, s, api)
@@ -43,10 +50,32 @@ func deliveryGrantContext(ctx context.Context, s Store, api API) (context.Contex
 }
 
 func checkDeliveryGrant(ctx context.Context, s Store) error {
-	if gate, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok && gate.Capability == runtimeDeliveryCapability {
+	if deliveryGate(ctx) != nil {
 		return runtimeBusinessClaim(ctx, s)
 	}
 	return nil
+}
+
+// Native eligibility checks can outlast the snapshot used to claim an
+// event. Check again before contacting the Pair API, outside the claim lock.
+func checkDeliveryRequest(ctx context.Context, s Store, api API) error {
+	gate := deliveryGate(ctx)
+	if gate == nil {
+		return nil
+	}
+	if !gate.cloudGrantFresh() {
+		var err error
+		ctx, err = deliveryGrantContext(ctx, s, api)
+		if err != nil {
+			return err
+		}
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return checkDeliveryGrant(ctx, s)
 }
 
 // All fields are produced locally by the existing outbox code. Only the
@@ -116,7 +145,7 @@ func handleRuntimeDelivery(ctx context.Context, s Store, api API, p Pair, op str
 	if err != nil {
 		res.Error = safeCode(err.Error())
 	}
-	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtimeReceiptBudget)
 	defer cancel()
 	out, err = c.result(persist, f.ID, &res)
 	if err != nil {

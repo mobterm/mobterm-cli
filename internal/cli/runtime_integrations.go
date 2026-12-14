@@ -170,7 +170,7 @@ func handleRuntimeIntegration(ctx context.Context, s Store, api API, p Pair, op 
 			return nil, c.err
 		}
 	}
-	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtimeReceiptBudget)
 	defer cancel()
 	out, err := c.result(persist, f.ID, &receipt)
 	if err != nil {

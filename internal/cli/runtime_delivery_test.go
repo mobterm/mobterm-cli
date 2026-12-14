@@ -3,13 +3,172 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestRuntimeDeliverySlowRequestsAndGrantChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		count         int
+		denyAfter     string
+		failPost      bool
+		wantFlushErr  string
+		wantUpdateErr string
+	}{
+		{name: "parallel flush and refresh", count: 4},
+		{name: "handoff without summary", count: 1, denyAfter: "POST", wantFlushErr: "runtime_delivery_summary_unconfirmed"},
+		{name: "item and summary failure", count: 1, denyAfter: "POST", failPost: true, wantFlushErr: "request_failed"},
+		{name: "revoked before receipt update", count: 1, denyAfter: "GET", wantUpdateErr: "runtime_cloud_grant_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := testStore(t)
+				id, err := s.installation()
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := testPair(id, "https://delivery.invalid")
+				if err = s.savePair(t.Context(), p); err != nil {
+					t.Fatal(err)
+				}
+				for range tc.count {
+					if _, err = enqueueDelivery(t.Context(), s, p, "test", newRuntimeUUID(), Locator{V: 1, InstallationID: id, Backend: "test"}, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var posts, reads atomic.Int32
+				var denyNext atomic.Bool
+				api := API{&http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+					time.Sleep(3 * time.Second) // outlive this worker's grant snapshot
+					if req.Method == tc.denyAfter {
+						denyNext.Store(true)
+					}
+					var env Envelope
+					state := "accepted"
+					path := "/v1/pairs/" + p.PairID + "/events"
+					switch {
+					case req.Method == "POST" && req.URL.Path == path:
+						posts.Add(1)
+						if tc.failPost {
+							return &http.Response{StatusCode: 503, Body: http.NoBody, Header: make(http.Header)}, nil
+						}
+						if json.NewDecoder(req.Body).Decode(&env) != nil {
+							t.Error("invalid event")
+						}
+					case req.Method == "GET" && strings.HasPrefix(req.URL.Path, path+"/"):
+						reads.Add(1)
+						env.EventID = strings.TrimPrefix(req.URL.Path, path+"/")
+						state = "apns_accepted"
+					default:
+						t.Error("unexpected request")
+					}
+					raw, _ := json.Marshal(map[string]any{"event_id": env.EventID, "state": state, "outbox_handoff": true})
+					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(raw))}, nil
+				})}}
+				fx := replyFixture{s: s, api: api, pairs: []Pair{p}}
+				businessRuntimeFixture(t, fx, []string{runtimeDeliveryCapability})
+				base := api.Client.Transport
+				api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+					if strings.Contains(req.URL.Path, "/grants/") && denyNext.Swap(false) {
+						return &http.Response{StatusCode: 403, Body: http.NoBody, Header: make(http.Header)}, nil
+					}
+					return base.RoundTrip(req)
+				})
+				check := func(op, action, wantErr, wantCount string) {
+					t.Helper()
+					f := runtimeDeliveryFrame{V: 1, Action: action, ID: newRuntimeUUID(), Expires: time.Now().Unix() + 25}
+					wire := framed(map[string]any{"v": 1, "pair_id": p.PairID, "frame": f})
+					var first []byte
+					for _, command := range []string{op, "status", op} {
+						out, err := deliveryOperationFrame(t.Context(), s, api, command, bytes.NewReader(wire))
+						if err != nil {
+							t.Fatal(action, command, err)
+						}
+						result := out.(managementResult[managedDeliveryReceipt])
+						if result.State != "completed" || result.Receipt == nil || result.Receipt.Error != wantErr {
+							t.Fatal("unexpected operation result", string(resultBytes(t, result)))
+						}
+						if first == nil {
+							first = resultBytes(t, result)
+							if wantCount == "" && result.Receipt.Outbox != nil || wantCount != "" && result.Receipt.Outbox[wantCount] != tc.count {
+								t.Fatal("unexpected summary", result.Receipt.Outbox)
+							}
+						} else if !bytes.Equal(first, resultBytes(t, result)) {
+							t.Fatal("original receipt changed")
+						}
+					}
+				}
+				flushed := "handed_off"
+				if tc.wantFlushErr != "" {
+					flushed = ""
+				}
+				check("send", "flush", tc.wantFlushErr, flushed)
+				final := "handed_off"
+				if tc.failPost {
+					final = "pending"
+				} else if tc.wantFlushErr == "" {
+					if tc.wantUpdateErr == "" {
+						final = "terminated"
+					}
+					check("sync", "refresh", tc.wantUpdateErr, final)
+					if int(reads.Load()) != tc.count {
+						t.Fatal("unexpected receipt query count", reads.Load())
+					}
+				}
+				summary, err := outboxSummary(t.Context(), s, p.PairID)
+				if err != nil || int(posts.Load()) != tc.count || summary[final] != tc.count {
+					t.Fatal("wrong settled state", posts.Load(), summary, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRuntimeDeliveryChecksGrantAfterNativeEligibility(t *testing.T) {
+	s, api, pairs, question := interactionTestSetupWithServer(t, false, true)
+	p := pairs[0]
+	fx := replyFixture{s: s, pairs: pairs, api: api}
+	businessRuntimeFixture(t, fx, []string{runtimeDeliveryCapability})
+	_, event := bindRuntimeInteraction(t, s, p, question)
+	base := api.Client.Transport
+	var denyNext atomic.Bool
+	api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/interaction-capabilities"):
+			// Simulate the worker's snapshot aging out during the native check.
+			gate := deliveryGate(req.Context())
+			gate.CloudChecked = gate.CloudChecked.Add(-3 * time.Second)
+			denyNext.Store(true)
+		case strings.Contains(req.URL.Path, "/grants/") && denyNext.Swap(false):
+			return &http.Response{StatusCode: 403, Body: http.NoBody, Header: make(http.Header)}, nil
+		case req.Method == "POST":
+			t.Error("sent an event without a fresh delivery grant")
+		}
+		return base.RoundTrip(req)
+	})
+	f := runtimeDeliveryFrame{V: 1, Action: "flush", ID: newRuntimeUUID(), Expires: time.Now().Unix() + 25}
+	wire := framed(map[string]any{"v": 1, "pair_id": p.PairID, "frame": f})
+	out, err := deliveryOperationFrame(t.Context(), s, api, "send", bytes.NewReader(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := out.(managementResult[managedDeliveryReceipt]).Receipt
+	if receipt == nil || receipt.Error != "runtime_cloud_grant_unconfirmed" {
+		t.Fatal("missing failed delivery receipt", receipt)
+	}
+	records, err := outboxRecords(t.Context(), s, p.PairID, false)
+	if err != nil || len(records) != 1 || records[0].EventID != event.EventID || records[0].State != "pending" ||
+		records[0].Posts != 0 || records[0].Lease != 0 || records[0].Owner != "" {
+		t.Fatal("grant refusal consumed a POST or left a lease", err)
+	}
+}
 
 func TestRuntimeDeliveryUsesOriginalPairEventAndOperation(t *testing.T) {
 	s := testStore(t)

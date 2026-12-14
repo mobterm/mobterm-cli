@@ -83,6 +83,9 @@ mobterm-cli test --pair PAIR_ID --json
 With [delivery access](runtime-business-v1.md#paired-notification-delivery),
 the App can ask the host to test or flush this Pair’s eligible outbox items.
 Refreshing receipts for events already submitted still works while muted.
+If the host processed the queue but could not confirm the latest counts,
+check the queue again with `mobterm-cli outbox status --pair PAIR_ID --json`.
+This check sends no events.
 
 Check the API result, then the APNs acceptance field and the actual notice on
 the phone. A test event can be sent over non-PTY SSH and carries no navigation
@@ -282,11 +285,23 @@ FreeBSD starts the account's process in manual mode. An administrator can
 A detached process can be lost when the host ends a session or container.
 After reconnecting, check the original origin with `daemon status`.
 
+Doctor and integration checks can spend up to 20 seconds probing an Agent.
+The service allows those checks to finish within the authenticated request
+deadline. If the connection drops during a change, query the original
+[operation](runtime-business-v1.md#relay-and-execution-semantics) before
+deciding what to do next.
+
 Use `daemon stop` to persist a stop across upgrades, ensure and manager restarts.
 An explicit start clears it. Use `daemon disable-supervision` to select detached
 operation. A live scope changes mode with a restart. An exited scope stays
 stopped. Select `daemon enable-supervision` to use the applicable manager again.
 An authorization pause needs a verified enrollment or credential repair.
+
+If a connector rotation was interrupted, repeat
+`daemon rotate-connector --origin HTTPS_ORIGIN --json` on the original host
+to [check the journaled credential](runtime-presence-v1.md#connector-rotation-recovery).
+Recovering a completed rotation leaves withdrawn Pair grants disabled.
+
 A recovering process waits automatically for other configuration writers to finish.
 After a crash loop, wait for the reported cooldown to expire, refresh status
 and explicitly start. A manual stop during recovery keeps automatic recovery disabled.

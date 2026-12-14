@@ -20,6 +20,48 @@ import (
 	"github.com/coder/websocket"
 )
 
+func TestRuntimeBusinessRoutesAndJournalKinds(t *testing.T) {
+	raw, err := os.ReadFile(testdataDir + "/runtime-routes-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected map[string]map[string]string
+	if err = json.Unmarshal(raw, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if len(runtimeBusinessRoutes) != len(expected) {
+		t.Fatal("business capability count differs from the route contract")
+	}
+	for capability, route := range runtimeBusinessRoutes {
+		if len(route.operations) != len(expected[capability]) {
+			t.Errorf("%s operations differ from the route contract", capability)
+		}
+		for _, operation := range route.operations {
+			// The host splits relay queries between .queries and .reads.
+			// Body pages share .reads locally and have their own relay pool.
+			var pool string
+			switch runtimeJournalFor(capability, operation) {
+			case runtimeSendJournal:
+				pool = "mutation"
+			case runtimeDirectoryJournal:
+				pool = "directory"
+			case runtimeReadJournal:
+				if capability == runtimeBodyCapability {
+					pool = "body"
+				} else {
+					pool = "query"
+				}
+			case runtimeQueryJournal:
+				pool = "query"
+			}
+			if want := expected[capability][operation]; pool == "" || pool != want {
+				t.Errorf("%s %s uses %q, want %q", capability, operation, pool, want)
+			}
+			delete(expected[capability], operation)
+		}
+	}
+}
+
 func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
 	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json", "runtime-doctor-v1.json", "runtime-notification-source-v1.json", "runtime-agent-interaction-v1.json", "runtime-agent-interaction-v2.json", "runtime-notification-delivery-v1.json"} {
 		t.Run(file, func(t *testing.T) { checkRuntimeBusinessVector(t, file) })
@@ -854,8 +896,13 @@ func TestRuntimeBusinessWebSocketRecoversSSHDecisionAfterRestart(t *testing.T) {
 
 func readBusinessWebSocket(t *testing.T, fx replyFixture, r runtimeRecord, requests ...runtimeBusinessEnvelope) runtimeBusinessEnvelope {
 	t.Helper()
+	return readBusinessWebSocketWithHealth(t, fx, r, &runtimeRelayHealth{}, 8*time.Second, requests...)
+}
+
+func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRecord, health *runtimeRelayHealth, timeout time.Duration, requests ...runtimeBusinessEnvelope) runtimeBusinessEnvelope {
+	t.Helper()
 	results := make(chan runtimeBusinessEnvelope, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+r.Connector {
@@ -901,7 +948,7 @@ func readBusinessWebSocket(t *testing.T, fx replyFixture, r runtimeRecord, reque
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &runtimeRelayHealth{}, fx.api)
+		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, health, fx.api)
 	}()
 	var receipt runtimeBusinessEnvelope
 	select {

@@ -87,6 +87,84 @@ func TestStoreCancellationReleasesWaitersWhileExternalLockHeld(t *testing.T) {
 	})
 }
 
+func TestRuntimeWorkerDeadlineTracksAdmittedRequest(t *testing.T) {
+	s, _ := discoveryEnvironment(t)
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPair(id, "https://watchdog.invalid")
+	if err = s.savePair(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	fx := replyFixture{s: s, pairs: []Pair{p}, api: API{&http.Client{}}}
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	key, _ := decode64(p.EncryptionKey, 32)
+	base := fx.api.Client.Transport
+	for _, tc := range []struct {
+		capability string
+		frame      any
+	}{
+		{runtimeDoctorCapability, runtimeDoctorFrame{V: 1, Scope: "agents"}},
+		{runtimeIntegrationCapability, runtimeIntegrationFrame{V: 1, Agent: "codex", Action: "install"}},
+		{runtimeDeliveryCapability, runtimeDeliveryFrame{V: 1}},
+	} {
+		health := &runtimeRelayHealth{}
+		var observed atomic.Pointer[time.Time]
+		fx.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+			// Sample the actual WSS worker during its cloud grant check.
+			observed.Store(health.deadlines[0].Load())
+			return base.RoundTrip(req)
+		})
+		start := time.Now()
+		e := runtimeBusinessEnvelope{Type: "business_request", V: 1, RuntimeID: r.ID, InstallationID: id,
+			PairID: p.PairID, RequestID: newRuntimeUUID(), CredentialGeneration: r.CredentialGeneration,
+			GrantGeneration: r.Grants[p.PairID].Generation, RunEpoch: r.Epoch, StopGeneration: r.Generation,
+			Capability: tc.capability, Operation: "inspect", IssuedAt: start.Unix() - 5, Deadline: start.Unix() + 25}
+		body, _ := json.Marshal(map[string]any{"capability": e.Capability, "operation": e.Operation, "frame": tc.frame})
+		e, err = sealRuntimeBusiness(key, r.APIURL, e, body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := e
+		bad.StopGeneration++
+		wire, _ := json.Marshal(bad)
+		_, err = admitRuntimeBusiness(t.Context(), s, digest(r.APIURL), r, fx.api, wire, false, func(time.Time) {
+			t.Fatal("unauthenticated header changed the worker deadline")
+		})
+		if err == nil {
+			t.Fatal("modified header accepted")
+		}
+		bad, err = sealRuntimeBusiness(key, r.APIURL, bad, body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, _ = json.Marshal(bad)
+		rejected, err := admitRuntimeBusiness(t.Context(), s, digest(r.APIURL), r, fx.api, wire, false, func(time.Time) {
+			t.Fatal("stale signed request changed the worker deadline")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if denied, _ := businessResultFixture(t, p, rejected); denied.Error != "runtime_epoch_changed" {
+			t.Fatal("stale stop generation accepted")
+		}
+		receipt := readBusinessWebSocketWithHealth(t, fx, r, health, 30*time.Second, e)
+		out, _ := businessResultFixture(t, p, &receipt)
+		cutoff := observed.Load()
+		if !out.OK || cutoff == nil || health.deadlines[0].Load() != nil {
+			t.Fatal("missing worker deadline or receipt", tc.capability, out.Error)
+		}
+		if tc.capability == runtimeDeliveryCapability {
+			if cutoff.Before(start.Add(18*time.Second)) || cutoff.After(time.Now().Add(18*time.Second)) {
+				t.Fatal("ordinary request exceeded its budget", cutoff.Sub(start))
+			}
+		} else if !cutoff.Equal(time.Unix(e.Deadline, 0).Add(8 * time.Second)) {
+			t.Fatal("long probe lost its execution or receipt budget", tc.capability, cutoff.Sub(start))
+		}
+	}
+}
+
 func TestRuntimeOverloadAdmissionPreservesFirstOutcome(t *testing.T) {
 	fx := newReplyFixture(t)
 	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
@@ -94,7 +172,7 @@ func TestRuntimeOverloadAdmissionPreservesFirstOutcome(t *testing.T) {
 	key := digest(r.APIURL)
 	q := businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
 	raw, _ := json.Marshal(q)
-	receipt, err := admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true)
+	receipt, err := admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +188,7 @@ func TestRuntimeOverloadAdmissionPreservesFirstOutcome(t *testing.T) {
 	q = businessRequestFixture(t, r, p, "agent.reply/v1", "inspect", fx.frames[0])
 	raw, _ = json.Marshal(q)
 	original, _, _ := callBusinessFixture(t, fx, r, q)
-	receipt, err = admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true)
+	receipt, err = admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true, nil)
 	if err != nil || receipt == nil || *receipt != *original {
 		t.Fatal("lost accepted outcome", err)
 	}
@@ -126,7 +204,7 @@ func TestRuntimeOverloadAdmissionPreservesFirstOutcome(t *testing.T) {
 	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, j); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err = admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true)
+	receipt, err = admitRuntimeBusiness(t.Context(), fx.s, key, r, fx.api, raw, true, nil)
 	if err != nil || receipt != nil {
 		t.Fatal("overload superseded a pending request", err)
 	}

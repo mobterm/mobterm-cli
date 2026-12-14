@@ -38,9 +38,15 @@ func (h *runtimeRelayHealth) Reason() string {
 	return "offline"
 }
 
-// A normal native operation has ten seconds plus two seconds to persist
-// and two to write the receipt. Keep scheduling slack before declaring a
-// stalled lane. Monotonic deadlines do not jump when the host clock changes.
+// Start with the ordinary budget. Only admitted requests can replace it with
+// their effective host deadline. Keep a monotonic cutoff and allow time to
+// persist native and transport receipts, write the socket and schedule work.
+func (h *runtimeRelayHealth) watch(lane int, deadline time.Time) {
+	now := time.Now()
+	cutoff := now.Add(deadline.Sub(now) + 3*runtimeReceiptBudget + 2*time.Second)
+	h.deadlines[lane].Store(&cutoff)
+}
+
 func (h *runtimeRelayHealth) WorkHealth() string {
 	busy := 0
 	now := time.Now()
@@ -203,14 +209,15 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				var onAdmit func(time.Time)
 				if lane < 0 {
 					defer func() { <-rejectSlot }()
 				} else {
-					deadline := time.Now().Add(18 * time.Second)
-					health.deadlines[lane].Store(&deadline)
+					onAdmit = func(deadline time.Time) { health.watch(lane, deadline) }
+					onAdmit(time.Now().Add(runtimeBusinessBudget))
 					defer func() { health.deadlines[lane].Store(nil); slots <- lane }()
 				}
-				receipt, err := admitRuntimeBusiness(stream, s, key, r, api, raw, lane < 0)
+				receipt, err := admitRuntimeBusiness(stream, s, key, r, api, raw, lane < 0, onAdmit)
 				if err != nil || receipt == nil {
 					return
 				}
@@ -218,7 +225,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 				if err != nil {
 					return
 				}
-				write, stop := context.WithTimeout(stream, 2*time.Second)
+				write, stop := context.WithTimeout(stream, runtimeReceiptBudget)
 				defer stop()
 				_ = c.Write(write, websocket.MessageText, body)
 			}()

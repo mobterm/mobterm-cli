@@ -34,7 +34,8 @@ The [host route table](../internal/cli/runtime_business_wire.go) accepts these
 exact combinations. Use the domain column in `mobterm/runtime/<domain>/request`
 and `mobterm/runtime/<domain>/receipt` for HKDF info and the first AAD field.
 The outer wire stays at `v:1` for every row. The signed native request keeps
-its own version.
+its own version. The [route fixture](../testdata/runtime-routes-v1.json)
+lists each capability, operation and relay admission pool.
 
 | Capability | Allowed operations | Domain |
 | --- | --- | --- |
@@ -204,10 +205,23 @@ operation ID as source identity. API handoff, APNs acceptance and user
 confirmation remain separate states. A `sync` checks previously submitted
 events even if the Pair's push subscription is currently disabled.
 
+Each worker verifies its own grant before contacting the Pair API. The
+two-second grant window includes the time taken to fetch the grant. After
+a GET the host rechecks authorization before updating the local event. It
+also obtains a fresh grant for the final queue summary after all workers
+finish. A POST handoff remains recorded against its original claim even if
+the later summary cannot be read.
+
 The operation result has `v`, `operation_id`, `state` and, for `completed`,
-a receipt with `pair_id`, `action`, and either the native `event` receipt
+a receipt with `pair_id`, `action` and the available native `event` receipt
 or `outbox` summary. A failed native operation may include a bounded `error`
-code. The host keeps claims and receipts under the same bounds and expiry
+code. For `flush` and `refresh`, `runtime_delivery_summary_unconfirmed`
+means the host processed the selected items but could not verify the final
+counts. The receipt omits `outbox`. Use `inspect` for current counts.
+An earlier item or recovery error takes precedence over this code. Neither
+outcome establishes APNs acceptance or display.
+
+The host keeps claims and receipts under the same bounds and expiry
 rules as Doctor. The trusted SSH form `outbox operation send|sync|status
 --stdin-frame` accepts the same paired wrapper as Doctor. After a lost ACK,
 query the original action. Only an authenticated host `not_seen` within the
@@ -428,9 +442,13 @@ advance epoch/generation, so old unclaimed requests cannot revive. Before draini
 a running scope with business grants, an upgrade verifies that the replacement
 advertises business v1 and every granted capability. An incompatible image is
 refused before replacing the executable. Disconnect
-never schedules a retry of a mutation. Handler work has the smaller of its signed
-deadline and a ten-second budget; result persistence has a separate bounded cleanup
-window. The daemon inherits only the trusted account's home/tool-search paths and
+never schedules a retry of a mutation. Most handlers have a ten-second
+budget within the signed deadline. Doctor and integration handlers can use
+the remainder of the signed 30-second window for bounded probes. After
+admission the worker watchdog follows the effective host deadline plus
+eight seconds for recording results, returning receipts and scheduling.
+The allowance never extends the original execution or write claim.
+The daemon inherits only the trusted account's home/tool-search paths and
 required TLS settings, never terminal selectors, SSH credentials or arbitrary
 debug settings. Native targets come from original verified source records.
 

@@ -106,7 +106,7 @@ func handleRuntimeDoctor(ctx context.Context, s Store, api API, p Pair, op strin
 	if c.err != nil {
 		return nil, c.err
 	}
-	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtimeReceiptBudget)
 	defer cancel()
 	out, err = c.result(persist, f.OperationID, &receipt)
 	if err != nil {

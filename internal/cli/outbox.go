@@ -600,7 +600,12 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 			}
 		}
 		if err == nil {
-			response, err = a.request(ctx, p, "POST", path, claimed.Envelope)
+			grantErr = checkDeliveryRequest(ctx, s, a)
+			if grantErr == nil {
+				response, err = a.request(ctx, p, "POST", path, claimed.Envelope)
+			} else {
+				err = grantErr
+			}
 		}
 	}
 	// Authentication failures suspend only this pair; network errors never retire it.
@@ -627,6 +632,11 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 		}
 		current.Owner = ""
 		current.Lease = 0
+		if grantErr != nil {
+			// No POST was attempted. Release only our own reservation.
+			current.Posts--
+			return nil
+		}
 		current.Error = ""
 		current.Next = 0
 		state, _ := response["state"].(string)
@@ -792,6 +802,11 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 		recoveryErr = recoverQuickJobs(recovery, s, a, pair, nil)
 		cancel()
 	}
+	// Quick job recovery may have outlived the original operation grant.
+	ctx, err := deliveryGrantContext(ctx, s, a)
+	if err != nil {
+		return nil, err
+	}
 	records, err := outboxRecords(ctx, s, pair, true)
 	if err != nil {
 		return nil, err
@@ -832,6 +847,7 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 	slots := make(chan struct{}, 4)
 	for i, d := range selected {
 		if ctx.Err() != nil {
+			failures <- ctx.Err()
 			break
 		}
 		slots <- struct{}{}
@@ -861,18 +877,30 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 		}(i, d)
 	}
 	wg.Wait()
-	summaryCtx, cancel := settlementContext(ctx)
-	defer cancel()
-	summary, err := outboxSummary(summaryCtx, s, pair)
-	if err != nil {
-		return nil, err
-	}
 	close(failures)
 	failure := recoveryErr
 	for e := range failures {
 		if failure == nil {
 			failure = e
 		}
+	}
+	// The summary is a separate authorized read after the workers settle.
+	// Never let an unavailable summary hide an earlier operation failure.
+	summaryCtx, err := deliveryGrantContext(ctx, s, a)
+	var summary map[string]any
+	if err == nil {
+		summaryCtx, cancel := settlementContext(summaryCtx)
+		defer cancel()
+		summary, err = outboxSummary(summaryCtx, s, pair)
+	}
+	if err != nil {
+		if deliveryGate(ctx) == nil {
+			return nil, err
+		}
+		if failure != nil {
+			return nil, failure
+		}
+		return nil, errors.New("runtime_delivery_summary_unconfirmed")
 	}
 	return map[string]any{"v": 1, "results": results, "outbox": summary}, failure
 }
@@ -889,7 +917,16 @@ func refreshDelivery(ctx context.Context, s Store, a API, d delivery) (map[strin
 	if !ok || p.Status != "active" {
 		return deliveryResult(d), errors.New("pair_not_active")
 	}
+	if err := checkDeliveryRequest(ctx, s, a); err != nil {
+		return deliveryResult(d), err
+	}
 	response, requestErr := a.pairQuery(ctx, s, p, "GET", "/v1/pairs/"+p.PairID+"/events/"+d.EventID, nil)
+	// A receipt query may take longer than the claim window. Reauthorize
+	// its local update without retrying the GET or extending the operation.
+	ctx, grantErr = deliveryGrantContext(ctx, s, a)
+	if grantErr != nil {
+		return deliveryResult(d), grantErr
+	}
 	state, _ := response["state"].(string)
 	updated, err := updateDelivery(ctx, s, d.PairID, d.EventID, func(current *delivery) error {
 		if err := checkDeliveryGrant(ctx, s); err != nil {

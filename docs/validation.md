@@ -72,6 +72,13 @@ its pending write. Supervision tests hold the store beyond one admission timeout
 then verify local recovery or a superseding stop. These bounded
 samples measure cleanup of the exercised paths.
 
+Run `go test -race ./internal/cli -run 'TestRuntime(BusinessRoutes|WorkerDeadline|Delivery|Rotation)' -count=1`
+for [route classification](../testdata/runtime-routes-v1.json), deadlines
+observed during real local WSS requests, parallel delivery beyond the
+two-second grant window and connector recovery after Pair removal. The
+delivery checks use a virtual clock and local HTTP fixtures to simulate
+revocation during a receipt query or before reading the queue summary.
+
 `TestRuntimeSupervisedChildCrashFreezeAndFences` freezes a verified child
 and holds the configuration lock throughout a status query. The existing
 scope must report unresponsive IPC while that lock is still held.
