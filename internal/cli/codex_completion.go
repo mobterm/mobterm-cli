@@ -11,6 +11,7 @@ import (
 // Stored only on the paired host. This is provenance for a notification, not
 // authorization to reconnect, enqueue input, or select a terminal.
 type codexRuntimeSource struct {
+	Transcript   string `json:"transcript_path,omitempty"`
 	Installation string `json:"installation_id"`
 	Home         string `json:"home"`
 	Socket       string `json:"socket"`
@@ -109,55 +110,68 @@ func (c *codexRPC) confirmCompletion(ctx context.Context, thread, turn string) e
 }
 
 func (c *codexRPC) confirmCompletionTime(ctx context.Context, thread, turn string, completedAt *int64) error {
+	_, latest, err := c.rootTurn(ctx, thread, turn, "completed")
+	if err == nil && completedAt != nil {
+		*completedAt = latest.CompletedAt
+	}
+	return err
+}
+
+type codexRootThread struct {
+	SessionID      string          `json:"sessionId"`
+	Source         string          `json:"source"`
+	ID             string          `json:"id"`
+	Path           string          `json:"path"`
+	ParentThreadID json.RawMessage `json:"parentThreadId"`
+	ThreadSource   string          `json:"threadSource"`
+	Originator     string          `json:"originator"`
+	Ephemeral      *bool           `json:"ephemeral"`
+	Status         struct {
+		Type        string   `json:"type"`
+		ActiveFlags []string `json:"activeFlags"`
+	} `json:"status"`
+}
+type codexLatestTurn struct {
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	CompletedAt int64  `json:"completedAt"`
+}
+
+// Both notifications require the same root and latest native turn. Request
+// metadata only, never the items or the contents of the rollout file.
+func (c *codexRPC) rootTurn(ctx context.Context, thread, turn, status string) (codexRootThread, codexLatestTurn, error) {
+	var metadata struct {
+		Thread codexRootThread `json:"thread"`
+	}
+	var zero codexLatestTurn
+	t := &metadata.Thread
 	result, err := c.request(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": false})
 	if err != nil {
-		return err
+		return *t, zero, err
 	}
-	var metadata struct {
-		Thread struct {
-			SessionID      string          `json:"sessionId"`
-			Source         string          `json:"source"`
-			ID             string          `json:"id"`
-			ParentThreadID json.RawMessage `json:"parentThreadId"`
-			ThreadSource   string          `json:"threadSource"`
-			Originator     string          `json:"originator"`
-			Ephemeral      *bool           `json:"ephemeral"`
-			Status         struct {
-				Type string `json:"type"`
-			} `json:"status"`
-		} `json:"thread"`
-	}
-	t := &metadata.Thread
 	if json.Unmarshal(result, &metadata) != nil || t.ID != thread || t.SessionID != thread || string(t.ParentThreadID) != "null" ||
 		t.ThreadSource != "user" || t.Originator != "codex-tui" || t.Ephemeral == nil || *t.Ephemeral ||
 		(t.Status.Type != "idle" && t.Status.Type != "active") {
-		return errors.New("codex_completion_thread_unconfirmed")
+		return *t, zero, errors.New("codex_completion_thread_unconfirmed")
 	}
 	// threadSource is an analytics label. source independently identifies
 	// the native creator; unknown/custom and subAgent origins cannot prove root.
 	switch t.Source {
 	case "cli", "vscode", "exec", "appServer":
 	default:
-		return errors.New("codex_completion_thread_unconfirmed")
+		return *t, zero, errors.New("codex_completion_thread_unconfirmed")
 	}
 	// Request no items/text. A delayed callback may refer to a past turn;
 	// decline it rather than promoting it ahead of a newer native input.
 	result, err = c.request(ctx, "thread/turns/list", map[string]any{"threadId": thread, "limit": 1, "itemsView": "notLoaded", "sortDirection": "desc"})
 	if err != nil {
-		return err
+		return *t, zero, err
 	}
 	var latest struct {
-		Data []struct {
-			ID          string `json:"id"`
-			Status      string `json:"status"`
-			CompletedAt int64  `json:"completedAt"`
-		} `json:"data"`
+		Data []codexLatestTurn `json:"data"`
 	}
-	if json.Unmarshal(result, &latest) != nil || len(latest.Data) != 1 || latest.Data[0].ID != turn || latest.Data[0].Status != "completed" {
-		return errors.New("codex_completion_turn_unconfirmed")
+	if json.Unmarshal(result, &latest) != nil || len(latest.Data) != 1 || latest.Data[0].ID != turn || latest.Data[0].Status != status {
+		return *t, zero, errors.New("codex_completion_turn_unconfirmed")
 	}
-	if completedAt != nil {
-		*completedAt = latest.Data[0].CompletedAt
-	}
-	return nil
+	return *t, latest.Data[0], nil
 }

@@ -9,17 +9,24 @@ import (
 	"time"
 )
 
-func (c *codexRPC) checkAppendOwner(ctx context.Context, source codexRuntimeSource) error {
+func (c *codexRPC) checkRuntimeOwner(ctx context.Context, source codexRuntimeSource) error {
+	if c.home != source.Home || c.peerBirth != source.PeerBirth || c.peerPID != source.PeerPID {
+		return errors.New("codex_daemon_owner_changed")
+	}
+	return source.checkOwner(ctx)
+}
+
+func (source codexRuntimeSource) checkOwner(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	physical, err := codexVerifiedSocket(source.Home)
-	if err != nil || physical != source.Socket || source.Home != c.home || !filepath.IsAbs(source.Home) {
+	if err != nil || physical != source.Socket || !filepath.IsAbs(source.Home) {
 		return errors.New("codex_daemon_socket_untrusted")
 	}
 	birth, err := processIdentity(source.PeerPID)
-	if err != nil || birth != c.peerBirth || birth != source.PeerBirth || source.PeerPID != c.peerPID ||
-		source.UID != os.Geteuid() || !codexDaemonImage(ctx, c.peerPID) {
+	if err != nil || birth != source.PeerBirth ||
+		source.UID != os.Geteuid() || !codexDaemonImage(ctx, source.PeerPID) {
 		return errors.New("codex_daemon_owner_changed")
 	}
 	return nil
@@ -35,7 +42,7 @@ func openAppendNative(ctx context.Context, source codexRuntimeSource, thread str
 	}
 	state, err := client.appendThreadState(ctx, thread, sending)
 	if err == nil {
-		err = client.checkAppendOwner(ctx, source)
+		err = client.checkRuntimeOwner(ctx, source)
 	}
 	if err != nil {
 		client.conn.Close()

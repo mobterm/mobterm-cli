@@ -219,6 +219,17 @@ another dispatch. See [reply wire v1](reply-v1.md).
 A Codex completion produced by a shared daemon may have trustworthy thread and turn provenance but no current terminal binding. The paired host checks the callback parent, peer and birth, exact user thread, main-session metadata and completed turn before admitting that form. The stable event key covers the installation, canonical configuration entry, thread and completed turn across Pair copies. The host freezes the original daemon incarnation and binds each sealed envelope to the slot before delivery. Its private record survives outbox cleanup. For an authorized append over SSH or `agent.append/v2`, the host reconnects only to that endpoint, checks the kernel peer UID, PID and birth, Codex process image and returned home, and acquires a current scoped grant. A matching native ACK or an unresolved dispatch survives disable and daemon exit. See [reply wire v2](reply-v2.md).
 
 
+A shared-daemon Codex question is scoped to the original installation and
+native call. The helper verifies the live Hook image, launch session and
+daemon peer before the Hook exits. An inherited terminal environment grants
+no authority. The host compares the transcript path from native metadata
+without opening it. Blocking reminders require a current native wait and
+never authorize input. Only an accepted async request may enter the
+[existing gated follow-up path](native-interactions.md#original-tui-paths)
+on the original socket. A decoder registration grants neither remote access
+nor permission to send. The encrypted hint carries no question text or answers.
+A push already handed off cannot be withdrawn by the host.
+
 ## Navigation on a visible notice
 
 A signed `reply latest` request names one Pair, event and envelope digest.

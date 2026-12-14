@@ -61,7 +61,8 @@ type InteractionSpec struct {
 	RunID            string             `json:"run_id"`
 	TurnID           string             `json:"turn_id,omitempty"`
 	NativeID         string             `json:"native_id,omitempty"`
-	Locator          Locator            `json:"locator"`
+	Locator          Locator            `json:"locator,omitzero"`
+	InstallationID   string             `json:"installation_id,omitempty"`
 	ExpiresAt        int64              `json:"expires_at"`
 	CreatedAt        int64              `json:"created_at"`
 	RuntimeIdentity  string             `json:"runtime_identity"`

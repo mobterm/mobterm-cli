@@ -19,6 +19,30 @@ network failure are unavailable, not permission to downgrade. An explicit old-AP
 404 or a complete disabled receipt permits v1 selection before admission. API
 admission and delivery check the current capability generation again.
 
+### Shared-daemon Codex questions
+
+The optional device, inbox and Pair capability `codex_questions_v1` defaults
+to false. After v2 activation a compatible App registers its decoder via the
+authenticated device capabilities PUT with
+`{codex_questions_v1:true,capability_generation:<current>}`. This additive
+registration preserves the generation and all existing delivery policies.
+Disabling v2 clears registration. Deploy the device capability migration and
+API first, then update the App and CLI. Missing registration, disabled v2 or
+missing states/inbox support suppresses this representation without a v1 retry.
+
+The encrypted run uses `installation_id` with no locator, `source`, `agent:codex`,
+`state:waiting_input` and an [interaction hint](interaction-v1.md). The outer
+kind remains `needs_input` or its policy-reduced `state`. There is no summary,
+approval, terminal destination or append grant. The event expires with its
+request, within 300 seconds. A synchronous `question` always has the read-only
+reason `codex_tui_attach_only_unavailable` or `complete_context_exceeds_limit`.
+An accepted async call uses `followupMessage`. Each native call gets a separate
+stream and stable occurrence derived from the domain, installation, canonical
+home, thread, turn and tool-use ID. Completion and question receipts survive
+either delivery order.
+
+### Delivery policies
+
 For [unified Pairs](remote-access-v1.md), send the committed
 `?access_generation=<policy_generation>` on capability reads to obtain the
 current native grants. The device protocol bit `enabled` and the Pair’s
@@ -65,7 +89,7 @@ New activity carries an encrypted `source` object with an opaque audience-specif
 
 When a managed Pi, Claude or OpenCode adapter supplies a verified native session file, transcript or local database, the CLI includes its filesystem device and inode in the logical session digest. Moving the same file to another pane or opening a hard link preserves the head. A copy with identical contents and native IDs has an independent head. Once a Pair receives a reminder in a physically identified session, any older configuration-only head for that Pair and native session becomes ineligible, even if a pending old envelope is encoded later. Pair delivery to one device does not retire another Pair’s visible head. A physically identified business reminder carries the configuration-only audience digest in the optional encrypted `source.retires` field. App and CLI persist this retirement with the new visible head. The App removes the previous record’s action entry on receipt and preserves the retirement across deletion, restart and late older arrivals. State-only updates omit the field. File paths and native storage identities stay local.
 
-Use the matching App and CLI together. Install the updated CLI and refresh its managed Agent integrations, then use the updated App. The API's outer encrypted relay requires no migration. Shared-daemon Codex completions can carry only the installation and the authenticated logical session when no terminal is bound. Such a notice has no terminal destination.
+The original shared-daemon completion format continues to work without question registration. When no terminal is bound the authenticated installation and session identify a notice with no terminal destination.
 
 ## Envelope and authenticated plaintext
 

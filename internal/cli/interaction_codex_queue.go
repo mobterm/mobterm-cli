@@ -30,9 +30,10 @@ type codexAsyncHook struct {
 	Cwd            string          `json:"cwd"`
 }
 type codexFollowupStart struct {
-	Hook      json.RawMessage `json:"hook"`
-	Locator   Locator         `json:"locator"`
-	StartedAt int64           `json:"started_at"`
+	Installation string          `json:"installation_id,omitempty"`
+	Hook         json.RawMessage `json:"hook"`
+	Locator      Locator         `json:"locator,omitzero"`
+	StartedAt    int64           `json:"started_at"`
 }
 type codexThread struct {
 	ID        string `json:"id"`
@@ -320,18 +321,28 @@ func (c *codexRPC) thread(ctx context.Context, p codexAsyncHook, expected string
 // PostToolUse waits only for bounded identity discovery, never the phone answer.
 // The child owns one 300-second request, no listener or future wake-up schedule.
 func startCodexFollowup(ctx context.Context, s Store, l Locator, raw []byte) error {
+	if err := codexFollowupPermission(s); err != nil {
+		return err
+	}
+	return launchCodexWorker(ctx, s, codexFollowupStart{Hook: raw, Locator: l})
+}
+
+func codexFollowupPermission(s Store) error {
 	config, err := localInteractions(s, "")
 	if err != nil && len(config) == 0 {
 		return err
 	}
-	enabled := false
 	for _, agents := range config {
-		enabled = enabled || agents["codex"]["followupMessage"] > 0
+		if agents["codex"]["followupMessage"] > 0 {
+			return nil
+		}
 	}
-	if !enabled {
-		return errors.New("interaction_disabled")
-	}
-	snapshot, err := json.Marshal(codexFollowupStart{Hook: raw, Locator: l, StartedAt: time.Now().Unix()})
+	return errors.New("interaction_disabled")
+}
+
+func launchCodexWorker(ctx context.Context, s Store, start codexFollowupStart) error {
+	start.StartedAt = time.Now().Unix()
+	snapshot, err := json.Marshal(start)
 	if err != nil || len(snapshot) > interactionFrameLimit {
 		return errors.New("interaction_request_too_large")
 	}
@@ -342,6 +353,9 @@ func startCodexFollowup(ctx context.Context, s Store, l Locator, raw []byte) err
 	cmd := exec.Command(executable, "interaction", "codex-followup")
 	cmd.Env = append(os.Environ(), "MOBTERM_CONFIG_DIR="+s.Dir)
 	cmd.Stdin = bytes.NewReader(snapshot)
+	if start.Installation != "" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -378,6 +392,9 @@ func interactionCodexFollowup(ctx context.Context, s Store, api API, raw []byte)
 	if len(raw) > interactionFrameLimit || interactionJSON(raw, &start) != nil || start.StartedAt > time.Now().Unix()+1 || start.StartedAt < time.Now().Unix()-5 {
 		return nil, errors.New("invalid_codex_followup")
 	}
+	if start.Installation != "" {
+		return nil, observeCodexQuestion(ctx, s, api, start)
+	}
 	p, spec, err := codexFollowupSpec(start.Hook)
 	if err != nil {
 		return nil, err
@@ -403,6 +420,11 @@ func interactionCodexFollowup(ctx context.Context, s Store, api API, raw []byte)
 	if _, err = io.WriteString(os.Stdout, "ready\n"); err != nil {
 		return nil, err
 	}
+	a := Activity{Agent: "codex", Session: p.SessionID, Run: p.TurnID, Instance: digest(fmt.Sprintf("codex-daemon\x00%d\x00%s\x00%s", client.peerPID, client.peerBirth, thread.ID)), RequestID: p.ToolUseID, State: "waiting_input", Reminder: "needs_input"}
+	return client.waitFollowup(ctx, s, api, start, p, spec, a, thread)
+}
+
+func (client *codexRPC) waitFollowup(ctx context.Context, s Store, api API, start codexFollowupStart, p codexAsyncHook, spec InteractionSpec, a Activity, thread codexThread) (any, error) {
 	bounded, stop := context.WithDeadline(ctx, time.Unix(start.StartedAt+300, 0))
 	defer stop()
 	spec.AgentVersion = client.version
@@ -410,7 +432,6 @@ func interactionCodexFollowup(ctx context.Context, s Store, api API, raw []byte)
 	spec.OwnerBirth = client.peerBirth
 	meta, _ := json.Marshal(map[string]any{"thread_id": thread.ID, "session_id": thread.SessionID, "native_call_id": p.ToolUseID, "turn_id": p.TurnID, "daemon_pid": client.peerPID, "daemon_birth": client.peerBirth, "transcript_path": p.TranscriptPath})
 	spec.NativeMetadata = meta
-	a := Activity{Agent: "codex", Session: p.SessionID, Run: p.TurnID, Instance: digest(fmt.Sprintf("codex-daemon\x00%d\x00%s\x00%s", client.peerPID, client.peerBirth, thread.ID)), RequestID: p.ToolUseID, State: "waiting_input", Reminder: "needs_input"}
 	decision, err := interactionNativeWait(bounded, s, api, start.Locator, a, spec)
 	if err != nil || decision == nil {
 		return nil, err
@@ -447,7 +468,7 @@ func interactionCodexFollowup(ctx context.Context, s Store, api API, raw []byte)
 	if err = interactionEligible(bounded, s, api, pair, record, record.Pairs[pair.PairID]); err != nil {
 		return nil, err
 	}
-	if err = approvalTarget(bounded, s, start.Locator); err != nil {
+	if err = record.verifyTarget(bounded, s); err != nil {
 		return nil, err
 	}
 	// Check the same live owner and local policy after awaited network/native reads.

@@ -59,9 +59,11 @@ You can also pair from **Manage mobterm CLI** before enabling push.
 Review and grant [host management](docs/usage.md#what-the-management-grant-covers)
 separately. Starting the service or pairing alone grants no Runtime access.
 
-A verified Codex shared-daemon completion can reach the inbox even when it has
-no terminal to jump to. Replying to the original thread requires a separate
-grant and local activation. Each Agent has one minimum version for its complete
+Launch Codex with `codex` as usual. With compatible versions, verified questions
+and completions from its shared daemon can reach the inbox even without a
+known terminal. Enable needs-input reminders for questions. Answer blocking
+questions in the original terminal. Sending a follow-up to the original
+thread requires a separate grant and local activation. Each Agent has one minimum version for its complete
 integration. See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 

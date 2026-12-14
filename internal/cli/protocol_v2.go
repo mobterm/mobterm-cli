@@ -43,6 +43,18 @@ type RunPayload struct {
 	Approval        *ApprovalHint    `json:"approval,omitempty"`
 }
 
+func (p RunPayload) codexQuestion() bool {
+	return p.InstallationID != "" && p.Agent == "codex" && p.State == "waiting_input"
+}
+
+func (p RunPayload) validCodexQuestion(kind string) bool {
+	h := p.Interaction
+	return p.codexQuestion() && (kind == "needs_input" || kind == "state") && p.Summary == "" &&
+		h != nil && len(h.UnavailableReason) <= 256 && h.V == 1 && opaqueID.MatchString(h.RequestID) && bodyHashPattern.MatchString(h.Digest) &&
+		h.ExpiresAt > p.OccurredAt && h.ExpiresAt <= p.OccurredAt+300 &&
+		(h.Kind == "followupMessage" || h.Kind == "question" && (h.UnavailableReason == codexQuestionReason || h.UnavailableReason == "complete_context_exceeds_limit"))
+}
+
 func (e Envelope) aadV2() []byte {
 	domain := "reminder"
 	if e.Kind == "state" {
@@ -55,7 +67,8 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 		return e, errors.New("invalid_v2_identity")
 	}
 	if p.InstallationID != "" {
-		if !opaqueID.MatchString(p.InstallationID) || p.Locator != (Locator{}) || p.Agent != "codex" || p.State != "turn_completed" || (e.Kind != "turn_completed" && e.Kind != "state") || p.Source == nil || p.Interaction != nil || p.Approval != nil {
+		completion := p.State == "turn_completed" && (e.Kind == "turn_completed" || e.Kind == "state") && p.Interaction == nil
+		if !opaqueID.MatchString(p.InstallationID) || p.Locator != (Locator{}) || p.Agent != "codex" || p.Source == nil || p.Approval != nil || (!completion && !p.validCodexQuestion(e.Kind)) {
 			return e, errors.New("invalid_unbound_completion")
 		}
 	} else if err := p.Locator.validate(); err != nil {

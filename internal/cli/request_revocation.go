@@ -109,7 +109,7 @@ func (g requestGrants) cancelInteraction(s Store, id, pair, agent, kind string) 
 	if r.Frame != nil {
 		winner = r.Frame.PairID
 	}
-	if g.hasParticipant(r.Pairs, winner, r.Locator.InstallationID, agent, r.Kind) || legacy != nil && g.hasParticipant(legacy.Pairs, winner, r.Locator.InstallationID, agent, "") {
+	if g.hasParticipant(r.Pairs, winner, r.installationID(), agent, r.Kind) || legacy != nil && g.hasParticipant(legacy.Pairs, winner, r.Locator.InstallationID, agent, "") {
 		return nil
 	}
 	r.State, r.RequestJSON = "native_cancelled", ""

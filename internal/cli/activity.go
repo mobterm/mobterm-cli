@@ -14,6 +14,7 @@ import (
 )
 
 type RunCapabilities struct {
+	CodexQuestions       bool            `json:"codex_questions_v1,omitempty"`
 	NotificationsEnabled *bool           `json:"notifications_enabled,omitempty"`
 	V                    int             `json:"v"`
 	Enabled              bool            `json:"enabled"`
@@ -48,6 +49,11 @@ func parseRunCapabilities(m map[string]any, p Pair) (RunCapabilities, error) {
 	b, _ := json.Marshal(m)
 	if m["pair_id"] != p.PairID || m["installation_id"] != p.InstallationID {
 		return c, errors.New("invalid_capability_receipt")
+	}
+	if field, ok := m["codex_questions_v1"]; ok {
+		if _, valid := field.(bool); !valid {
+			return c, errors.New("invalid_capability_receipt")
+		}
 	}
 	for _, name := range []string{"enabled", "states", "inbox"} {
 		if _, ok := m[name].(bool); !ok {
@@ -237,7 +243,8 @@ func reclaimRuns(db *RunStore, now int64, needSlot bool) {
 	keys := []string{}
 	for key, run := range db.Runs {
 		childDone := run.ChildWait != nil && len(run.Requests) == 0
-		if !busy[key] && (terminalRun(run.State) || childDone) && (run.Approval == nil || run.Approval.ExpiresAt <= now) {
+		questionDone := run.CodexRuntime != nil && run.Interaction != nil && run.Interaction.ExpiresAt <= now
+		if !busy[key] && (terminalRun(run.State) || childDone || questionDone) && (run.Approval == nil || run.Approval.ExpiresAt <= now) {
 			keys = append(keys, key)
 		}
 	}
@@ -601,7 +608,11 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		if kind != "state" && a.legacySession != "" {
 			legacyAudience = audienceSession(pair, a.legacySession)
 		}
-		db.Intents[ik] = RunIntent{AppendSource: appendSource, LegacyAudience: legacyAudience, Navigation: navigation, Reply: replyIntentBinding(a, l, pair, parentBirth), Body: body, PairID: pid, Key: key, Occurrence: a.Occurrence, Kind: kind, Payload: payload, ExpiresAt: now + 3600}
+		expires := now + 3600
+		if payload.codexQuestion() && payload.Interaction != nil {
+			expires = payload.Interaction.ExpiresAt
+		}
+		db.Intents[ik] = RunIntent{AppendSource: appendSource, LegacyAudience: legacyAudience, Navigation: navigation, Reply: replyIntentBinding(a, l, pair, parentBirth), Body: body, PairID: pid, Key: key, Occurrence: a.Occurrence, Kind: kind, Payload: payload, ExpiresAt: expires}
 		if kind != "state" {
 			delete(db.Intents, digest(pid+"\x00state\x00"+key))
 		}
@@ -789,7 +800,7 @@ func enqueueRunReminder(ctx context.Context, s Store, intent RunIntent) (deliver
 	}
 	old := cloneShard(sh)
 	raw, _ := json.Marshal(intent.Payload.Locator)
-	d := delivery{EnvelopeDigest: envelopeBodyDigest(e), Navigation: intent.Navigation, Reply: bindReply(intent.Reply, e), Body: bindBody(intent.Body, e), PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: digest(string(raw)), Created: intent.Payload.OccurredAt, Expires: e.ExpiresAt, State: "pending", Envelope: &e, Approval: intent.Payload.Approval, Interaction: intent.Payload.Interaction, InteractionChecked: e.V == 2 && e.Kind == "needs_input"}
+	d := delivery{CodexQuestion: intent.Payload.codexQuestion(), EnvelopeDigest: envelopeBodyDigest(e), Navigation: intent.Navigation, Reply: bindReply(intent.Reply, e), Body: bindBody(intent.Body, e), PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: digest(string(raw)), Created: intent.Payload.OccurredAt, Expires: e.ExpiresAt, State: "pending", Envelope: &e, Approval: intent.Payload.Approval, Interaction: intent.Payload.Interaction, InteractionChecked: e.V == 2 && e.Kind == "needs_input"}
 	if intent.Payload.Source != nil {
 		d.VisibleSession = intent.Payload.Source.Session
 	}
@@ -926,6 +937,11 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 					continue
 				}
 			}
+			if intent.Payload.codexQuestion() && (!c.Enabled || !c.States || !c.Inbox || !c.CodexQuestions || intent.Payload.InstallationID != p.InstallationID) {
+				// No legacy encoding can safely carry this question.
+				last = removeRunIntent(ctx, s, key, intent.Occurrence)
+				continue
+			}
 			if !c.Enabled || !c.States || !c.Inbox {
 				if intent.Payload.InstallationID != "" {
 					// V1 encodes a terminal locator as the entire payload. Keep this
@@ -954,13 +970,27 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			interactionAllowed := false
 			if hint := intent.Payload.Interaction; hint != nil {
 				request, readErr := interactionRead(s, hint.RequestID)
-				if readErr == nil && request.Digest == hint.Digest && request.Kind == hint.Kind && request.Pairs[p.PairID] == c.PolicyGeneration {
+				if intent.Payload.codexQuestion() {
+					_, participant := request.Pairs[p.PairID]
+					if readErr != nil || request.CodexRuntime == nil || !participant || request.Digest != hint.Digest ||
+						request.Kind != hint.Kind || request.installationID() != p.InstallationID || request.ExpiresAt != hint.ExpiresAt {
+						last = removeRunIntent(ctx, s, key, intent.Occurrence)
+						continue
+					}
+					request = request.forCodexPair(p.PairID)
+					hint.Digest, hint.UnavailableReason = request.Digest, request.UnavailableReason
+				}
+				if readErr == nil && request.Digest == hint.Digest && request.Kind == hint.Kind && request.Pairs[p.PairID] > 0 && request.Pairs[p.PairID] == c.PolicyGeneration {
 					grant, grantErr := interactionCapabilities(ctx, s, api, p)
 					interactionAllowed = grantErr == nil && grant.Enabled && grant.PolicyGeneration == c.PolicyGeneration && grant.Interactions[request.Agent][request.Kind] && (request.State == "unavailable" || interactionNotificationValid(s, hint, p.PairID))
 				}
-				if !interactionAllowed && !(readErr == nil && request.State == "unavailable" && request.Locator.InstallationID == p.InstallationID) {
+				if !interactionAllowed && !(readErr == nil && request.State == "unavailable" && request.installationID() == p.InstallationID) {
 					intent.Payload.Interaction = nil
 				}
+			}
+			if intent.Payload.codexQuestion() && intent.Payload.Interaction == nil {
+				last = removeRunIntent(ctx, s, key, intent.Occurrence)
+				continue
 			}
 			allowed := intent.Kind == "state" || intent.Kind == "test" || intent.Kind == "turn_completed" && c.Policy.TurnCompleted || intent.Kind == "needs_input" && (c.Policy.NeedsInput || interactionAllowed || intent.Payload.Approval != nil && c.Approvals[intent.Payload.Agent]) || (intent.Kind == "failed" || intent.Kind == "interrupted") && c.Policy.AbnormalEnd
 			if !allowed || c.NotificationsEnabled != nil && !*c.NotificationsEnabled {

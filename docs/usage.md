@@ -111,6 +111,12 @@ increase unread counts. Abnormal-end reminders are opt-in.
   trusted SSH. For decisions outside the Runtime grant, return to the original Agent.
   Reading a message or opening its terminal grants no permission. Available
   actions and host loading requirements are listed in [native interactions](native-interactions.md).
+- **Get Codex questions.** After pairing, install and trust the managed Codex
+  Hooks, enable needs-input reminders for the Pair, then launch `codex` as
+  usual. With [compatible versions](compatibility.md#codex-terminal-ownership),
+  opening the notice shows the request on authorized connections even when
+  no pane is known. Answer a blocking question in the original terminal. An
+  accepted async question may offer a new message over trusted SSH if enabled.
 - **Reply to a completion.** On supported Claude, OpenCode and Pi hosts the
   current source must qualify for a [native reply](reply-v1.md). With a
   verified default Codex shared daemon, a completion can reach the inbox

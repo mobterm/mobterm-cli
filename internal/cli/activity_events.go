@@ -488,6 +488,14 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 	if err != nil && source == "codex" && input.Type == "agent-turn-complete" && input.AgentID == "" {
 		return nil, publishUnboundCodexCompletion(ctx, s, api, id, a, err)
 	}
+	if err != nil && source == "codex" && input.AgentID == "" &&
+		(input.ToolName == "request_user_input" || input.ToolName == "request_user_input_async") &&
+		(input.HookEventName == "PreToolUse" || input.HookEventName == "PostToolUse") {
+		if input.ToolName == "request_user_input_async" && input.HookEventName == "PreToolUse" {
+			return nil, nil
+		}
+		return nil, launchCodexWorker(ctx, s, codexFollowupStart{Hook: raw, Installation: id})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -549,9 +557,12 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		}
 		if input.HookEventName == "PostToolUse" {
 			_, spec, probeErr := codexFollowupSpec(raw)
-			if probeErr == nil {
-				probeErr = startCodexFollowup(ctx, s, l, raw)
+			if probeErr != nil {
+				// Failed or incomplete tool results cannot establish a question.
+				a.RequestID, a.ResolveRequest = "", false
+				return nil, receiveActivity(ctx, s, l, a)
 			}
+			probeErr = startCodexFollowup(ctx, s, l, raw)
 			if probeErr == nil {
 				return nil, nil
 			}
@@ -562,7 +573,7 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		}
 	}
 	if source == "codex" && input.HookEventName == "PreToolUse" && input.ToolName == "request_user_input" {
-		return nil, interactionUnavailable(ctx, s, api, l, a, InteractionSpec{Kind: "question", Title: "Codex question", ToolName: input.ToolName, ToolInput: input.ToolInput, NativeInput: input.ToolInput, NativeID: input.ToolUseID, TurnID: input.TurnID, Cwd: input.Cwd, Scope: "This is an observed native question, not proof that the question is still pending. Use the original terminal.", AgentVersion: hostVersion, AdapterVersion: 1}, "codex_tui_attach_only_unavailable")
+		return nil, interactionUnavailable(ctx, s, api, l, a, InteractionSpec{Kind: "question", Title: "Codex question", Message: codexQuestionText(input.ToolInput), ToolName: input.ToolName, ToolInput: input.ToolInput, NativeInput: input.ToolInput, NativeID: input.ToolUseID, TurnID: input.TurnID, Cwd: input.Cwd, Scope: "This is an observed native question, not proof that the question is still pending. Use the original terminal.", AgentVersion: hostVersion, AdapterVersion: 1}, codexQuestionReason)
 	}
 	if input.HookEventName == "PermissionRequest" {
 		return approvalWait(ctx, s, api, l, a, input)

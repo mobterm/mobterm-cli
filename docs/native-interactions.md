@@ -54,6 +54,14 @@ inputs on hosts that lack an expected-source precondition.
   Bash/apply_patch. Permission sets and special connection verification are not
   flattened into allow-once. The native Hook has no tool-use ID for Codex
   permission requests; the live held invocation and process birth bind it.
+- With the verified shared daemon, a synchronous `request_user_input` is a
+  read-only notification. The Hook returns before the tool waits. A bounded
+  helper checks the same root, turn, transcript identity and native wait flag,
+  and the sender checks again before handoff. PostToolUse closes the original
+  call and blocks delayed registration. The thread-wide flag cannot identify
+  a response handle. A later Hook can still change a proposed question.
+  Inspect the observed wording and options on an authorized connection and
+  answer in the original terminal.
 - Codex request_user_input_async offers a subsequent new user message.
   Only an accepted PostToolUse result and its final complete questions create the
   follow-up opportunity. A default-off, finite helper waits at most 300 seconds;
@@ -66,7 +74,11 @@ inputs on hosts that lack an expected-source precondition.
   one live direct-input-capable thread matching session_id, optional agent_id and
   exact transcript_path. It never reads the transcript file or resumes a thread.
   Unavailable, ambiguous, paginated or unsupported discovery falls back to the
-  terminal. Before queue/add it rechecks the captured thread, owner, target,
+  terminal. For [daemon questions](protocol-v2.md#shared-daemon-codex-questions)
+  with verified notification provenance, the original accepted request can
+  still be read without a queue action. A later completion does not cancel
+  the request. Trusted SSH supports sending the message. Runtime inspection
+  does not add a send action. Before queue/add it rechecks the captured thread, owner, target,
   deadline and local/remote policy. A durable dispatch claim permits only one
   queue/add; missing or invalid acknowledgment is delivery_unknown, with no
   reconnect, retry or inferred failure from queue/list. clientUserMessageId is

@@ -34,6 +34,17 @@ native input, tool/cwd/scope, fields and supported actions. Never recompute its
 digest by decoding and re-encoding: SHA-256 covers the exact `request_json`
 UTF-8 bytes. Native IDs are separate from randomly generated wire IDs.
 
+For [negotiated Codex daemon questions](protocol-v2.md#shared-daemon-codex-questions),
+`request_json` uses `installation_id` in place of `locator`. The authenticated
+session, run, installation, native call, tool name and `turn_id == run_id`
+bind the detail. `message` contains the question text and choices when the
+complete context fits. A synchronous observation has no supported actions.
+An async question may have one actionable and one read-only rendering for
+different Pair grants. Each Pair verifies only its own frozen digest, and the
+native request has one claim. Generation zero can identify a legacy read-only
+Pair. A unified Pair must retain its current remote access to inspect details.
+Status receipts remain queryable separately.
+
 Response input adds `digest,kind,action,response_json,response_digest,
 decision_id,policy_generation,request_revision,expires_at,proof`.
 `response_json` is `{ "answers": { "fieldID": <typed value> } }`, or `{}`

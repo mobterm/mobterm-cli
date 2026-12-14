@@ -269,6 +269,18 @@ Launch Codex normally with `codex`. A shared-daemon completion can reach
 the v2 inbox without a terminal binding on the verified 0.171.0 host.
 On 0.171.0, the status-line provider can receive a displayed-thread snapshot, but the TUI requests that resource through the shared app-server. It supplies no independently checkable TUI PID, birth or current pane. The UserPromptSubmit hook likewise receives no client message ID with which to recognize a pending mobile decision. Shared-daemon navigation still requires a proven current terminal. Conversation append uses the stored original logical thread and independently verified queue endpoint. See [reply v2](reply-v2.md). See the [status-line resource request](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/tui/src/statusline_provider.rs#L197-L222) and [native hook input](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/core/src/hook_runtime.rs#L714-L737).
 
+With Codex 0.177.4 on Intel macOS we also verified plain `codex` against a
+loopback model, including a second tmux pane sharing the daemon. Native
+`request_user_input` and accepted `request_user_input_async` calls can produce
+[negotiated questions](protocol-v2.md#shared-daemon-codex-questions) without
+terminal ownership. The Hook must come from the verified daemon at its native
+process-session boundary. The thread, current in-progress turn and transcript
+path must agree with the root Hook. A path is compared as metadata only.
+The blocking path additionally requires a new `waitingOnUserInput` observation.
+Missing evidence, child threads and unaccepted async calls cannot use this path.
+This sample verifies the local integration and encrypted relay with a simulated
+push service. Actual phone presentation depends on device and system settings.
+
 For supplementary embedded operation, `codex --no-daemon` and
 `codex --no-daemon resume` retain the existing pane-owner checks. Mobterm leaves launch commands and global settings
 under the operator's control. On Codex 0.170.0, specifying a profile also

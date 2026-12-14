@@ -56,6 +56,8 @@ type InteractionOutput struct {
 	RequestID string
 }
 type InteractionRecord struct {
+	CodexReadOnlyDigest  string                  `json:"codex_read_only_digest,omitempty"`
+	CodexRuntime         *codexRuntimeSource     `json:"codex_runtime,omitempty"`
 	RuntimeSource        *runtimeDecisionSource  `json:"runtime_source,omitempty"`
 	LegacyApproval       *openCodeLegacyApproval `json:"legacy_approval,omitempty"`
 	PermissionGroup      string                  `json:"permission_group,omitempty"`
@@ -224,7 +226,7 @@ func interactionEligible(ctx context.Context, s Store, api API, p Pair, r Intera
 		return e
 	}
 	current, ok := pairs[p.PairID]
-	if !ok || current != p || p.Status != "active" || p.InstallationID != r.Locator.InstallationID {
+	if !ok || current != p || p.Status != "active" || p.InstallationID != r.installationID() {
 		return errors.New("pair_not_active")
 	}
 	m, e := localInteractions(s, p.PairID)
@@ -371,6 +373,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if e != nil {
 		return nil, e
 	}
+	r = r.forCodexPair(f.PairID)
 	g, ok := r.Pairs[f.PairID]
 	if !ok {
 		return nil, errors.New("interaction_pair_mismatch")
@@ -380,16 +383,32 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 		return nil, e
 	}
 	p, ok := pairs[f.PairID]
-	if !ok || p.Status != "active" || p.InstallationID != r.Locator.InstallationID {
+	if !ok || p.Status != "active" || p.InstallationID != r.installationID() {
 		return nil, errors.New("pair_not_active")
 	}
 	// Status remains readable after the target exits or a policy is switched off,
 	// but only by an original participant with a currently active remote pairing.
 	if command == "status" || command == "inspect" && r.State != "pending" {
-		if _, e = interactionCapabilities(ctx, s, api, p); e != nil {
+		if r.CodexRuntime != nil {
+			// A new reminder-only Pair can still have policy generation zero.
+			// Reading a question does not require enabling a mutation grant.
+			c, err := runCapabilities(ctx, s, api, p)
+			if err != nil {
+				return nil, err
+			}
+			if command == "inspect" && r.State == "unavailable" {
+				r, err = currentCodexInspection(s, p, c, r)
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else if _, e = interactionCapabilities(ctx, s, api, p); e != nil {
 			return nil, e
 		}
 		return interactionResult(r, f.PairID, command == "inspect"), nil
+	}
+	if r.CodexRuntime != nil && (r.Kind != "followupMessage" || r.UnavailableReason != "" || g <= 0) {
+		return nil, errors.New("interaction_disabled")
 	}
 	mutation := command == "respond" || command == "release"
 	if mutation {
@@ -419,7 +438,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if e = interactionEligible(ctx, s, api, p, r, g); e != nil {
 		return nil, e
 	}
-	if e = approvalTarget(ctx, s, r.Locator); e != nil {
+	if e = r.verifyTarget(ctx, s); e != nil {
 		return nil, e
 	}
 	if e = refreshRuntimeBusinessGrant(ctx, s, api); e != nil {
@@ -602,6 +621,9 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		}
 	}
 	if !enabled {
+		if a.CodexRuntime != nil {
+			return nil, interactionUnavailable(ctx, s, api, l, a, spec, "interaction_disabled")
+		}
 		_, _, _, err := applyActivity(ctx, s, l, a)
 		if err == nil {
 			startActivityFlush(s)
@@ -659,6 +681,9 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	spec.SessionID = a.Session
 	spec.RunID = a.Run
 	spec.Locator = l
+	if a.CodexRuntime != nil {
+		spec.InstallationID = a.CodexRuntime.Installation
+	}
 	spec.CreatedAt = now
 	spec.ExpiresAt = expires
 	spec.PID = os.Getpid()
@@ -688,7 +713,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	if err := a.identifySession(); err != nil {
 		return nil, err
 	}
-	r := InteractionRecord{LogicalSession: a.LogicalSession, V: 1, RequestID: spec.RequestID, Digest: digest(string(raw)), Kind: spec.Kind, Agent: a.Agent, RequestJSON: string(raw), Locator: l, PID: os.Getpid(), Birth: birth, ParentPID: parentPID, ParentBirth: parent, CreatedAt: now, ExpiresAt: expires, Revision: 1, State: "pending", Pairs: map[string]int64{}, OwnerToken: randomID()}
+	r := InteractionRecord{LogicalSession: a.LogicalSession, V: 1, RequestID: spec.RequestID, Digest: digest(string(raw)), Kind: spec.Kind, Agent: a.Agent, RequestJSON: string(raw), Locator: l, CodexRuntime: a.CodexRuntime, PID: os.Getpid(), Birth: birth, ParentPID: parentPID, ParentBirth: parent, CreatedAt: now, ExpiresAt: expires, Revision: 1, State: "pending", Pairs: map[string]int64{}, OwnerToken: randomID()}
 	if a.ChildWait != nil {
 		r.ChildRunKey = childRunKey(a, l)
 		a.ChildWait.Until = expires
@@ -703,7 +728,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		return nil, e
 	}
 	for id, p := range pairs {
-		if configured[id][a.Agent][spec.Kind] <= 0 || p.Status != "active" || p.InstallationID != l.InstallationID {
+		if configured[id][a.Agent][spec.Kind] <= 0 || p.Status != "active" || p.InstallationID != r.installationID() {
 			continue
 		}
 		check, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -717,14 +742,27 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		return nil, e
 	}
 	if len(r.Pairs) == 0 && r.LegacyApproval == nil {
+		if a.CodexRuntime != nil {
+			return nil, interactionUnavailable(ctx, s, api, l, a, spec, "interaction_disabled")
+		}
 		_, _, _, err := applyActivity(ctx, s, l, a)
 		if err == nil {
 			startActivityFlush(s)
 		}
 		return nil, err
 	}
+	if r.CodexRuntime != nil {
+		for id, p := range pairs {
+			if p.Status == "active" && p.InstallationID == r.installationID() && r.Pairs[id] == 0 {
+				r.Pairs[id] = 0
+				if r.CodexReadOnlyDigest == "" {
+					r.CodexReadOnlyDigest = digest(r.codexReadOnlyJSON())
+				}
+			}
+		}
+	}
 	for id := range r.Pairs {
-		wire, _ := json.Marshal(interactionResult(r, id, true))
+		wire, _ := json.Marshal(interactionResult(r.forCodexPair(id), id, true))
 		if len(wire)+1 > interactionFrameLimit {
 			return nil, interactionUnavailable(ctx, s, api, l, a, spec, "interaction_request_too_large")
 		}
@@ -782,7 +820,9 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	}
 	a.Interaction = &InteractionHint{V: 1, RequestID: r.RequestID, Digest: r.Digest, Kind: r.Kind, ExpiresAt: r.ExpiresAt}
 	a.Approval = nil
-	a.Occurrence = digest("interaction\x00" + r.RequestID)
+	if a.CodexRuntime == nil {
+		a.Occurrence = digest("interaction\x00" + r.RequestID)
+	}
 	if a.RequestID == "" {
 		a.RequestID = r.RequestID
 	}
@@ -863,7 +903,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		check, cancel := context.WithTimeout(ctx, 2*time.Second)
 		e = interactionDispatchEligible(check, s, api, p, current)
 		if e == nil {
-			e = approvalTarget(check, s, l)
+			e = current.verifyTarget(check, s)
 		}
 		cancel()
 		if e != nil {
@@ -964,6 +1004,9 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 	spec.SessionID = a.Session
 	spec.RunID = a.Run
 	spec.Locator = l
+	if a.CodexRuntime != nil {
+		spec.InstallationID = a.CodexRuntime.Installation
+	}
 	spec.CreatedAt = now
 	spec.ExpiresAt = now + 300
 	spec.SupportedActions = []string{}
@@ -990,7 +1033,7 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 			return e
 		}
 	}
-	r := InteractionRecord{V: 1, RequestID: spec.RequestID, Digest: digest(string(raw)), Kind: spec.Kind, Agent: a.Agent, RequestJSON: string(raw), Locator: l, CreatedAt: now, ExpiresAt: spec.ExpiresAt, Revision: 1, State: "unavailable", Pairs: map[string]int64{}, UnavailableReason: reason}
+	r := InteractionRecord{V: 1, RequestID: spec.RequestID, Digest: digest(string(raw)), Kind: spec.Kind, Agent: a.Agent, RequestJSON: string(raw), Locator: l, CodexRuntime: a.CodexRuntime, CreatedAt: now, ExpiresAt: spec.ExpiresAt, Revision: 1, State: "unavailable", Pairs: map[string]int64{}, UnavailableReason: reason}
 	if a.ChildWait != nil {
 		r.ChildRunKey = childRunKey(a, l)
 	}
@@ -1008,7 +1051,7 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 		}
 	}
 	for id, p := range pairs {
-		if p.Status != "active" || p.InstallationID != l.InstallationID {
+		if p.Status != "active" || p.InstallationID != r.installationID() {
 			continue
 		}
 		r.Pairs[id] = 0 // Read-only observation, never dispatch authority.
@@ -1038,7 +1081,8 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 					e = err
 					break
 				}
-				if old.State == "unavailable" && old.ExpiresAt < now {
+				if old.ExpiresAt < now && (old.State == "unavailable" ||
+					old.CodexRuntime != nil && old.PID == 0 && (old.State == "native_cancelled" || old.State == "expired")) {
 					e = os.Remove(filepath.Join(s.Dir, entry.Name()))
 					if e != nil {
 						break
@@ -1054,7 +1098,9 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 	}
 	a.Interaction = &InteractionHint{V: 1, RequestID: r.RequestID, Digest: r.Digest, Kind: r.Kind, ExpiresAt: r.ExpiresAt, UnavailableReason: reason}
 	a.Approval = nil
-	a.Occurrence = digest("unavailable\x00" + r.RequestID)
+	if a.CodexRuntime == nil {
+		a.Occurrence = digest("unavailable\x00" + r.RequestID)
+	}
 	if a.State == "" {
 		a.State = "waiting_input"
 	}
@@ -1067,12 +1113,22 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 	if e != nil || !accepted {
 		return e
 	}
+	if a.CodexRuntime != nil {
+		return startActivityFlush(s)
+	}
 	return flushRunSnapshots(ctx, s, api)
 }
 
 // A waiter, its reminder intent and the current source share one writer lock.
 // A delayed network sender only flushes the durable event and cannot advance the head.
 func registerInteractionWaitLocked(s Store, r InteractionRecord, a Activity) (bool, error) {
+	if r.CodexRuntime != nil {
+		// A detached worker can outlive removal or replacement of this store.
+		id, err := s.existingInstallation()
+		if err != nil || id != r.installationID() || a.CodexRuntime == nil || *a.CodexRuntime != *r.CodexRuntime || checkUninstallFence(s) != nil {
+			return false, errors.New("codex_question_target_mismatch")
+		}
+	}
 	path := "interaction-" + r.RequestID + ".json"
 	if err := s.writeJSON(path, r); err != nil {
 		return false, err

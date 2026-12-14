@@ -18,6 +18,7 @@ const outboxByteLimit = 80 * 1024 * 1024
 const outboxShardLimit = 2 * 1024 * 1024
 
 type delivery struct {
+	CodexQuestion      bool             `json:"codex_question,omitempty"`
 	EnvelopeDigest     string           `json:"envelope_digest,omitempty"`
 	Navigation         *navigationOwner `json:"navigation,omitempty"`
 	VisibleSession     string           `json:"visible_session,omitempty"`
@@ -577,6 +578,8 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 	} else {
 		if h := claimed.Interaction; h != nil && h.UnavailableReason == "" {
 			err = interactionNotificationEligible(ctx, s, a, p, h)
+		} else if claimed.CodexQuestion {
+			err = codexNoticeCurrent(ctx, s, p, h)
 		}
 		if claimed.Approval != nil {
 			request, readErr := approvalRead(s, claimed.Approval.RequestID)

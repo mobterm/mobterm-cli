@@ -158,6 +158,10 @@ The encrypted event frame uses `v:2` and the key and AAD domains become
 and the signed native request retain their existing versions. Upgrading the
 software leaves v1 grants unchanged. See the [v2 wire vector](../testdata/runtime-agent-interaction-v2.json).
 
+For [Codex daemon questions](protocol-v2.md#shared-daemon-codex-questions)
+without a terminal binding, both interaction versions allow only `inspect` and
+`status`. An authorized async follow-up requires trusted SSH.
+
 A decision goes through the native policy, source, target, expiry and
 atomic claim checks. A Pi request still requires its native opt-in. The
 original terminal owns tool execution approvals, plan acceptance and

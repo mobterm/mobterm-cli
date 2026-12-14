@@ -513,7 +513,7 @@ func uninstallDecision(s Store, name, installation string, interaction bool) (st
 			return "", 0, invalid
 		}
 		r, err := interactionRead(s, id)
-		if err != nil || !interactionKind(r.Kind) || !interactionAgent(r.Agent) || r.Locator.InstallationID != installation || r.Locator.validate() != nil ||
+		if err != nil || !interactionKind(r.Kind) || !interactionAgent(r.Agent) || r.installationID() != installation || r.CodexRuntime == nil && r.Locator.validate() != nil ||
 			!bodyHashPattern.MatchString(r.Digest) || r.CreatedAt <= 0 || r.ExpiresAt <= 0 || !slices.Contains([]string{"pending", "decision_recorded", "dispatching", "delivery_unknown", "response_written", "expired", "released", "unavailable", "superseded", "native_confirmed", "native_cancelled", "native_rejected"}, r.State) {
 			return "", 0, invalid
 		}

@@ -173,7 +173,7 @@ func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f r
 		unlock()
 		return result, err
 	}
-	if err = client.checkAppendOwner(ctx, r.Runtime); err != nil {
+	if err = client.checkRuntimeOwner(ctx, r.Runtime); err != nil {
 		unlock()
 		return appendUnavailable(result, op, f, "codex_daemon_owner_changed"), nil
 	}

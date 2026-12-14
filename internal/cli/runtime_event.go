@@ -240,8 +240,12 @@ func runRuntimeEvent(ctx context.Context, s Store, api API, p Pair, f runtimeEve
 			return nil, errEventBinding
 		}
 		r, err := interactionRead(s, hint.RequestID)
-		if err != nil || r.Kind != hint.Kind || r.Digest != hint.Digest || r.ExpiresAt != hint.ExpiresAt || r.Locator.InstallationID != p.InstallationID {
+		r = r.forCodexPair(p.PairID)
+		if err != nil || r.Kind != hint.Kind || r.Digest != hint.Digest || r.ExpiresAt != hint.ExpiresAt || r.installationID() != p.InstallationID {
 			return nil, errEventBinding
+		}
+		if r.CodexRuntime != nil && f.Command != "inspect" && f.Command != "status" {
+			return nil, errors.New("interaction_native_review_required")
 		}
 		if f.Command == "respond" && !runtimeInteractionAction(f.V, r, f.interaction.Action) {
 			return nil, errors.New("interaction_native_review_required")

@@ -218,6 +218,17 @@ The adapter runner invokes the source-bound native reply suite first. To
 run just that suite, use
 `node --input-type=module -e "import { testNativeReply } from './scripts/test-native-reply.mjs'; await testNativeReply()"`.
 
+Run `go test -race ./internal/cli -run '^TestCodexQuestion' -count=1` for
+native root and turn checks, wait transitions, cancellation races, duplicate
+delivery, old decoder behavior, independent completion and question streams,
+and read-only versus actionable Pair bindings. To verify the actual callback,
+use a disposable home, loopback provider and test Pair with a registered v2
+decoder. Start plain `codex` in two panes, issue a blocking question in the
+second and inspect its authenticated hint. Answer locally before retrying
+delivery. For an accepted async question also check the envelope after the
+turn completes, first with no grant and then with explicit follow-up consent.
+Verify a repeated decision returns the existing native receipt.
+
 For the real Codex TUI and shared daemon, supply the verified standalone
 Codex 0.171.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
 uses an isolated home, local synthetic services and its own terminal server.
