@@ -314,7 +314,12 @@ the preview again after resolving its ownership.
 
 For irreversible removal of verified private records, preview
 `mobterm-cli uninstall --dry-run --purge`, revoke active pairs in the App,
-complete pending decisions/jobs/deliveries and run `mobterm-cli uninstall --purge`.
+and finish [Pair cleanup](usage.md#recover-pairing-or-queued-events) on the
+original host. If the preview still reports `pair_revocation_required` with
+no local Pairs, update the CLI and run `mobterm-cli pairs reconcile --json`
+for the original account and configuration. Preview again to verify the
+result. Complete pending decisions, jobs and deliveries before running
+`mobterm-cli uninstall --purge`.
 If one integration cannot be removed, the terminal lists its reason among the
 retained items. Confirming a plan with independent work removes only verified
 integrations and stops the listed runtimes. The receipt records completed steps

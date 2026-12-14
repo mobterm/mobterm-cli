@@ -186,7 +186,7 @@ func TestAPIRealBodyCancellationAndDeadline(t *testing.T) {
 }
 
 func TestSetupTypedTimeoutRecovery(t *testing.T) {
-	for _, scenario := range []string{"active", "query_failure", "wrong_installation", "pending", "revoked", "local_save_failure"} {
+	for _, scenario := range []string{"active", "query_failure", "wrong_installation", "wrong_pair", "pending", "revoked", "revoked_body", "other_revoked", "local_save_failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := testStore(t)
 			id, _ := s.installation()
@@ -212,6 +212,13 @@ func TestSetupTypedTimeoutRecovery(t *testing.T) {
 				switch scenario {
 				case "wrong_installation":
 					body["installation_id"] = "other_installation"
+				case "wrong_pair":
+					body["pair_id"] = randomID()
+				case "revoked_body", "other_revoked":
+					body["status"], body["pair_id"] = "revoked", p.PairID
+					if scenario == "other_revoked" {
+						body["pair_id"] = randomID()
+					}
 				case "pending":
 					body["status"] = "pending"
 				case "revoked":
@@ -243,7 +250,7 @@ func TestSetupTypedTimeoutRecovery(t *testing.T) {
 				if err == nil || pairingFailureMetadata(err).Code != "timeout" {
 					t.Fatal("original claim cause lost", err)
 				}
-				if scenario == "revoked" {
+				if scenario == "revoked" || scenario == "revoked_body" {
 					if _, ok := pairs[p.PairID]; ok {
 						t.Fatal("confirmed revoked pair retained")
 					}

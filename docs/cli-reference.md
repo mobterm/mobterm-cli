@@ -110,8 +110,12 @@ Cancellation ends it. Ordinary Codex observations can save activity and launch a
 [bounded dispatcher](compatibility.md#codex-approval-and-observation-dispatch).
 There is no idle retry scheduler.
 
-The App's generic SSH notification wait is 75 seconds and its outer setup
-wait is 90 seconds. Either can end before the CLI's network budget expires.
+The App allows 135 seconds for the SSH `setup` exchange and 150 seconds for
+the overall setup call, including opening the stream. Its separate pairing
+readback (`status --json --pair ID`) also allows 135 seconds. This leaves
+time for the CLI to look up a lost claim response and save the result.
+Other generic SSH notification queries keep their 75-second wait.
+Earlier clients can still stop waiting during a 125-second command.
 For phase-level evidence see [troubleshooting](usage.md#troubleshooting).
 
 ## Local Remote Runtime management

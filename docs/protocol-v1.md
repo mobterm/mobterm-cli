@@ -720,7 +720,11 @@ action independently of remote `status`.
   their first frozen envelope. The outbox counts above describe frozen events.
 - `outbox refresh --json [--pair ID]`: at most 32 receipt GETs, never a POST.
 - `pairs reconcile --json [--pair ID]`: authenticate original credentials and
-  persist active status or retire explicitly revoked/expired records.
+  persist active status or retire explicitly revoked/expired records. For
+  credentials already removed by an older CLI, reconcile can also withdraw
+  a leftover local Runtime grant. This requires a matching retirement record
+  for the Pair, API origin and current installation. The optional Pair filter
+  applies to both paths. The response lists only queried Pairs.
 - `pairs abandon --pair ID --json`: only a pending/pending_review attempt; removes
   local token/key and keeps a bounded redacted summary. This is **not** remote
   revocation or evidence that remote capacity has been freed.
@@ -740,6 +744,13 @@ action independently of remote `status`.
   `pairs reconcile --json --pair ID` first where sender terminal proof is available.
   An old CLI without this command leaves the App cleanup obligation visible with
   explicit update/maintenance guidance; never guess-delete unknown 401/404 rows.
+
+All local Pair retirement paths commit the marker before withdrawing that
+Pair's [Runtime grant](runtime-presence-v1.md#pair-retirement) and removing
+credentials. The marker blocks late setup and enrollment even if the command
+stops between writes. Retry the original cleanup after an interruption.
+A new installation needs a new Pair and explicit grants. Its installation ID
+cannot complete the old installation's cleanup. Frames and receipts remain v1.
 
 Local active/review records and pending/pending_review records have separate
 32-entry limits. Only active records send. Unknown authentication/404 retains

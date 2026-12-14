@@ -169,6 +169,39 @@ func saveRuntimeRecord(s Store, key string, r runtimeRecord) error {
 	return atomicWrite(runtimeStateFile(s, key), b, 0600)
 }
 
+// The Store lock serializes this with enrollment, presence signing and
+// business claims. Keep a disabled generation: uninstall must still account
+// for an exposed connector even after its last Pair was removed.
+func (s Store) retireRuntimeGrantsLocked(key, installation string, refs map[string]bool) error {
+	r, err := readRuntimeRecord(s, key)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.Installation != installation {
+		return errors.New("runtime_identity_changed")
+	}
+	changed := false
+	for id, grant := range r.Grants {
+		if grant.KeyDigest == "" || !refs[digest(id)] {
+			continue
+		}
+		r.Grants[id] = runtimeGrant{Generation: grant.Generation + 1, OperationID: newRuntimeUUID()}
+		if r.LastOperation == grant.OperationID {
+			r.LastOperation, r.LastDigest = "", ""
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	// Fence management writes prepared from the previous grant snapshot.
+	r.Generation++
+	return saveRuntimeRecord(s, key, r)
+}
+
 func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (any, error) {
 	if len(args) < 1 {
 		return nil, errors.New("invalid_runtime_operation")
@@ -384,16 +417,27 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		}
 		return addRuntimeEnrollment(result, current, op, q), nil
 	}
+	var enrolling Pair
+	var keyHash string
+	if op == "enroll" {
+		// A previous enrollment receipt is valid only while the same Pair
+		// remains active, even if retirement stopped after writing its marker.
+		enrolling, err = replyPair(s, q.PairID)
+		if err != nil || enrolling.InstallationID != id || strings.TrimSuffix(enrolling.APIURL, "/") != r.APIURL {
+			return runtimeStatus{}, errors.New("runtime_pair_unavailable")
+		}
+		keyHash = digest(enrolling.EncryptionKey)
+	}
 	if op == "enroll" || op == "revoke" {
 		g := r.Grants[q.PairID]
-		if q.RuntimeID == r.ID && g.OperationID == q.OperationID && g.Generation == q.GrantGeneration && (op == "enroll") == (g.KeyDigest != "") && slices.Equal(g.Capabilities, q.Capabilities) {
+		if q.RuntimeID == r.ID && g.OperationID == q.OperationID && g.Generation == q.GrantGeneration && g.KeyDigest == keyHash && slices.Equal(g.Capabilities, q.Capabilities) {
 			return addRuntimeEnrollment(result, r, op, q), nil
 		}
 	}
 	raw, _ := json.Marshal(q)
 	content := digest(op + "\n" + string(raw))
 	if r.LastOperation == q.OperationID {
-		if r.LastDigest != content {
+		if r.LastDigest != content || op == "enroll" || op == "revoke" {
 			return runtimeStatus{}, errors.New("runtime_operation_conflict")
 		}
 		if op == "stop" && r.RetiredService != "" {
@@ -473,13 +517,7 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		}
 	case op == "enroll" || op == "revoke":
 		g := r.Grants[q.PairID]
-		var keyHash string
 		if op == "enroll" {
-			p, e := replyPair(s, q.PairID)
-			if e != nil || p.InstallationID != id || strings.TrimSuffix(p.APIURL, "/") != r.APIURL {
-				return runtimeStatus{}, errors.New("runtime_pair_unavailable")
-			}
-			keyHash = digest(p.EncryptionKey)
 			r.Retirement = nil
 		}
 		// The owner can revoke through the service while this host is offline.
@@ -539,7 +577,14 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	latest, e := readRuntimeRecord(s, key)
 	if e != nil || latest.Generation != old.Generation || latest.ServiceToken != old.ServiceToken {
 		err = errors.New("runtime_generation_changed")
-	} else {
+	} else if op == "enroll" {
+		// Retiring a Pair before its first grant cannot advance the Runtime
+		// generation. Recheck the original credentials under the commit lock.
+		if current, e := replyPair(s, q.PairID); e != nil || current != enrolling {
+			err = errors.New("runtime_pair_unavailable")
+		}
+	}
+	if err == nil {
 		err = saveRuntimeRecord(s, key, r)
 	}
 	unlock()

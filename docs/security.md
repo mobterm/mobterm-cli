@@ -322,6 +322,12 @@ activation state and the current epoch are checked for each proof. A
 bounded nonce cache covers the current epoch and survives reconnects within
 it. The relay cannot sign a receipt. Read the [presence contract](runtime-presence-v1.md).
 
+Pair retirement and Runtime enrollment use the same store lock. Enrollment
+rechecks the active Pair at commit. A durable retirement marker prevents a
+late claim or enrollment from reactivating the Pair. A missing Pair alone
+cannot authorize automatic cleanup of an older grant. See
+[Pair recovery](protocol-v1.md#ssh-diagnostics-and-recovery).
+
 Explicit per-Pair grants select the permitted [business wire v1](runtime-business-v1.md)
 operations. The host can return status and inventory, handle authorized Agent
 and notification requests, manage integrations and service state, list workspaces

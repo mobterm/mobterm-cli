@@ -130,24 +130,42 @@ func (a API) request(ctx context.Context, p Pair, method, path string, body any)
 	return v, nil
 }
 
+// A Pair GET may return its complete terminal state instead of HTTP 410.
+// An unrelated document or a generic authentication error cannot retire it.
+func confirmedPairRetirement(p Pair, result map[string]any, err error) string {
+	var remote *APIError
+	if errors.As(err, &remote) && remote.Status == 410 && (remote.Code == "pair_revoked" || remote.Code == "pair_expired") {
+		return strings.TrimPrefix(remote.Code, "pair_")
+	}
+	if err == nil && result["pair_id"] == p.PairID && result["installation_id"] == p.InstallationID {
+		if state, _ := result["status"].(string); state == "revoked" || state == "expired" {
+			return state
+		}
+	}
+	return ""
+}
+
+func activePairResponse(p Pair, result map[string]any, claim bool) bool {
+	// Older claims returned only status. Readback always needs the installation.
+	id, hasID := result["pair_id"]
+	installation, hasInstallation := result["installation_id"]
+	return result["status"] == "active" && (!hasID || id == p.PairID) &&
+		(claim && !hasInstallation || installation == p.InstallationID)
+}
+
 // Pair-scoped reads can be the first place this installation learns that
 // archived replies have lost their authority. Commit the same retirement
 // marker used by delivery/reconcile before returning the observed result.
 func (a API) pairQuery(ctx context.Context, s Store, p Pair, method, path string, body any) (map[string]any, error) {
 	result, err := a.request(ctx, p, method, path, body)
 	reason := ""
-	var remote *APIError
-	if errors.As(err, &remote) && remote.Status == 410 && (remote.Code == "pair_revoked" || remote.Code == "pair_expired") {
-		reason = strings.TrimPrefix(remote.Code, "pair_")
-	} else if err == nil && result["pair_id"] == p.PairID {
+	if err != nil || path == "/v1/pairs/"+p.PairID {
+		reason = confirmedPairRetirement(p, result, err)
+	}
+	if err == nil && result["pair_id"] == p.PairID {
 		installation, _ := result["installation_id"].(string)
 		if opaqueID.MatchString(installation) && installation != p.InstallationID {
 			reason = "installation_replaced"
-		} else if installation == p.InstallationID && path == "/v1/pairs/"+p.PairID {
-			state, _ := result["status"].(string)
-			if state == "revoked" || state == "expired" {
-				reason = state
-			}
 		}
 	}
 	if reason != "" {
@@ -231,26 +249,23 @@ func setup(ctx context.Context, s Store, a API, in io.Reader) (map[string]any, e
 	}
 	v, err := a.request(ctx, pair, "POST", "/v1/pairs/"+p.PairID+"/claim", map[string]string{"installation_id": id, "claim_id": p.PairID})
 	if err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) && ae.Status == 410 && (ae.Code == "pair_expired" || ae.Code == "pair_revoked") {
-			if retireErr := s.retirePairIfCurrent(ctx, p.PairID, strings.TrimPrefix(ae.Code, "pair_"), false, &pair); retireErr != nil {
+		reason := confirmedPairRetirement(pair, v, err)
+		if reason == "" {
+			// A lost response can leave the original claim active or already cancelled.
+			var queryErr error
+			v, queryErr = a.request(ctx, pair, "GET", "/v1/pairs/"+p.PairID, nil)
+			reason = confirmedPairRetirement(pair, v, queryErr)
+			if reason == "" && (queryErr != nil || !activePairResponse(pair, v, false)) {
+				return nil, pairingFailure("claim", "unknown", err)
+			}
+		}
+		if reason != "" {
+			if retireErr := s.retirePairIfCurrent(ctx, p.PairID, reason, false, &pair); retireErr != nil {
 				return nil, pairingFailure("local_save", "local_save_failed", retireErr)
 			}
 			return nil, pairingFailure("claim", "unknown", err)
 		}
-		// A lost claim response can leave a remotely active, locally pending pair.
-		remote, queryErr := a.request(ctx, pair, "GET", "/v1/pairs/"+p.PairID, nil)
-		if errors.As(queryErr, &ae) && ae.Status == 410 && (ae.Code == "pair_expired" || ae.Code == "pair_revoked") {
-			if retireErr := s.retirePairIfCurrent(ctx, p.PairID, strings.TrimPrefix(ae.Code, "pair_"), false, &pair); retireErr != nil {
-				return nil, pairingFailure("local_save", "local_save_failed", retireErr)
-			}
-		}
-		if queryErr != nil || remote["status"] != "active" || remote["installation_id"] != id {
-			return nil, pairingFailure("claim", "unknown", err)
-		}
-		v = remote
-	}
-	if v["status"] != "active" {
+	} else if !activePairResponse(pair, v, true) {
 		return nil, pairingFailure("claim", "pair_status_failed", errors.New("API has not activated pair"))
 	}
 	if err = s.transitionPair(ctx, pair, "active"); err != nil {

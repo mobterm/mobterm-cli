@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -35,7 +36,7 @@ func (s Store) retirePairIfCurrent(ctx context.Context, id, reason string, pendi
 	if !ok {
 		return errors.New("pair_not_found")
 	}
-	if expected != nil && p != *expected {
+	if p.PairID != id || expected != nil && p != *expected {
 		return errors.New("pair_operation_superseded")
 	}
 	if pendingOnly && p.Status != "pending" && p.Status != "pending_review" {
@@ -58,28 +59,24 @@ func reconcilePairs(ctx context.Context, s Store, a API, id string) (map[string]
 	}
 	results := []map[string]any{}
 	var last error
+	if _, present := pairs[id]; id == "" || !present {
+		last = s.reconcileRetiredGrants(ctx, id)
+	}
 	for pid, p := range pairs {
 		if id != "" && id != pid {
 			continue
 		}
 		remote, e := a.request(ctx, p, "GET", "/v1/pairs/"+pid, nil)
 		state, _ := remote["status"].(string)
-		var ae *APIError
-		confirmedInactive := e == nil && (state == "revoked" || state == "expired")
-		if errors.As(e, &ae) && ae.Status == 410 && (ae.Code == "pair_revoked" || ae.Code == "pair_expired") {
-			confirmedInactive = true
-			state = "revoked"
-			if ae.Code == "pair_expired" {
-				state = "expired"
-			}
-		}
-		if confirmedInactive {
+		if reason := confirmedPairRetirement(p, remote, e); reason != "" {
+			state = reason
 			e = s.retirePairIfCurrent(ctx, pid, state, false, &p)
-		} else if e == nil && state == "active" && remote["installation_id"] == p.InstallationID {
+		} else if e == nil && activePairResponse(p, remote, false) {
 			e = s.transitionPair(ctx, p, "active")
 		} else if e == nil && state == "pending" {
 			state = p.Status
 		} else {
+			var ae *APIError
 			state = "credentials_review_required"
 			original := p
 			if p.Status == "pending" || p.Status == "pending_review" {
@@ -138,16 +135,6 @@ func retireLocalPair(ctx context.Context, s Store, in io.Reader) (map[string]any
 		return nil, err
 	}
 	defer unlock()
-	var identity struct {
-		V  int    `json:"v"`
-		ID string `json:"installation_id"`
-	}
-	if err = s.readJSON("installation.json", &identity); err != nil {
-		return nil, err
-	}
-	if identity.V != 1 || identity.ID != p.InstallationID {
-		return nil, errors.New("installation_changed")
-	}
 	pairs, err := s.pairs()
 	if err != nil {
 		return nil, err
@@ -189,31 +176,112 @@ func retireLocalPair(ctx context.Context, s Store, in io.Reader) (map[string]any
 // Caller holds the Store lock. Markers contain no credentials and are never
 // evicted: an interrupted setup may resume after arbitrarily many later pairs.
 func (s Store) recordRetirementLocked(id, reason, apiURL, installationID string) error {
-	if err := invalidateAccessLocked(s, id, false); err != nil {
-		return err
-	}
-	if err := removeReplyActivationLocked(s, id, ""); err != nil {
-		return err
+	if current, err := s.existingInstallation(); err != nil || current != installationID {
+		return errors.New("installation_changed")
 	}
 	var history []retiredPair
 	if err := s.readJSON("pair-history.json", &history); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	ref, origin, installation := digest(id), digest(strings.TrimSuffix(apiURL, "/")), digest(installationID)
+	recorded := false
 	for _, h := range history {
 		if h.PairRef == ref {
-			if h.OriginRef != "" && (h.OriginRef != origin || h.InstallationRef != installation) {
+			if h.OriginRef != "" && h.OriginRef != origin || h.InstallationRef != "" && h.InstallationRef != installation {
 				return errors.New("retirement_identity_changed")
 			}
-			return invalidateAccessLocked(s, id, true)
+			recorded = true
 		}
 	}
-	if len(history) >= maxRetiredPairs {
+	if !recorded && len(history) >= maxRetiredPairs {
 		return errors.New("retired_pair_capacity_reached")
 	}
-	history = append(history, retiredPair{PairRef: ref, Status: reason, RetiredAt: time.Now().Unix(), OriginRef: origin, InstallationRef: installation})
-	if err := s.writeJSON("pair-history.json", history); err != nil {
+	if err := invalidateAccessLocked(s, id, false); err != nil {
+		return err
+	}
+	if err := removeReplyActivationLocked(s, id, ""); err != nil {
+		return err
+	}
+	if !recorded {
+		history = append(history, retiredPair{PairRef: ref, Status: reason, RetiredAt: time.Now().Unix(), OriginRef: origin, InstallationRef: installation})
+		if err := s.writeJSON("pair-history.json", history); err != nil {
+			return err
+		}
+	}
+	// The durable marker already blocks setup and replyPair. Finish the grant
+	// before deleting the credentials so an interrupted write stays retryable.
+	if err := s.retireRuntimeGrantsLocked(origin, installationID, map[string]bool{ref: true}); err != nil {
 		return err
 	}
 	return invalidateAccessLocked(s, id, true)
+}
+
+// Older versions could finish removing credentials while leaving a live
+// Runtime grant. Only a scoped retirement marker can authorize that repair.
+func (s Store) reconcileRetiredGrants(ctx context.Context, id string) error {
+	dir := filepath.Join(s.Dir, "runtime-v1")
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	var history []retiredPair
+	if err = doctorReadJSON(filepath.Join(s.Dir, "pair-history.json"), 2<<20, &history); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || len(history) > maxRetiredPairs {
+		return errors.New("retirement_history_unverified")
+	}
+	installation, err := s.existingInstallation()
+	if err != nil {
+		return err
+	}
+	pairs, err := s.pairs()
+	if err != nil {
+		return err
+	}
+	present := make(map[string]bool, len(pairs))
+	for pid := range pairs {
+		present[digest(pid)] = true
+	}
+	targets := map[string]map[string]bool{}
+	installRef, filter := digest(installation), digest(id)
+	for _, h := range history {
+		if id != "" && h.PairRef != filter || present[h.PairRef] || h.InstallationRef != installRef ||
+			!bodyHashPattern.MatchString(h.OriginRef) || h.RetiredAt <= 0 {
+			continue
+		}
+		switch h.Status {
+		case "local_retired", "revoked", "expired", "installation_replaced", "abandoned":
+			if targets[h.OriginRef] == nil {
+				targets[h.OriginRef] = map[string]bool{}
+			}
+			targets[h.OriginRef][h.PairRef] = true
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	// Only open existing, matching records. Installation history can span
+	// thousands of old origins while the current store has very few scopes.
+	names, err := doctorRecordNames(ctx, dir, 160, func(name string) bool {
+		key, ok := strings.CutSuffix(name, ".json")
+		return ok && targets[key] != nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key := strings.TrimSuffix(name, ".json")
+		if err := s.retireRuntimeGrantsLocked(key, installation, targets[key]); err != nil {
+			return err
+		}
+	}
+	return nil
 }

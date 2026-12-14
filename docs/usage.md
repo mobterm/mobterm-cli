@@ -199,7 +199,18 @@ result retains the record for review. If you intend to discard a named pending
 attempt, use `mobterm-cli pairs abandon --pair PENDING_PAIR_ID --json`.
 This discards its local secrets. Revoke an active Pair in the App. After
 confirmed cloud cancellation, reconnect over trusted SSH so the App can
-finish remote-host cleanup. Older CLIs may need an update. See
+finish cleanup on the original installation. This also withdraws that Pair's
+Runtime grant. Turning off just the Runtime grant keeps the Pair available.
+After a reinstall you can pair the newly verified server separately. The old
+cleanup still belongs to the original installation.
+
+Older CLIs could leave a Runtime grant after removing the last Pair.
+Update the CLI on the original host and run `mobterm-cli pairs reconcile --json`
+as the original user with the same configuration. It can clear a leftover
+grant when the saved retirement record identifies that Pair, API origin and
+installation. If the [purge preview](install.md#uninstall) still requires
+revocation, verify the original pairing and try its cleanup action in the
+App. Keep the private records intact. See
 [Pair recovery and capacity limits](protocol-v1.md#ssh-diagnostics-and-recovery).
 
 | When | Command |

@@ -46,6 +46,15 @@ Both messages contain type, runtime_id, installation_id, pair_id, nonce, credent
 
 The host checks the locally granted Pair and its current key, runtime identity and enabled generation before signing. Consumer and connector credentials authenticate distinct roles at the relay. Anyone with the Pair secret can produce a Pair proof. Restart and revocation invalidate cached evidence. A session-supervised recovery acquires the installation lifetime lock and advances the epoch and stop generation before a new proof can be signed. The [synthetic vector](../testdata/runtime-presence-v1.json) contains a request and its matching receipt.
 
+## Pair retirement
+
+[Local Pair retirement](protocol-v1.md#ssh-diagnostics-and-recovery)
+clears the Pair's key digest, confirmation and business capabilities.
+The host keeps a disabled grant at the next generation and advances the
+Runtime's stop generation to fence outstanding writes. Other Pairs retain
+their grants and can obtain fresh proofs on the same connector. The shared
+connector remains in scope for installation route retirement.
+
 ## Host-initiated route retirement
 
 The host can withdraw all remote management bindings for one runtime
