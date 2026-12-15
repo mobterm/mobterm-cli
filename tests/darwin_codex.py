@@ -56,16 +56,17 @@ def assess_native(path):
     # spctl's app-bundle assessment rejects standalone Mach-O tools as "not an
     # app". Ask Gatekeeper to scan this exact native file and require its verdict.
     checks = [
-        ('Developer ID and notarization', ['/usr/bin/codesign', '--verify', '--strict',
+        ('Developer ID and notarization', 30, ['/usr/bin/codesign', '--verify', '--strict',
           '--check-notarization', '-R=' + SIGNING_REQUIREMENT, path]),
-        ('Gatekeeper', ['/usr/bin/gktool', 'scan', path]),
+        # The first scan on a fresh Intel runner can exceed 30 seconds.
+        ('Gatekeeper', 90, ['/usr/bin/gktool', 'scan', path]),
     ]
-    for label, command in checks:
+    for label, timeout, command in checks:
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=30,
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
                                     env={'PATH': os.defpath, 'LC_ALL': 'C'})
         except subprocess.TimeoutExpired as error:
-            raise ValueError(f'{label} assessment timed out') from error
+            raise ValueError(f'{label} assessment timed out after {timeout}s') from error
         except OSError as error:
             raise ValueError(f'{label} assessment unavailable') from error
         if label == 'Gatekeeper':
@@ -77,7 +78,9 @@ def assess_native(path):
             if result.returncode or 'Scan completed and software is allowed by system policy.' not in lines:
                 raise ValueError(f'Gatekeeper assessment inconclusive (exit {result.returncode})')
         elif result.returncode:
-            raise ValueError(f'{label} verification failed (exit {result.returncode})')
+            detail = ' '.join(result.stderr.replace(str(path), 'codex').split())[:300]
+            raise ValueError(f'{label} verification failed (exit {result.returncode})'
+                             + (f' — {detail}' if detail else ''))
 
 
 def pin_codex(prefix, version, search_path, bindir):

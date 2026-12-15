@@ -111,7 +111,7 @@ class DarwinCodexTest(unittest.TestCase):
             (subprocess.CompletedProcess([], 1, 'Scan completed, but failed because the software has been altered.', ''), 'refused'),
             (subprocess.CompletedProcess([], 0, 'unknown result', ''), 'inconclusive'),
             (FileNotFoundError(), 'unavailable'),
-            (subprocess.TimeoutExpired([], 30), 'timed out'),
+            (subprocess.TimeoutExpired([], 90), 'timed out after 90s'),
         ]
         for result, message in policies:
             with (self.subTest(message=message),
@@ -119,11 +119,13 @@ class DarwinCodexTest(unittest.TestCase):
                 self.runner_error(message)
                 self.assertEqual([c.args[0][0] for c in run.call_args_list],
                                  ['/usr/bin/codesign', '/usr/bin/gktool'])
-                self.assertTrue(all(c.args[0][-1] == self.native and c.kwargs['timeout'] == 30
-                                    for c in run.call_args_list))
-        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '', '')) as run:
-            self.runner_error('verification failed')
-            self.assertEqual(run.call_count, 1)
+                self.assertTrue(all(c.args[0][-1] == self.native for c in run.call_args_list))
+                self.assertEqual([c.kwargs['timeout'] for c in run.call_args_list], [30, 90])
+        for code, detail in [(1, ''), (3, 'explicit requirement failed')]:
+            signature = subprocess.CompletedProcess([], code, '', f'{self.native}: {detail}')
+            with patch.object(subprocess, 'run', return_value=signature) as run:
+                self.runner_error(f'verification failed (exit {code}) — codex: {detail}'.rstrip())
+                self.assertEqual(run.call_count, 1)
         self.assertEqual(self.calls.read_text(), '')
 
     def test_acceptance_pins_every_invocation_and_detects_replacement(self):

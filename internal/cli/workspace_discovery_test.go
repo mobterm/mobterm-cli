@@ -63,13 +63,16 @@ func TestLiveTmuxDirectory(t *testing.T) {
 		t.Skip("tmux unavailable")
 	}
 	socket := filepath.Join(t.TempDir(), "test.sock")
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
 	ctx := context.Background()
 	q := workspaceQuery{V: 1, Executable: exe, Socket: socket}
 	query := func() []discoveryPane {
 		t.Helper()
 		v, e := discoverWorkspace(ctx, "tmux.discovery", bytes.NewReader(framed(q)))
 		if e != nil {
-			t.Fatal(e)
+			out, err := exec.Command(exe, "-N", "-S", socket, "list-panes", "-a", "-F", "#{pane_id} #{pane_dead}").CombinedOutput()
+			t.Fatalf("discovery: %v; fixture panes: %q (%v)", e, out, err)
 		}
 		return v["panes"].([]discoveryPane)
 	}
@@ -79,8 +82,9 @@ func TestLiveTmuxDirectory(t *testing.T) {
 	if _, err = os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("discovery created socket")
 	}
-	if err = exec.Command(exe, "-S", socket, "new-session", "-d", "-s", "test").Run(); err != nil {
-		t.Fatal(err)
+	// Keep a live pane independent of user configuration and login shell startup.
+	if out, err := exec.Command(exe, "-f", "/dev/null", "-S", socket, "new-session", "-d", "-s", "test", "sleep", "60").CombinedOutput(); err != nil {
+		t.Fatalf("start tmux fixture: %v (%s)", err, out)
 	}
 	defer exec.Command(exe, "-S", socket, "kill-server").Run()
 	panes := query()

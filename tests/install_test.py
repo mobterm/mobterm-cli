@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline black-box installer tests; all network calls and HOME are isolated."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import io
@@ -1385,11 +1386,32 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
                     print("Native installed package version:", result.stdout.strip())
 
 
+def run_parallel():
+    # Mock installers own separate homes and tool directories. Keep the real
+    # binaries together because they share the user service manager and locks.
+    native = ["test_install_default_service", "test_native_install_directory_alias_lifecycle",
+              "test_real_packages", "test_runtime_reinstall"]
+    names = unittest.defaultTestLoader.getTestCaseNames(InstallerTests)
+    fixtures = [name for name in names if name not in native]
+
+    def run_batch(batch):
+        output = io.StringIO()
+        suite = unittest.TestSuite(InstallerTests(name) for name in batch)
+        result = unittest.TextTestRunner(stream=output, verbosity=2).run(suite)
+        sys.stderr.write(output.getvalue())
+        return result.wasSuccessful()
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        results = list(workers.map(run_batch, [fixtures[i::3] for i in range(3)]))
+    return run_batch(native) and all(results)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path)
     parser.add_argument("--commit")
     parser.add_argument("--version", default=DIST_VERSION, help="expected version of --dist archives")
+    parser.add_argument("--parallel", action="store_true", help="run isolated fixture batches concurrently")
     parser.add_argument("tests", nargs="*", help="optional unittest test names")
     args = parser.parse_args()
     if bool(args.dist) != bool(args.commit):
@@ -1397,4 +1419,8 @@ if __name__ == "__main__":
     DIST = args.dist.resolve() if args.dist else None
     COMMIT = args.commit
     DIST_VERSION = args.version
+    if args.parallel:
+        if args.tests:
+            parser.error("--parallel requires the complete suite")
+        sys.exit(0 if run_parallel() else 1)
     unittest.main(argv=[sys.argv[0], *args.tests], verbosity=2)

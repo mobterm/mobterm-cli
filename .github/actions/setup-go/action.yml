@@ -1,0 +1,42 @@
+name: Set up Go
+description: Restore compiled packages for one toolchain, platform and build mode.
+inputs:
+  workload:
+    description: Build mode or cross-compilation target
+    required: true
+outputs:
+  cache-hit:
+    description: Exact module and build cache hit
+    value: ${{ steps.cache.outputs.cache-hit || steps.restore.outputs.cache-hit || 'false' }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      id: go
+      with:
+        go-version-file: go.mod
+        cache: false
+    # setup-go's default key lets a quick native build fill the cache for
+    # unrelated Race suites, cross-compilers and guest test binaries.
+    - id: key
+      shell: bash
+      env:
+        PREFIX: go-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.workload }}-${{ steps.go.outputs.go-version }}
+        DEPS: ${{ hashFiles('go.mod', 'go.sum') }}
+      run: echo "key=$PREFIX-$DEPS" >> "$GITHUB_OUTPUT"
+    - id: cache
+      if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.go.outputs.GOMODCACHE }}
+          ${{ steps.go.outputs.GOCACHE }}
+        key: ${{ steps.key.outputs.key }}
+    - id: restore
+      if: github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.go.outputs.GOMODCACHE }}
+          ${{ steps.go.outputs.GOCACHE }}
+        key: ${{ steps.key.outputs.key }}

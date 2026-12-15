@@ -42,16 +42,27 @@ def frame(value):
 
 
 class LifecycleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.install_home = None
+        if platform.system() == 'Darwin':
+            # A fresh executable path can stall in dyld before the CLI starts.
+            # Reuse the installation, keeping each test's HOME independent.
+            root = cls.enterClassContext(tempfile.TemporaryDirectory(prefix="mobterm-agent-cli-"))
+            cls.install_home = Path(root) / "install with ' spaces"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mobterm-linux-lifecycle-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.home = self.root / "home with ' spaces"
         self.home.mkdir(mode=0o700)
-        self.binary = self.home / '.local/bin/mobterm-cli'
-        self.binary.parent.mkdir(parents=True)
-        shutil.copyfile(BINARY, self.binary)
-        self.binary.chmod(0o755)
+        self.binary = (self.install_home or self.home) / '.local/bin/mobterm-cli'
+        # The native configuration case deliberately removes the executable.
+        if not self.binary.exists():
+            self.binary.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(BINARY, self.binary)
+            self.binary.chmod(0o755)
         # Allowlist ordinary process settings; never inherit real Agent credentials.
         self.env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL') if key in os.environ}
         self.env.update(HOME=str(self.home), PATH=AGENT_PATH,
@@ -364,7 +375,7 @@ def main():
                 bindir.mkdir(mode=0o700)
                 AGENT_PATH = pin_codex(args.agent_prefix, args.expect_codex_version, AGENT_PATH, bindir)
             except (OSError, ValueError) as error:
-                parser.exit(1, f'Codex preflight stopped: {error}. See README Build and verify.\n')
+                parser.exit(1, f'Codex preflight stopped: {error}. See docs/validation.md.\n')
         env = dict(PATH=AGENT_PATH, HOME=home, CODEX_HOME=home + '/.codex',
                    CLAUDE_CONFIG_DIR=home + '/.claude', DISABLE_UPDATES='1',
                    DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1')

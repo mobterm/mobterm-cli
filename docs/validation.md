@@ -14,7 +14,7 @@ if [ "$(uname -sm)" = "Darwin x86_64" ]; then
   go_timeout=45m
 fi
 go vet ./...
-MOBTERM_REQUIRE_TMUX=1 go test -race -timeout="$go_timeout" -count=1 ./...
+MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race -timeout="$go_timeout" -count=1 ./...
 go build -trimpath -o mobterm-cli .
 ./mobterm-cli version
 ./mobterm-cli --help
@@ -89,10 +89,14 @@ scope must report unresponsive IPC while that lock is still held.
 revision=$(git rev-parse HEAD)
 python3 scripts/package.py --version v0.0.0 --commit "$revision"
 python3 scripts/package.py --verify-only --version v0.0.0 --commit "$revision"
-python3 tests/install_test.py --dist dist --commit "$revision"
+python3 tests/install_test.py --parallel --dist dist --commit "$revision"
 ```
 
 For a versioned rehearsal, pass the same stable version to the packager and the installer suite (`--version vX.Y.Z`). The installer defaults to `v0.0.0`.
+
+`--parallel` runs the isolated installer fixtures in three batches, then
+exercises the native packages and shared service manager serially. Omit
+the flag to run sequentially or select individual tests.
 
 The offline installer suite uses local archives and simulated GitHub API and
 asset responses. The synthetic [repository identity](../testdata/release-repository.json)
@@ -129,7 +133,18 @@ The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request 
 
 The [change planner](../scripts/ci_plan.py) evaluates both sides of a rename and expands Agent, platform and shared input changes. Unknown paths and changes to the workflows or toolchain select full validation. For a push, the comparison starts at a successful ancestor on the same branch whose CI gate recorded code validation. A docs-only or cancelled run cannot establish that baseline. With insufficient history the planner selects full coverage. The stable **CI gate** requires the public scan and the selected checks to succeed.
 
-Use `-short` locally to reproduce the daily Go selection. The unshortened suite exercises the 112,000-entry outbox reopen, real discovery and TLS deadlines and expanded launcher combinations. Both suites use temporary configuration. CI Go summaries show package and individual test timings, skips and failures. The attempt summary distinguishes wall time, job creation offsets, observed creation-to-start waits, and allocated execution time.
+Linux starts [Go checks](../.github/workflows/native.yml) alongside packaging.
+After packaging, each selected Mac runs Go, the [installer](../.github/actions/installer/action.yml)
+and any required Agent checks on one runner. Full validation uses four Mac
+allocations. Integration also requests an Intel Mac for the configuration sample.
+
+Use `-short` locally to reproduce the daily Go selection. The unshortened suite exercises the 112,000-entry outbox reopen, real discovery and TLS deadlines and expanded launcher combinations. Both suites use temporary configuration. Race runs set `GORACE=atexit_sleep_ms=0` to avoid a one-second exit delay in each instrumented child. The [Go setup action](../.github/actions/setup-go/action.yml) separates build caches by platform, toolchain, dependencies and workload. Only the default branch saves them. Each suite runs with `-count=1`.
+
+CI Go summaries show package and individual test timings, skips and failures.
+The attempt summary separates wall time, job creation offsets, runner waits
+and allocated execution time. For a cancelled job without a runner, the
+wait ends at cancellation and contributes no execution time. Rerun summaries
+exclude jobs completed before the current attempt.
 
 A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds all archives once. Every installer and guest job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its target binary. Ubuntu 24.04 amd64 and the guests also feed their package to the Go upgrader and execute the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same full validation with a rehearsal version. Publication requires a stable tag push. Public downloads and end-user Gatekeeper behavior require separate evidence.
 
@@ -145,6 +160,10 @@ limit. Use its actual runner times in the CI attempt summary for cost comparison
 | FreeBSD amd64 | FreeBSD 14.5 VM | Detached fallback and administrator-installed rc.d |
 | FreeBSD arm64 | FreeBSD 15.1 VM | Detached fallback and administrator-installed rc.d |
 | Linux armv7 | [QEMU Cortex-A15](../scripts/ci_armv7.sh), Debian armhf kernel and userspace | Detached fallback without a user manager |
+
+FreeBSD package installation sets `PKG_RWHICH_DATABASE=no` to skip the
+remote file index used by `pkg rwhich`. The guests still refresh the
+package catalogue and install dependencies in a fresh VM.
 
 The [guest harness](../tests/ci_guest.py) verifies the kernel, machine and
 archive digest. It runs the installer under an unprivileged account against
@@ -199,20 +218,25 @@ check with isolated Agent installations:
 
 Use `sample=current` for the fixed reference endpoint. On macOS the selector refuses Codex samples before 0.119.0.
 The harness checks the prefix, package, binary signature and execution policy
-before probing the version. If it reports a mismatched installation, repeat
+before probing the version. It allows 30 seconds for signature and notarization
+verification and 90 seconds for the Gatekeeper scan. A rejection, timeout or
+inconclusive result stops the test. If it reports a mismatched installation, repeat
 with a fresh prefix and the pinned macOS configuration sample. If system
 policy rejects that sample, record the diagnostic and use a host where the
 official sample passes with protections enabled.
 
-The harness uses disposable home/config directories, disables Claude updates
-and nonessential traffic, and uses loopback HTTPS on Linux. These checks use
-no Agent login credentials or real model/APNs requests.
+Each test gets a fresh home and configuration. On macOS the tests reuse one
+temporary CLI installation path to avoid repeated first launches at new
+paths. The harness disables Claude updates and nonessential traffic and uses
+loopback HTTPS on Linux. These checks use no Agent login credentials or real
+model/APNs requests.
 
 ## Agent compatibility
 
-The [validation workflow](../.github/workflows/validation.yml) gives the
-exact Linux asdf probe, minimum/current host samples, macOS configuration sample
-and official OpenCode/Pi host loading commands. To run the adapter contracts:
+The [validation workflow](../.github/workflows/validation.yml) selects the
+samples. The [Agent action](../.github/actions/agent-sample/action.yml) runs
+the Linux asdf probe, macOS configuration checks and official OpenCode/Pi
+host loading commands. Run the adapter contracts locally with these commands.
 
 ```sh
 python3 tests/select_agent_samples_test.py

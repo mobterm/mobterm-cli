@@ -1,0 +1,89 @@
+name: Native CLI checks
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      full:
+        type: boolean
+        required: true
+      integration:
+        type: boolean
+        required: true
+      artifact-id:
+        description: Verified distribution for the combined macOS job
+        type: string
+      version:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ${{ inputs.runner }}
+    env:
+      MOBTERM_REQUIRE_TMUX: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+        id: go
+        with:
+          workload: native-${{ inputs.runner }}-${{ (inputs.full || runner.os == 'Linux') && 'race' || 'plain' }}
+      - name: Verify native runner and Go architecture
+        env:
+          LABEL: ${{ inputs.runner }}
+        run: bash scripts/check-native-runner.sh "$LABEL" --go
+      - name: Ensure live tmux dependency
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          if ! command -v tmux >/dev/null; then
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo apt-get update
+              sudo apt-get install -y tmux
+            elif [[ "$(uname -m)" == x86_64 ]]; then
+              bin=$(mktemp -d "$RUNNER_TEMP/tmux.XXXXXXXX")
+              bash scripts/ci-intel-tmux.sh "$bin"
+              echo "$bin" >> "$GITHUB_PATH"
+              export PATH="$bin:$PATH"
+            else
+              brew install tmux
+            fi
+          fi
+          tmux -V
+      - name: Go suites with test timings
+        shell: bash
+        env:
+          GO_CACHE_HIT: ${{ steps.go.outputs.cache-hit }}
+          RACE: ${{ inputs.full || runner.os == 'Linux' }}
+          SHORT: ${{ !inputs.full && !inputs.integration }}
+          TEST_TIMEOUT: ${{ endsWith(inputs.runner, '-intel') && '45m' || '10m' }}
+        run: |
+          set -o pipefail
+          flags=()
+          if [[ "$RACE" == true ]]; then
+            # The suite also runs the instrumented CLI in many short-lived children.
+            export GORACE=atexit_sleep_ms=0
+            flags+=(-race)
+          fi
+          if [[ "$SHORT" == true ]]; then flags+=(-short); fi
+          go test -count=1 -timeout="$TEST_TIMEOUT" -json "${flags[@]}" ./... | python3 scripts/go-test-report.py
+      - name: Install the verified distribution
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/installer
+        with:
+          artifact-id: ${{ inputs.artifact-id }}
+          version: ${{ inputs.version }}
+          full: ${{ inputs.full }}
+          runner: ${{ inputs.runner }}
+      # Ubuntu 24.04 runs the minimum sample in its dedicated compatibility job.
+      - name: Real minimum Agent sample
+        if: (inputs.full || inputs.integration) && inputs.runner != 'ubuntu-24.04'
+        uses: ./.github/actions/agent-sample
+        with:
+          sample: minimum
+          hosts: ${{ inputs.runner == 'macos-15-intel' }}

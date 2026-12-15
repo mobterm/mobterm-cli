@@ -4,9 +4,14 @@ inputs:
   sample:
     required: true
     description: minimum or current
+  hosts:
+    description: Also exercise the official TUI hosts and the applicable asdf probe
+    default: 'false'
 runs:
   using: composite
   steps:
+    - shell: bash
+      run: go build -trimpath -o mobterm-cli .
     - uses: ./.github/actions/npm-downloads
       with:
         sample: ${{ inputs.sample }}
@@ -40,3 +45,32 @@ runs:
         fi
         python3 tests/linux_lifecycle_test.py --binary ./mobterm-cli "${args[@]}" \
           --expect-codex-version "$CODEX_TEST_VERSION" --expect-claude-version "$CLAUDE_TEST_VERSION" -v
+    - name: Real asdf and Node launcher isolation
+      if: inputs.hosts == 'true' && inputs.sample == 'minimum' && runner.os == 'Linux'
+      shell: bash
+      run: python3 tests/asdf_probe_test.py --binary ./mobterm-cli --work-dir "$RUNNER_TEMP/mobterm-asdf-probe"
+    - name: Install official TUI compatibility endpoints
+      if: inputs.hosts == 'true'
+      env:
+        HOME: ${{ runner.temp }}/mobterm-native-home
+        PI_CODING_AGENT_DIR: ${{ runner.temp }}/mobterm-native-home/pi
+        PI_OFFLINE: '1'
+        PI_SKIP_VERSION_CHECK: '1'
+        OPENCODE_DISABLE_AUTOUPDATE: '1'
+      shell: bash
+      run: |
+        mkdir -p "$HOME" "$PI_CODING_AGENT_DIR"
+        python3 scripts/ci-npm.py install --prefix "$RUNNER_TEMP/mobterm-native-hosts" --no-audit --no-fund \
+          "@opencode/cli@$OPENCODE_TEST_VERSION" "@earendil-works/pi-coding-agent@$PI_TEST_VERSION" \
+          "@earendil-works/chord@$PI_TEST_VERSION" "@earendil-works/pi-agent-core@$PI_TEST_VERSION" \
+          "@earendil-works/pi-ai@$PI_TEST_VERSION" "@earendil-works/pi-codemode@$PI_TEST_VERSION" \
+          "@earendil-works/pi-mcp@$PI_TEST_VERSION" "@earendil-works/pi-tui@$PI_TEST_VERSION"
+    - name: Load generated adapters in official hosts
+      if: inputs.hosts == 'true'
+      shell: bash
+      run: |
+        python3 scripts/test-native-adapters-host.py opencode \
+          "$RUNNER_TEMP/mobterm-native-hosts/node_modules/.bin/opencode" ./mobterm-cli "$OPENCODE_TEST_VERSION"
+        python3 scripts/test-native-adapters-host.py pi \
+          "$RUNNER_TEMP/mobterm-native-hosts/node_modules/.bin/pi" ./mobterm-cli "$PI_TEST_VERSION" \
+          "$RUNNER_TEMP/mobterm-native-hosts/node_modules/@earendil-works/pi-coding-agent"

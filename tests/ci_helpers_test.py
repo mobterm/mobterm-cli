@@ -1,4 +1,4 @@
-"""Regression coverage for CI reports and the registry download retry."""
+"""Regression coverage for CI reports, installer batches and npm downloads."""
 
 from datetime import datetime, timezone
 import io
@@ -10,12 +10,34 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import install_test
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
 class CIHelpers(unittest.TestCase):
+    def test_parallel_installer_runs_every_case_once_and_propagates_failures(self):
+        expected = unittest.defaultTestLoader.getTestCaseNames(install_test.InstallerTests)
+        for failure in (None, "test_bad_checksums", "test_runtime_reinstall"):
+            batches = []
+
+            def run(suite):
+                batch = [test.id().split(".")[-1] for test in suite]
+                batches.append(batch)
+                result = unittest.TestResult()
+                if failure in batch:
+                    result.failures.append((failure, "fixture failure"))
+                return result
+
+            with self.subTest(failure=failure), patch.object(unittest.TextTestRunner, "run", side_effect=run):
+                self.assertEqual(install_test.run_parallel(), failure is None)
+            self.assertCountEqual([case for batch in batches for case in batch], expected)
+            self.assertCountEqual(batches[-1], ["test_install_default_service", "test_native_install_directory_alias_lifecycle",
+                                               "test_real_packages", "test_runtime_reinstall"])
+
     def test_attempt_timing_separates_dependencies_queueing_and_runner_time(self):
         summarize = runpy.run_path(SCRIPTS / "ci_timing.py")["summarize"]
         # Build job from run 47039166260; accompanying partial/cancelled records
@@ -24,7 +46,8 @@ class CIHelpers(unittest.TestCase):
                      runner_id=1000000387, created_at="2026-12-03T04:59:08Z",
                      started_at="2026-12-03T04:59:10Z", completed_at="2026-12-03T05:00:22Z")
         jobs = [build, dict(build, name="stopped", conclusion="cancelled"),
-                dict(build, name="never assigned", conclusion="cancelled", runner_id=0),
+                dict(build, name="never assigned", conclusion="cancelled", runner_id=0, started_at=build["created_at"]),
+                dict(build, name="not selected", conclusion="skipped", runner_id=0),
                 dict(build, name="in progress", status="in_progress", conclusion=None, completed_at=None),
                 dict(build, name="missing creation time", created_at=None),
                 dict(build, name="unknown assignment", runner_id=None)]
@@ -33,11 +56,25 @@ class CIHelpers(unittest.TestCase):
         self.assertIn("Attempt 1: 120s elapsed", summary)
         self.assertIn("| packages / build | success | 1000000387 | 33s | 2s | 72s |", summary)
         self.assertIn("| stopped | cancelled | 1000000387 | 33s | 2s | 72s |", summary)
-        self.assertIn("| never assigned | cancelled | unassigned | 33s | unknown | unknown |", summary)
+        self.assertIn("| never assigned | cancelled | unassigned | 33s | 74s | unknown |", summary)
+        self.assertIn("| not selected | skipped | unassigned | 33s | unknown | unknown |", summary)
         self.assertIn("| unknown assignment | success | unknown | 33s | unknown | unknown |", summary)
         self.assertIn("| in progress | in_progress | 1000000387 | 33s | 2s | unknown |", summary)
         self.assertIn("| missing creation time | success | 1000000387 | unknown | unknown | 72s |", summary)
         self.assertIn("216s across 3 completed allocated jobs", summary)
+
+    def test_rerun_excludes_previous_execution_even_with_new_creation_time(self):
+        summarize = runpy.run_path(SCRIPTS / "ci_timing.py")["summarize"]
+        attempt = dict(run_attempt=2, run_started_at="2026-12-14T06:07:14Z")
+        build = dict(name="build", conclusion="success", runner_id=1,
+                     created_at="2026-12-14T06:07:16Z", started_at="2026-12-14T05:42:33Z",
+                     completed_at="2026-12-14T05:44:26Z")
+        guest = dict(build, name="guest", started_at="2026-12-14T06:07:19Z", completed_at="2026-12-14T06:23:01Z")
+        summary = summarize(attempt, [build, guest], datetime(2026, 12, 14, 6, 23, 27, tzinfo=timezone.utc))
+        self.assertNotIn("| build |", summary)
+        self.assertIn("| guest | success | 1 | 2s | 3s | 942s |", summary)
+        self.assertIn("942s across 1 completed allocated job.", summary)
+        self.assertIn("Excluded 1 job completed before this attempt.", summary)
 
     def test_go_report_keeps_package_and_top_level_times_separate(self):
         events = [
