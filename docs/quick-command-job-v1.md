@@ -100,7 +100,10 @@ systems that purge the entire login cgroup can terminate the worker.
 ## Completion and recovery
 
 The worker drains stdout and stderr and retains the last 4096 combined bytes
-in memory with stream ownership and truncation. It maps the actual wait
+in memory with stream ownership and truncation. During execution a private
+same-user socket can return a [sealed rolling sample](quick-command-result-v1.md#running-output-samples)
+to the Runtime. A missing socket leaves execution and terminal recovery intact.
+The worker maps the actual wait
 status to `succeeded`, `failed`, `signaled`, `timed_out` or `stopped`,
 then commits [result-v1](quick-command-result-v1.md), the original terminal
 identity and notification stage. It releases this job's execution resources

@@ -50,11 +50,27 @@ func integrationPlan(s Store, exe, agent, action string) (string, error) {
 		return "", errDoctorUnsafe
 	}
 	fields := []string{"integrations.v1", target, agent, action}
+	paths, err := integrationPaths(s, exe, agent)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range paths {
+		node, err := doctorNode(path)
+		if err != nil {
+			return "", err
+		}
+		fields = append(fields, path, node)
+	}
+	raw, err := json.Marshal(fields)
+	return nativeDigest(raw), err
+}
+
+func integrationPaths(s Store, exe, agent string) ([]string, error) {
 	var paths []string
 	if agent == "codex" || agent == "claude" {
 		path, err := configPath(agent)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		paths = append(paths, path, filepath.Join(s.Dir, hookTransactionName(agent)), filepath.Join(s.Dir, "hooks-"+agent+".json"))
 		if agent == "codex" {
@@ -64,12 +80,12 @@ func integrationPlan(s Store, exe, agent, action string) (string, error) {
 	if agent != "codex" {
 		path, err := nativeConfigPath(agent)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		paths = append(paths, path, filepath.Join(s.Dir, nativeRecordName(agent)))
 		assets, _, err := renderNativeAssets(s, agent, path, exe, "")
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for name := range assets {
 			paths = append(paths, name)
@@ -79,15 +95,7 @@ func integrationPlan(s Store, exe, agent, action string) (string, error) {
 		}
 	}
 	slices.Sort(paths)
-	for _, path := range slices.Compact(paths) {
-		node, err := doctorNode(path)
-		if err != nil {
-			return "", err
-		}
-		fields = append(fields, path, node)
-	}
-	raw, err := json.Marshal(fields)
-	return nativeDigest(raw), err
+	return slices.Compact(paths), nil
 }
 
 func handleRuntimeIntegration(ctx context.Context, s Store, api API, p Pair, op string, f runtimeIntegrationFrame) (any, error) {
@@ -111,6 +119,9 @@ func handleRuntimeIntegration(ctx context.Context, s Store, api API, p Pair, op 
 	}
 	if err = checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
 		return nil, err
+	}
+	if op == "inspect" {
+		seedAgentWatch(ctx, s, "")
 	}
 	plan, err := integrationPlan(s, exe, f.Agent, f.Action)
 	if err != nil {

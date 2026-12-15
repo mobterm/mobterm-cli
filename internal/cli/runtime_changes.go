@@ -1,0 +1,256 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	runtimeWatchLimit = 32
+	runtimeWatchLease = 90 * time.Second
+)
+
+func runtimeEventsAccepted(r *http.Response) bool {
+	return r != nil && r.StatusCode == http.StatusSwitchingProtocols && slices.Equal(r.Header.Values("X-Mobterm-Events"), []string{"2"})
+}
+
+// The only public shape. A hint has no authority, payload or object identity.
+type runtimeChange struct {
+	V          int    `json:"v"`
+	Type       string `json:"type"`
+	Topic      string `json:"topic"`
+	Pair       string `json:"pair_id"`
+	Generation int64  `json:"grant_generation"`
+}
+
+type runtimeWatchContextKey struct{}
+
+type runtimeWatchID struct {
+	pair, topic, agent string
+	job                quickResultIdentity
+	workspace          runtimeWorkspaceFrame
+}
+
+type runtimeWatch struct {
+	runtimeWatchID
+	capability, binding, jobKeyDigest string
+	generation, stopGeneration        int64
+	digest                            string
+	next, expires                     time.Time
+}
+
+// Only successful, fresh reads from a negotiated connector can renew interest.
+// Keep no request, Pair secret, job key, command or response in the watcher.
+func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result any) {
+	in, ok := ctx.Value(runtimeWatchContextKey{}).(chan runtimeWatch)
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	w := runtimeWatch{capability: q.Capability, generation: g.Envelope.GrantGeneration, stopGeneration: g.Envelope.StopGeneration, binding: accessBinding(g.Pair)}
+	w.pair = g.Pair.PairID
+	switch {
+	case q.workspace != nil && q.Operation == "read" && g.watchDigest != "":
+		w.topic, w.workspace, w.digest = "workspace", *q.workspace, g.watchDigest
+	case q.Operation == "inspect" && (q.doctorFrame != nil || q.integration != nil):
+		w.topic, w.digest = "agents", g.watchDigest
+		if q.doctorFrame != nil {
+			w.agent = q.doctorFrame.Agent
+		}
+	case q.Operation == "inspect" && q.access != nil:
+		w.topic = "access"
+		reply, _ := result.(map[string]any)
+		if reply["mode"] == "unified" {
+			w.digest = runtimeAccessHash([]any{reply["policy_generation"], reply["revision"], reply["enabled"], reply["pi_gate"]})
+		} else if reply["legacy_configuration_known"] == true {
+			w.digest = runtimeAccessHash([]any{reply["legacy_approvals"], reply["legacy_interactions"], reply["legacy_replies"]})
+		}
+	case q.Operation == "status" && q.jobLookup != nil:
+		reply, _ := result.(map[string]any)
+		status, ok := reply["receipt"].(quickJobReply)
+		if !ok || status.State != "running" {
+			return
+		}
+		w.topic, w.job, w.jobKeyDigest = "jobs", status.quickResultIdentity, digest(q.jobLookup.ResultKey)
+		live, _ := reply["live"].(quickResultReceipt)
+		w.digest = "running:" + live.Nonce
+	default:
+		return
+	}
+	w.expires = time.Now().Add(runtimeWatchLease)
+	select {
+	case in <- w:
+	default: // Optional hints must never hold up a receipt.
+	}
+}
+
+// A lease observes only the original local grant and connector incarnation.
+// The relay independently checks current cloud authority before forwarding.
+func (w runtimeWatch) allowed(s Store, key string, connected runtimeRecord) bool {
+	if !time.Now().Before(w.expires) {
+		return false
+	}
+	r, err := readRuntimeRecord(s, key)
+	if err != nil || r.ManualStop || r.ID != connected.ID || r.Installation != connected.Installation ||
+		r.Epoch != connected.Epoch || r.Generation != w.stopGeneration || r.CredentialGeneration != connected.CredentialGeneration {
+		return false
+	}
+	p, err := replyPair(s, w.pair)
+	g := r.Grants[w.pair]
+	return err == nil && p.InstallationID == r.Installation && strings.TrimSuffix(p.APIURL, "/") == r.APIURL &&
+		accessBinding(p) == w.binding && g.Generation == w.generation && g.KeyDigest == digest(p.EncryptionKey) && slices.Contains(g.Capabilities, w.capability)
+}
+
+func (w runtimeWatch) interval() time.Duration {
+	if w.topic == "jobs" {
+		return 2 * time.Second
+	}
+	return 5 * time.Second
+}
+
+type runtimeWatches map[runtimeWatchID]runtimeWatch
+
+func (ws runtimeWatches) add(w runtimeWatch) {
+	now := time.Now()
+	id := w.runtimeWatchID
+	if old, ok := ws[id]; ok && old.generation == w.generation && old.binding == w.binding && old.stopGeneration == w.stopGeneration {
+		if w.digest == "" {
+			w.digest = old.digest
+		}
+		w.next = old.next
+	} else {
+		delete(ws, id)
+		owned := 0
+		for k := range ws {
+			if k.pair == w.pair {
+				owned++
+			}
+		}
+		if len(ws) >= runtimeWatchLimit || owned >= runtimeWatchLimit/2 {
+			return
+		}
+		if w.digest != "" {
+			w.next = now.Add(w.interval())
+		}
+	}
+	ws[id] = w
+}
+
+// One bounded observer per connector. Group a burst by Pair and topic, and
+// rotate expensive directory queries so they cannot monopolize the loop.
+func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtimeRecord) map[runtimeChange]runtimeWatch {
+	changes := map[runtimeChange]runtimeWatch{}
+	now := time.Now()
+	due := slices.SortedFunc(maps.Values(ws), func(a, b runtimeWatch) int {
+		return a.next.Compare(b.next)
+	})
+	directories := map[runtimeWorkspaceFrame]string{}
+	agents := map[string]string{}
+	for _, w := range due {
+		if ctx.Err() != nil {
+			break
+		}
+		id := w.runtimeWatchID
+		if !now.Before(w.expires) {
+			delete(ws, id)
+			continue
+		}
+		if w.next.After(now) {
+			continue
+		}
+		if w.topic == "workspace" && len(directories) > 0 {
+			if _, cached := directories[w.workspace]; !cached {
+				continue
+			}
+		}
+		if !w.allowed(s, key, r) {
+			delete(ws, id)
+			continue
+		}
+		var current string
+		var finished bool
+		switch w.topic {
+		case "workspace":
+			if _, ok := directories[w.workspace]; !ok {
+				directories[w.workspace] = watchDirectory(ctx, s, w.workspace)
+			}
+			current = directories[w.workspace]
+		case "agents":
+			if _, ok := agents[w.agent]; !ok {
+				agents[w.agent] = watchAgentDigest(s, w.agent)
+			}
+			current = agents[w.agent]
+		case "access":
+			current = w.accessDigest(s)
+		case "jobs":
+			current, finished = w.jobDigest(ctx, s)
+		}
+		if current != "" && w.digest != "" && w.digest != current {
+			changes[runtimeChange{1, "changed", w.topic, w.pair, w.generation}] = w
+		}
+		if finished {
+			delete(ws, id)
+			continue
+		}
+		if current != "" {
+			w.digest = current
+		}
+		w.next = now.Add(w.interval())
+		ws[id] = w
+	}
+	return changes
+}
+
+func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeRecord, in <-chan runtimeWatch, c *websocket.Conn) {
+	ws := runtimeWatches{}
+	var tick <-chan time.Time
+	var queue []runtimeChange
+	pending := map[runtimeChange]runtimeWatch{}
+	for {
+		// Keep an idle connector asleep. Additional reads cannot postpone a
+		// scheduled sample. Limit bursts to the negotiated relay's 240/minute.
+		if tick == nil && (len(ws) != 0 || len(queue) != 0) {
+			tick = time.After(time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case w := <-in:
+			ws.add(w)
+		case <-tick:
+			tick = nil
+			for event, w := range ws.poll(ctx, s, key, r) {
+				if _, exists := pending[event]; !exists {
+					if len(queue) >= runtimeWatchLimit {
+						continue
+					}
+					queue = append(queue, event)
+				}
+				pending[event] = w
+			}
+			for range min(len(queue), 4) {
+				event := queue[0]
+				queue = queue[1:]
+				w := pending[event]
+				delete(pending, event)
+				if ctx.Err() != nil || !w.allowed(s, key, r) {
+					continue
+				}
+				raw, _ := json.Marshal(event)
+				write, stop := context.WithTimeout(ctx, runtimeReceiptBudget)
+				err := c.Write(write, websocket.MessageText, raw)
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}
+}

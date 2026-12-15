@@ -55,6 +55,7 @@ func handleRuntimeDoctor(ctx context.Context, s Store, api API, p Pair, op strin
 		if err := checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
 			return nil, err
 		}
+		seedAgentWatch(ctx, s, f.Agent)
 		var result any
 		switch f.Scope {
 		case "agents":

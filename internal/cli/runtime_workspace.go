@@ -133,6 +133,9 @@ func readWorkspacePage(ctx context.Context, s Store, f runtimeWorkspaceFrame) (a
 	if err = runtimeBusinessLocalCheck(ctx, s); err != nil {
 		return nil, err
 	}
+	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok && f.Offset == 0 && ctx.Value(runtimeWatchContextKey{}) != nil {
+		g.watchDigest = runtimeDirectoryDigest(result)
+	}
 	return map[string]any{"v": 1, "offset": f.Offset, "size": len(data), "digest": hash,
 		"data": data[f.Offset:min(f.Offset+workspacePageBytes, len(data))]}, nil
 }

@@ -71,7 +71,14 @@ type quickResultReceipt struct {
 }
 
 func sealQuickResult(key []byte, id quickResultIdentity, p quickResultPlain) (quickResultReceipt, error) {
-	if len(key) != 32 || !id.valid() || !p.valid() {
+	if !p.valid() {
+		return quickResultReceipt{}, errors.New("invalid_result")
+	}
+	return sealQuickPayload(key, id, p.OccurredAt, id.aad(), p)
+}
+
+func sealQuickPayload(key []byte, id quickResultIdentity, occurredAt int64, aad []byte, p any) (quickResultReceipt, error) {
+	if len(key) != 32 || !id.valid() {
 		return quickResultReceipt{}, errors.New("invalid_result")
 	}
 	raw, err := json.Marshal(p)
@@ -90,8 +97,8 @@ func sealQuickResult(key []byte, id quickResultIdentity, p quickResultPlain) (qu
 	if _, err := rand.Read(nonce); err != nil {
 		return quickResultReceipt{}, err
 	}
-	sealed := gcm.Seal(nil, nonce, raw, id.aad())
-	return quickResultReceipt{id, p.OccurredAt, base64.StdEncoding.EncodeToString(nonce),
+	sealed := gcm.Seal(nil, nonce, raw, aad)
+	return quickResultReceipt{id, occurredAt, base64.StdEncoding.EncodeToString(nonce),
 		base64.StdEncoding.EncodeToString(sealed)}, nil
 }
 

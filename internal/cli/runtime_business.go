@@ -198,6 +198,7 @@ func saveRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, j 
 
 type runtimeBusinessGate struct {
 	TrustedLocal bool
+	watchDigest  string
 	Key          string
 	Envelope     runtimeBusinessEnvelope
 	Capability   string
@@ -617,6 +618,9 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	j.Attempts[id] = a
 	if err = saveRuntimeBusinessJournal(s, key, kind, j); err != nil {
 		return nil, errors.New("runtime_receipt_unconfirmed")
+	}
+	if operationErr == nil {
+		registerRuntimeWatch(requestCtx, q, result)
 	}
 	return &out, nil
 }

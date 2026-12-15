@@ -113,7 +113,8 @@ func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecor
 func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, r runtimeRecord, client *http.Client, seen map[string]int64, health *runtimeRelayHealth, api API) runtimeRelayRetry {
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
-	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + r.Connector}}, CompressionMode: websocket.CompressionDisabled})
+	headers := http.Header{"Authorization": {"Bearer " + r.Connector}, "X-Mobterm-Events": {"2"}}
+	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
 	if err != nil {
 		if resp != nil {
@@ -142,6 +143,11 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	}
 	rejectSlot := make(chan struct{}, 1)
 	defer func() { cancel(); workers.Wait() }()
+	if runtimeEventsAccepted(resp) {
+		watches := make(chan runtimeWatch, runtimeWatchLimit)
+		stream = context.WithValue(stream, runtimeWatchContextKey{}, watches)
+		workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })
+	}
 	workers.Add(1)
 	go func() {
 		defer workers.Done()

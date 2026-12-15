@@ -46,6 +46,48 @@ Both messages contain type, runtime_id, installation_id, pair_id, nonce, credent
 
 The host checks the locally granted Pair and its current key, runtime identity and enabled generation before signing. Consumer and connector credentials authenticate distinct roles at the relay. Anyone with the Pair secret can produce a Pair proof. Restart and revocation invalidate cached evidence. A session-supervised recovery acquires the installation lifetime lock and advances the epoch and stop generation before a new proof can be signed. The [synthetic vector](../testdata/runtime-presence-v1.json) contains a request and its matching receipt.
 
+## Optional change hints
+
+The host may include `X-Mobterm-Events: 2` when upgrading
+`GET /runtime/v1/connect/{runtime_id}`. Only a 101 response echoing that
+single value enables host hints on this connection. Without the echo both
+peers continue using the existing presence and business messages.
+
+Each hint is one text frame with exactly these fields.
+
+```json
+{"v":1,"type":"changed","topic":"workspace","pair_id":"pair_example_00001","grant_generation":1}
+```
+
+The positive grant generation belongs to the requesting Pair. The relay
+checks current authority for that Pair and topic before forwarding. The
+message carries no installation ID, job ID, selection, output or digest.
+It cannot prove reachability, confirm a write or grant a read. A subscriber
+requests fresh data through the original authenticated operation.
+
+Only a successful [business read](runtime-business-v1.md) starts or renews
+a host watch. Replaying a cached receipt does not renew it.
+
+| Topic | Read | Observed changes |
+| --- | --- | --- |
+| `workspace` | `workspace.directory/v1` first page | Bound tmux or Herdr directory structure, names and availability |
+| `agents` | `management.doctor/v1` or `management.integrations/v1` inspection | Agent executable and integration file metadata within the inspected scope |
+| `access` | `management.access/v1` inspection | This Pair's local native policy |
+| `jobs` | `quick.result/v1` status for a running job | New combined output or the end of the original running state |
+
+Each watch lasts 90 seconds at most. The host checks local authority before
+sampling and again before sending. It keeps up to 32 watches per connector
+and 16 per Pair. The normal sampling intervals are two seconds for jobs
+and five seconds for other topics. A single observer rotates directory
+queries and combines changes for the same Pair and topic in a sampling pass.
+It queues at most 32 distinct hints and sends up to four per second.
+Terminal activity, scrollback size and Agent status revisions do not count
+as directory changes. Agent checks do not launch version probes.
+
+Hints can be coalesced, delayed or lost. Disconnecting discards watches.
+While a view needs updates, renew with a fresh read before expiry and
+read again after reconnecting. Older peers can continue ordinary reads.
+
 ## Pair retirement
 
 [Local Pair retirement](protocol-v1.md#ssh-diagnostics-and-recovery)

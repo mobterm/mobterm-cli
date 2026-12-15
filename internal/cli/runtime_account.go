@@ -65,6 +65,12 @@ func inspectExistingJob(ctx context.Context, s Store, p Pair, operation string, 
 		reply["error"] = safeCode(err.Error())
 	} else {
 		reply["receipt"] = result
+		if status, ok := result.(quickJobReply); ok && operation == "status" && status.State == "running" {
+			if live, ok := readQuickProgress(ctx, row); ok && checkFreshRuntimeBusinessGrant(ctx, s) == nil {
+				reply["live"] = live
+				reply["server_time"] = time.Now().Unix()
+			}
+		}
 	}
 	return reply, nil
 }

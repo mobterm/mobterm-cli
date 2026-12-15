@@ -21,6 +21,7 @@ type quickOutputTail struct {
 	data         [quickResultTailLimit]byte
 	stream       [quickResultTailLimit]bool
 	offset, used int
+	bytesSeen    int64
 	truncated    bool
 }
 type quickStreamWriter struct {
@@ -33,6 +34,7 @@ func (w quickStreamWriter) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := len(p)
+	t.bytesSeen += int64(n)
 	if len(p) > len(t.data) {
 		p = p[len(p)-len(t.data):]
 		t.truncated = true
@@ -50,6 +52,10 @@ func (w quickStreamWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 func (t *quickOutputTail) snapshot() ([]byte, []byte, bool) {
+	b, mask, truncated, _ := t.snapshotWithCount()
+	return b, mask, truncated
+}
+func (t *quickOutputTail) snapshotWithCount() ([]byte, []byte, bool, int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	b, mask := make([]byte, t.used), make([]byte, (t.used+7)/8)
@@ -60,7 +66,7 @@ func (t *quickOutputTail) snapshot() ([]byte, []byte, bool) {
 			mask[i/8] |= 1 << uint(i%8)
 		}
 	}
-	return b, mask, t.truncated
+	return b, mask, t.truncated, t.bytesSeen
 }
 
 type quickChild struct {
@@ -161,8 +167,11 @@ func quickWorker(s Store, api API) error {
 	raw = nil
 	q.CommandB64 = ""
 	q.ResultKey = ""
+	stopProgress := serveQuickProgress(r, key, &child.tail)
 	result, err := waitQuickChild(context.Background(), s, r, child, time.Duration(q.TimeoutSeconds)*time.Second)
+	stopProgress()
 	if err != nil {
+		clear(key)
 		return err
 	}
 	result.Output, result.StderrMask, result.Truncated = child.tail.snapshot()

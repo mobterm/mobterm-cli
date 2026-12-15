@@ -75,3 +75,39 @@ The [cross-language fixture](../testdata/quick-command-result-v1.json)
 contains public synthetic key material, expected AAD, receipt and decoded
 payload. It exercises alternating streams, binary bytes, truncation and a
 nonzero exit. See the [verification guide](validation.md) to run the fixture tests.
+
+## Running output samples
+
+An authorized [Runtime status read](runtime-business-v1.md#existing-quickcommand-jobs)
+can return the worker's current rolling tail in `live` while the original
+job is running. The outer sample has `v:1`, `installation_id`, `job_id`,
+`command_id`, `request_digest`, integer Unix `occurred_at`, `nonce` and
+`ciphertext`. Use the original job key and the AES-256-GCM and Base64
+rules above. The five AAD lines use a separate purpose with no trailing LF.
+
+```text
+mobterm/quick-command-progress/1
+<installation_id>
+<job_id>
+<command_id>
+<request_digest>
+```
+
+The authenticated JSON contains exactly `state` (`running`), `started_at`,
+`occurred_at`, `truncated`, `output`, `stderr_mask` and `bytes_seen`.
+Both times are Unix seconds. Check the original identity, match the start
+time to the running status and the sample time to the outer `occurred_at`,
+and require `0 < started_at <= occurred_at <= server_time`.
+
+`bytes_seen` is the cumulative byte count across both streams. The output
+has `min(bytes_seen, 4096)` bytes with the same ownership mask as a final
+receipt. `truncated` is true exactly when the count exceeds 4096. Each new
+sample uses a fresh nonce. The worker can reuse an unchanged sealed sample.
+Replace the previous tail when the count advances. Samples can overlap and
+cannot establish completion. Always use the original terminal receipt for
+the final output and exit status.
+
+The [running sample vector](../testdata/quick-command-progress-v1.json)
+uses the public synthetic key and job identity from the
+[result fixture](../testdata/quick-command-result-v1.json), with an
+independent nonce and the progress AAD.

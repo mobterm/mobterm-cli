@@ -22,6 +22,14 @@ The optional encrypted completion notification carries a bounded display name.
 The App authenticates the event against its original Pair and job binding,
 including when multiple configurations have the same display name.
 
+The worker can serve a [running output sample](quick-command-result-v1.md#running-output-samples)
+on a mode-0600 Unix socket inside a private mode-0700 directory. Both ends
+check the peer UID. The Runtime also verifies the original worker PID and
+process birth identity. The socket accepts no commands and returns only a
+bounded sample sealed with the job key and a separate AAD purpose. The worker
+closes the socket on completion. Collection of a dead job can also remove a
+stale socket. Only encrypted replies enter the normal Runtime replay journal.
+
 Notification envelopes expose routing metadata (opaque IDs, event kind, expiry
 and ciphertext length) to the API and APNs. The encrypted payload travels with
 that metadata. Encryption does not hide timing, kind, or traffic volume. Server,
@@ -335,6 +343,13 @@ contains identity, freshness and process generation. Local Pair keys,
 activation state and the current epoch are checked for each proof. A
 bounded nonce cache covers the current epoch and survives reconnects within
 it. The relay cannot sign a receipt. Read the [presence contract](runtime-presence-v1.md).
+
+Negotiated [change hints](runtime-presence-v1.md#optional-change-hints)
+expose the Pair ID, grant generation, topic and timing to the relay. A recent
+authorized read limits the lifetime and scope of local observation. The host
+checks the current Pair, key binding, capability, grant generation and
+Runtime incarnation before sending. Each subsequent read repeats the ordinary
+authorization checks. A hint carries no authority to inspect or execute.
 
 Pair retirement and Runtime enrollment use the same store lock. Enrollment
 rechecks the active Pair at commit. A durable retirement marker prevents a

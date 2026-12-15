@@ -175,4 +175,29 @@ func TestLiveHerdrDirectory(t *testing.T) {
 	if json.Unmarshal(v["snapshot"].(json.RawMessage), &snap) != nil || len(snap.Panes) == 0 || snap.Panes[0].TerminalID == "" || v["server_identity"] == "" {
 		t.Fatal("missing socket or terminal identity")
 	}
+
+	// A visible namespace observes structural changes through the same
+	// restricted projection used for its initial managed directory read.
+	store := Store{Dir: root}
+	if err := store.writeJSON("workspace-tools.json", workspaceTools{Herdr: binary}); err != nil {
+		t.Fatal(err)
+	}
+	frame := runtimeWorkspaceFrame{V: 1, Operation: "herdr.snapshot", Tool: "herdr", Namespace: q.Namespace}
+	prior := watchDirectory(ctx, store, frame)
+	if prior == "" || prior == "unavailable" {
+		t.Fatal("no managed Herdr snapshot")
+	}
+	t.Setenv("HERDR_SESSION", "")
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	first := snap.Panes[0].WorkspaceID
+	for _, args := range [][]string{{"rename", first, "renamed"}, {"create", "--label", "another"}, {"close", first}} {
+		if err := exec.CommandContext(ctx, binary, append([]string{"--session", q.Namespace, "workspace"}, args...)...).Run(); err != nil {
+			t.Fatal(args[0], err)
+		}
+		next := watchDirectory(ctx, store, frame)
+		if next == "" || next == "unavailable" || next == prior {
+			t.Fatal("missing managed Herdr change", args[0])
+		}
+		prior = next
+	}
 }

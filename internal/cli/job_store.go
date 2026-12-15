@@ -154,12 +154,16 @@ func makeQuickJobRoom(s Store, installation string, now int64) error {
 		}
 		if end+int64(quickResultLifetime/time.Second) <= now && now > r.SubmitUntil &&
 			(!quickRunning(r.State) || goneQuickProcess(r.Worker, r.WorkerBirth) && goneQuickProcess(r.Child, r.ChildBirth)) {
+			if quickRunning(r.State) {
+				removeStaleQuickProgress(r)
+			}
 			if err := os.Remove(filepath.Join(s.Dir, file.Name())); err != nil {
 				return errors.New("job_store_failed")
 			}
 			continue
 		}
 		if quickRunning(r.State) && r.Worker != 0 && goneQuickProcess(r.Worker, r.WorkerBirth) && r.Child != 0 && goneQuickProcess(r.Child, r.ChildBirth) {
+			removeStaleQuickProgress(r)
 			r.State = "unknown"
 			r.Worker = 0
 			r.WorkerBirth = ""

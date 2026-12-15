@@ -466,6 +466,11 @@ Use `send` once with the same fields plus the original plan, UUID `operation_id`
 
 ## Directory, account settings and existing jobs
 
+On a negotiated connector, successful reads can start short-lived
+[change hints](runtime-presence-v1.md#optional-change-hints). Hints select
+the topic to refresh. Each read still requires its original explicit grant,
+identity, request authentication and encryption.
+
 ### Workspace directory
 
 `workspace.directory/v1` accepts `read`. The inner frame contains `v:1`,
@@ -503,6 +508,15 @@ The result includes `v:1`, `server_time` and either the native `receipt` or
 an `error` code. Open the encrypted output receipt with the original key.
 A cancel response may still report a running job. Check the original job for
 termination. [New submissions](quick-command-job-v1.md) always use trusted SSH.
+
+Only `status` with `receipt.state` equal to `running` may include a sibling
+`live` field containing a [sealed output sample](quick-command-result-v1.md#running-output-samples).
+It uses the same lookup identity and result key. The status request, native
+`receipt`, `read` and `cancel` schemas are unchanged. An older reader can
+ignore `live`. Its absence is normal on older workers and during handoff or
+shutdown. Rate-limit full output reads to one per five seconds or slower
+while viewing a job, and back off on capacity errors. Each encrypted reply
+uses the ordinary query journal and replay window.
 
 ## Installed service maintenance
 

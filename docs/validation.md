@@ -303,6 +303,17 @@ sensitive data.
 
 ## Remote Runtime
 
+`MOBTERM_REQUIRE_TMUX=1 go test -race ./internal/cli -run '^(TestRuntimeWatch|TestQuickProgress|TestQuickWorkerLiveOutput)' -count=1`
+checks negotiated change hints over a loopback TLS WebSocket and an isolated
+real tmux server, Herdr snapshot projection, installation and policy changes,
+grant loss, bounded subscriptions and a real job's running and final output.
+The query budget test encodes ten minutes of five-second full-tail reads.
+
+With a supported Herdr binary, run
+`MOBTERM_DISCOVERY_TEST_HERDR="$HERDR_BINARY" go test -race ./internal/cli -run '^TestLiveHerdrDirectory$' -count=1`.
+Use an absolute path. The test starts an isolated namespace and checks that
+creating, renaming and closing a workspace each change the managed snapshot.
+
 `go test -race ./internal/cli -run '^TestRuntime(BusinessIndependentWireVector|BoundNotificationAndHumanQuestion|InteractionV2BoundResponses)$' -count=1`
 checks both native interaction versions, signed responses, scope and field
 binding, and retrieval of the original Decision over a loopback TLS WebSocket.

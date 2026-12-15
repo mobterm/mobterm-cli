@@ -1,0 +1,22 @@
+{
+  "aad": "mobterm/quick-command-progress/1\ninstallation_fixture_01\na37e96e0-462c-4eb8-b8b3-127324f662d2\n49aa3979-8b7b-42d2-ae04-7b472781d3c6\na799f830af9b12d4d2b21f81c4f2213c5128e3fb01c7b66b735cc477f823aa0b",
+  "live": {
+    "v": 1,
+    "installation_id": "installation_fixture_01",
+    "job_id": "a37e96e0-462c-4eb8-b8b3-127324f662d2",
+    "command_id": "49aa3979-8b7b-42d2-ae04-7b472781d3c6",
+    "request_digest": "a799f830af9b12d4d2b21f81c4f2213c5128e3fb01c7b66b735cc477f823aa0b",
+    "occurred_at": 1780000001,
+    "nonce": "QEFCQ0RFRkdISUpL",
+    "ciphertext": "mZvdV0dI4iH35mVD9Qp6NR7kfn7EQW5RAyIquvZnz+GpP8uc7onvZBHEJ03+bryvuQPPVWymliu7K+M8F9oY8NQj5IYmqlnfOaIC8fMc3lIoGT64TkY24AKiVUpvIh535qYsqad3JotqPrfIw6+XfvrgMI/Y9FBH9f3S2VWKbuHVehqgdW4K4pYV+pKKIszH5IBx9cRC8qJEO/RxK8c="
+  },
+  "payload": {
+    "state": "running",
+    "started_at": 1780000000,
+    "occurred_at": 1780000001,
+    "truncated": false,
+    "output": "QUVC/wAK",
+    "stderr_mask": "Cg==",
+    "bytes_seen": 6
+  }
+}

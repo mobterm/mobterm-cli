@@ -328,6 +328,14 @@ actions depend on the installed version, current grants and account permissions.
 | Install or update the CLI, start a stopped service, enable supervision or expand access | Trusted SSH or local host administration |
 | Start a new Quick Command or open an interactive terminal | SSH for command submission, direct SSH or Mosh for the terminal |
 
+With compatible versions, a recently viewed workspace directory, Agent
+installation or native access setting can refresh when it changes on the
+host. A running Quick Command can show its latest 4096 bytes of combined
+output. Earlier output can roll off the display. Check the final result
+for completion. Reopen or refresh the view after a connection loss if it
+has not caught up. [Change hints](runtime-presence-v1.md#optional-change-hints)
+are optional and require no extra grant.
+
 After a refusal or identity mismatch, check the pairing and permissions.
 If a change may have reached the host, check the original operation before
 acting again. A lost connection alone cannot confirm an uninstall.
