@@ -173,6 +173,14 @@ See the [Doctor contract](doctor-v1.md).
 
 ### Recover Agent configuration
 
+Use `mobterm-cli status --agents-json` to inspect the current files after
+manual changes. If you removed an integration, install it again with
+`mobterm-cli hooks install --agent NAME`. The same command repairs missing
+parts, including deleted Codex event groups and OpenCode plugin references.
+It keeps unrelated commands in place, including Claude handlers with the
+same matcher. A new Codex notifier is chained and restored on uninstall.
+Review native trust in Codex after installing.
+
 Check the existing integrations with `mobterm-cli hooks reconcile --check --json`.
 For a component requiring attention, run
 `mobterm-cli doctor --scope agent --agent NAME` in the same account and

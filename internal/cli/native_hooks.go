@@ -445,7 +445,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 				return err
 			}
 		}
-		allowMissing := action == "install" || r.Pending == "uninstall" || r.Pending == "install" && !r.ReferenceRequired
+		allowMissing := action == "install" || r.Pending != "install" || !r.ReferenceRequired
 		result, err = editNativePlugin(config, reference, action, owned, allowMissing)
 		if err != nil {
 			return err
@@ -468,7 +468,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 					return err
 				}
 			}
-			if !nativeAllowed(data, exists, file, r.Pending) && !(action == "install" && !exists) {
+			if !nativeAllowed(data, exists, file, r.Pending) && (exists || r.Pending != "") {
 				return errors.New("managed native asset was edited or removed; integration unchanged")
 			}
 		}

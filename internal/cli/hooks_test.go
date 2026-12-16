@@ -191,7 +191,7 @@ func TestClaudeManagedEditsLeaveFileAndRecordUnchanged(t *testing.T) {
 			case "metadata":
 				entry["user_metadata"] = "keep"
 			case "command":
-				command["command"] = "user replacement"
+				command["command"] = command["command"].(string) + " --custom"
 			case "duplicate":
 				hooks["Notification"] = append(hooks["Notification"].([]any), entry)
 			}

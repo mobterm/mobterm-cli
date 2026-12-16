@@ -504,6 +504,13 @@ but require manual review for edits. Claude settings use the same principle for
 the recorded matcher and command handler, including equivalent JSON string
 escapes. Generated adapter scripts retain their byte-level integrity checks.
 
+When a user removes a command or a whole set of groups, explicit installation
+can fill the gaps. If a Codex hook returns to an empty position with saved
+state, Codex still governs its trust and enablement. The installer preserves
+these settings and refuses to shift an active third-party handler away from
+its recorded position. Automatic reconciliation skips fully removed components
+and leaves incomplete components for explicit repair.
+
 Claude 2.1.301 was the October schema reference for tool observations and
 PermissionRequest. Stop records a cycle boundary without completing the run;
 only idle for that still-current stopped cycle completes it. A late prior-cycle

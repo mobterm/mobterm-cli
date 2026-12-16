@@ -126,7 +126,11 @@ func codexStateChange(before, after, beforeJSON, afterJSON []byte, path string, 
 			if prev != nil && !owned && moved && slot.group >= first {
 				return "ownership_ambiguous"
 			}
-			if (next != nil || prev != nil && !owned) && !(owned && willOwn) && !reflect.DeepEqual(oldGroup, newGroup) {
+			// Explicit reinstallation may fill an empty slot. Keep the
+			// native trust and disablement settings intact. Any displaced
+			// live user handler would still require a separate review.
+			filling := !checkEnabled && prev == nil && willOwn
+			if !filling && (next != nil || prev != nil && !owned) && !(owned && willOwn) && !reflect.DeepEqual(oldGroup, newGroup) {
 				return "ownership_ambiguous"
 			}
 			if checkEnabled && (owned || willOwn) {
@@ -315,27 +319,29 @@ func planClassic(r HookRecord, executable string, data, jsonData []byte, file ho
 
 	switch r.Agent {
 	case "codex":
-		expected, e := codexNotifyRecord(r, executable)
+		current, e := currentCodexHooks(data, jsonData, r, executable)
 		if e != nil {
-			var detail *integrationError
-			subject := "ownership_record"
-			if errors.As(e, &detail) && detail.code == "cli_path_changed" {
-				subject = "installation"
+			subject := "hooks_file"
+			if detail, ok := errors.AsType[*integrationError](e); ok {
+				switch detail.code {
+				case "cli_path_changed":
+					subject = "installation"
+				case "config_parse_failed", "managed_semantics_changed":
+					if _, _, _, err := rootNotify(data); err != nil || detail.code == "managed_semantics_changed" {
+						subject = "agent_config"
+					}
+				}
 			}
 			return tx, classicAttention("ownership_conflict").withError(e, subject, "record_invalid")
 		}
-		if !codexOwnedCommands(r, executable) {
-			return tx, classicAttention("ownership_conflict").withDiagnostic("record_invalid", "ownership_record")
+		if current.Agent == "" {
+			return tx, classicResult("skipped", "unmanaged", "unknown")
 		}
-		_, _, argv, parseErr := rootNotify(data)
-		if parseErr != nil {
-			return tx, classicAttention("ownership_conflict").withDiagnostic("config_parse_failed", "agent_config")
-		}
-		if len(argv) == 0 {
+		if current.Managed == "" {
 			return tx, classicAttention("disabled").withDiagnostic("managed_component_removed", "agent_config")
 		}
-		if !reflect.DeepEqual(argv, expected) {
-			return tx, classicAttention("ownership_conflict").withDiagnostic("managed_semantics_changed", "agent_config")
+		if current.CodexNative != r.CodexNative || current.CodexJSON != r.CodexJSON {
+			return tx, classicAttention("disabled").withDiagnostic("managed_component_removed", "hooks_file")
 		}
 		enabled, e := codexNativeEnablement(data)
 		if e != nil {
@@ -356,6 +362,11 @@ func planClassic(r HookRecord, executable string, data, jsonData []byte, file ho
 		}
 		activation = "native_review_required"
 	case "claude":
+		if hooks, err := parseClaudeHooks(data); err == nil {
+			if present, _ := hooks.presence(r); !present {
+				return tx, classicResult("skipped", "unmanaged", "unknown")
+			}
+		}
 		if blocked := claudeHookBlocker(r, executable, data); blocked.Status != "" {
 			return tx, blocked
 		}
@@ -547,9 +558,6 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 	data, primary, err := readHookFile(path)
 	if err != nil {
 		return tx, false, classicAttention("ownership_conflict").withError(err, "agent_config", "config_read_failed")
-	}
-	if !primary.BeforeExists {
-		return tx, false, classicAttention("disabled").withDiagnostic("managed_component_removed", "agent_config")
 	}
 	tx, planned = planClassic(record, executable, data, jsonData, file)
 	tx.Mode, tx.Identity = primary.Mode, primary.Identity

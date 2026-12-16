@@ -198,7 +198,14 @@ recorded supervision opt-outs, maintenance fences and revoked grants survive ado
 | macOS GUI domain available | A persistent plist under the account’s Library/LaunchAgents. It starts at login and reports `login`. |
 | FreeBSD | Detached by default. An administrator can register an rc.d service for a fixed account. |
 | User manager unavailable (including containers and OpenRC without a systemd user manager) | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
+| The account cannot safely write the user service directory or the systemd enable link | The installer starts a detached process. The directory permissions stay unchanged. |
 | Effective UID zero | Runtime returns `unsupported`. Use the nonprivileged installation account. |
+
+If an older installation selected automatic supervision but could not install
+its service definition, a trusted `daemon start` can use the same detached
+fallback after verifying retirement of any prior service. Explicit supervision
+requires a usable manager and service directory. A failed registration or a
+manager timeout after submission requires a status check before another start.
 
 The user installer leaves linger and system configuration to the host administrator.
 The service starts with a restricted environment and revalidates the installation,

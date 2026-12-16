@@ -165,7 +165,7 @@ These two operations require local arguments. They accept no stdin frame.
 On status, `service_level` reports `boot`, `login`, `session` (legacy service)
 or `manual`. Optional `policy_source` records install, explicit enable, disable
 or administrator selection (`install`, `explicit`, `disabled`, `administrator`).
-An older record may omit the source. `service_reason` reports a missing manager,
+An older record may omit the source. `service_reason` reports an unavailable manager or registration directory,
 unconfirmed linger, disabled service or pending administrator registration where
 applicable. Older clients can continue decoding `supervision_mode`.
 
@@ -187,6 +187,10 @@ length followed by one JSON object (at most 4096 bytes) and EOF. Read
 `status` with v=1, api_url and installation_id. Freeze runtime_id, the
 observed stop_generation and a fresh operation_id for a lifecycle mutation.
 A stale operation returns an error. After an uncertain outcome read status.
+In particular, a failed `start` may follow a committed launch. Check the same
+installation, Runtime ID and origin. A verified new run has an advanced
+`stop_generation`, a new `run_epoch`, `manual_stop=false` and a running child.
+Avoid replaying the start while waiting for verification.
 A successful manual stop suppresses ensure until explicit start/restart.
 After scope and generation checks, stop saves this intent before retiring
 any pending session service. If cleanup fails, status reports

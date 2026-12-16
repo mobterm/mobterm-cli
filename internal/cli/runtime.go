@@ -469,20 +469,24 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 		}
 	}
 	adopt := op == "adopt-install"
-	persistent := adopt && runtimeSupervisionBackend(ctx) != "unavailable"
 	if adopt {
 		r.PolicySource = "install"
 		if legacyDisabledSupervision(r) {
 			r.PolicySource = "disabled"
-			persistent = false
-		}
-		if persistent {
+		} else if !r.ManualStop && canRegisterRuntimeService(result.SupervisionBackend) {
 			r.SupervisionRevision = newRuntimeUUID()
+		} else if !r.ManualStop {
+			r.SupervisionRevision = ""
 		}
 	}
-	modeChange := persistent || op == "enable-supervision" && r.SupervisionRevision == "" || op == "disable-supervision" && r.SupervisionRevision != ""
-	if op == "enable-supervision" && runtimeSupervisionBackend(ctx) == "unavailable" {
-		return result, errors.New("runtime_supervision_unavailable")
+	modeChange := adopt && r.SupervisionRevision != "" ||
+		op == "enable-supervision" && r.SupervisionRevision == "" ||
+		op == "disable-supervision" && r.SupervisionRevision != ""
+	if op == "enable-supervision" {
+		backend := runtimeSupervisionBackend(ctx)
+		if backend == "unavailable" || officialInstallPath(binary) && !canRegisterRuntimeService(backend) {
+			return result, errors.New("runtime_supervision_unavailable")
+		}
 	}
 	restart := op == "restart" || modeChange && (live != nil || unresponsive) && !r.ManualStop
 	wantStart := adopt && r.PolicySource != "disabled" && !r.ManualStop || op == "start" || restart || op == "ensure" && !r.ManualStop
@@ -504,8 +508,18 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	if wantStart && r.SupervisionRevision != "" && live == nil && r.Recovery.CooldownUntil > time.Now().Unix() {
 		return result, errors.New("runtime_recovery_cooldown")
 	}
-	if wantStart && r.SupervisionRevision != "" && (live == nil || restart) && runtimeSupervisionBackend(ctx) == "unavailable" {
-		return result, errors.New("runtime_supervision_unavailable")
+	if wantStart && r.SupervisionRevision != "" && (live == nil || restart) && !adopt {
+		backend := runtimeSupervisionBackend(ctx)
+		if op == "start" && live == nil && r.PolicySource == "install" && r.Definition == nil {
+			// A previous installer may have committed its intent before discovering
+			// that the service directory was unavailable. Existing tokens still
+			// go through the normal verified retirement before a detached launch.
+			if !canRegisterRuntimeService(backend) {
+				r.SupervisionRevision = ""
+			}
+		} else if backend == "unavailable" {
+			return result, errors.New("runtime_supervision_unavailable")
+		}
 	}
 	switch {
 	case op == "rotate-connector":

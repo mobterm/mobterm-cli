@@ -94,7 +94,10 @@ func (f hookFileChange) finish() error {
 	return nil
 }
 func (tx hookTransaction) primary() hookFileChange {
-	return hookFileChange{Path: tx.Path, Identity: tx.Identity, Mode: tx.Mode, BeforeExists: tx.BeforeExists, BeforeSHA: tx.BeforeSHA, AfterExists: true, After: tx.After, AfterSHA: tx.AfterSHA}
+	// Removing a surviving hooks.json or a stale record must not recreate
+	// an independently deleted Agent configuration.
+	exists := tx.BeforeExists || tx.Action != "uninstall" || len(tx.After) != 0
+	return hookFileChange{Path: tx.Path, Identity: tx.Identity, Mode: tx.Mode, BeforeExists: tx.BeforeExists, BeforeSHA: tx.BeforeSHA, AfterExists: exists, After: tx.After, AfterSHA: tx.AfterSHA}
 }
 
 func hookTransactionName(agent string) string { return "hooks-" + agent + "-pending.json" }

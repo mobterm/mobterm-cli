@@ -286,7 +286,8 @@ func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = os.WriteFile(path, []byte("notify = [\"my-replacement\"]\n"), 0600); e != nil {
+	edited := bytes.Replace(managed, []byte("--mobterm-chain"), []byte("--custom"), 1)
+	if e = os.WriteFile(path, edited, 0600); e != nil {
 		t.Fatal(e)
 	}
 	blocked := inventoryUninstall(ctx, s, bin, "standard", newRuntimeUUID())
@@ -297,7 +298,7 @@ func TestUninstallHookOwnershipAndCapturedRoot(t *testing.T) {
 	if r.State != "blocked" {
 		t.Fatal(r)
 	}
-	if data, _ := os.ReadFile(path); string(data) != "notify = [\"my-replacement\"]\n" {
+	if data, _ := os.ReadFile(path); !bytes.Equal(data, edited) {
 		t.Fatal("edited hook changed")
 	}
 	// The preview and confirmed removal must both recognize a reformatted
@@ -345,7 +346,7 @@ func TestPartialCleanupRetainsInstallationAndReleasesAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := []byte("notify = [\"other-program\"]\n")
+	changed := bytes.Replace(original, []byte("--mobterm-chain"), []byte("--custom"), 1)
 	if err = os.WriteFile(codex, changed, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -455,5 +456,30 @@ func TestInterruptedPartialOnlyReleasesItsFences(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestUninstallAfterManualHookRemoval(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := t.Context()
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(os.Getenv("HOME"), "profiles", "config.toml")
+	if err := changeClassicHooks(ctx, s, "codex", "install", path, bin, false); err != nil {
+		t.Fatal(err)
+	}
+	replacement := []byte("notify = ['my-replacement']\n")
+	writeLayoutFile(t, path, replacement, 0600)
+	p := inventoryUninstall(ctx, s, bin, "standard", newRuntimeUUID())
+	if len(p.Blockers) != 0 {
+		t.Fatal(p.Blockers)
+	}
+	if r := executeUninstall(ctx, s, bin, confirmUninstall(p)); r.State != "standard_removed" {
+		t.Fatal(r)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(data, replacement) {
+		t.Fatal("lost current notifier")
 	}
 }

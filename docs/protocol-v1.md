@@ -167,8 +167,18 @@ capabilities permit configuration. OpenCode/Pi additionally require
 independent of runtime availability. `state` can be `not_installed` for absence,
 `unsupported` for a completed unsupported probe, or `unknown` for probe failures;
 these never replace `configuration_state`. `loaded` remains `"unknown"`.
-`hooks` reports ownership facts, not live loading or successful delivery.
-Removal remains available without a compatible runtime and enforces ownership.
+For Codex and Claude, `hooks` reports a matching notifier in the parsed
+configuration. Comments and unrelated strings do not count. For OpenCode
+and Pi it reports the owned adapter on disk. Removal remains available
+without a compatible runtime.
+
+Discovery checks the current files on every invocation. A committed ownership
+record alone does not establish an installation. Once all managed components
+are gone, `configuration_state` returns to `not_configured`. Missing components
+alongside surviving ones yield `partial` and allow explicit installation.
+A live interrupted transaction still supplies its own recovery action.
+This uses the existing discovery v1 fields. Older CLIs can still report
+removed native groups as conflicts, so update the CLI to get this behavior.
 
 One Agent failure/timeout does not discard the other results. An overall command
 cancellation/deadline returns a nonzero generic error instead of a discovery
@@ -222,7 +232,7 @@ adapter). Each component carries its `component`, `status`, `reason` and
 | current | current | Owned configuration already matches |
 | available | template_changed | A template update or compatible unfinished transaction is available |
 | updated | updated | Reconciliation completed the on-disk change |
-| skipped | unmanaged / missing_agent / probe_failed / unsupported | No ownership evidence, or the Agent is unavailable or unsupported |
+| skipped | unmanaged / missing_agent / probe_failed / unsupported | No owned component remains, or the Agent is unavailable or unsupported |
 | attention | ownership_conflict / disabled / unsupported / pending_conflict / write_failed | Review this component before continuing |
 
 An Agent can report `partial` when one component is verified and another
@@ -689,12 +699,11 @@ writes. A retry of the same install/uninstall resumes only when configuration an
 ownership match the recorded before/after states; a third state remains a
 conflict. The journal contains configuration hashes, one bounded replacement and
 before/after ownership, is mode 0600, and is deleted only after both commits.
-Read-only discovery/health never completes it. Legacy Codex records can recover
-an exact original notify fragment with matching preserved argv (health exposes
-`uninstall_before_install` because an old record cannot identify the interrupted
-action); old Claude records
-without sufficient before-state evidence remain conflicts. No notifier chain,
-other hook, unknown shape or later edit is silently adopted. Native OpenCode/Pi
+Read-only discovery and health never complete a journal. Restoring a previous
+Codex notifier manually without a pending journal leaves that notifier in
+place. When no other owned commands remain, a new installation starts from
+the current configuration. Old Claude records with insufficient evidence
+for surviving commands still require review. Native OpenCode/Pi
 retain their existing transactions: pending uninstall finishes first; changed
 CLI/assets during pending install may require explicit uninstall before install.
 The App must expose this even when `hooks:false`; disk completion still requires
@@ -703,9 +712,12 @@ an Agent restart and does not prove the running Agent loaded the configuration.
 Codex parses root TOML notify argv, executable and preserved notifier chain;
 Claude checks both UserPromptSubmit and Notification commands, type, timeout 10,
 and the exact `^(permission_prompt|elicitation_dialog|idle_prompt)$` matcher.
-Missing owned entries may be restored by `hooks install`; moved, replaced,
-duplicated or edited entries are refused. OpenCode/Pi check effective roots,
-transaction/ownership, revision 1, rendered asset hash, CLI executable and the
+An explicit `hooks install` can restore missing entries alongside new
+third-party handlers. A replacement Codex notifier becomes the new chained
+notifier and is restored on uninstall. Moved or duplicated Mobterm commands,
+edited handlers still invoking Mobterm and unknown shapes require review.
+OpenCode/Pi check effective roots, transaction, ownership, adapter revision,
+rendered asset hash, CLI executable and the
 OpenCode plugin reference. Their installation still requires an Agent restart;
 no loaded-state inference is made. Unknown configuration is preserved.
 

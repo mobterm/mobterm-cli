@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,7 +9,76 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestRuntimeInstallServiceUnavailable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if canRegisterRuntimeService("unavailable") {
+		t.Fatal("registered a service without a user manager")
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal("missing manager must not create service directories", err)
+	}
+	if platformOS == "freebsd" {
+		return
+	}
+	path, err := runtimeDefinitionPath(newRuntimeUUID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if platformOS == "linux" {
+		path = runtimeEnableLink(path)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if canRegisterRuntimeService("systemd") {
+		t.Fatal("unsafe service directory accepted")
+	}
+
+	// Older installers could persist the automatic policy even though the
+	// definition was never installed. A fresh SSH start can still run locally.
+	s, q, status := runtimeFixture(t, "https://fallback.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.PolicySource, r.SupervisionRevision = "install", newRuntimeUUID()
+	r.ManualStop = true
+	if err := saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := manageRuntime(ctx, s, "stop", q, true); err != nil {
+			t.Error(err)
+		}
+	})
+	if got, err := manageRuntime(t.Context(), s, "ensure", q, true); err != nil || got.State != "stopped" || !got.ManualStop {
+		t.Fatal("automatic ensure lost the manual stop", got, err)
+	}
+	q.OperationID, q.Generation = newRuntimeUUID(), &status.Generation
+	started, err := manageRuntime(t.Context(), s, "start", q, false)
+	if err != nil || started.State != "running" || started.SupervisionMode != "detached" || started.ManualStop || started.PolicySource != "install" {
+		t.Fatal("manual start after unavailable install service", started, err)
+	}
+	observed, err := manageRuntime(t.Context(), s, "status", q, false)
+	if err != nil || observed.Epoch != started.Epoch || observed.Health != "ready" || observed.ServiceLevel != "manual" {
+		t.Fatal("failed to verify local process", observed, err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0775 {
+		t.Fatal("changed user directory permissions", err)
+	}
+}
 
 func TestRuntimeInstallDistinguishesLegacyDisable(t *testing.T) {
 	r := runtimeRecord{V: 1, Generation: 4, Installation: newRuntimeUUID(), ID: newRuntimeUUID(), LastOperation: newRuntimeUUID(), APIURL: "https://fixture.invalid"}

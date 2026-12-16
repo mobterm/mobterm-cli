@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 )
@@ -41,6 +40,7 @@ func (s Store) noteCodexTargetRefusal(ctx context.Context) {
 }
 
 type agentHealth struct {
+	notifyInstalled    bool          // legacy hooks boolean, derived from parsed handlers
 	OwnerRefusalAt     int64         `json:"last_terminal_owner_refusal_at,omitempty"`
 	State              string        `json:"state"`
 	ConfigurationState string        `json:"configuration_state"`
@@ -86,9 +86,6 @@ func hookHealth(s Store, capabilities map[string]any) map[string]agentHealth {
 			if err != nil {
 				h.issue("unknown", "record_read_failed", "all", "reply")
 			} else if managed {
-				if h.ConfigurationState == "not_configured" {
-					h.issue("partial", "native_hooks_missing", "all", "run_state")
-				}
 				h = inspectNativeHook(s, agent, h)
 			} else if h.ConfigurationState == "complete" {
 				h.issue("partial", "reply_adapter_missing", "all", "reply")
@@ -179,77 +176,15 @@ func inspectHook(s Store, agent string) agentHealth {
 		return h
 	}
 	data, config, err := readHookFile(path)
-	if err != nil || !config.BeforeExists {
-		state := "unknown"
-		if err == nil {
-			state = "partial"
-		}
-		h.issue(state, "config_missing_or_unreadable", "all", "all")
+	if err != nil {
+		h.issue("unknown", "config_missing_or_unreadable", "all", "all")
 		return h
 	}
-
-	if agent == "codex" && r.Agent == agent && r.Managed != "" && r.Original != "" && r.CodexNative == "" && r.CodexJSON == "" {
-		start, end, argv, e := rootNotify(data)
-		_, historyErr := codexNotifyRecord(r, "")
-		if historyErr == nil && e == nil && start >= 0 && string(data[start:end]) == r.Original && reflect.DeepEqual(argv, r.Chain) {
-			h.issue("partial", "legacy_operation_incomplete", "agent-turn-complete", "turn_completed")
-			h.RecoveryAction = "uninstall_before_install"
-			return h
-		}
-	}
 	if agent == "codex" {
-		_, _, argv, err := rootNotify(data)
-		localExecutable, _ := os.Executable()
-		expected, recordErr := codexNotifyRecord(r, localExecutable)
-		if recordErr != nil || r.Agent != "codex" {
-			code := "record_invalid"
-			if detail, ok := errors.AsType[*integrationError](recordErr); ok {
-				code = detail.code
-			}
-			h.issue("conflict", code, "agent-turn-complete", "turn_completed")
-			return h
-		}
-		if err != nil {
-			h.issue("modified", "config_parse_failed", "agent-turn-complete", "turn_completed")
-			return h
-		}
-		if len(argv) == 0 {
-			h.issue("partial", "notify_missing", "agent-turn-complete", "turn_completed")
-		} else if !reflect.DeepEqual(argv, expected) {
-			h.issue("conflict", "notify_modified", "agent-turn-complete", "turn_completed")
-		} else if !executableAvailable(argv[0]) {
-			h.issue("partial", "cli_entry_unavailable", "agent-turn-complete", "turn_completed")
-		}
-		if len(r.Chain) > 0 && !executableAvailable(r.Chain[0]) {
-			h.issue("partial", "original_notifier_unavailable", "agent-turn-complete", "turn_completed")
-		}
-		h.RunState, h.MobileApproval = "not_configured", "not_configured"
-		if r.CodexNative != "" || r.CodexJSON != "" {
-			layout, stateCode, err := inspectCodexLayout(data, r, expected[0])
-			if err != nil {
-				code := "ownership_ambiguous"
-				if errors.Is(err, errCodexMixedHooks) {
-					code = "native_hook_sources_mixed"
-				} else if detail, ok := errors.AsType[*integrationError](err); ok {
-					code = detail.code
-				}
-				h.issue("conflict", code, "all", "run_state")
-				h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
-			} else {
-				h.RunState, h.MobileApproval = "configured_unverified", "configured_default_off"
-				h.NativeTrust = "review_required"
-				h.RestartRequired = true
-				if !codexNativeTemplateCurrent(layout, r, expected[0]) {
-					h.issue("partial", "native_hook_migration_required", "all", "run_state")
-				}
-				if enabled, e := codexNativeEnablement(data); e != nil || stateCode != "" && stateCode != "user_disabled" {
-					h.issue("conflict", "native_hook_enablement_unconfirmed", "all", "run_state")
-					h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
-				} else if !enabled || stateCode == "user_disabled" {
-					h.RunState, h.MobileApproval, h.NativeTrust = "disabled_by_configuration", "disabled_by_configuration", "disabled_by_configuration"
-				}
-			}
-		}
+		return inspectCodexHooks(data, r, h)
+	}
+	if !config.BeforeExists {
+		h.issue("not_configured", "ownership_unavailable", "all", "all")
 		return h
 	}
 	executable, err := os.Executable()
@@ -257,6 +192,17 @@ func inspectHook(s Store, agent string) agentHealth {
 		h.issue("unknown", "cli_entry_unavailable", "all", "all")
 		return h
 	}
+	hooks, err := parseClaudeHooks(data)
+	if err != nil {
+		h.issue("modified", "hooks_shape_invalid", "all", "all")
+		return h
+	}
+	present, notify := hooks.presence(r)
+	if !present {
+		h.issue("not_configured", "ownership_unavailable", "all", "all")
+		return h
+	}
+	h.notifyInstalled = notify
 	if blocked := claudeHookBlocker(r, executable, data); blocked.Diagnostic != nil {
 		code, state := blocked.Diagnostic.Code, "conflict"
 		switch code {
@@ -273,12 +219,6 @@ func inspectHook(s Store, agent string) agentHealth {
 	}
 	if !executableAvailable(executable) {
 		h.issue("partial", "cli_entry_unavailable", "all", "all")
-	}
-	var root map[string]json.RawMessage
-	var hooks map[string][]map[string]json.RawMessage
-	if json.Unmarshal(data, &root) != nil || json.Unmarshal(root["hooks"], &hooks) != nil || hooks == nil {
-		h.issue("modified", "hooks_shape_invalid", "all", "all")
-		return h
 	}
 	expectedEvents := map[string]string{"UserPromptSubmit": "turn_completed", "Notification": "turn_completed,needs_input"}
 	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop", "Elicitation"} {
@@ -308,10 +248,7 @@ func inspectHook(s Store, agent string) agentHealth {
 
 		for _, entry := range entries {
 			var commands []map[string]json.RawMessage
-			if json.Unmarshal(entry["hooks"], &commands) != nil {
-				h.issue("unknown", "hooks_shape_invalid", event, expectedEvents[event])
-				continue
-			}
+			_ = json.Unmarshal(entry["hooks"], &commands)
 			for _, cmd := range commands {
 				var text string
 				_ = json.Unmarshal(cmd["command"], &text)
@@ -338,19 +275,76 @@ func inspectHook(s Store, agent string) agentHealth {
 	for event, capability := range expectedEvents {
 		if counts[event] == 0 {
 			h.issue("partial", "event_missing", event, capability)
-			for _, entry := range hooks[event] {
-				var matcher string
-				_ = json.Unmarshal(entry["matcher"], &matcher)
-				if event == "UserPromptSubmit" && matcher == "" || event == "Notification" && matcher == "^(permission_prompt|elicitation_dialog|idle_prompt)$" {
-					h.issue("conflict", "event_ownership_uncertain", event, capability)
-				}
-			}
 		} else if counts[event] > 1 {
 			h.issue("conflict", "event_duplicate", event, capability)
 		}
 	}
 	return h
 }
+
+func inspectCodexHooks(data []byte, record HookRecord, h agentHealth) agentHealth {
+	executable, err := os.Executable()
+	if err != nil {
+		h.issue("unknown", "cli_entry_unavailable", "all", "all")
+		return h
+	}
+	jsonData, _, err := readHookFile(filepath.Join(filepath.Dir(record.Path), "hooks.json"))
+	if err != nil {
+		h.issue("unknown", "config_missing_or_unreadable", "all", "all")
+		return h
+	}
+	r, err := currentCodexHooks(data, jsonData, record, executable)
+	if err == nil && r.Agent == "" {
+		h.issue("not_configured", "ownership_unavailable", "all", "all")
+		return h
+	}
+	h.notifyInstalled = r.Managed != ""
+	h.RunState, h.MobileApproval = "not_configured", "not_configured"
+	var layout, stateCode string
+	native := r.CodexNative != "" || r.CodexJSON != ""
+	if err == nil && native {
+		layout, stateCode, err = inspectCodexLayout(data, jsonData, r, executable)
+	}
+	if err != nil {
+		code := "ownership_ambiguous"
+		if errors.Is(err, errCodexMixedHooks) {
+			code = "native_hook_sources_mixed"
+		} else if detail, ok := errors.AsType[*integrationError](err); ok {
+			code = detail.code
+		}
+		h.issue("conflict", code, "all", "run_state")
+		h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
+		return h
+	}
+	if !h.notifyInstalled {
+		h.issue("partial", "notify_missing", "agent-turn-complete", "turn_completed")
+	} else if !executableAvailable(executable) {
+		h.issue("partial", "cli_entry_unavailable", "agent-turn-complete", "turn_completed")
+	}
+	if len(r.Chain) > 0 && !executableAvailable(r.Chain[0]) {
+		h.issue("partial", "original_notifier_unavailable", "agent-turn-complete", "turn_completed")
+	}
+	if !native {
+		if record.CodexNative != "" || record.CodexJSON != "" {
+			h.issue("partial", "native_hooks_missing", "all", "run_state")
+		}
+		return h
+	}
+	h.RunState, h.MobileApproval = "configured_unverified", "configured_default_off"
+	h.NativeTrust = "review_required"
+	h.RestartRequired = true
+	if !codexNativeTemplateCurrent(layout, r, executable) {
+		h.issue("partial", "native_hook_migration_required", "all", "run_state")
+	}
+	if enabled, e := codexNativeEnablement(data); e != nil || stateCode != "" && stateCode != "user_disabled" {
+		h.issue("conflict", "native_hook_enablement_unconfirmed", "all", "run_state")
+		h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
+	} else if !enabled || stateCode == "user_disabled" {
+		h.RunState, h.MobileApproval, h.NativeTrust = "disabled_by_configuration", "disabled_by_configuration", "disabled_by_configuration"
+	}
+	return h
+}
+
 func looksManagedClaude(command, owned string) bool {
 	if command == "" {
 		return false
@@ -368,6 +362,8 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 		h.issue(state, "ownership_unavailable", "all", "all")
 		return h
 	}
+	before := h
+	present := false
 	h.RestartRequired = true
 	if nativeValidateRecord(s, r, agent) != nil {
 		h.issue("conflict", "ownership_invalid", "all", "all")
@@ -387,7 +383,7 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 		h.issue("partial", "installation_incomplete", "all", "all")
 	}
 	if r.Revision != nativeAdapterRevision {
-		h.issue("modified", "adapter_revision_changed", "all", "all")
+		h.issue("partial", "adapter_revision_changed", "all", "all")
 	}
 	if !executableAvailable(r.Executable) {
 		h.issue("partial", "cli_entry_unavailable", "all", "all")
@@ -408,23 +404,28 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 			h.RecoveryAction = "uninstall_before_install"
 		}
 		b, exists, _, err := nativeRead(path)
+		present = present || exists
 		if err != nil {
 			h.issue("unknown", "asset_unreadable", "all", capability)
 		} else if !exists {
 			h.issue("partial", "asset_missing", "all", capability)
-		} else if nativeDigest(b) != file.SHA || !bytes.Equal(b, files[path]) {
+		} else if nativeDigest(b) != file.SHA {
 			if r.Pending != "" && !nativeAllowed(b, exists, file, r.Pending) {
 				h.RecoveryAction = "review_conflict"
 			}
 			h.issue("modified", "asset_modified", "all", capability)
+		} else if !bytes.Equal(b, files[path]) {
+			h.issue("partial", "adapter_revision_changed", "all", capability)
 		}
 	}
 	if agent == "opencode" {
 		b, config, err := readHookFile(r.Path)
-		if err != nil || !config.BeforeExists {
+		if err != nil {
+			h.issue("unknown", "config_missing_or_unreadable", "all", capability)
+		} else if !config.BeforeExists {
 			h.issue("partial", "plugin_reference_missing", "all", capability)
 		} else if _, err = editNativePlugin(b, r.Reference, "install", true, false); err != nil {
-			if strings.HasPrefix(err.Error(), "managed plugin reference removed") {
+			if errors.Is(err, errNativeReferenceRemoved) {
 				h.issue("partial", "plugin_reference_missing", "all", capability)
 			} else {
 				h.issue("conflict", "plugin_reference_modified", "all", capability)
@@ -432,7 +433,18 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 					h.RecoveryAction = "review_conflict"
 				}
 			}
+		} else {
+			present = true
 		}
+	}
+	if !present && r.Pending == "" && h.ConfigurationState == "partial" && (agent != "claude" || before.ConfigurationState == "not_configured") {
+		if before.ConfigurationState != "not_configured" {
+			before.issue("not_configured", "ownership_unavailable", "all", "all")
+		}
+		return before
+	}
+	if agent == "claude" && before.ConfigurationState == "not_configured" {
+		h.issue("partial", "native_hooks_missing", "all", "run_state")
 	}
 	return h
 }

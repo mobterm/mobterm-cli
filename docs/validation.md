@@ -44,6 +44,7 @@ describes the separate evidence needed for a live native action.
 Run the focused ownership checks from the repository root:
 
 ```sh
+go test -race ./internal/cli -run 'Test(HooksAfterManual|DiscoveryUsesParsedNotifier|CodexRepairKeepsNativeState|UninstallAfterManualHookRemoval|ManagedHookChangeKeepsOriginalReceipt)' -count=1
 go test ./internal/cli -run 'Test(CodexOwnershipAfterFormatting|CodexTOMLUpgradePreservesSourceAndOrder|CodexHandlerExecutionScopeAndTrust|CodexJSONUpdatesOnlyOwnedGroup|ClaudeEquivalentEncodingKeepsUserBytes|CurrentAdapterPreservesPostInstallSettings|UninstallHookOwnershipAndCapturedRoot)$'
 go test -race ./internal/cli -run 'Test(CodexMoved|OwnershipRecordFieldAliases|ClaudeStatusAndCheck|ClassicPlanChecksExistingLocks)'
 go test -race ./internal/cli -run 'Test(UserConfig|CodexLayoutMaintainsLinkedHooksJSON|PartialCleanupRetainsInstallation|InterruptedPartialOnlyReleasesItsFences)' -count=1

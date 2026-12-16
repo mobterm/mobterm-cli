@@ -57,9 +57,13 @@ func TestStructuredClaudeHealthAndSafeRepair(t *testing.T) {
 				t.Fatal("broken hook reported complete", h)
 			}
 			err := changeHooks(context.Background(), s, "claude", "install", path, exe, false)
-			if change == "missing" {
+			if change == "missing" || change == "command" {
 				if err != nil {
 					t.Fatal(err)
+				}
+				after, _ := os.ReadFile(path)
+				if change == "command" && !bytes.Contains(after, []byte("user replacement")) {
+					t.Fatal("user hook lost during repair")
 				}
 				if h = inspectHook(s, "claude"); h.State != "complete" {
 					t.Fatal(h)
@@ -146,7 +150,11 @@ func TestStructuredNativeAssetsAndRepair(t *testing.T) {
 			for path := range r.Files {
 				b, _ := os.ReadFile(path)
 				_ = os.Remove(path)
-				if h := inspectHook(s, agent); h.State != "partial" {
+				want := "partial"
+				if agent == "pi" {
+					want = "not_configured"
+				}
+				if h := inspectHook(s, agent); h.State != want {
 					t.Fatal("missing asset ignored", h)
 				}
 				if err := changeNativeHooks(context.Background(), s, agent, "install", "", exe, false); err != nil {

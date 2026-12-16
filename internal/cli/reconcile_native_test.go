@@ -118,7 +118,7 @@ func TestReconcileNativeOwnedOldAssetsAndIdempotence(t *testing.T) {
 
 func TestReconcileNativePreservesDeletedAndEditedConfiguration(t *testing.T) {
 	for _, test := range []struct{ agent, change, reason string }{
-		{"pi", "delete asset", "disabled"}, {"claude", "delete asset", "disabled"},
+		{"pi", "delete asset", "unmanaged"}, {"claude", "delete asset", "disabled"},
 		{"pi", "edit asset", "ownership_conflict"}, {"opencode", "delete reference", "disabled"},
 		{"opencode", "replace reference", "ownership_conflict"}, {"opencode", "change root", "ownership_conflict"},
 	} {
@@ -154,7 +154,11 @@ func TestReconcileNativePreservesDeletedAndEditedConfiguration(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, check := range []bool{true, false} {
-				if result := f.run(check); result.Status != "attention" || result.Reason != test.reason {
+				want := "attention"
+				if test.reason == "unmanaged" {
+					want = "skipped"
+				}
+				if result := f.run(check); result.Status != want || result.Reason != test.reason {
 					t.Fatal(result)
 				}
 			}
@@ -293,7 +297,7 @@ func TestReconcileNativeRechecksAfterStoreLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
-	if got := <-result; got.Reason != "disabled" {
+	if got := <-result; got.Reason != "unmanaged" {
 		t.Fatal(got)
 	}
 	if _, err = os.Lstat(f.path); !os.IsNotExist(err) {

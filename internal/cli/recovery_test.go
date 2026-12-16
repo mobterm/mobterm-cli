@@ -350,25 +350,17 @@ func TestClassicJournalConflictNeverOverwrites(t *testing.T) {
 		}
 	}
 }
-func TestLegacyCodexOriginalEvidenceAndClaudeUncertainOwnership(t *testing.T) {
+func TestClassicOriginalRestoredBeforeRecordRemoval(t *testing.T) {
 	for _, agent := range []string{"codex", "claude"} {
 		t.Run(agent, func(t *testing.T) {
 			s, path, original, _, record := classicFixture(t, agent)
 			_ = s.writeJSON("hooks-"+agent+".json", record)
 			_ = os.WriteFile(path, original, 0600)
 
-			if agent == "codex" {
-				if h := inspectHook(s, agent); h.RecoveryAction != "uninstall_before_install" {
-					t.Fatal("legacy safe cleanup hidden", h)
-				}
+			if h := inspectHook(s, agent); h.ConfigurationState != "not_configured" || h.RecoveryAction != "" {
+				t.Fatal("restored user configuration is not an incomplete operation", h)
 			}
 			err := changeHooks(context.Background(), s, agent, "install", path, "/bin/mobterm-cli", false)
-			if agent == "claude" {
-				if err == nil {
-					t.Fatal("unproven old ownership adopted")
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +369,7 @@ func TestLegacyCodexOriginalEvidenceAndClaudeUncertainOwnership(t *testing.T) {
 			}
 			current, _ := os.ReadFile(path)
 			if !bytes.Equal(current, original) {
-				t.Fatal("original notify lost")
+				t.Fatal("original user configuration lost")
 			}
 			// Legacy uninstall already restored configuration but retained the record.
 			_ = s.writeJSON("hooks-"+agent+".json", record)

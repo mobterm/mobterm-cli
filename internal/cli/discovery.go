@@ -1,9 +1,6 @@
 package cli
 
-import (
-	"context"
-	"strings"
-)
+import "context"
 
 // agentDiagnostics only probes isolated runtimes and reads owned hook configuration.
 // It must never initialize installation identity or access pairs, outbox or API.
@@ -52,20 +49,13 @@ func agentDiagnostics(ctx context.Context, s Store) map[string]any {
 			capability["version_rejection"] = probe.reason
 		}
 	}
-	installed := map[string]bool{}
-	for _, agent := range []string{"codex", "claude"} {
-		installed[agent] = false
-		var r HookRecord
-		if s.readJSON("hooks-"+agent+".json", &r) == nil {
-			b, _, e := readHookFile(r.Path)
-			installed[agent] = e == nil && strings.Contains(string(b), r.Managed)
-		}
-	}
+	health := hookHealth(s, capabilities)
+	installed := map[string]bool{"codex": health["codex"].notifyInstalled, "claude": health["claude"].notifyInstalled}
 	for _, agent := range []string{"opencode", "pi"} {
 		installed[agent] = nativeHooksInstalled(s, agent)
 	}
 	result["hooks"] = installed
-	result["health"] = hookHealth(s, capabilities)
+	result["health"] = health
 	return result
 }
 

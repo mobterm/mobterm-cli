@@ -145,22 +145,34 @@ func updateCodexGroups(data []byte, previous, target string) ([]byte, error) {
 	return result, nil
 }
 
+func codexJSONDocument(data []byte) (map[string]any, error) {
+	if data == nil {
+		return nil, nil
+	}
+	if _, _, err := parseCodexJSON(data); err != nil {
+		return nil, diagnosticError("config_parse_failed", err)
+	}
+	var root map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil {
+		return nil, diagnosticError("config_parse_failed", err)
+	}
+	return root, nil
+}
+
 // Trust state is stored under hooks.state even for JSON definitions. It is not
 // an inline event source and must never be moved or granted by the installer.
 func selectCodexHookLayout(remaining map[string]any, cleanJSON []byte, previous HookRecord, executable string) (string, error) {
 	if err := checkCodexNativeCommands(remaining, executable); err != nil {
 		return "", err
 	}
-	var jsonRoot map[string]any
-	if len(cleanJSON) > 0 {
-		decoder := json.NewDecoder(bytes.NewReader(cleanJSON))
-		decoder.UseNumber()
-		if decoder.Decode(&jsonRoot) != nil {
-			return "", diagnosticError("config_parse_failed", errors.New("invalid Codex hooks JSON"))
-		}
-		if err := checkCodexNativeCommands(jsonRoot, executable); err != nil {
-			return "", err
-		}
+	jsonRoot, err := codexJSONDocument(cleanJSON)
+	if err != nil {
+		return "", err
+	}
+	if err := checkCodexNativeCommands(jsonRoot, executable); err != nil {
+		return "", err
 	}
 	hasEvents := func(root map[string]any) bool {
 		hooks, _ := root["hooks"].(map[string]any)
@@ -192,16 +204,9 @@ func codexSourceLookupError(lookupErr error, data, jsonData []byte, r HookRecord
 	if err != nil {
 		return err
 	}
-	if _, _, err := parseCodexJSON(jsonData); err != nil {
-		return diagnosticError("config_parse_failed", err)
-	}
-	var jsonRoot map[string]any
-	if jsonData != nil {
-		decoder := json.NewDecoder(bytes.NewReader(jsonData))
-		decoder.UseNumber()
-		if err := decoder.Decode(&jsonRoot); err != nil {
-			return diagnosticError("config_parse_failed", err)
-		}
+	jsonRoot, err := codexJSONDocument(jsonData)
+	if err != nil {
+		return err
 	}
 	origin, alternate := tomlRoot, jsonRoot
 	if r.CodexJSON != "" {
@@ -253,14 +258,101 @@ func codexHookRemainders(data, jsonData []byte, r HookRecord, executable string)
 	return remaining, cleanJSON, nil
 }
 
-func inspectCodexLayout(data []byte, r HookRecord, executable string) (string, string, error) {
-	if !codexOwnedCommands(r, executable) {
-		return "", "", diagnosticError("record_invalid", errors.New("invalid Codex native ownership"))
+// Keep only commands still present in the recorded source. An explicit
+// install can fill holes without taking over a replacement or discarding
+// sibling user hooks. Reconciliation deliberately requires the full record.
+func currentCodexHooks(data, jsonData []byte, r HookRecord, executable string) (HookRecord, error) {
+	if r.Agent == "" && r.Managed == "" {
+		return r, nil
 	}
-	jsonData, _, err := readHookFile(filepath.Join(filepath.Dir(r.Path), "hooks.json"))
+	expected, err := codexNotifyRecord(r, "")
+	if err != nil || r.Agent != "codex" || !codexOwnedCommands(r, expected[0]) {
+		return HookRecord{}, diagnosticError("record_invalid", errors.New("invalid Codex ownership"))
+	}
+	_, _, argv, err := rootNotify(data)
 	if err != nil {
-		return "", "", err
+		return HookRecord{}, diagnosticError("config_parse_failed", err)
 	}
+	if !reflect.DeepEqual(argv, expected) {
+		if recursiveNotify(argv, expected[0]) || recursiveNotify(argv, executable) {
+			return HookRecord{}, diagnosticError("managed_semantics_changed", errors.New("managed Codex notify changed"))
+		}
+		r.Managed = ""
+		if len(argv) > 0 || data == nil {
+			// A replaced notifier or deleted configuration supersedes the old chain.
+			r.Original, r.Chain = "", nil
+		}
+	}
+	if r.CodexNative != "" || r.CodexJSON != "" {
+		r, err = currentCodexGroups(data, jsonData, r, expected[0])
+		if err != nil {
+			return r, err
+		}
+	}
+	if r.Managed == "" && r.CodexNative == "" && r.CodexJSON == "" {
+		return HookRecord{}, nil
+	}
+	if executable != expected[0] {
+		return r, diagnosticError("cli_path_changed", errors.New("installed Codex commands use a different CLI"))
+	}
+	return r, nil
+}
+
+func currentCodexGroups(data, jsonData []byte, r HookRecord, executable string) (HookRecord, error) {
+	source, _, err := codexNativeRemainder(data, "")
+	if err != nil {
+		return r, err
+	}
+	other, err := codexJSONDocument(jsonData)
+	if err != nil {
+		return r, err
+	}
+	if r.CodexJSON != "" {
+		source, other = other, source
+	}
+	if err := checkCodexNativeCommands(other, executable); err != nil {
+		missing := diagnosticError("managed_component_removed", errors.New("Codex native hooks missing"))
+		return r, codexSourceLookupError(missing, data, jsonData, r, executable)
+	}
+	expected, _ := codexRecordEvents(r)
+	present := make(map[string]any)
+	ambiguous := false
+	err = visitCodexNativeCommands(source, executable, func(event string, group any) {
+		groups, _ := expected[event].([]any)
+		if len(groups) != 1 || present[event] != nil || !reflect.DeepEqual(groups[0], group) {
+			ambiguous = true
+			return
+		}
+		present[event] = groups
+	})
+	if err != nil {
+		return r, err
+	}
+	if ambiguous {
+		return r, diagnosticError("ownership_ambiguous", errors.New("duplicate or edited Codex command"))
+	}
+	switch {
+	case len(present) == len(expected):
+		return r, nil
+	case len(present) == 0:
+		r.CodexNative, r.CodexJSON = "", ""
+	case r.CodexJSON != "":
+		raw, err := json.Marshal(present)
+		if err != nil {
+			return r, err
+		}
+		r.CodexJSON = string(raw)
+	default:
+		raw, err := toml.Marshal(map[string]any{"hooks": present})
+		if err != nil {
+			return r, err
+		}
+		r.CodexNative = string(raw)
+	}
+	return r, nil
+}
+
+func inspectCodexLayout(data, jsonData []byte, r HookRecord, executable string) (string, string, error) {
 	remaining, cleanJSON, err := codexHookRemainders(data, jsonData, r, executable)
 	if err != nil {
 		return "", "", err
@@ -272,14 +364,22 @@ func inspectCodexLayout(data []byte, r HookRecord, executable string) (string, s
 func editCodexLayout(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, *hookFileChange, error) {
 	// Removing a TOML-only record needs no access to unrelated JSON hooks.
 	if action == "uninstall" && r.CodexJSON == "" {
-		result, record, err := editCodexWithNative(data, action, path, executable, r, false)
+		current, err := currentCodexHooks(data, nil, r, executable)
+		if err != nil {
+			return nil, r, nil, err
+		}
+		result, record, err := editCodexWithNative(data, action, path, executable, current, false)
 		return result, record, nil, err
 	}
 	jsonData, file, err := readHookFile(filepath.Join(filepath.Dir(path), "hooks.json"))
 	if err != nil {
 		return nil, r, nil, err
 	}
-	return renderCodexLayout(data, jsonData, file, action, path, executable, r)
+	current, err := currentCodexHooks(data, jsonData, r, executable)
+	if err != nil {
+		return nil, r, nil, err
+	}
+	return renderCodexLayout(data, jsonData, file, action, path, executable, current)
 }
 
 func renderCodexLayout(data, jsonData []byte, file hookFileChange, action, path, executable string, r HookRecord) ([]byte, HookRecord, *hookFileChange, error) {

@@ -178,10 +178,10 @@ var errNativeReferenceRemoved = errors.New("managed plugin reference removed; co
 
 func editNativePlugin(data []byte, reference, action string, owned, pending bool) ([]byte, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
+		if owned && !pending {
+			return nil, errNativeReferenceRemoved
+		}
 		if action == "uninstall" {
-			if owned && !pending {
-				return nil, errNativeReferenceRemoved
-			}
 			return data, nil
 		}
 		data = []byte("{}\n")

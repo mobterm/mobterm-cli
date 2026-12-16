@@ -64,10 +64,37 @@ func TestManagedHookChangeKeepsOriginalReceipt(t *testing.T) {
 			if result.State != "completed" || result.Receipt == nil || (*result.Receipt)["ok"] != true {
 				t.Fatalf("%s %s %v", agent, action, result)
 			}
+			// A completed request stays idempotent even if the operator
+			// subsequently removes the integration outside this channel.
+			manual := agent == "codex" && action == "install"
+			path, _ := configPath("codex")
+			jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
+			if manual {
+				if err := os.Remove(jsonPath); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, op := range []string{"status", "send"} {
 				again := call(op, f).(managementResult[map[string]any])
 				if !bytes.Equal(resultBytes(t, result), resultBytes(t, again)) {
 					t.Fatal("original receipt changed", agent, action)
+				}
+			}
+			if manual {
+				if _, err := os.Stat(jsonPath); !os.IsNotExist(err) {
+					t.Fatal("receipt lookup repeated the installation")
+				}
+				repair := runtimeIntegrationFrame{V: 1, Agent: agent, Action: "install"}
+				preview := call("inspect", repair).(map[string]any)
+				health := preview["discovery"].(map[string]any)["health"].(map[string]agentHealth)[agent]
+				if health.ConfigurationState != "partial" || health.RecoveryAction != "" {
+					t.Fatal("live inspection used a previous receipt", health)
+				}
+				repair.Plan = preview["plan"].(string)
+				repair.ID, repair.Expires = newRuntimeUUID(), time.Now().Unix()+25
+				got := call("send", repair).(managementResult[map[string]any])
+				if got.Receipt == nil || (*got.Receipt)["ok"] != true || inspectHook(s, agent).ConfigurationState != "complete" {
+					t.Fatal("confirmed repair failed")
 				}
 			}
 		}

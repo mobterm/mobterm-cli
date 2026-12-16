@@ -273,18 +273,6 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 		previous := record
 		before = &previous
 	}
-	// An old Codex record can prove the original notify fragment. Treat it as
-	// an unfinished operation only when the exact original fragment and argv
-	// agree; unrelated content is retained. Claude's old records lack this proof.
-	legacyRestored := false
-	if agent == "codex" && record.Managed != "" && record.Original != "" && record.CodexNative == "" && record.CodexJSON == "" {
-		start, end, argv, e := rootNotify(data)
-		_, historyErr := codexNotifyRecord(record, executable)
-		legacyRestored = historyErr == nil && e == nil && start >= 0 && string(data[start:end]) == record.Original && reflect.DeepEqual(argv, record.Chain)
-		if legacyRestored {
-			record = HookRecord{}
-		}
-	}
 	var result []byte
 	var jsonFile *hookFileChange
 	if agent == "codex" {
@@ -298,7 +286,7 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if err = confirmed.verify(before, &primary, jsonFile); err != nil {
 		return err
 	}
-	if bytes.Equal(result, data) && (jsonFile == nil || !jsonFile.changed()) && !(action == "uninstall" && before != nil && legacyRestored) {
+	if bytes.Equal(result, data) && (jsonFile == nil || !jsonFile.changed()) && !(action == "uninstall" && before != nil) {
 		return nil
 	}
 	if len(result) > 2*1024*1024 {
@@ -528,10 +516,14 @@ func editCodex(data []byte, action, path, executable string, r HookRecord) ([]by
 		if start >= 0 || action != "install" {
 			return nil, r, diagnosticError("managed_semantics_changed", errors.New("managed Codex notify changed; configuration unchanged"))
 		}
-		chain = r.Chain // explicit install may restore a deleted wrapper
 	}
 	if action == "uninstall" {
 		return data, r, nil
+	}
+	if start < 0 && r.Original != "" {
+		// A deleted wrapper can be repaired while the rest of the
+		// integration still exists. Fresh installations have no chain.
+		chain = r.Chain
 	}
 	if recursiveNotify(chain, executable) {
 		return nil, r, errors.New("refusing recursive notify wrapper")
@@ -620,39 +612,82 @@ func matchesClaudeEntry(entry, cmd map[string]json.RawMessage, recorded string) 
 
 var errClaudeHookMissing = errors.New("managed Claude hook was edited or removed; config left unchanged")
 
-func editClaude(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, error) {
-	if r.Managed == "" && len(r.ClaudeOwned) != 0 {
-		return nil, r, diagnosticError("record_invalid", errors.New("Claude ownership command missing"))
-	}
-	if r.Managed != "" && r.ClaudeOwned == nil {
-		return nil, r, errors.New("legacy Claude hook ownership is unknown; manually review hooks before reinstalling or removing; config left unchanged")
-	}
+type claudeEvents map[string][]map[string]json.RawMessage
+
+func parseClaudeHooks(data []byte) (claudeEvents, error) {
 	var root map[string]json.RawMessage
 	if len(data) > 0 {
 		if _, err := parseJSONC(data); err != nil {
-			return nil, r, diagnosticError("config_parse_failed", err)
+			return nil, diagnosticError("config_parse_failed", err)
 		}
 	}
 	if len(data) == 0 {
 		root = map[string]json.RawMessage{}
 	} else if json.Unmarshal(data, &root) != nil || root == nil {
-		return nil, r, diagnosticError("config_parse_failed", errors.New("invalid Claude JSON; config unchanged"))
+		return nil, diagnosticError("config_parse_failed", errors.New("invalid Claude JSON; config unchanged"))
 	}
 	hooks := map[string][]map[string]json.RawMessage{}
 	if raw, ok := root["hooks"]; ok {
 		if json.Unmarshal(raw, &hooks) != nil || hooks == nil {
-			return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook shape"))
+			return nil, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook shape"))
 		}
 	}
 	for _, entries := range hooks {
 		if entries == nil {
-			return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook shape"))
+			return nil, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook shape"))
 		}
 		for _, entry := range entries {
-			if entry == nil {
-				return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook entry"))
+			var commands []map[string]json.RawMessage
+			if entry == nil || json.Unmarshal(entry["hooks"], &commands) != nil || commands == nil {
+				return nil, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook entry"))
+			}
+			for _, cmd := range commands {
+				if cmd == nil {
+					return nil, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook command"))
+				}
 			}
 		}
+	}
+	return hooks, nil
+}
+
+// A matcher selects an event, not an installation. A third-party command
+// may remain in a group after the Mobterm handler has been removed.
+func (hooks claudeEvents) presence(r HookRecord) (present, notify bool) {
+	for event, entries := range hooks {
+		for _, entry := range entries {
+			var commands []map[string]json.RawMessage
+			_ = json.Unmarshal(entry["hooks"], &commands)
+			for _, command := range commands {
+				var text string
+				_ = json.Unmarshal(command["command"], &text)
+				if looksManagedClaude(text, r.Managed) {
+					present = true
+					if text == r.Managed && matchesClaudeEntry(entry, command, r.ClaudeOwned[event]) {
+						return true, true
+					}
+				}
+			}
+		}
+	}
+	return present, false
+}
+
+func editClaude(data []byte, action, path, executable string, r HookRecord) ([]byte, HookRecord, error) {
+	if r.Managed == "" && len(r.ClaudeOwned) != 0 {
+		return nil, r, diagnosticError("record_invalid", errors.New("Claude ownership command missing"))
+	}
+	hooks, err := parseClaudeHooks(data)
+	if err != nil {
+		return nil, r, err
+	}
+	if r.Managed != "" && action != "reconcile" {
+		if present, _ := hooks.presence(r); !present {
+			r = HookRecord{}
+		}
+	}
+	if r.Managed != "" && r.ClaudeOwned == nil {
+		return nil, r, errors.New("legacy Claude hook ownership is unknown; manually review hooks before reinstalling or removing; config left unchanged")
 	}
 	// Without an installation record, existing commands belong to the user.
 	if action == "uninstall" && r.Managed == "" {
@@ -735,13 +770,8 @@ func editClaude(data []byte, action, path, executable string, r HookRecord) ([]b
 		ownedMatches := 0
 		for groupIndex, entry := range entries {
 			var commands []map[string]json.RawMessage
-			if json.Unmarshal(entry["hooks"], &commands) != nil || commands == nil {
-				return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook entry"))
-			}
+			_ = json.Unmarshal(entry["hooks"], &commands)
 			for handlerIndex, cmd := range commands {
-				if cmd == nil {
-					return nil, r, diagnosticError("config_parse_failed", errors.New("unsupported Claude hook command"))
-				}
 				var text string
 				_ = json.Unmarshal(cmd["command"], &text)
 				if text == eventCommand || expectedCommand != "" && text == expectedCommand {
@@ -767,16 +797,10 @@ func editClaude(data []byte, action, path, executable string, r HookRecord) ([]b
 				}
 			}
 		}
-		if hasRecord && ownedMatches == 0 {
-			for _, entry := range entries {
-				var actualMatcher string
-				_ = json.Unmarshal(entry["matcher"], &actualMatcher)
-				if actualMatcher == event.matcher {
-					return nil, r, diagnosticError("ownership_ambiguous", errors.New("managed Claude entry may have been replaced; config unchanged"))
-				}
-			}
-		}
-		if hasRecord && ownedMatches == 0 && action != "install" {
+		// A third-party command with the same matcher is independent.
+		// Explicit installation appends our missing entry alongside it.
+		// Automatic maintenance never enables a removed event.
+		if hasRecord && ownedMatches == 0 && action == "reconcile" {
 			return nil, r, errClaudeHookMissing
 		}
 		if action == "install" && !found {

@@ -1375,6 +1375,55 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         ensured = daemon("ensure")
         self.assertEqual((ensured["state"], ensured["manual_stop"]), ("stopped", True))
 
+    def test_install_service_directory_unavailable(self):
+        if DIST is None or os.geteuid() == 0:
+            self.skipTest("requires native package and unprivileged runtime")
+        system, arch = native_target()
+        archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
+        shutil.copyfile(archive, self.assets / archive.name)
+        self.update_checksums()
+        self.env.update(FIXTURE_VERSION=DIST_VERSION, SYSTEM=platform.system(), ARCH=platform.machine(),
+                        XDG_CONFIG_HOME=str(self.home / ".config"))
+        Path(self.env["MOBTERM_CONFIG_DIR"]).chmod(0o700)
+        self.home.chmod(0o700)
+        directory = self.home / ("Library/LaunchAgents" if system == "darwin" else ".config/systemd/user/default.target.wants")
+        directory.mkdir(parents=True)
+        directory.chmod(0o775)
+        origin = "https://fallback.invalid"
+
+        def daemon(op):
+            result = subprocess.run([self.destination, "daemon", op, "--origin", origin, "--json"],
+                                    env=self.env, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        self.addCleanup(lambda: daemon("stop") if self.destination.exists() else None)
+        result = subprocess.run([shutil.which("sh"), "-s", "--", "--version", DIST_VERSION, "--runtime-origin", origin],
+                                env=self.env, input=self.installer.read_bytes(), capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        status = daemon("status")
+        self.assertEqual((status["state"], status["service_level"], status["supervision_mode"]),
+                         ("running", "manual", "detached"))
+        # An explicit supervision request cannot silently settle for a detached
+        # process or interrupt an existing process that is already working.
+        refused = subprocess.run([self.destination, "daemon", "enable-supervision", "--origin", origin, "--json"],
+                                 env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(json.loads(refused.stdout)["error"], "runtime_supervision_unavailable")
+        self.assertEqual(daemon("status")["run_epoch"], status["run_epoch"])
+        stopped = daemon("stop")
+        request = {k: stopped[k] for k in ("v", "api_url", "installation_id", "runtime_id", "stop_generation")}
+        raw = json.dumps(dict(request, operation_id=REQUEST_ID)).encode()
+        started = subprocess.run([self.destination, "daemon", "start", "--stdin-frame", "--json"],
+                                 input=len(raw).to_bytes(4, "big") + raw, env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        receipt = json.loads(started.stdout)
+        self.assertEqual((receipt["state"], receipt["health"], receipt["manual_stop"]), ("running", "ready", False))
+        self.assertGreater(receipt["stop_generation"], stopped["stop_generation"])
+        self.assertNotEqual(receipt["run_epoch"], stopped["run_epoch"])
+        self.assertEqual(daemon("status")["run_epoch"], receipt["run_epoch"])
+        self.assertEqual(list(directory.iterdir()), [])
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
+
     def test_real_packages(self):
         self.arm_cpu_fixture()
         if DIST is None:
@@ -1418,7 +1467,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
 def run_parallel():
     # Mock installers own separate homes and tool directories. Keep the real
     # binaries together because they share the user service manager and locks.
-    native = ["test_install_default_service", "test_native_install_directory_alias_lifecycle",
+    native = ["test_install_default_service", "test_install_service_directory_unavailable", "test_native_install_directory_alias_lifecycle",
               "test_real_packages", "test_runtime_reinstall"]
     names = unittest.defaultTestLoader.getTestCaseNames(InstallerTests)
     fixtures = [name for name in names if name not in native]

@@ -253,6 +253,7 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 	if err != nil {
 		return p, conflict
 	}
+	missing := 0
 	for asset, file := range r.Files {
 		if !bodyHashPattern.MatchString(file.SHA) || (file.PreviousSHA != "" && (!p.recovering || !bodyHashPattern.MatchString(file.PreviousSHA))) {
 			return p, conflict.withDiagnostic("record_invalid", "ownership_record")
@@ -261,15 +262,16 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 		if p.recovering && target != file.SHA {
 			return p, pendingConflict
 		}
-		if err := nativeMigrationNode(asset, true); err != nil {
-			return p, conflict.withError(err, "owned_asset", "config_read_failed")
-		}
 		data, exists, _, err := nativeRead(asset)
 		if err != nil {
 			return p, conflict.withError(err, "owned_asset", "config_read_failed")
 		}
 		if !exists && !p.recovering {
-			return p, nativeComponent("attention", "disabled").withDiagnostic("managed_component_removed", "owned_asset")
+			missing++
+			continue
+		}
+		if err := nativeMigrationNode(asset, true); err != nil {
+			return p, conflict.withError(err, "owned_asset", "config_read_failed")
 		}
 		if !nativeAllowed(data, exists, file, r.Pending) {
 			return p, conflict.withDiagnostic("managed_semantics_changed", "owned_asset")
@@ -289,6 +291,9 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 		}
 		p.result, err = editNativePlugin(p.config, r.Reference, "install", true, p.recovering && !r.ReferenceRequired)
 		if errors.Is(err, errNativeReferenceRemoved) {
+			if missing == len(r.Files) {
+				return p, nativeComponent("skipped", "unmanaged")
+			}
 			return p, nativeComponent("attention", "disabled").withDiagnostic("managed_component_removed", "agent_config")
 		}
 		if err != nil {
@@ -299,6 +304,12 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 				return p, pendingConflict
 			}
 		}
+	}
+	if missing != 0 {
+		if missing == len(r.Files) && agent != "opencode" {
+			return p, nativeComponent("skipped", "unmanaged")
+		}
+		return p, nativeComponent("attention", "disabled").withDiagnostic("managed_component_removed", "owned_asset")
 	}
 	row := nativeComponent("current", "current")
 	if changed {

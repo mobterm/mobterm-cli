@@ -604,13 +604,14 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 		input.record = hookInputDigest(r)
 		executable = r.Executable
 		for asset, owned := range r.Files {
-			if err := nativeMigrationNode(asset, true); err != nil {
+			raw, exists, _, err := nativeRead(asset)
+			if err != nil || exists && nativeMigrationNode(asset, true) != nil {
 				return retain("hook_asset_unverified")
 			}
-			raw, exists, _, err := nativeRead(asset)
-			if err != nil || !exists || nativeDigest(raw) != owned.SHA {
+			if exists && nativeDigest(raw) != owned.SHA {
 				return retain("hook_edited")
 			}
+			p.versions = append(p.versions, fmt.Sprintf("%s:%t", asset, exists))
 		}
 	} else {
 		r := &classic
@@ -644,7 +645,7 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 		input.primary = uninstallConfigStamp(&snap)
 		raw = content
 		if native {
-			if _, err := editNativePlugin(raw, record.Reference, "uninstall", true, false); err != nil {
+			if _, err := editNativePlugin(raw, record.Reference, "uninstall", true, true); err != nil {
 				return retain("hook_edited")
 			}
 		}

@@ -247,7 +247,7 @@ func (c doctorComponent) inspect(ctx context.Context, s Store, exe string, p age
 	if row.Enablement != "" {
 		r.Details = map[string]string{"enablement": row.Enablement}
 	}
-	if exists {
+	if exists && row.Reason != "unmanaged" {
 		r.Features = append(r.Features, doctor.Feature{ID: "agent.runtime", Scope: scope, Status: "unknown"})
 	}
 	if row.Status == "available" {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type runtimeServiceDefinition struct {
@@ -106,6 +108,40 @@ func verifyEnableLink(path string) (bool, error) {
 	return true, nil
 }
 
+func prepareRuntimeDirectory(path string) error {
+	if err := nativeRealParents(path); err != nil {
+		return err
+	}
+	if err := ensureDir(filepath.Dir(path), false); err != nil {
+		return err
+	}
+	if err := reconcileSafeParents(path); err != nil {
+		return err
+	}
+	return unix.Access(filepath.Dir(path), unix.W_OK|unix.X_OK)
+}
+
+func prepareRuntimeDirectories(path string) error {
+	if err := prepareRuntimeDirectory(path); err != nil {
+		return err
+	}
+	if platformOS == "linux" {
+		return prepareRuntimeDirectory(runtimeEnableLink(path))
+	}
+	return nil
+}
+
+// A reachable manager alone does not guarantee that a private login service can
+// be registered. Decide before persisting a token, stopping a running fallback
+// or publishing a unit. Never launch a second process after a manager timeout.
+func canRegisterRuntimeService(backend string) bool {
+	if backend == "unavailable" {
+		return false
+	}
+	path, err := runtimeDefinitionPath("")
+	return err == nil && prepareRuntimeDirectories(path) == nil
+}
+
 // Publish the private ownership record first. A crash may leave an absent
 // definition, which stop can retire, but never an unsourced login service.
 func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runtimeRecord) error {
@@ -113,14 +149,8 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	if err != nil {
 		return err
 	}
-	if err = nativeRealParents(path); err != nil {
-		return err
-	}
-	if err = ensureDir(filepath.Dir(path), false); err != nil {
-		return err
-	}
-	if err = reconcileSafeParents(path); err != nil {
-		return err
+	if err := prepareRuntimeDirectories(path); err != nil {
+		return errors.New("runtime_supervision_unavailable")
 	}
 	var data []byte
 	if platformOS == "darwin" {
@@ -172,12 +202,6 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	}
 	if platformOS == "linux" {
 		link := runtimeEnableLink(path)
-		if err = nativeRealParents(link); err != nil {
-			return err
-		}
-		if err = ensureDir(filepath.Dir(link), false); err != nil {
-			return err
-		}
 		if err = reconcileSafeParents(link); err != nil {
 			return err
 		}
