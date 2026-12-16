@@ -15,7 +15,7 @@ import (
 func retainedUninstallPreview(s Store, bin, mode, operation string, allowPartial bool) (uninstallInventory, bool) {
 	var previous uninstallPlan
 	receipt := filepath.Join(installMetadataDir(bin), uninstallReceipt)
-	if err := doctorReadJSON(receipt, 64<<10, &previous); err != nil || previous.State != "partial" || !previous.AllowPartial || !slices.Contains(previous.Steps, "releasing_fences") {
+	if err := readInstallJSON(receipt, 64<<10, &previous); err != nil || previous.State != "partial" || !previous.AllowPartial || !slices.Contains(previous.Steps, "releasing_fences") {
 		return uninstallInventory{}, false
 	}
 	pr, err := readInstallProvenance(bin)

@@ -58,10 +58,7 @@ func purgeIndexStamp(meta string) (string, error) {
 			parts = append(parts, "absent")
 			continue
 		}
-		if e := nativeMigrationNode(path, true); e != nil {
-			return "", e
-		}
-		raw, e := secureRead(path, 512<<10)
+		raw, e := readInstallMetadata(path, 512<<10)
 		if e != nil {
 			return "", e
 		}
@@ -155,17 +152,14 @@ func (r *purgeRecovery) saveCursor(meta string) error {
 func loadPurge(meta string) (*purgeRecovery, error) {
 	r := &purgeRecovery{}
 	path := filepath.Join(meta, purgeManifestFile)
-	if e := nativeMigrationNode(path, true); e != nil {
-		return nil, e
-	}
-	raw, e := secureRead(path, purgeManifestLimit)
+	raw, e := readInstallMetadata(path, purgeManifestLimit)
 	if e != nil {
 		return nil, e
 	}
 	if json.Unmarshal(raw, &r.Manifest) != nil || r.Manifest.V != 1 {
 		return nil, errPurgeChanged
 	}
-	if e = doctorReadJSON(filepath.Join(meta, purgeCursorFile), 4096, &r.Cursor); e != nil {
+	if e = readInstallJSON(filepath.Join(meta, purgeCursorFile), 4096, &r.Cursor); e != nil {
 		return nil, e
 	}
 	m, c := r.Manifest, r.Cursor
@@ -200,7 +194,7 @@ func (r *purgeRecovery) inspect(ctx context.Context, s Store, bin string) error 
 		return errPurgeChanged
 	}
 	var receipt uninstallPlan
-	if doctorReadJSON(m.Plan.Receipt, 64<<10, &receipt) != nil || receipt.Operation != c.Operation || receipt.Image != m.Plan.Image || receipt.Mode != "purge" || !slices.Contains([]string{"running", "partial", "ready_to_remove"}, receipt.State) {
+	if readInstallJSON(m.Plan.Receipt, 64<<10, &receipt) != nil || receipt.Operation != c.Operation || receipt.Image != m.Plan.Image || receipt.Mode != "purge" || !slices.Contains([]string{"running", "partial", "ready_to_remove"}, receipt.State) {
 		return errPurgeChanged
 	}
 	marker, e := secureRead(filepath.Join(meta, "maintenance"), 1024)

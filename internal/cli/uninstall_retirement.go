@@ -35,7 +35,7 @@ func previewUninstallConfirmation(ctx context.Context, s Store, bin string, q un
 		return p
 	}
 	var prior uninstallPlan
-	resuming := doctorReadJSON(p.Receipt, 64<<10, &prior) == nil && prior.Operation == q.Operation &&
+	resuming := readInstallJSON(p.Receipt, 64<<10, &prior) == nil && prior.Operation == q.Operation &&
 		prior.InstallGeneration == p.InstallGeneration && !prior.retainedInstallation()
 	if resuming && prior.RetireRoutes != q.RetireRoutes {
 		p.block("runtime_retirement_changed")

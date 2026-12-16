@@ -217,6 +217,9 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, dest := testUninstallInstall(t)
+			if test.failure == "" {
+				sharedInstallPermissions(t, dest)
+			}
 			old, err := os.ReadFile(dest)
 			if err != nil {
 				t.Fatal(err)

@@ -282,7 +282,14 @@ platform before staging. Linux and FreeBSD use distinct ELF OS ABI values.
 ARMv7 requires 32-bit ARM EABI5 and the Go ARM level in the image.
 These checks catch accidental mismatches. They do not authenticate the publisher.
 The installer verifies physical directory aliases and rejects symlink or non-regular
-executable destinations. FreeBSD uses native ACLs and an inherited directory
+executable destinations. The user chooses the permissions on the executable
+directory and its ancestors. Anyone able to replace entries on that path
+may change what runs under the account. Installation, upgrade and uninstall
+use the account's actual access to the executable and installation records.
+The installer creates private records by default. Keep their directory
+writable only by people you trust to change the installation. Runtime
+registrations and credentials have separate access requirements.
+FreeBSD uses native ACLs for the runtime registry and an inherited directory
 lock that the verified image converts to shared mode during admission. A failure before atomic replacement
 preserves the existing file and mode. Once replacement succeeds, cleanup or
 output failure cannot roll it back.
@@ -429,7 +436,8 @@ record and image identity are required to replace an existing binary. If an
 Agent configuration cannot be safely cleaned up, a negotiated partial uninstall
 retains the executable, credentials and ownership records needed by those hooks.
 Status may expose its opaque installation generation as a same-host hint.
-Destructive execution checks the full digest, owner, paths, device and inode.
+Destructive execution checks the full digest, paths, device, inode and
+the registered identity of each configuration.
 The receipt carries diagnostic scope identifiers and steps, without Pair
 credentials or business payloads. Standard preserves cloud and local pairing
 responsibilities. Purge blocks on unresolved decisions, jobs or active pairs.

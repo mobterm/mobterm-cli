@@ -87,7 +87,7 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 	} else {
 		if resume != "" {
 			var prior uninstallPlan
-			if doctorReadJSON(filepath.Join(installMetadataDir(bin), uninstallReceipt), 64<<10, &prior) != nil || prior.Binary != bin || prior.Operation != resume || !slices.Contains([]string{"running", "partial", "ready_to_remove"}, prior.State) {
+			if readInstallJSON(filepath.Join(installMetadataDir(bin), uninstallReceipt), 64<<10, &prior) != nil || prior.Binary != bin || prior.Operation != resume || !slices.Contains([]string{"running", "partial", "ready_to_remove"}, prior.State) {
 				fmt.Fprintln(diag, "No matching interrupted operation.")
 				return 1
 			}
@@ -180,7 +180,7 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 		return reject("blocked", "")
 	}
 	meta := installMetadataDir(bin)
-	d, err := os.Open(meta)
+	d, err := openInstallDirectory(meta)
 	if err != nil {
 		return reject("blocked", "install_record_unavailable")
 	}

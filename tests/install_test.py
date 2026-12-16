@@ -357,8 +357,9 @@ other::r-x}"
         self.assert_marker("before_replace", "integrity")
         self.make_archive(system="freebsd")
         if platform.system() != "FreeBSD":
-            self.env["ACL"] = "group@:rwxpDdaARWcCos:-------:allow"
-            self.assert_marker("before_replace", "storage")
+            (self.bin / "getfacl").unlink()
+            self.run_install()
+            self.assertEqual(self.destination.read_bytes(), executable_header("freebsd", "amd64"))
 
     def test_package_metadata_before_replacement(self):
         self.old_binary()
@@ -715,7 +716,27 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.run_install("--expected-install-dir", str(external / "bin"))
         self.assertEqual(self.destination.read_bytes(), PAYLOAD)
 
-    def test_install_directory_alias_requires_control_of_its_route(self):
+    def test_first_install_without_replacement_tools(self):
+        (self.bin / "mkfifo").unlink(missing_ok=True)
+        self.run_install(stdin=True)
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+
+    def test_group_writable_bin_install_and_update(self):
+        self.home.chmod(0o700)
+        directory = self.destination.parent
+        directory.parent.mkdir(mode=0o700)
+        directory.mkdir()
+        directory.chmod(0o775)
+        self.run_install(stdin=True)
+        record = directory / ".mobterm-install-v1/image"
+        record.parent.chmod(0o775)
+        record.chmod(0o664)
+        self.run_install("--expected-install-state", hashlib.sha256(record.read_bytes()).hexdigest())
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
+        self.assertEqual(record.parent.stat().st_mode & 0o777, 0o775)
+
+    def test_install_directory_alias_preserves_shared_route(self):
         target = self.root / "private bin"
         shared = self.root / "shared"
         target.mkdir()
@@ -725,15 +746,13 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.destination.parent.parent.mkdir()
         self.destination.parent.symlink_to(intermediary, target_is_directory=True)
         shared.chmod(0o777)
-        self.run_install("--expected-install-dir", str(target), success=False)
-        self.assertEqual(list(target.iterdir()), [])
-        shared.chmod(0o700)
         self.run_install("--expected-install-dir", str(target))
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o777)
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
         self.assertTrue(intermediary.is_symlink())
 
     @unittest.skipUnless(platform.system() == "Darwin", "requires native Darwin ACLs")
     def test_install_directory_alias_native_acl(self):
-        # Exercise the real Darwin ACL branch, including its Mach-O check.
         system, arch = native_target()
         self.env.update(SYSTEM=platform.system(), ARCH=platform.machine())
         self.make_archive(system=system, arch=arch)
@@ -747,8 +766,8 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
                 try:
                     subprocess.run(["/bin/chmod", "+a", "everyone allow delete_child", directory], check=True)
                     self.assertEqual(directory.stat().st_mode & 0o022, 0)
-                    self.run_install("--expected-install-dir", str(target), success=False)
-                    self.assertEqual(list(target.iterdir()), [])
+                    self.run_install("--expected-install-dir", str(target))
+                    self.assertEqual(self.destination.read_bytes(), executable_header(system, arch))
                 finally:
                     subprocess.run(["/bin/chmod", "-N", directory], check=True)
         owner = subprocess.check_output(["/usr/bin/id", "-un"], text=True).strip()
@@ -781,7 +800,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
                     self.skipTest("fixture filesystem does not support POSIX ACLs")
                 raise
             self.assertEqual((target.stat().st_mode >> 3) & 7, mask)
-            self.run_install("--expected-install-dir", str(target), success=(mask == 5))
+            self.run_install("--expected-install-dir", str(target))
         self.assertEqual(self.destination.read_bytes(), PAYLOAD)
 
     def test_first_install_preserves_concurrently_created_executable(self):
@@ -813,12 +832,10 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
             self.assert_preserved()
         finally:
             self.destination.parent.chmod(0o755)
+        # Rename replaces a read-only image in a writable directory.
         self.destination.chmod(0o555)
-        try:
-            self.run_install(success=False)
-            self.assertEqual(self.destination.read_bytes(), b"old executable")
-        finally:
-            self.destination.chmod(0o755)
+        self.run_install()
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
 
     def test_staging_failures(self):
         self.old_binary()
@@ -1242,11 +1259,17 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
                         ARCH=platform.machine(), MOBTERM_CONFIG_DIR=str(self.root / "alias-store"))
         target = self.root / "managed bin"
-        target.mkdir(mode=0o700)
+        target.mkdir()
+        target.chmod(0o775)
         self.destination.parent.parent.mkdir()
         self.destination.parent.symlink_to(target, target_is_directory=True)
         options = ("--version", DIST_VERSION, "--expected-install-dir", str(target))
         self.run_install(*options)
+        self.destination.chmod(0o555)
+        metadata = target / ".mobterm-install-v1"
+        metadata.chmod(0o775)
+        (metadata / "image").chmod(0o664)
+
         def cli(*args, payload=None):
             return subprocess.run([str(self.destination), *args], input=payload, env=self.env,
                                   capture_output=True, timeout=30)
@@ -1272,6 +1295,8 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.assertEqual(json.loads(result.stdout)["state"], "standard_removed")
         self.assertFalse(self.destination.exists())
         self.assertTrue(self.destination.parent.is_symlink())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(metadata.stat().st_mode), 0o775)
 
     def test_install_default_service(self):
         if DIST is None or os.geteuid() == 0:
@@ -1283,6 +1308,10 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.env.update(FIXTURE_VERSION=DIST_VERSION, SYSTEM=platform.system(), ARCH=platform.machine())
         store = Path(self.env["MOBTERM_CONFIG_DIR"])
         store.chmod(0o700)
+        self.home.chmod(0o700)
+        self.destination.parent.parent.mkdir(mode=0o700)
+        self.destination.parent.mkdir()
+        self.destination.parent.chmod(0o775)
         origin = "https://managed.invalid"
         install = [shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION, "--runtime-origin", origin]
         def daemon(op):

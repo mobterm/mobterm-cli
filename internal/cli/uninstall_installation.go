@@ -2,9 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,17 +61,38 @@ func runningInstallImage() (string, error) {
 
 type installProvenance struct{ Hash, Generation, FileID string }
 
+// Installation records use the same access rules as the binary. Keep reads
+// bounded and reject redirected paths without imposing a mode on the user.
+func readInstallMetadata(path string, limit int64) ([]byte, error) {
+	if filepath.Base(filepath.Dir(path)) != installMetadata {
+		return nil, errors.New("invalid_install_record")
+	}
+	if err := nativeRealParents(path); err != nil {
+		return nil, err
+	}
+	return secureRead(path, limit)
+}
+
+func openInstallDirectory(meta string) (*os.File, error) {
+	return os.OpenFile(meta, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+}
+
+func readInstallJSON(path string, limit int64, out any) error {
+	raw, err := readInstallMetadata(path, limit)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
 func readInstallProvenance(bin string) (installProvenance, error) {
 	var p installProvenance
-
-	f, err := doctorPrivateFile(filepath.Join(installMetadataDir(bin), "image"))
+	raw, err := readInstallMetadata(filepath.Join(installMetadataDir(bin), "image"), 255)
 	if err != nil {
 		return p, err
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 256))
 	fields := strings.Fields(string(raw))
-	if err != nil || len(raw) >= 256 || (len(fields) != 2 && len(fields) != 3) || !bodyHashPattern.MatchString(fields[0]) || fields[1] != "untracked" && !strings.HasPrefix(fields[1], ".mobterm-cli-install.") || len(fields[1]) > 90 {
+	if (len(fields) != 2 && len(fields) != 3) || !bodyHashPattern.MatchString(fields[0]) || fields[1] != "untracked" && !strings.HasPrefix(fields[1], ".mobterm-cli-install.") || len(fields[1]) > 90 {
 		return p, errors.New("invalid_install_record")
 	}
 	p.Hash, p.Generation = fields[0], fields[1]
@@ -83,7 +104,7 @@ func readInstallProvenance(bin string) (installProvenance, error) {
 
 func installScopes(meta string) ([]string, error) {
 	var dirs []string
-	err := doctorReadJSON(filepath.Join(meta, "scopes.json"), 32<<10, &dirs)
+	err := readInstallJSON(filepath.Join(meta, "scopes.json"), 32<<10, &dirs)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{}, nil
 	}
@@ -113,7 +134,7 @@ type installScopeOwner struct {
 
 func readScopeOwners(meta string) (map[string]installScopeOwner, error) {
 	owners := map[string]installScopeOwner{}
-	err := doctorReadJSON(filepath.Join(meta, "scopes-v2.json"), 64<<10, &owners)
+	err := readInstallJSON(filepath.Join(meta, "scopes-v2.json"), 64<<10, &owners)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]installScopeOwner{}, nil
 	}
@@ -178,7 +199,7 @@ func registerInstallScope(ctx context.Context, meta string, s Store) error {
 		dir, e := scopeDirectoryID(s.Dir)
 		_, idErr := s.existingInstallation()
 		if e != nil || dir != owner.Directory || !errors.Is(idErr, os.ErrNotExist) || owner.Generation == image.Generation ||
-			doctorReadJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &prior) != nil || prior.State != "purged" ||
+			readInstallJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &prior) != nil || prior.State != "purged" ||
 			prior.InstallGeneration == image.Generation || !slices.Contains(prior.Installations, owner.Installation) || !slices.Contains(prior.Configs, s.Dir) {
 			return errors.New("scope_identity_changed")
 		}
@@ -284,7 +305,7 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 		return nil, errors.New("install_record_unavailable")
 	}
 	// The directory inode remains stable when an upgrade replaces the image.
-	d, err := os.Open(meta)
+	d, err := openInstallDirectory(meta)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +325,7 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 		return deferOnError(errors.New("uninstall_in_progress"))
 	}
 	var r uninstallPlan
-	err = doctorReadJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &r)
+	err = readInstallJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &r)
 	if err == nil {
 		p, e := readInstallProvenance(bin)
 		if e != nil || r.InstallGeneration == p.Generation && r.State != "blocked" && r.State != "plan_changed" && !r.retainedInstallation() {
@@ -335,7 +356,7 @@ func imageFileID(path string) string {
 		return ""
 	}
 	st, ok := i.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 || i.Mode().Perm()&0022 != 0 {
+	if !ok || st.Nlink != 1 {
 		return ""
 	}
 	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, i.Size(), i.ModTime().Unix())

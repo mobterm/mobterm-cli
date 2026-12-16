@@ -67,7 +67,7 @@ done
 [ -z "$expected_id" ] || [ -n "$version" ] || usage
 
 code=dependency
-for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od id stat mkfifo link unlink; do
+for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od id stat link unlink; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required tool unavailable: $tool"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -133,12 +133,6 @@ mobterm_platform "$(uname -s)" "$(uname -m)" || {
 if [ -n "$expected_platform" ] && [ "$expected_platform" != "$system/$arch" ]; then
     code=target_changed
     fail 'The remote platform changed since confirmation.'
-fi
-code=dependency
-if [ "$system" = freebsd ]; then
-    for tool in getfacl lockf; do
-        command -v "$tool" >/dev/null 2>&1 || fail "Required FreeBSD base utility unavailable: $tool"
-    done
 fi
 code=storage
 case ${HOME:-} in /*) ;; *) fail 'HOME must be an absolute directory path.' ;; esac
@@ -599,82 +593,16 @@ check_freebsd_install_acl() {
 }
 # END freebsd executable ACL check
 
-# BEGIN darwin executable ACL check
-check_darwin_install_acl() {
-    # Read extended security directly: a listing can silently omit an ACL
-    # when the caller lacks read-security permission. No developer tools.
-    PERL5OPT= PERL5LIB= /usr/bin/perl -f -e '
-        use strict;
-        my ($path, $creating) = @ARGV;
-        exit 1 unless $^O eq "darwin";
-        # Darwin getattrlist(2), ATTR_CMN_EXTENDED_SECURITY and attrreference_t.
-        my $attrs = pack("SSLLLLL", 5, 0, 0x00400000, 0, 0, 0, 0);
-        my $buf = "\0" x 4096;
-        exit 1 if syscall(220, $path, $attrs, $buf, length($buf), 0) != 0;
-        my ($len, $offset, $size) = unpack("LlL", $buf);
-        exit 1 if $len < 12 || $len > length($buf);
-        exit 0 if $size == 0;
-        exit 1 if $offset < 8 || $size < 44 || 4 + $offset + $size > $len;
-        my $acl = substr($buf, 4 + $offset, $size);
-        my $count = unpack("L", substr($acl,36));
-        exit 1 unless unpack("L",$acl) == 0x012cc16d;
-        exit 0 if $count == 0xffffffff;
-        exit 1 if $count > 128 || 44 + 24*$count != $size;
-
-        my (%trusted, %denied);
-        for (my $i=0; $i<$count; ++$i) {
-            my ($who,$flags,$rights) = unpack("H32LL",substr($acl,44+24*$i,24));
-            next if ($flags & 256) && $creating ne "creating"; # inherit only
-            if (($flags & 15) == 2) {
-                $denied{$who} |= $rights unless $flags & 256;
-                next;
-            }
-            exit 1 unless ($flags & 15) == 1; # allow
-            # A non-inherited deny cannot restrict a grant on future children.
-            $rights &= ~($denied{$who} // 0) unless $creating eq "creating" && ($flags & 96);
-            # KAUTH vnode data, append, delete, attributes, security and
-            # ownership rights, including generic all/write.
-            next unless $rights & 0x00a03574;
-            if (!%trusted) {
-                for my $uid ($>,0) {
-                    open my $id, "-|", "/usr/bin/dsmemberutil","getuuid","-u",$uid or exit 1;
-                    my $uuid = <$id> // "";
-                    close $id or exit 1;
-                    chomp $uuid; $uuid =~ tr/-//d;
-                    exit 1 unless $uuid =~ /\A[0-9a-fA-F]{32}\z/;
-                    $trusted{lc($uuid)} = 1;
-                }
-            }
-            exit 1 unless $trusted{$who};
-        }
-    ' "$1" "${2:-existing}"
-}
-# END darwin executable ACL check
-
-check_runtime_owner() {
-    path=$1 kind=$2 aliases=${3:-strict} depth=${4:-0} acl_use=${5:-existing}
-    [ "$depth" -lt 40 ] || return 1
+# The registry in /tmp authorizes a running manager to perform an update.
+# Its trust boundary is independent of the user-selected install directory.
+check_registry_file() {
+    path=$1 kind=file
     while :; do
         if [ -L "$path" ]; then
-            case "$system:$path" in
-                darwin:/tmp|darwin:/var) ;;
-                *)
-                    [ "$aliases" = aliases ] && [ "$kind" = dir ] || return 1
-                    if link_uid=$(stat -f '%u' "$path" 2>/dev/null); then :
-                    else link_uid=$(stat -c '%u' "$path") || return 1; fi
-                    [ "$link_uid" = "$runtime_uid" ] || [ "$link_uid" = 0 ] || return 1
-                    link_target=$(readlink "$path") || return 1
-                    case "$link_target" in /*) ;; *) link_target=${path%/*}/$link_target ;; esac
-                    # Both the route that selects this link and the complete
-                    # target route must be controlled by the installing user.
-                    (check_runtime_owner "$link_target" dir aliases "$((depth+1))" "$acl_use") || return 1 ;;
-            esac
+            case "$system:$path" in darwin:/tmp) ;; *) return 1 ;; esac
         fi
-        if attrs=$(stat -L -f '%u %Op' "$path" 2>/dev/null); then
-            if [ "$system" = darwin ] && [ "$alias_acl" = 1 ]; then check_darwin_install_acl "$path" "$acl_use" || return 1; fi
-        else
-            attrs=$(stat -L -c '%u %a' "$path") || return 1
-        fi
+        if attrs=$(stat -L -f '%u %Op' "$path" 2>/dev/null); then :
+        else attrs=$(stat -L -c '%u %a' "$path") || return 1; fi
         owner=${attrs%% *} mode=${attrs#* }
         case "$mode" in ''|*[!0-7]*) return 1 ;; esac
         if [ "$kind" = file ]; then
@@ -689,14 +617,16 @@ check_runtime_owner() {
         if [ "$system" = freebsd ]; then
             sticky=0
             if [ "$kind" = dir ] && [ "$owner" = 0 ] && [ "$((bits & 01000))" -ne 0 ]; then sticky=1; fi
-            check_freebsd_install_acl "$path" "$acl_use" "$sticky" || return 1
+            check_freebsd_install_acl "$path" existing "$sticky" || return 1
         fi
         [ "$path" != / ] || return 0
         path=${path%/*}
         [ -n "$path" ] || path=/
         kind=dir
-        acl_use=existing
     done
+}
+regular_file() {
+    [ -f "$1" ] && [ ! -L "$1" ]
 }
 installed_file_id() {
     if file_id=$(stat -L -f '%d:%i:%z:%m' "$1" 2>/dev/null); then
@@ -706,8 +636,6 @@ installed_file_id() {
     fi
 }
 
-runtime_uid=$(id -u) || fail 'Cannot verify current account.'
-alias_acl=0
 logical_dir=$install_dir
 # Resolve directory aliases while keeping a missing final component eligible for
 # creation. All subsequent writes use the verified physical parent.
@@ -734,63 +662,33 @@ target_changed() {
 install_dir=$(physical_install_dir) || fail 'Invalid installation directory.'
 [ -z "$expected_install_dir" ] || [ "$install_dir" = "$expected_install_dir" ] ||
     target_changed 'Installation directory changed since confirmation.'
-physical_home=$(CDPATH= cd -P "$HOME" && pwd -P) || fail 'Cannot resolve the home directory.'
-local_dir=$physical_home/.local
-if [ -d "$local_dir" ]; then
-    local_dir=$(CDPATH= cd -P "$local_dir" && pwd -P) || fail 'Cannot resolve the installation directory.'
-fi
 destination=$install_dir/mobterm-cli
-check_directory() {
-    [ ! -L "$1" ] || fail 'Refusing a symlink installation directory.'
-    if [ -e "$1" ]; then
-        [ -d "$1" ] || fail 'Installation path must be a directory.'
-    fi
-}
 prepare_directory() {
-    check_directory "$1"
-    if [ ! -d "$1" ]; then
-        # Defer a caught signal until the successful mkdir has been recorded.
-        defer_signals=1
-        if mkdir "$1"; then
-            case $2 in
-                local) created_local=1 ;;
-                bin) created_bin=1 ;;
-            esac
-        else
-            if [ -e "$1" ] || [ -L "$1" ]; then
-                warn_cleanup 'Installation directory appeared during failed creation; retained for manual inspection.'
-            fi
-            fail 'Cannot create installation directory.'
+    [ ! -L "$1" ] || fail 'Refusing a symlink installation directory.'
+    [ ! -d "$1" ] || return 0
+    # Defer a caught signal until the successful mkdir has been recorded.
+    defer_signals=1
+    if mkdir "$1"; then
+        case $2 in
+            local) created_local=1 ;;
+            bin) created_bin=1 ;;
+        esac
+    else
+        if [ -e "$1" ] || [ -L "$1" ]; then
+            warn_cleanup 'Installation directory appeared during failed creation; retained for manual inspection.'
         fi
-        defer_signals=0
-        [ "$interrupted" = 0 ] || exit 1
+        fail 'Cannot create installation directory.'
     fi
+    defer_signals=0
+    [ "$interrupted" = 0 ] || exit 1
 }
 check_destination() {
     physical_now=$(physical_install_dir) && [ "$physical_now" = "$install_dir" ] ||
         target_changed 'Installation directory changed during installation.'
-    case "$system:$logical_dir" in
-        darwin:/var/*|darwin:/tmp/*) expected_system_dir=/private$logical_dir ;;
-        *) expected_system_dir=$logical_dir ;;
-    esac
-    if [ "$logical_dir" != "$physical_now" ] && [ "$expected_system_dir" != "$physical_now" ]; then alias_acl=1; fi
-    existing=$logical_dir
-    while [ ! -d "$existing" ]; do existing=${existing%/*}; [ -n "$existing" ] || existing=/; done
-    check_runtime_owner "$existing" dir aliases 0 creating || fail 'Cannot verify control of the installation directory.'
     [ ! -L "$destination" ] || target_changed 'Refusing a symlink installation target.'
     if [ -e "$destination" ]; then
         [ "$expected_install_state" != absent ] || target_changed 'The confirmed empty installation slot is now occupied.'
-        [ -f "$destination" ] || fail 'Installation target must be a writable regular file.'
-        if [ "$alias_acl" = 1 ] || [ "$system" = freebsd ]; then
-            check_runtime_owner "$destination" file || fail 'Cannot verify control of the installed executable.'
-        fi
-        if [ ! -w "$destination" ]; then
-            # FreeBSD access(W_OK) can return ETXTBSY for a running image.
-            # Replacement needs an owner-writable image and a writable directory.
-            [ "$system" = freebsd ] && [ -f "$meta/image" ] &&
-                file_mode=$(stat -L -f '%Op' "$destination") && [ "$((0$file_mode & 0200))" -ne 0 ] ||
-                fail 'Installation target must be a writable regular file.'
-        fi
+        [ -f "$destination" ] || fail 'Installation target must be a regular file.'
     fi
 }
 meta=$install_dir/.mobterm-install-v1
@@ -801,15 +699,11 @@ verify_current_image() {
     [ "${previous_hash%% *}" = "$old_hash" ] || target_changed 'The installed image changed outside this installation.'
 }
 check_confirmed_install_state() {
+    check_destination
     case $expected_install_state in
-        '') return 0 ;;
-        absent)
-            [ ! -e "$destination" ] && [ ! -L "$destination" ] || target_changed 'The confirmed empty installation slot is now occupied.'
-            return 0 ;;
+        ''|absent) return 0 ;;
     esac
-    [ -f "$destination" ] && [ ! -L "$destination" ] && [ ! -L "$meta" ] &&
-        [ -f "$meta/image" ] && [ ! -L "$meta/image" ] || target_changed 'The confirmed installation is no longer present.'
-    check_runtime_owner "$meta/image" file || fail 'Cannot verify control of the confirmed installation record.'
+    [ -f "$destination" ] && [ ! -L "$meta" ] && regular_file "$meta/image" || target_changed 'The confirmed installation is no longer present.'
     # Authenticate the same bounded record whose generation and file identity
     # we use to verify the executable. Even a same-version reinstall changes it.
     (ulimit -f 1 && cat "$meta/image") > "$work/confirmed-image" || fail 'Cannot read the confirmed installation record.'
@@ -817,13 +711,15 @@ check_confirmed_install_state() {
     [ "${record_hash%% *}" = "$expected_install_state" ] || target_changed 'The installation changed since confirmation.'
     verify_current_image "$work/confirmed-image"
 }
-check_directory "$local_dir"
-check_directory "$install_dir"
 check_destination
-check_confirmed_install_state
-prepare_directory "$local_dir" local
-prepare_directory "$install_dir" bin
-[ -d "$install_dir" ] && [ -w "$install_dir" ] || fail 'Installation directory is not writable.'
+if [ ! -d "$install_dir" ]; then
+    local_dir=${install_dir%/*}
+    prepare_directory "$local_dir" local
+    prepare_directory "$install_dir" bin
+    check_destination
+fi
+# Staging and publishing exercise the actual directory permissions. Atomic
+# replacement does not require opening the previous executable for writing.
 defer_signals=1
 staged=$(mktemp "$install_dir/.mobterm-cli-install.XXXXXXXX") || fail 'Cannot stage executable in installation directory.'
 defer_signals=0
@@ -831,16 +727,21 @@ defer_signals=0
 cat "$work/mobterm-cli" > "$staged" || fail 'Cannot write staged executable.'
 chmod 0755 "$staged" || fail 'Cannot set executable permissions.'
 check_destination
+case $expected_install_state in
+    ''|absent) ;;
+    *) [ -f "$destination" ] && [ ! -L "$meta" ] && regular_file "$meta/image" ||
+        target_changed 'The confirmed installation is no longer present.' ;;
+esac
 # Record a successful move before honoring a signal arriving during that move.
 defer_signals=1
 phase=unknown
 generation=${staged##*/}
-image_hash=$(sha256 "$staged") || fail 'Cannot verify installation image.'
+image_hash=$(sha256 "$work/mobterm-cli") || fail 'Cannot verify installation image.'
 image_hash=${image_hash%% *}
 fresh=0
 if [ -L "$meta" ]; then fail 'Unsafe installation record.'; fi
 if [ -d "$meta" ]; then
-    check_runtime_owner "$meta/image" file || fail 'Installation record is unverified.'
+    regular_file "$meta/image" || fail 'Installation record is unverified.'
     exec 7< "$meta"
     if [ "$system" = freebsd ]; then
         lockf -t 0 7 || fail 'Uninstall in progress.'
@@ -852,7 +753,7 @@ if [ -d "$meta" ]; then
     check_confirmed_install_state
     if [ -e "$meta/maintenance" ] || [ -L "$meta/maintenance" ]; then
         [ ! -e "$destination" ] && [ ! -L "$destination" ] &&
-            check_runtime_owner "$meta/maintenance" file && check_runtime_owner "$meta/uninstall-receipt.json" file ||
+            regular_file "$meta/maintenance" && regular_file "$meta/uninstall-receipt.json" ||
             fail 'Complete the interrupted uninstall before reinstalling.'
         IFS=' ' read -r stage operation old_image checkpoint_hash < "$meta/maintenance" || fail 'Malformed uninstall checkpoint.'
         [ "$stage" = ready ] && [ -n "$operation" ] && [ -n "$old_image" ] || fail 'Missing ready-to-remove checkpoint.'
@@ -867,7 +768,7 @@ if [ -d "$meta" ]; then
         fi
         recovering_checkpoint=1
         if [ -e "$meta/removing-image" ] || [ -L "$meta/removing-image" ]; then
-            check_runtime_owner "$meta/removing-image" file || fail 'Unsafe interrupted image.'
+            regular_file "$meta/removing-image" || fail 'Unsafe interrupted image.'
             [ -n "$old_file_id" ] && [ "$(installed_file_id "$meta/removing-image")" = "$old_file_id" ] || fail 'Interrupted image identity changed.'
             staged_hash=$(sha256 "$meta/removing-image") || fail 'Cannot verify interrupted image.'
             [ "${staged_hash%% *}" = "$old_image" ] || fail 'Interrupted image changed; manual inspection required.'
@@ -878,7 +779,7 @@ if [ -d "$meta" ]; then
     # The last marker unlink can precede the final partial receipt. Only the
     # original operation may finish releasing that retained installation.
     if [ -f "$destination" ] && [ -f "$meta/uninstall-receipt.json" ]; then
-        check_runtime_owner "$meta/uninstall-receipt.json" file || fail 'Unverified uninstall receipt.'
+        regular_file "$meta/uninstall-receipt.json" || fail 'Unverified uninstall receipt.'
         if awk 'index($0,"\"releasing_fences\"") && index($0,"\"state\":\"partial\""){pending=1} END{exit !pending}' "$meta/uninstall-receipt.json"; then
             fail 'Resume the interrupted uninstall to finish releasing the installation.'
         fi
@@ -886,7 +787,6 @@ if [ -d "$meta" ]; then
     if [ -f "$destination" ]; then
         # A digest-bound invocation already verified these bytes under this lock.
         if [ -z "$expected_install_state" ]; then verify_current_image "$meta/image"; fi
-        [ "$expected_install_state" != absent ] || target_changed 'The confirmed empty installation slot is now occupied.'
         existing_file_id=$old_file_id
         generation=$old_generation
     fi
@@ -907,27 +807,23 @@ if [ -f "$destination" ]; then
     runtime_guard=$staged.runtime-guard
     exec 8<> "$runtime_guard"
 fi
-if [ -d "$install_dir" ]; then
+coordinate_runtime() {
     runtime_uid=$(id -u) || fail 'Cannot verify runtime manager owner.'
     registry=/tmp/mobterm-runtime-$runtime_uid
     if [ -d "$registry" ]; then
-        physical_dir=$(CDPATH= cd -P "$install_dir" && pwd -P) || fail 'Cannot verify runtime manager path.'
-        printf '%s' "$physical_dir/mobterm-cli" > "$work/runtime-path" || fail 'Cannot verify runtime manager path.'
+        printf '%s' "$destination" > "$work/runtime-path" || fail 'Cannot verify runtime manager path.'
         path_hash=$(sha256 "$work/runtime-path") || fail 'Cannot verify runtime manager path.'
         scope_dir=$registry/${path_hash%% *}
         marker=$scope_dir/manager
         if [ -f "$marker" ] && [ -f "$destination" ]; then
-            check_runtime_owner "$marker" file && check_runtime_owner "$destination" file ||
+            check_registry_file "$marker" && regular_file "$destination" ||
                 fail 'Runtime manager or its verification record has an unsafe owner or directory.'
             current_hash=$(sha256 "$destination") || fail 'Cannot verify the existing runtime manager.'
             current_hash=${current_hash%% *}
             IFS= read -r recorded_hash < "$marker" || fail 'Cannot read recorded runtime manager identity.'
             if [ "$recorded_hash" = "$current_hash" ]; then
-                new_hash=$(sha256 "$staged") || fail 'Cannot verify the staged executable.'
-                new_hash=${new_hash%% *}
-                check_destination
                 check_confirmed_install_state
-                MOBTERM_INSTALL_INDEX=$tracked "$destination" daemon install-update "$staged" "$version" "$new_hash" 7<&- 8>&- >/dev/null ||
+                MOBTERM_INSTALL_INDEX=$tracked "$destination" daemon install-update "$staged" "$version" "$image_hash" 7<&- 8>&- >/dev/null ||
                     fail 'Runtime transition unconfirmed. Use daemon status to check installed/running versions and relay connectivity.'
                 coordinated=1
             fi
@@ -937,7 +833,7 @@ if [ -d "$install_dir" ]; then
             # Ignore dead registrations. Never execute that unverified binary.
             for registration in "$scope_dir"/instance-* "$scope_dir"/session-*; do
                 [ -f "$registration" ] || continue
-                check_runtime_owner "$registration" file || fail 'Unsafe runtime registration.'
+                check_registry_file "$registration" || fail 'Unsafe runtime registration.'
                 case "$registration" in
                     */session-*) fail 'A managed user-session service still references this image. Stop it with its verified CLI before replacement.' ;;
                 esac
@@ -956,11 +852,12 @@ if [ -d "$install_dir" ]; then
             done
         fi
     fi
-fi
+}
+coordinate_runtime
 if [ "$coordinated" = 0 ]; then
-    check_destination
+    regular_file "$staged" && cmp -s "$work/mobterm-cli" "$staged" || fail 'Staged executable changed.'
     check_confirmed_install_state
-    if [ "$fresh" = 1 ] || [ -z "${existing_file_id:-}" ]; then
+    if [ -z "${existing_file_id:-}" ]; then
         # link(1) publishes only to an absent name, including when a manual
         # install appears between the final check and publication.
         link "$staged" "$destination" || fail 'Cannot atomically install executable.'
@@ -1008,7 +905,7 @@ if [ "$runtime_install" = 1 ]; then
     else
         fail 'Cannot verify the installation maintenance lock for runtime setup.'
     fi
-    check_runtime_owner "$destination" file && [ "$(installed_file_id "$destination")" = "$image_id" ] ||
+    regular_file "$destination" && [ "$(installed_file_id "$destination")" = "$image_id" ] ||
         fail 'Installed image changed before runtime setup.'
     selected_hash=$(sha256 "$destination") || fail 'Cannot verify the installed runtime image.'
     [ "${selected_hash%% *}" = "$image_hash" ] || fail 'Installed image changed before runtime setup.'

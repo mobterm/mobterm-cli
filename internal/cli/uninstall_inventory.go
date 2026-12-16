@@ -100,7 +100,7 @@ func (p *uninstallInventory) block(code string) {
 	}
 }
 func uninstallImageIdentity(path string) (string, error) {
-	if err := nativeMigrationNode(path, false); err != nil {
+	if err := nativeRealParents(path); err != nil {
 		return "", err
 	}
 	i, err := os.Lstat(path)
@@ -195,7 +195,7 @@ func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, 
 		}
 	}
 	var prior uninstallPlan
-	priorErr := doctorReadJSON(p.Receipt, 64<<10, &prior)
+	priorErr := readInstallJSON(p.Receipt, 64<<10, &prior)
 	if priorErr != nil && !errors.Is(priorErr, os.ErrNotExist) {
 		p.block("receipt_unavailable")
 	}

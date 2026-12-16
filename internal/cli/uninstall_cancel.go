@@ -37,7 +37,7 @@ type cancelPlanRecord struct {
 
 func cancelledPlan(meta string) (cancelPlanRecord, error) {
 	var r cancelPlanRecord
-	err := doctorReadJSON(filepath.Join(meta, cancelPlanFile), 8192, &r)
+	err := readInstallJSON(filepath.Join(meta, cancelPlanFile), 8192, &r)
 	if errors.Is(err, os.ErrNotExist) {
 		return cancelPlanRecord{}, nil
 	}
@@ -56,10 +56,7 @@ func cancelUnstartedPlan(bin string, q cancelPlanRequest) (cancelPlanReceipt, er
 		return empty, errors.New("invalid_plan_identity")
 	}
 	meta := installMetadataDir(bin)
-	if doctorDirectory(meta) != nil {
-		return empty, errors.New("unmanaged_installation")
-	}
-	gate, err := os.Open(meta)
+	gate, err := openInstallDirectory(meta)
 	if err != nil {
 		return empty, err
 	}
@@ -91,7 +88,7 @@ func cancelUnstartedPlan(bin string, q cancelPlanRequest) (cancelPlanReceipt, er
 		return empty, errors.New("maintenance_in_progress")
 	}
 	var prior uninstallPlan
-	err = doctorReadJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &prior)
+	err = readInstallJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &prior)
 	if err == nil && (prior.Operation == q.Operation || prior.InstallGeneration == q.Generation && !prior.retainedInstallation()) ||
 		err != nil && !errors.Is(err, os.ErrNotExist) {
 		return empty, errors.New("uninstall_receipt_requires_verification")

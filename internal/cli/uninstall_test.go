@@ -37,6 +37,49 @@ func confirmUninstall(p uninstallInventory) uninstallConfirm {
 	return uninstallConfirm{V: 1, Mode: p.Mode, Operation: p.Operation, Digest: p.Digest, Confirm: true, AllowPartial: p.AllowPartial, RetireRoutes: p.RetireRoutes}
 }
 
+// A readable image can be renamed from a writable bin even when the
+// directory and installer records use a shared group's umask.
+func sharedInstallPermissions(t *testing.T, bin string) {
+	t.Helper()
+	meta := installMetadataDir(bin)
+	for path, mode := range map[string]os.FileMode{
+		filepath.Dir(bin): 0775, bin: 0555, meta: 0775, filepath.Join(meta, "image"): 0664,
+	} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUninstallGroupWritableBin(t *testing.T) {
+	for mode, want := range map[string]string{"standard": "standard_removed", "purge": "purged"} {
+		t.Run(mode, func(t *testing.T) {
+			s, bin := testUninstallInstall(t)
+			sharedInstallPermissions(t, bin)
+			if _, err := s.installation(); err != nil {
+				t.Fatal(err)
+			}
+			if err := registerInstallScope(t.Context(), installMetadataDir(bin), s); err != nil {
+				t.Fatal(err)
+			}
+			plan := inventoryUninstall(t.Context(), s, bin, mode, newRuntimeUUID())
+			if len(plan.Blockers) != 0 {
+				t.Fatal(plan.Blockers)
+			}
+			result := executeUninstall(t.Context(), s, bin, confirmUninstall(plan))
+			if result.State != want {
+				t.Fatal(result.State, result.Blockers)
+			}
+			if _, err := os.Lstat(bin); !os.IsNotExist(err) {
+				t.Fatal("binary still present", err)
+			}
+			if info, err := os.Stat(filepath.Dir(bin)); err != nil || info.Mode().Perm() != 0775 {
+				t.Fatal("bin permissions changed", err)
+			}
+		})
+	}
+}
+
 func TestUninstallDryRunAndStandard(t *testing.T) {
 	s, bin := testUninstallInstall(t)
 	ctx := context.Background()

@@ -32,11 +32,11 @@ includes the corresponding package and an installer that recognizes the host.
 
 The [installer](../install.sh) uses POSIX sh, curl, tar, a SHA-256 utility
 (`sha256sum`, `shasum` or `sha256`) and standard Unix utilities including
-`stat`, `od`, `mkfifo`, `link` and `unlink`. FreeBSD uses base `getfacl`
-and `lockf` and needs curl on PATH. Linux and macOS need `flock` or Perl
-for installation locks. On minimal BusyBox images check the available
-applets and install missing utilities or use the manual archive. No Go
-toolchain, jq or sudo is required by the installer.
+`stat`, `od`, `link` and `unlink`. Replacing an existing binary also uses
+`mkfifo`. FreeBSD uses `getfacl` for active runtime registrations and
+`lockf` for locks. Linux and macOS use `flock` or Perl for locks. On minimal
+BusyBox images check the available applets and install missing utilities
+or use the manual archive. The installer needs no Go toolchain, jq or sudo.
 To install the latest published stable release:
 
 ```sh
@@ -66,14 +66,19 @@ Read back the installed version and platform from the destination:
 
 The script from `main` selects a published release and installs its binary
 with mode 0755. The installed binary's own upgrade behavior depends on that
-release. A directory alias for `~/.local` or `~/.local/bin` is supported
-when its physical installation directory is controlled by the account. The
-installer keeps that alias intact and verifies the selected physical directory
-before replacement. Clients that confirm an installation plan can also pass
+release. The installer leaves existing directory permissions unchanged. It
+supports group-writable directories such as a mode 0775 `~/.local/bin` and
+preserves directory aliases for `~/.local` and `~/.local/bin`. Use a path
+where you trust everyone who can replace the executable.
+
+The account needs to traverse the path, create files in the destination
+and rename or remove them for updates and uninstall. A read-only executable
+can be replaced when the directory permits it. The installer rechecks the
+physical destination before replacement. Clients can confirm the target with
 `--expected-install-state absent` for an empty slot, or the lowercase SHA-256
 of the verified install record’s original bytes for an update. The installer
-rechecks this state after download, under the installation lock when present,
-and before publishing the binary or handing off a Runtime update.
+checks the existing record under the installation lock after download
+and checks again before publishing the binary or handing off a Runtime update.
 An executable symlink or an existing binary without
 matching installer provenance stays in place. Update a manually installed or
 package-managed executable using its original installation method.
@@ -133,9 +138,10 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 ## Upgrade
 
 Run this command as the account that installed the CLI to upgrade to the
-latest stable GitHub Release. The executable must be writable and recorded
-by the installer. Manual and package-managed installations keep their
-original update path.
+latest stable GitHub Release. The CLI needs its installation record and
+permission to stage and replace files in the installation directory. The
+old executable may be read-only. For manual and package-managed installs,
+use the original update method.
 
 ```sh
 mobterm-cli upgrade
@@ -321,7 +327,7 @@ route again. A local status probe alone creates no route to withdraw.
 It does not revoke cloud pairs. The account-local scope index covers at most
 32 configurations registered by an indexed release installed with the official
 installer. A copied executable, changed image, legacy unindexed installation,
-unknown live dependency, shared or unsafe path requires manual inspection.
+unknown live dependency or conflicting configuration ownership requires manual inspection.
 The index binds each configuration to its registered directory device/inode
 and installation ID. A path-only historical registration cannot authorize
 automated removal. Standard keeps receipts already handed off to the service.

@@ -22,8 +22,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 var releaseVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -427,16 +425,7 @@ func verifiedUpgradeImage(destination string) (installProvenance, error) {
 	if e != nil || hash != prior.Hash {
 		return prior, errors.New("install_image_changed")
 	}
-	if err := unix.Access(destination, unix.W_OK); err != nil {
-		// FreeBSD refuses in-place writes to a mapped executable. We replace
-		// the verified file by rename from the same directory.
-		var st unix.Stat_t
-		if platformOS != "freebsd" || !errors.Is(err, unix.ETXTBSY) ||
-			unix.Lstat(destination, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG ||
-			st.Uid != uint32(os.Geteuid()) || st.Mode&0200 == 0 ||
-			unix.Access(filepath.Dir(destination), unix.W_OK|unix.X_OK) != nil {
-			return prior, errors.New("installed executable is not writable")
-		}
-	}
+	// Replacement uses an atomic rename in the parent directory. The
+	// running executable itself does not need to be openable for writing.
 	return prior, nil
 }
