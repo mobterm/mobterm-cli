@@ -35,8 +35,10 @@ class CIHelpers(unittest.TestCase):
             with self.subTest(failure=failure), patch.object(unittest.TextTestRunner, "run", side_effect=run):
                 self.assertEqual(install_test.run_parallel(), failure is None)
             self.assertCountEqual([case for batch in batches for case in batch], expected)
-            self.assertCountEqual(batches[-1], ["test_install_default_service", "test_native_install_directory_alias_lifecycle",
-                                               "test_real_packages", "test_runtime_reinstall"])
+            self.assertCountEqual(batches[-1], [
+                "test_install_default_service", "test_install_service_directory_unavailable",
+                "test_native_install_directory_alias_lifecycle", "test_real_packages", "test_runtime_reinstall",
+            ])
 
     def test_attempt_timing_separates_dependencies_queueing_and_runner_time(self):
         summarize = runpy.run_path(SCRIPTS / "ci_timing.py")["summarize"]
