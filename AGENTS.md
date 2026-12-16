@@ -1,22 +1,17 @@
-# mobterm-cli engineering guidelines
+# mobterm-cli
 
-## CLI and local state
+This public Go CLI runs on the user's host. Keep it independently buildable with public dependencies and synthetic examples.
 
-- Keep the single-line `version` probe, JSON, stdin frames and Agent callbacks free of terminal decoration. See [terminal output](docs/cli-reference.md#terminal-output).
-- Accept pairing secrets only through bounded stdin frames. Keep credentials, keys and hook payloads out of logs and Git. Use private storage, locking and atomic writes for secrets.
-- Verify the exact terminal target before delivery. Never guess a pane or create a terminal on verification failure.
-- Check [Agent compatibility](docs/compatibility.md) before changing hooks. Preserve other notifiers, user edits and unknown configuration shapes.
+## Host behavior
 
-## Runtime and protocols
+- The App parses the one-line `version` probe. Keep [machine output](docs/cli-reference.md#terminal-output), stdin frames and Agent callbacks free of terminal decoration.
+- Accept pairing secrets through bounded stdin frames only. Protect private state with restrictive permissions, locking and atomic writes. Keep keys, hook payloads and terminal content out of logs.
+- When managing [Agent integrations](docs/compatibility.md), update only CLI-owned entries. Preserve user changes and other notifiers. Verify the exact terminal before delivery. A missing target must not redirect input or create a pane.
+- Run one [unprivileged Runtime](docs/security.md#optional-runtime-presence) per installation, account, configuration and API origin. Respect explicit stops and enforce [host consent](docs/native-interactions.md), including Pi's separate execution gate. Presence and advertised capabilities grant no access. Authenticate local IPC and keep relayed requests and receipts end-to-end encrypted.
+- If a reply or decision may have reached the host, [query its status](docs/runtime-business-v1.md#relay-and-execution-semantics) with the original Pair, decision and target. Never replay the action over another transport.
 
-- Respect explicit stops and opt-outs. Run one unprivileged process per installation, user, configuration and API environment. System services require administrator authority and a fixed non-root account. Use restricted local IPC and authenticated outbound transport. Keep terminal contents private.
-- Check [Runtime capabilities](docs/runtime-business-v1.md) against [host routes](internal/cli/runtime_business_wire.go). Require explicit grants and end-to-end encryption. Neither presence nor a new capability expands a grant.
-- Follow [remote access v1](docs/remote-access-v1.md) for Pair migration and [native interactions](docs/native-interactions.md) for Agent-specific consent. Preserve legacy grants, Pi’s extra execution gate and explicit interaction enrollment.
-- Bind requests, cancellation and late results to the original Pair, input and target. After an uncertain SSH or WSS send, [query the original operation or Decision](docs/runtime-business-v1.md#relay-and-execution-semantics) without resending.
-- Version [pairing and targets](docs/protocol-v1.md), [notification envelopes and legacy approval](docs/protocol-v2.md) and [interactions](docs/interaction-v1.md) independently. Preserve HMAC purposes and [fixture names](testdata/). Check supported client combinations and document upgrade order for incompatible changes.
+## Compatibility and checks
 
-## Verification and release
-
-- Use the [pinned Go toolchain](go.mod) and isolated temporary configuration. See [validation](docs/validation.md) for Go tests, non-Race command checks, Race and tmux fixtures.
-- For installer, packaging or upgrade changes, [build and verify release packages and run the offline installer suite](docs/validation.md#release-packages-and-installer). After changing [targets](internal/cli/targets.json), run `python3 scripts/package.py --sync-targets`.
-- Keep this repository independently buildable with public documentation and synthetic fixtures. Follow the [publication checks](docs/validation.md#check-staged-files-and-commits) before committing or pushing. Publishing a stable tag triggers a release.
+- Check supported clients against the [affected contract](docs/README.md#implementing-a-protocol-client) and [test vectors](testdata/). The [publication scanner](scripts/check-public-boundary.py) recognizes synthetic key lines by fixture path and digest.
+- Use [go.mod](go.mod) and isolated test configuration. Run focused Go tests in `./internal/cli` and select [Race, tmux or installer checks](docs/validation.md) for the change. After editing `internal/cli/targets.json`, run `python3 scripts/package.py --sync-targets`.
+- Follow the [public repository checks](docs/validation.md#check-staged-files-and-commits) before committing or pushing. Pushing a stable tag triggers the release workflow.
