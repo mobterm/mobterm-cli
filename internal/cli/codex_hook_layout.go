@@ -375,19 +375,27 @@ func editCodexLayout(data []byte, action, path, executable string, r HookRecord)
 	if err != nil {
 		return nil, r, nil, err
 	}
-	current, err := currentCodexHooks(data, jsonData, r, executable)
+	recorded := executable
+	if action == "install" && r.Managed != "" {
+		argv, err := codexNotifyRecord(r, "")
+		if err != nil {
+			return nil, r, nil, err
+		}
+		recorded = argv[0]
+	}
+	current, err := currentCodexHooks(data, jsonData, r, recorded)
 	if err != nil {
 		return nil, r, nil, err
 	}
-	return renderCodexLayout(data, jsonData, file, action, path, executable, current)
+	return renderCodexLayout(data, jsonData, file, action, path, recorded, executable, current)
 }
 
-func renderCodexLayout(data, jsonData []byte, file hookFileChange, action, path, executable string, r HookRecord) ([]byte, HookRecord, *hookFileChange, error) {
+func renderCodexLayout(data, jsonData []byte, file hookFileChange, action, path, recorded, executable string, r HookRecord) ([]byte, HookRecord, *hookFileChange, error) {
 	original := r
-	if !codexOwnedCommands(r, executable) {
+	if !codexOwnedCommands(r, recorded) {
 		return nil, r, nil, diagnosticError("record_invalid", errors.New("invalid Codex native ownership"))
 	}
-	remaining, cleanJSON, err := codexHookRemainders(data, jsonData, r, executable)
+	remaining, cleanJSON, err := codexHookRemainders(data, jsonData, r, recorded)
 	if err != nil {
 		return nil, r, nil, err
 	}

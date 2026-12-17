@@ -17,10 +17,11 @@ import (
 )
 
 type runtimeServiceDefinition struct {
-	System bool   `json:"system,omitempty"`
-	Token  string `json:"token"`
-	Path   string `json:"path"`
-	Hash   string `json:"sha256"`
+	System     bool   `json:"system,omitempty"`
+	Token      string `json:"token"`
+	Path       string `json:"path"`
+	Hash       string `json:"sha256"`
+	EnablePath string `json:"enable_path,omitempty"`
 }
 
 func legacyDisabledSupervision(r runtimeRecord) bool {
@@ -33,6 +34,24 @@ func legacyDisabledSupervision(r runtimeRecord) bool {
 	return digest("disable-supervision\n"+string(raw)) == r.LastDigest
 }
 
+// Resolve directory aliases without ever following the file slot itself.
+// Re-derive the route from HOME/XDG on every verification so a changed
+// symlink never grants authority to edit or delete a different service.
+func runtimeServiceSlot(path string) (string, error) {
+	if nativeRealParents(path) == nil {
+		return path, nil
+	}
+	parent, err := userConfigTarget(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	physical := filepath.Join(parent, filepath.Base(path))
+	if err = nativeRealParents(physical); err != nil {
+		return "", err
+	}
+	return physical, nil
+}
+
 func runtimeDefinitionPath(token string) (string, error) {
 	if platformOS == "freebsd" {
 		return "", errors.New("runtime_supervision_unavailable")
@@ -43,13 +62,13 @@ func runtimeDefinitionPath(token string) (string, error) {
 	}
 	label := runtimeServiceLabel(token)
 	if platformOS == "darwin" {
-		return filepath.Join(home, "Library", "LaunchAgents", label+".plist"), nil
+		return runtimeServiceSlot(filepath.Join(home, "Library", "LaunchAgents", label+".plist"))
 	}
 	config, err := os.UserConfigDir()
 	if err != nil || !filepath.IsAbs(config) {
 		return "", errors.New("runtime_service_path_invalid")
 	}
-	return filepath.Join(config, "systemd", "user", label+".service"), nil
+	return runtimeServiceSlot(filepath.Join(config, "systemd", "user", label+".service"))
 }
 
 // Quote one unit-file word, including systemd's specifier and argument expansion.
@@ -94,10 +113,18 @@ func runtimeEnableLink(path string) string {
 	return filepath.Join(filepath.Dir(path), "default.target.wants", filepath.Base(path))
 }
 
-func verifyEnableLink(path string) (bool, error) {
-	link := runtimeEnableLink(path)
-	if err := nativeRealParents(link); err != nil {
-		return false, err
+func (d *runtimeServiceDefinition) enableLink() string {
+	if d.EnablePath != "" {
+		return d.EnablePath
+	}
+	return runtimeEnableLink(d.Path)
+}
+
+func verifyEnableLink(d *runtimeServiceDefinition) (bool, error) {
+	path := d.Path
+	link, err := runtimeServiceSlot(runtimeEnableLink(path))
+	if err != nil || link != d.enableLink() {
+		return false, errors.New("runtime_service_definition_changed")
 	}
 	target, err := os.Readlink(link)
 	if errors.Is(err, os.ErrNotExist) {
@@ -129,7 +156,11 @@ func prepareRuntimeDirectories(path string) error {
 		return err
 	}
 	if platformOS == "linux" {
-		return prepareRuntimeDirectory(runtimeEnableLink(path))
+		link, err := runtimeServiceSlot(runtimeEnableLink(path))
+		if err != nil {
+			return err
+		}
+		return prepareRuntimeDirectory(link)
 	}
 	return nil
 }
@@ -169,7 +200,14 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 		return errors.New("runtime_service_definition_conflict")
 	}
 	if platformOS == "linux" {
-		if _, e := os.Lstat(runtimeEnableLink(path)); !errors.Is(e, os.ErrNotExist) {
+		link, e := runtimeServiceSlot(runtimeEnableLink(path))
+		if e != nil {
+			return e
+		}
+		if link != runtimeEnableLink(path) {
+			d.EnablePath = link
+		}
+		if _, e := os.Lstat(link); !errors.Is(e, os.ErrNotExist) {
 			return errors.New("runtime_service_definition_conflict")
 		}
 	}
@@ -193,6 +231,9 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	*r = current
 	// The manager watches this directory. Publish the complete file atomically
 	// into an empty slot so an existing user definition can never be replaced.
+	if current, e := runtimeDefinitionPath(d.Token); e != nil || current != path || nativeRealParents(path) != nil {
+		return errors.New("runtime_service_definition_changed")
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".mobterm-service-*")
 	if err != nil {
 		return err
@@ -209,11 +250,15 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 		return err
 	}
 	if platformOS == "linux" {
-		link := runtimeEnableLink(path)
-		if err = nativeRealParents(link); err != nil {
-			return err
+		link, err := runtimeServiceSlot(runtimeEnableLink(path))
+		if err != nil || link != d.enableLink() {
+			return errors.New("runtime_service_definition_changed")
 		}
-		return os.Symlink("../"+filepath.Base(path), link)
+		target := "../" + filepath.Base(path)
+		if d.EnablePath != "" {
+			target = path
+		}
+		return os.Symlink(target, link)
 	}
 	return nil
 }
@@ -297,7 +342,7 @@ func serviceEnabled(ctx context.Context, d *runtimeServiceDefinition) (bool, err
 				return false, errors.New("runtime_service_unverified")
 			}
 		}
-		return verifyEnableLink(d.Path)
+		return verifyEnableLink(d)
 	}
 	c, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()

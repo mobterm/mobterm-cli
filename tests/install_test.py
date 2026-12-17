@@ -814,8 +814,46 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.destination.write_bytes(b"installed by another manager")
         self.destination.chmod(0o755)
         r = self.run_install(success=False)
-        self.assertIn(b"original installation method", r.stderr)
+        self.assertIn(b"--adopt", r.stderr)
         self.assertEqual(self.destination.read_bytes(), b"installed by another manager")
+
+    def test_manual_adoption_and_replacement(self):
+        self.destination.parent.mkdir(parents=True)
+        self.destination.write_bytes(b"manual build")
+        self.destination.chmod(0o755)
+        self.run_install("--adopt")
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+        self.destination.write_bytes(b"local rebuild")
+        self.run_install("--adopt")
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+
+    def test_adoption_rotates_managed_generation(self):
+        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
+                           ("build-info.json", tarfile.REGTYPE, b'{"install_index": 1}')])
+        self.old_binary()
+        self.destination.write_bytes(b"external build")
+        self.run_install("--adopt")
+        record = self.destination.parent / ".mobterm-install-v1/image"
+        generation = record.read_text().split()[1]
+        self.assertTrue(generation.startswith(".mobterm-cli-install."))
+        self.assertNotEqual(generation, ".mobterm-cli-install.fixture")
+
+    def test_timestamp_change_does_not_require_adoption(self):
+        self.old_binary()
+        os.utime(self.destination, (1000, 1000))
+        self.run_install()
+        self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+
+    def test_adoption_rechecks_target_before_publishing(self):
+        self.old_binary()
+        self.write_tool("curl", MOCK_CURL + """
+if kind.endswith(".tar.gz"):
+    (pathlib.Path(env["HOME"]) / ".local/bin/mobterm-cli").write_bytes(b"other build")
+""")
+        result = subprocess.run([shutil.which("sh"), str(self.installer), "--adopt"],
+                                env=self.env, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.destination.read_bytes(), b"other build")
 
     def test_unwritable_paths(self):
         if os.geteuid() == 0:

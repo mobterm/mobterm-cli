@@ -23,11 +23,24 @@ func TestStructuredClaudeHealthAndSafeRepair(t *testing.T) {
 		t.Fatal(h)
 	}
 	baseline, _ := os.ReadFile(path)
-	if err := changeHooks(context.Background(), s, "claude", "install", path, "/different/mobterm-cli", false); err != nil {
-		t.Fatal("repeat install must retain the proven owned executable", err)
+	if err := changeHooks(context.Background(), s, "claude", "install", path, exe, false); err != nil {
+		t.Fatal("repeat install from the same executable", err)
 	}
 	if repeated, _ := os.ReadFile(path); !bytes.Equal(baseline, repeated) {
 		t.Fatal("repeat install changed owned command paths")
+	}
+	const moved = "/different/mobterm-cli"
+	if err := changeHooks(t.Context(), s, "claude", "install", path, moved, false); err != nil {
+		t.Fatal(err)
+	}
+	if updated, _ := os.ReadFile(path); !bytes.Contains(updated, []byte(moved)) || bytes.Contains(updated, []byte(exe)) {
+		t.Fatal("explicit install did not update the owned executable")
+	}
+	if err := changeHooks(t.Context(), s, "claude", "install", path, exe, false); err != nil {
+		t.Fatal(err)
+	}
+	if restored, _ := os.ReadFile(path); !bytes.Equal(baseline, restored) {
+		t.Fatal("returning to the original executable changed hooks")
 	}
 	for _, change := range []string{"missing", "matcher", "timeout", "moved", "duplicate", "command"} {
 		t.Run(change, func(t *testing.T) {

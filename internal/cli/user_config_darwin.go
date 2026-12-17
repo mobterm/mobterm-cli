@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const userConfigSearch = 0x40000000 | unix.O_DIRECTORY // O_SEARCH, absent from x/sys on Darwin
+
 // Darwin ACLs are extended security attributes, separate from listxattr.
 // Request their packed kauth_filesec using the file descriptor exclusively.
 func configFileSecurity(fd int) ([]byte, error) {

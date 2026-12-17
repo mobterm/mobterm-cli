@@ -13,7 +13,7 @@ fail() {
     fi
     exit 1
 }
-usage() { fail 'Usage: sh install.sh [--version vX.Y.Z [--expected-release-id ID]] [--expected-platform OS/ARCH] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
+usage() { fail 'Usage: sh install.sh [--adopt] [--version vX.Y.Z [--expected-release-id ID]] [--expected-platform OS/ARCH] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
 
 version=
 expected_id=
@@ -22,7 +22,14 @@ runtime_origin=
 expected_install_dir=
 expected_install_state=
 recovering_checkpoint=0
+adopt=0
 while [ "$#" -gt 0 ]; do
+    if [ "$1" = --adopt ]; then
+        [ "$adopt" = 0 ] || usage
+        adopt=1
+        shift
+        continue
+    fi
     [ "$#" -ge 2 ] && [ -n "$2" ] || usage
     case $1 in
         --version)
@@ -66,6 +73,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -z "$expected_id" ] || [ -n "$version" ] || usage
 
+[ "$adopt" = 0 ] || [ -z "$expected_install_state" ] || usage
 code=dependency
 for tool in curl uname awk tar mktemp mkdir rmdir cat chmod mv rm wc tr cmp date od id stat link unlink; do
     command -v "$tool" >/dev/null 2>&1 || fail "Required tool unavailable: $tool"
@@ -460,6 +468,48 @@ resolve_repo() {
         fail 'Invalid GitHub repository metadata.'
     fi
 }
+sha256() {
+    if [ "$sha_tool" = sha256sum ]; then
+        sha256sum < "$1"
+    elif [ "$sha_tool" = sha256 ]; then
+        command sha256 -q "$1"
+    else
+        shasum -a 256 < "$1"
+    fi
+}
+installed_file_id() {
+    if file_id=$(stat -L -f '%d:%i:%z:%m' "$1" 2>/dev/null); then
+        printf '%s\n' "$file_id"
+    else
+        stat -L -c '%d:%i:%s:%Y' "$1"
+    fi
+}
+
+# Explicit local takeover snapshots both the selected file and any earlier
+# record before network access. It never runs the previous executable.
+adoption_state() (
+    parent=$(CDPATH= cd -P "$1" && pwd -P) || exit 1
+    file=$parent/mobterm-cli
+    dir=$parent/.mobterm-install-v1
+    [ -f "$file" ] && [ -x "$file" ] && [ ! -L "$file" ] && [ ! -L "$dir" ] || exit 1
+    if attrs=$(stat -f '%l:%z' "$file" 2>/dev/null); then :
+    else attrs=$(stat -c '%h:%s' "$file") || exit 1; fi
+    case $attrs in 1:*) ;; *) exit 1;; esac
+    [ "${attrs##*:}" -le 67108864 ] || exit 1
+    id=$(installed_file_id "$file") || exit 1
+    sum=$(sha256 "$file") || exit 1
+    prior=absent
+    if [ -e "$dir" ] && [ "${fresh:-0}" = 0 ]; then
+        [ -d "$dir" ] && [ -f "$dir/image" ] && [ ! -L "$dir/image" ] &&
+            [ "$(wc -c < "$dir/image")" -lt 256 ] || exit 1
+        prior=$(sha256 "$dir/image") || exit 1
+    elif [ -e "$dir/image" ] || [ -L "$dir/image" ]; then exit 1
+    fi
+    printf '%s %s %s %s\n' "$id" "${sum%% *}" "${prior%% *}" "$parent"
+)
+if [ "$adopt" = 1 ]; then
+    confirmed=$(adoption_state "$install_dir") || fail 'Select an existing, single regular mobterm-cli executable to adopt.'
+fi
 repo_name=
 attempt=1
 while :; do
@@ -492,15 +542,6 @@ done
 } < "$work/selection" || fail 'Cannot read verified release selection.'
 asset=mobterm-cli_${version}_${system}_${arch}.tar.gz
 
-sha256() {
-    if [ "$sha_tool" = sha256sum ]; then
-        sha256sum < "$1"
-    elif [ "$sha_tool" = sha256 ]; then
-        command sha256 -q "$1"
-    else
-        shasum -a 256 < "$1"
-    fi
-}
 verify_digest() {
     code=integrity
     hash=$(sha256 "$1") || fail 'Cannot calculate SHA-256.'
@@ -628,14 +669,6 @@ check_registry_file() {
 regular_file() {
     [ -f "$1" ] && [ ! -L "$1" ]
 }
-installed_file_id() {
-    if file_id=$(stat -L -f '%d:%i:%z:%m' "$1" 2>/dev/null); then
-        printf '%s\n' "$file_id"
-    else
-        stat -L -c '%d:%i:%s:%Y' "$1"
-    fi
-}
-
 logical_dir=$install_dir
 # Resolve directory aliases while keeping a missing final component eligible for
 # creation. All subsequent writes use the verified physical parent.
@@ -694,14 +727,26 @@ check_destination() {
 meta=$install_dir/.mobterm-install-v1
 verify_current_image() {
     IFS=' ' read -r old_hash old_generation old_file_id < "$1" || fail 'Invalid installation record.'
-    [ -n "$old_file_id" ] && [ "$(installed_file_id "$destination")" = "$old_file_id" ] || target_changed 'The installed image identity changed.'
+    current_id=$(installed_file_id "$destination") || target_changed 'Cannot inspect the installed image.'
+    [ -n "$old_file_id" ] && [ "${current_id%:*}" = "${old_file_id%:*}" ] || target_changed 'The installed image identity changed.'
     previous_hash=$(sha256 "$destination") || fail 'Cannot verify current image.'
     [ "${previous_hash%% *}" = "$old_hash" ] || target_changed 'The installed image changed outside this installation.'
+    old_file_id=$current_id
 }
 check_confirmed_install_state() {
     check_destination
+    if [ "$adopt" = 1 ]; then
+        actual=$(adoption_state "$install_dir") && [ "$actual" = "$confirmed" ] || target_changed 'Selected installation changed.'
+        old_file_id=${confirmed%% *}
+        return 0
+    fi
     case $expected_install_state in
-        ''|absent) return 0 ;;
+        ''|absent)
+            if [ -n "${existing_file_id:-}" ]; then
+                [ "$(installed_file_id "$destination")" = "$existing_file_id" ] || target_changed 'Installation changed during update.'
+                verify_current_image "$meta/image"
+            fi
+            return 0 ;;
     esac
     [ -f "$destination" ] && [ ! -L "$meta" ] && regular_file "$meta/image" || target_changed 'The confirmed installation is no longer present.'
     # Authenticate the same bounded record whose generation and file identity
@@ -786,16 +831,30 @@ if [ -d "$meta" ]; then
     fi
     if [ -f "$destination" ]; then
         # A digest-bound invocation already verified these bytes under this lock.
-        if [ -z "$expected_install_state" ]; then verify_current_image "$meta/image"; fi
+        if [ "$adopt" = 0 ]; then
+            if [ -z "$expected_install_state" ]; then verify_current_image "$meta/image"; fi
+            generation=$old_generation
+        else
+            # An indexed replacement of a managed image starts a new
+            # generation. Never extend management to an untracked install.
+            IFS=' ' read -r prior_hash prior_generation prior_id < "$meta/image" || fail 'Invalid installation record.'
+            case $prior_generation in
+                .mobterm-cli-install.?*) ;;
+                *) generation=untracked ;;
+            esac
+        fi
         existing_file_id=$old_file_id
-        generation=$old_generation
     fi
-elif [ ! -e "$destination" ]; then
+elif [ ! -e "$destination" ] || [ "$adopt" = 1 ]; then
     check_confirmed_install_state
+    if [ "$adopt" = 1 ]; then
+        existing_file_id=$old_file_id
+        generation=untracked
+    fi
     mkdir "$meta" || fail 'Cannot protect new installation metadata.'
     fresh=1
 else
-    fail 'Existing executable has no verified installation record. Update it using its original installation method.'
+    fail 'Existing executable has no verified installation record. Use --adopt to replace it explicitly.'
 fi
 
 coordinated=0
@@ -815,7 +874,7 @@ coordinate_runtime() {
         path_hash=$(sha256 "$work/runtime-path") || fail 'Cannot verify runtime manager path.'
         scope_dir=$registry/${path_hash%% *}
         marker=$scope_dir/manager
-        if [ -f "$marker" ] && [ -f "$destination" ]; then
+        if [ "$adopt" = 0 ] && [ -f "$marker" ] && [ -f "$destination" ]; then
             check_registry_file "$marker" && regular_file "$destination" ||
                 fail 'Runtime manager or its verification record has an unsafe owner or directory.'
             current_hash=$(sha256 "$destination") || fail 'Cannot verify the existing runtime manager.'

@@ -5,6 +5,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const userConfigSearch = unix.O_PATH
+
 // Linux includes named POSIX ACL grants in the staging directory mode mask.
 func userConfigPrivateStage(fd int) error { return nil }
 

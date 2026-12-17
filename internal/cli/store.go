@@ -30,7 +30,20 @@ func defaultStore() (Store, error) {
 		d = filepath.Join(h, ".config", "mobterm")
 	}
 	a, err := filepath.Abs(d)
-	return Store{a}, err
+	if err != nil {
+		return Store{}, err
+	}
+	// Pin user-owned aliases above the private store once per invocation.
+	// Preserve the spelling of supported system aliases and never redirect
+	// the private leaf itself.
+	if nativeRealParents(a) != nil {
+		parent, err := userConfigTarget(filepath.Dir(a))
+		if err != nil {
+			return Store{}, err
+		}
+		a = filepath.Join(parent, filepath.Base(a))
+	}
+	return Store{a}, nil
 }
 func ensureDir(path string, private bool) error {
 	i, err := os.Lstat(path)

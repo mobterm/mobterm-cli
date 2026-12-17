@@ -51,6 +51,12 @@ func installationChangeTime(st unix.Stat_t) string {
 
 // The store directory's device/inode survives our own locks and journals.
 func installationGeneration(s Store, stamp func(unix.Stat_t) string) (string, error) {
+	return installationIdentity(s, stamp, stamp)
+}
+
+// Use a strict per-read check even when the persistent identity ignores
+// timestamps changed by harmless local maintenance.
+func installationIdentity(s Store, check, stamp func(unix.Stat_t) string) (string, error) {
 	if err := doctorDirectory(s.Dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "store_absent", nil
@@ -92,7 +98,7 @@ func installationGeneration(s Store, stamp func(unix.Stat_t) string) (string, er
 	if err := unix.Lstat(path, &current); err != nil {
 		return "", err
 	}
-	if current.Dev != before.Dev || current.Ino != before.Ino || stamp(current) != stamp(before) {
+	if current.Dev != before.Dev || current.Ino != before.Ino || check(current) != check(before) {
 		return "", errDoctorUnsafe
 	}
 	return fmt.Sprintf("%s.%d.%d.%s.%s", storeID, before.Dev, before.Ino, stamp(before), identity.ID), nil

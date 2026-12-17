@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const installMetadata = ".mobterm-install-v1"
@@ -59,7 +60,12 @@ func runningInstallImage() (string, error) {
 	return physicalImagePath(bin)
 }
 
-type installProvenance struct{ Hash, Generation, FileID string }
+type installProvenance struct {
+	Hash, Generation, FileID string
+	// Only an explicit local upgrade can select an image independently
+	// of the installer record. Never persist this temporary evidence.
+	liveID, liveHash string
+}
 
 // Installation records use the same access rules as the binary. Keep reads
 // bounded and reject redirected paths without imposing a mode on the user.
@@ -237,6 +243,22 @@ type maintenanceFence struct {
 	Operation  string `json:"operation_id"`
 }
 
+// A terminal receipt proves the old image was unlinked. A file put back
+// afterwards can run ordinary commands without inheriting removal authority.
+func (r uninstallPlan) replacedAfterRemoval(bin string) bool {
+	if r.Binary != bin || (r.State != "standard_removed" && r.State != "purged") ||
+		!slices.Contains(r.Steps, "binary_removed") || imageFileID(bin) == "" {
+		return false
+	}
+	for _, name := range []string{"maintenance", "removing-image"} {
+		if _, err := os.Lstat(filepath.Join(installMetadataDir(bin), name)); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	info, err := os.Lstat(bin)
+	return err == nil && info.Mode().Perm()&0111 != 0
+}
+
 func checkUninstallFence(s Store) error {
 	var f maintenanceFence
 	// Fast path for legacy installations. A symlink, invalid contents or an
@@ -248,6 +270,16 @@ func checkUninstallFence(s Store) error {
 	if doctorReadJSON(path, 2048, &f) == nil && officialInstallPath(f.Binary) && notificationUUID.MatchString(f.Operation) {
 		if p, err := readInstallProvenance(f.Binary); err == nil && p.Generation != f.Generation {
 			return nil
+		}
+		var r uninstallPlan
+		if readInstallJSON(filepath.Join(installMetadataDir(f.Binary), uninstallReceipt), 64<<10, &r) == nil &&
+			r.Operation == f.Operation && r.InstallGeneration == f.Generation && r.replacedAfterRemoval(f.Binary) {
+			// An old daemon may still have the removed image mapped.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if runtimeProcessImage(ctx, os.Getpid(), f.Binary) {
+				return nil
+			}
 		}
 	}
 	return errors.New("uninstall_in_progress")
@@ -294,15 +326,18 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 	if err != nil {
 		return nil, err
 	}
+	return admitImageCommand(ctx, s, args, bin)
+}
+
+func admitImageCommand(ctx context.Context, s Store, args []string, bin string) (func(), error) {
+	nop := func() {}
 	if filepath.Base(bin) != "mobterm-cli" {
 		return nop, nil
 	}
 	meta := installMetadataDir(bin)
+	var err error
 	if _, err = os.Lstat(meta); errors.Is(err, os.ErrNotExist) {
 		return nop, nil
-	}
-	if _, err = readInstallProvenance(bin); err != nil {
-		return nil, errors.New("install_record_unavailable")
 	}
 	// The directory inode remains stable when an upgrade replaces the image.
 	d, err := openInstallDirectory(meta)
@@ -326,17 +361,15 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 	}
 	var r uninstallPlan
 	err = readInstallJSON(filepath.Join(meta, uninstallReceipt), 64<<10, &r)
-	if err == nil {
+	if err == nil && !r.replacedAfterRemoval(bin) {
 		p, e := readInstallProvenance(bin)
 		if e != nil || r.InstallGeneration == p.Generation && r.State != "blocked" && r.State != "plan_changed" && !r.retainedInstallation() {
 			return deferOnError(errors.New("uninstall_in_progress"))
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return deferOnError(err)
 	}
-	if err = registerInstallScope(ctx, meta, s); err != nil {
-		return deferOnError(err)
-	}
+	release := func() { d.Close() }
 	if args[0] == "upgrade" {
 		// Keep the installed image and its provenance in the same upgrade
 		// transaction. The shared directory lock still lets this upgrader
@@ -345,9 +378,36 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 		if e != nil {
 			return deferOnError(errors.New("installation_busy"))
 		}
-		return func() { unlock(); d.Close() }, nil
+		release = func() { unlock(); d.Close() }
 	}
-	return func() { d.Close() }, nil
+	// Registration describes potential future cleanup. Don't let a restored
+	// store or a busy index veto a command or consume its admission budget.
+	if _, e := readInstallProvenance(bin); e == nil {
+		indexCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		_ = registerInstallScope(indexCtx, meta, s)
+		cancel()
+	}
+	return release, nil
+}
+
+// The last field is mtime. It is useful for detecting changes within a
+// confirmation, but touching the same file doesn't change its ownership.
+// Callers also verify the content hash before authorizing a write.
+func sameImageNode(recorded, current string) bool {
+	a, b := strings.Split(recorded, ":"), strings.Split(current, ":")
+	return len(a) == 4 && len(b) == 4 && slices.Equal(a[:3], b[:3])
+}
+
+func (p installProvenance) matchesImageHint(path string) bool {
+	current := imageFileID(path)
+	if !sameImageNode(p.FileID, current) {
+		return false
+	}
+	if p.FileID == current {
+		return true
+	}
+	hash, err := runtimeBinaryDigest(path)
+	return err == nil && hash == p.Hash
 }
 
 func imageFileID(path string) string {
@@ -370,7 +430,7 @@ func addInstallGeneration(result map[string]any) {
 		return
 	}
 	p, e := readInstallProvenance(bin)
-	if e == nil && p.Generation != "untracked" && p.FileID != "" && p.FileID == imageFileID(bin) {
+	if e == nil && p.Generation != "untracked" && p.matchesImageHint(bin) {
 		result["install_generation"] = p.Generation
 	}
 }

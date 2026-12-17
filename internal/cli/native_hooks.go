@@ -146,6 +146,20 @@ func nativeRenderedFiles(s Store, agent, path, executable string) (map[string][]
 	}
 	return renderNativeAssets(s, agent, path, executable, record.HostToken)
 }
+
+// Keep the logical extension path for Pi settings and fingerprint the actual
+// file in the selected directory. Never follow a link at the credential itself.
+func piAssetPath(path string) (string, error) {
+	if nativeRealParents(path) == nil {
+		return path, nil
+	}
+	parent, err := userConfigTarget(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
 func renderNativeAssets(s Store, agent, path, executable, hostToken string) (map[string][]byte, string, error) {
 	cli, _ := json.Marshal(executable)
 	state, _ := json.Marshal(s.Dir)
@@ -186,7 +200,11 @@ func renderNativeAssets(s Store, agent, path, executable, hostToken string) (map
 		if err != nil {
 			return nil, "", err
 		}
-		files[path] = b
+		asset, err := piAssetPath(path)
+		if err != nil {
+			return nil, "", err
+		}
+		files[asset] = b
 	} else {
 		reference = filepath.Join(s.Dir, "native", "opencode")
 		for _, name := range []string{"package.json", "tui.js"} {
@@ -303,6 +321,29 @@ func nativeHooksInstalled(s Store, agent string) bool {
 	}
 	return true
 }
+
+// Only explicit changes may rebind a completed record after its original
+// location disappeared. Asset hashes still have to match at the new location.
+func relocateNativeRecord(r *nativeHookRecord, path string) bool {
+	if r.Pending != "" || !formerConfigAbsent(r.Agent, r.Path) {
+		return false
+	}
+	if r.Agent == "pi" {
+		asset, err := piAssetPath(path)
+		if err != nil || len(r.Files) != 1 {
+			return false
+		}
+		for old, file := range r.Files {
+			if !formerConfigAbsent("pi", old) {
+				return false
+			}
+			r.Files = map[string]nativeOwnedFile{asset: file}
+		}
+	}
+	r.Path = path
+	return true
+}
+
 func changeNativeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
 	return changeNativeHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
@@ -369,29 +410,39 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	if err != nil {
 		return err
 	}
+	originalPath := r.Path
 	if owned {
-		if action == "install" && !sameAgentConfigPath(agent, path, r.Path) {
+		if !sameAgentConfigPath(agent, path, r.Path) && (confirmed != nil || !relocateNativeRecord(&r, path)) && action == "install" {
 			return errors.New("native integration is managed at another configuration root; uninstall the recorded integration first")
 		}
 		// Keep the recorded spelling for ownership, including on uninstall
 		// after the effective root has changed.
 		path = r.Path
 	}
+	var piTarget string
 	if agent == "pi" {
-		// The generated extension contains a credential. Protect the asset
-		// and reject a link at the extension itself on install as well as repair.
-		if err := nativeRealParents(path); err != nil {
+		piTarget, err = piAssetPath(path)
+		if err != nil {
 			return err
 		}
-		if err := ensureDir(filepath.Dir(path), false); err != nil {
-			return diagnosticError("config_write_limited", err)
-		}
-		if err := nativeMigrationNode(path); err != nil {
+		if err = nativeMigrationNode(piTarget); err != nil {
 			return err
 		}
-	}
-	if agent == "pi" {
-		configUnlock, err := lockUserConfig(ctx, path)
+		// A verified, current extension needs no write in Pi's directory.
+		if action == "install" && owned && originalPath == path && r.Executable == executable &&
+			r.Pending == "" && r.ReconcileVersion == "" && r.Revision == nativeAdapterRevision && r.HostToken != "" {
+			files, _, err := renderNativeAssets(s, agent, path, executable, r.HostToken)
+			if err != nil {
+				return err
+			}
+			if expected := files[piTarget]; expected != nil && nativeDigest(expected) == r.Files[piTarget].SHA {
+				current, exists, _, err := nativeRead(piTarget)
+				if err == nil && exists && bytes.Equal(current, expected) {
+					return nil
+				}
+			}
+		}
+		configUnlock, err := lockUserConfig(ctx, piTarget)
 		if err != nil {
 			return err
 		}
@@ -435,6 +486,14 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	files, reference, err := renderNativeAssets(s, agent, path, executable, hostToken)
 	if err != nil {
 		return err
+	}
+	if agent == "pi" {
+		if _, ok := files[piTarget]; !ok {
+			return errors.New("Pi extensions directory changed")
+		}
+		if _, ok := r.Files[piTarget]; owned && !ok {
+			return errors.New("Pi extension target changed")
+		}
 	}
 	if owned {
 		reference = r.Reference
@@ -516,7 +575,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		return commitNativeInstall(ctx, s, next, files, config, result, file, false)
 	}
 	if agent == "opencode" && !bytes.Equal(config, result) {
-		current, unlock, err := lockNativeConfigEdit(ctx, file)
+		current, unlock, err := lockConfigEdit(ctx, file)
 		if err != nil {
 			return err
 		}
@@ -563,7 +622,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 
 // Lock only when publishing a user configuration change. An upgrade of private
 // adapter bytes needs just a read of the already-correct OpenCode reference.
-func lockNativeConfigEdit(ctx context.Context, file hookFileChange) (hookFileChange, func(), error) {
+func lockConfigEdit(ctx context.Context, file hookFileChange) (hookFileChange, func(), error) {
 	unlock, err := lockUserConfigTarget(ctx, file.Path, file.Identity.Target)
 	if err != nil {
 		return file, nil, diagnosticError("config_write_limited", err)
@@ -580,7 +639,7 @@ func lockNativeConfigEdit(ctx context.Context, file hookFileChange) (hookFileCha
 		}
 	}
 	unlock()
-	return file, nil, diagnosticError("config_write_limited", errors.New("OpenCode configuration changed before write"))
+	return file, nil, diagnosticError("config_write_limited", errors.New("Agent configuration changed before write"))
 }
 
 // Persist only the bounded before/after evidence. Edits are still produced
@@ -613,8 +672,14 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if r.Agent == "pi" {
+		asset, err := piAssetPath(r.Path)
+		if err != nil || len(r.Files) != 1 || len(files) != 1 || files[asset] == nil || r.Files[asset].SHA != nativeDigest(files[asset]) {
+			return errors.New("Pi extension target changed before publication")
+		}
+	}
 	if r.Agent == "opencode" && !bytes.Equal(config, result) {
-		current, unlock, err := lockNativeConfigEdit(ctx, file)
+		current, unlock, err := lockConfigEdit(ctx, file)
 		if err != nil {
 			return err
 		}

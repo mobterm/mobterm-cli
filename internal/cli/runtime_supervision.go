@@ -22,10 +22,10 @@ import (
 var errServiceInactive = errors.New("runtime_service_inactive")
 var errServiceAdmissionPending = errors.New("runtime_service_admission_pending")
 
-// An absent record retires the entry. A present but unreadable store
+// An absent record or a binding to another owner retires the entry. An unreadable store
 // gives no such proof; keep admission closed while its owner retries.
 func serviceRecordError(err error) error {
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errRuntimeOwnerChanged) {
 		return errServiceInactive
 	}
 	return errServiceAdmissionPending
@@ -473,7 +473,12 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 		}
 		matched := transient
 		if def != nil {
-			matched = !transient && strings.Contains("\n"+string(out.Bytes()), "\nFragmentPath="+def.Path+"\n")
+			matched = false
+			for _, field := range fields {
+				if path, ok := strings.CutPrefix(field, "FragmentPath="); ok && !transient {
+					matched = path == def.Path || !def.System && filepath.IsAbs(path) && sameInstalledPath(path, def.Path)
+				}
+			}
 		}
 		if !result.exists || !owned || !matched || !pidKnown {
 			return result, unverified
@@ -506,8 +511,8 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 			if def != nil {
 				expected = def.Path
 			}
-			// launchd canonicalizes the two Darwin temporary-directory aliases.
-			if nativeRealParents(path) == nil && nativeRealParents(expected) == nil && sameInstalledPath(path, expected) {
+			// launchd may report the logical user service directory.
+			if nativeRealParents(expected) == nil && (nativeRealParents(path) == nil || def != nil && !def.System) && sameInstalledPath(path, expected) {
 				validPath = true
 			}
 		}
@@ -563,7 +568,7 @@ func verifiedRuntimeServiceFiles(s Store, key string, r runtimeRecord, token str
 			return files, err
 		}
 		if !d.System && platformOS == "linux" {
-			if _, err = verifyEnableLink(d.Path); err != nil {
+			if _, err = verifyEnableLink(d); err != nil {
 				return files, err
 			}
 		}
@@ -645,12 +650,12 @@ func removeRuntimeService(ctx context.Context, s Store, key string, r runtimeRec
 		return errors.New("runtime_service_scope_unverified")
 	}
 	if d := serviceDefinition(r, token); d != nil && platformOS == "linux" {
-		enabled, e := verifyEnableLink(d.Path)
+		enabled, e := verifyEnableLink(d)
 		if e != nil {
 			return e
 		}
 		if enabled {
-			if e = os.Remove(runtimeEnableLink(d.Path)); e != nil {
+			if e = os.Remove(d.enableLink()); e != nil {
 				return e
 			}
 		}

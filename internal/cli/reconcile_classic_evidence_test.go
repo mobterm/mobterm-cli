@@ -15,7 +15,7 @@ func TestClaudeStatusAndCheckUseSameSettingsAndInstallation(t *testing.T) {
 	for _, tc := range []struct{ name, setting, state, code string }{
 		{"disabled", "true", "partial", "user_disabled"},
 		{"wrong type", `"false"`, "unknown", "enablement_unconfirmed"},
-		{"other installation", "false", "conflict", "cli_path_changed"},
+		{"other installation", "false", "partial", "cli_path_changed"},
 		{"enabled", "false", "complete", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

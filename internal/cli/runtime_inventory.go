@@ -30,7 +30,7 @@ func inspectRuntimeInventory(ctx context.Context, s Store, api API, key string) 
 	inventory = runtimeInventory{V: 1, Version: version, Capabilities: runtimeBusinessCapabilities, ServiceLevel: service.ServiceLevel, PolicySource: r.PolicySource}
 	if officialInstallPath(r.Executable) {
 		p, err := readInstallProvenance(r.Executable)
-		if err == nil && p.Generation != "untracked" && p.FileID != "" && p.FileID == imageFileID(r.Executable) {
+		if err == nil && p.Generation != "untracked" && p.matchesImageHint(r.Executable) {
 			inventory.InstallGeneration = p.Generation
 		}
 	}

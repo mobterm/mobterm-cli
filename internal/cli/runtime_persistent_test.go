@@ -182,7 +182,7 @@ func TestRuntimeEnableLinkInSharedDirectory(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		enabled, err := verifyEnableLink(path)
+		enabled, err := verifyEnableLink(&runtimeServiceDefinition{Path: path})
 		want := target == "../fixture.service" || target == path
 		if enabled != want || (err == nil) != want {
 			t.Fatalf("target %q enabled=%t err=%v", target, enabled, err)
@@ -299,4 +299,61 @@ func TestInstallRetryRespectsExplicitPolicyAndPromotesDetached(t *testing.T) {
 	r.Recovery.CooldownUntil = 0
 	r.PolicySource = "disabled"
 	check(false, "launchd", "", false)
+}
+
+func TestRuntimeInstallServiceDirectoryAlias(t *testing.T) {
+	if platformOS == "freebsd" {
+		t.Skip("no user service manager")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	s, _, key, r := supervisedFixture(t)
+	logical, err := runtimeDefinitionPath(r.ServiceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(logical)
+	if err = os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	actual := t.TempDir()
+	if err = os.Symlink(actual, dir); err != nil {
+		t.Fatal(err)
+	}
+	if platformOS == "linux" {
+		if err = os.Symlink(t.TempDir(), filepath.Dir(runtimeEnableLink(logical))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !canRegisterRuntimeService("available") {
+		t.Fatal("rejected writable directory alias")
+	}
+	if err = installRuntimeDefinition(t.Context(), s, key, &r); err != nil {
+		t.Fatal(err)
+	}
+	physical, err := filepath.EvalSymlinks(logical)
+	if err != nil || r.Definition.Path != physical {
+		t.Fatal("service slot was not pinned", err)
+	}
+	if _, err = verifiedRuntimeServiceFiles(s, key, r, r.ServiceToken); err != nil {
+		t.Fatal(err)
+	}
+	if platformOS == "linux" {
+		if enabled, err := verifyEnableLink(r.Definition); err != nil || !enabled {
+			t.Fatal("aliased enablement", err)
+		}
+	}
+	if err = os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifiedRuntimeServiceFiles(s, key, r, r.ServiceToken); err == nil {
+		t.Fatal("retargeted directory authorized old cleanup")
+	}
+	if _, err = os.Stat(physical); err != nil {
+		t.Fatal("damaged original service", err)
+	}
 }

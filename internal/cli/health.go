@@ -172,8 +172,12 @@ func inspectHook(s Store, agent string) agentHealth {
 	}
 	path, _ = filepath.Abs(path)
 	if !sameAgentConfigPath(agent, path, r.Path) {
-		h.issue("conflict", "config_root_changed", "all", "all")
-		return h
+		if !formerConfigAbsent(agent, r.Path) {
+			h.issue("conflict", "config_root_changed", "all", "all")
+			return h
+		}
+		r.Path = path
+		h.issue("partial", "config_root_changed", "all", "all")
 	}
 	data, config, err := readHookFile(path)
 	if err != nil {
@@ -206,6 +210,8 @@ func inspectHook(s Store, agent string) agentHealth {
 	if blocked := claudeHookBlocker(r, executable, data); blocked.Diagnostic != nil {
 		code, state := blocked.Diagnostic.Code, "conflict"
 		switch code {
+		case "cli_path_changed":
+			state = "partial"
 		case "user_disabled":
 			state = "partial"
 			h.RunState, h.MobileApproval = "disabled_by_configuration", "disabled_by_configuration"
@@ -312,6 +318,10 @@ func inspectCodexHooks(data []byte, record HookRecord, h agentHealth) agentHealt
 		} else if detail, ok := errors.AsType[*integrationError](err); ok {
 			code = detail.code
 		}
+		if code == "cli_path_changed" {
+			h.issue("partial", code, "all", "run_state")
+			return h
+		}
 		h.issue("conflict", code, "all", "run_state")
 		h.RunState, h.MobileApproval = "configuration_conflict", "configuration_conflict"
 		return h
@@ -371,7 +381,11 @@ func inspectNativeHook(s Store, agent string, h agentHealth) agentHealth {
 	}
 	path, err := nativeConfigPath(agent)
 	if err != nil || !sameAgentConfigPath(agent, path, r.Path) {
-		h.issue("conflict", "config_root_changed", "all", "all")
+		if err == nil && relocateNativeRecord(&r, path) {
+			h.issue("partial", "config_root_changed", "all", "all")
+		} else {
+			h.issue("conflict", "config_root_changed", "all", "all")
+		}
 	}
 	if r.Pending != "" {
 		h.RecoveryAction = "continue_install"

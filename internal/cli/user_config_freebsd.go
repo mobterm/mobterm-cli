@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const userConfigSearch = unix.O_SEARCH
+
 // FreeBSD extattr_list_fd returns one-byte length prefixed names without
 // their namespace. ACLs are handled separately through the descriptor API.
 func configXattrNames(fd int) ([]string, error) {

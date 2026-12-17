@@ -331,7 +331,7 @@ func upgradeWithProgress(ctx context.Context, requested, destination string, pro
 	if e != nil {
 		return requested, e
 	}
-	prior, e := verifiedUpgradeImage(destination)
+	prior, e := localUpgradeImage(destination)
 	if e != nil {
 		return requested, e
 	}
@@ -342,7 +342,7 @@ func upgradeWithProgress(ctx context.Context, requested, destination string, pro
 	}
 	if requested == "" && releaseAtLeast(version, release.version) {
 		// --with-integrations can run this image even when no swap is needed.
-		if current, err := verifiedUpgradeImage(destination); err != nil || current != prior {
+		if current, err := localUpgradeImage(destination); err != nil || current != prior {
 			return version, errors.New("install_image_changed")
 		}
 		return version, nil
@@ -392,19 +392,36 @@ func (release *selectedRelease) install(ctx context.Context, destination, name s
 	if report.installedFileID != "" || replaceErr == nil {
 		replaceErr = errors.Join(replaceErr, recordUpgradeImage(destination, prior, nativeDigest(binary), report.installedFileID, features.Index))
 	}
-	if replaceErr == nil && features.RuntimeInstall {
+	if replaceErr == nil && features.RuntimeInstall && prior.Generation != "" && officialInstallPath(destination) {
 		return adoptUpgradedScopes(ctx, s, destination)
 	}
 	return replaceErr
 }
 
 func recordUpgradeImage(dest string, prior installProvenance, hash, installedID string, indexed bool) error {
-	current, err := readInstallProvenance(dest)
-	if err != nil || current != prior || installedID == "" {
+	if installedID == "" {
 		return errors.New("install_image_changed")
 	}
 	actual, err := runtimeBinaryDigest(dest)
 	if err != nil || actual != hash || imageFileID(dest) != installedID {
+		return errors.New("install_image_changed")
+	}
+	current, err := readInstallProvenance(dest)
+	if prior.liveID != "" {
+		if prior.Generation == "" && errors.Is(err, os.ErrNotExist) {
+			// Manual installations stay manual. An upgrade alone cannot
+			// establish ownership of other configuration directories.
+			return nil
+		}
+		expected := prior
+		expected.liveID, expected.liveHash = "", ""
+		if err != nil || current != expected {
+			return errors.New("install_image_changed")
+		}
+		if prior.Generation != "untracked" && (prior.liveHash != prior.Hash || !sameImageNode(prior.FileID, prior.liveID)) {
+			prior.Generation = ".mobterm-cli-install." + newRuntimeUUID()
+		}
+	} else if err != nil || current != prior {
 		return errors.New("install_image_changed")
 	}
 	if !indexed {
@@ -413,12 +430,35 @@ func recordUpgradeImage(dest string, prior installProvenance, hash, installedID 
 	return atomicWrite(filepath.Join(installMetadataDir(dest), "image"), []byte(hash+" "+prior.Generation+" "+installedID+"\n"), 0600)
 }
 
+// Pin the executable selected by the local upgrade command. Remote
+// lifecycle requests continue to require a verified installer record.
+func localUpgradeImage(dest string) (installProvenance, error) {
+	var prior installProvenance
+	if filepath.Base(dest) != "mobterm-cli" {
+		return prior, errors.New("unmanaged executable; run upgrade from mobterm-cli")
+	}
+	prior, err := readInstallProvenance(dest)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return prior, err
+	}
+	id := imageFileID(dest)
+	if id == "" {
+		return prior, errors.New("install_image_changed")
+	}
+	hash, err := runtimeBinaryDigest(dest)
+	if err != nil || imageFileID(dest) != id {
+		return prior, errors.New("install_image_changed")
+	}
+	prior.liveID, prior.liveHash = id, hash
+	return prior, nil
+}
+
 func verifiedUpgradeImage(destination string) (installProvenance, error) {
 	prior, e := readInstallProvenance(destination)
 	if e != nil || !officialInstallPath(destination) {
 		return prior, errors.New("unmanaged executable; update it using its original installation method")
 	}
-	if prior.FileID == "" || imageFileID(destination) != prior.FileID {
+	if prior.FileID == "" || !sameImageNode(prior.FileID, imageFileID(destination)) {
 		return prior, errors.New("install_image_changed")
 	}
 	hash, e := runtimeBinaryDigest(destination)

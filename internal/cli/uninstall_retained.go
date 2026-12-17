@@ -31,7 +31,7 @@ func retainedUninstallPreview(s Store, bin, mode, operation string, allowPartial
 	p.Digest = digest("fence-release:" + hookInputDigest(previous))
 	identity, imageErr := uninstallImageIdentity(bin)
 	if err != nil || imageErr != nil || previous.Binary != bin || previous.Receipt != receipt ||
-		!officialInstallPath(bin) || imageFileID(bin) != pr.FileID || !strings.HasPrefix(identity, pr.Hash+":") || identity != previous.Image ||
+		!officialInstallPath(bin) || !sameImageNode(pr.FileID, imageFileID(bin)) || !strings.HasPrefix(identity, pr.Hash+":") || identity != previous.Image ||
 		!slices.ContainsFunc(p.Configs, func(path string) bool { return sameInstallScope(path, s.Dir) }) {
 		p.block("fence_release_unverified")
 	}
@@ -56,7 +56,16 @@ func finishRetainedUninstall(ctx context.Context, p uninstallPlan) uninstallPlan
 		cfg := Store{path}
 		if !slices.ContainsFunc(p.Configs, func(alias string) bool {
 			owner, ok := owners[alias]
-			return ok && sameInstallScope(alias, path) && registeredScopeCurrent(cfg, owner)
+			if !ok || !sameInstallScope(alias, path) {
+				return false
+			}
+			if registeredScopeCurrent(cfg, owner) {
+				return true
+			}
+			// Standard removal can also bind a restored directory to a
+			// fresh confirmation. Only release this operation's exact fence.
+			id, e := cfg.existingInstallation()
+			return p.Mode == "standard" && e == nil && id == owner.Installation && slices.Contains(p.Installations, id)
 		}) {
 			return incomplete()
 		}

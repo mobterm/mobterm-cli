@@ -71,7 +71,7 @@ func cancelUnstartedPlan(bin string, q cancelPlanRequest) (cancelPlanReceipt, er
 	p, err := readInstallProvenance(bin)
 	identity, e := uninstallImageIdentity(bin)
 	if err != nil || e != nil || p.Generation == "untracked" || p.Generation != q.Generation || p.FileID == "" ||
-		p.FileID != imageFileID(bin) || identity != q.Image || !strings.HasPrefix(identity, p.Hash+":") {
+		!sameImageNode(p.FileID, imageFileID(bin)) || identity != q.Image || !strings.HasPrefix(identity, p.Hash+":") {
 		return empty, errors.New("binary_changed")
 	}
 	old, err := cancelledPlan(meta)

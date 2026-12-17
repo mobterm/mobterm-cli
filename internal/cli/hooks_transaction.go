@@ -107,14 +107,14 @@ func readHookTransaction(s Store, agent string) (hookTransaction, error) {
 	if err != nil {
 		return tx, err
 	}
-	if decodeIntegrationRecord(b, &tx) != nil || (tx.V < 1 || tx.V > 4) || tx.Agent != agent || (tx.Action != "install" && tx.Action != "uninstall") || !filepath.IsAbs(tx.Path) || len(tx.After) > 2*1024*1024 || len(tx.BeforeSHA) != 64 || tx.AfterSHA != digest(string(tx.After)) || tx.BeforeRecordSHA != hookRecordDigest(tx.BeforeRecord) || tx.AfterRecordSHA != hookRecordDigest(tx.AfterRecord) || tx.Mode&^0777 != 0 || tx.Action == "install" && tx.AfterRecord == nil || tx.Action == "uninstall" && tx.AfterRecord != nil {
+	if decodeIntegrationRecord(b, &tx) != nil || (tx.V < 1 || tx.V > 5) || tx.Agent != agent || (tx.Action != "install" && tx.Action != "uninstall") || !filepath.IsAbs(tx.Path) || len(tx.After) > 2*1024*1024 || len(tx.BeforeSHA) != 64 || tx.AfterSHA != digest(string(tx.After)) || tx.BeforeRecordSHA != hookRecordDigest(tx.BeforeRecord) || tx.AfterRecordSHA != hookRecordDigest(tx.AfterRecord) || tx.Mode&^0777 != 0 || tx.Action == "install" && tx.AfterRecord == nil || tx.Action == "uninstall" && tx.AfterRecord != nil {
 		return tx, errors.New("hook recovery journal invalid; configuration unchanged")
 	}
 	// V3 is reserved for reconciliation. Earlier binaries reject these
 	// journals instead of accidentally replaying a newer migration.
 	if tx.V == 3 && (tx.Action != "install" || tx.ReconcileVersion == "") ||
 		tx.V < 3 && tx.ReconcileVersion != "" || tx.ReconcileVersion != "" && tx.Action != "install" ||
-		tx.V == 4 && (tx.Identity == nil || tx.JSONFile != nil && tx.JSONFile.Identity == nil) || tx.V < 4 && tx.Identity != nil ||
+		tx.V >= 4 && (tx.Identity == nil || tx.JSONFile != nil && tx.JSONFile.Identity == nil) || tx.V < 4 && tx.Identity != nil ||
 		tx.V == 1 && tx.JSONFile != nil || tx.V == 2 && tx.JSONFile == nil ||
 		tx.JSONFirst && tx.JSONFile == nil || tx.JSONFile != nil && agent != "codex" {
 		return tx, errors.New("hook recovery layout invalid")
@@ -124,8 +124,13 @@ func readHookTransaction(s Store, agent string) (hookTransaction, error) {
 			return tx, errors.New("hook recovery JSON journal invalid")
 		}
 	}
+	// V5 keeps the old record for recovery after an explicit relocation.
+	// Publication always uses the pinned new route, including after a crash.
+	if tx.V == 5 && (tx.BeforeRecord == nil || !filepath.IsAbs(tx.BeforeRecord.Path) || tx.BeforeRecord.Path == tx.Path || tx.ReconcileVersion != "") {
+		return tx, errors.New("invalid configuration relocation")
+	}
 	for _, r := range []*HookRecord{tx.BeforeRecord, tx.AfterRecord} {
-		if r != nil && (r.Agent != agent || r.Path != tx.Path || r.Managed == "" || r.CodexJSON != "" && tx.JSONFile == nil) {
+		if r != nil && (r.Agent != agent || r.Path != tx.Path && !(tx.V == 5 && r == tx.BeforeRecord) || r.Managed == "" || r.CodexJSON != "" && tx.JSONFile == nil) {
 			return tx, errors.New("hook recovery ownership invalid")
 		}
 	}
@@ -242,7 +247,7 @@ func hookRecordDigest(record *HookRecord) string {
 	return digest(string(data))
 }
 func writeHookTransaction(s Store, tx hookTransaction) error {
-	if tx.V == 4 {
+	if tx.V >= 4 {
 		changes := []hookFileChange{tx.primary()}
 		if tx.JSONFile != nil {
 			if sameUserConfigPath(tx.Path, tx.JSONFile.Path) {

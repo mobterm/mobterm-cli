@@ -166,6 +166,22 @@ func changeHooks(ctx context.Context, s Store, agent, action, path, executable s
 	return changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion)
 }
 
+// An explicit install can follow a moved configuration. Do not transfer
+// ownership from a different, still-existing installation or a dangling link.
+func formerConfigAbsent(agent, path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if agent == "codex" {
+		_, err := os.Lstat(filepath.Join(filepath.Dir(path), "hooks.json"))
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return true
+}
+
 func changeClassicHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
 	return changeClassicHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
@@ -217,13 +233,6 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if finishOnly && errors.Is(pendingErr, os.ErrNotExist) {
 		return errNoPendingInstall
 	}
-	// A second, adjacent lock serializes separate Mobterm state directories targeting the same agent config.
-	configUnlock, err := lockUserConfigTarget(ctx, path, target)
-	if err != nil {
-		return err
-	}
-	defer configUnlock()
-
 	if pendingErr == nil {
 		if confirmed != nil {
 			return errors.New("a hook transaction started after uninstall preview")
@@ -234,6 +243,11 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 		if tx.Action != action {
 			return errors.New("hook operation incomplete; finish the pending operation first")
 		}
+		configUnlock, err := lockUserConfigTarget(ctx, path, target)
+		if err != nil {
+			return err
+		}
+		defer configUnlock()
 		return finishHookTransaction(s, tx)
 	}
 	if !errors.Is(pendingErr, os.ErrNotExist) {
@@ -244,7 +258,7 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 		return err
 	}
 	if primary.Identity.Target != target {
-		return errors.New("configuration target changed after locking")
+		return errors.New("configuration target changed during selection")
 	}
 	recordName := "hooks-" + agent + ".json"
 	var record HookRecord
@@ -254,8 +268,16 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	}
 	var before *HookRecord
 	if readErr == nil {
-		if !sameAgentConfigPath(agent, record.Path, path) || record.Agent != agent || record.Managed == "" {
-			return errors.New("agent already managed at another path or invalid ownership")
+		if record.Agent != agent || record.Managed == "" || !filepath.IsAbs(record.Path) {
+			return errors.New("invalid hook ownership")
+		}
+		previous := record
+		before = &previous
+		if !sameAgentConfigPath(agent, record.Path, path) {
+			if confirmed != nil || !formerConfigAbsent(agent, record.Path) {
+				return errors.New("agent already managed at another path")
+			}
+			record.Path = path
 		}
 		if agent == "codex" && action == "uninstall" && executable == "" {
 			argv, e := codexNotifyRecord(record, "")
@@ -275,8 +297,6 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 				return errors.New("recorded configuration target changed")
 			}
 		}
-		previous := record
-		before = &previous
 	}
 	var result []byte
 	var jsonFile *hookFileChange
@@ -291,17 +311,38 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if err = confirmed.verify(before, &primary, jsonFile); err != nil {
 		return err
 	}
-	if bytes.Equal(result, data) && (jsonFile == nil || !jsonFile.changed()) && !(action == "uninstall" && before != nil) {
+	modified := !bytes.Equal(result, data) || jsonFile != nil && jsonFile.changed()
+	if !modified && (before == nil || action == "install" && (record.Path == before.Path || record.Managed == "")) {
 		return nil
 	}
 	if len(result) > 2*1024*1024 {
 		return errors.New("hook result exceeds configuration size limit")
+	}
+	// Recheck the selected configuration under its adjacent lock before
+	// writing intent. A read-only no-op needs no lock in the Agent directory.
+	if modified {
+		current, release, err := lockConfigEdit(ctx, primary)
+		if err != nil {
+			return err
+		}
+		defer release()
+		primary = current
+		if jsonFile != nil && !jsonFile.BeforeExists && jsonFile.Identity.Directory == "" {
+			_, check, err := readHookFile(jsonFile.Path)
+			if err != nil {
+				return err
+			}
+			jsonFile.Identity.Directory = check.Identity.Directory
+		}
 	}
 	var after *HookRecord
 	if action == "install" {
 		after = &record
 	}
 	tx = hookTransaction{V: 4, Identity: primary.Identity, Agent: agent, Path: path, Action: action, BeforeSHA: digest(string(data)), BeforeExists: primary.BeforeExists, After: result, AfterSHA: digest(string(result)), Mode: primary.Mode, BeforeRecord: before, AfterRecord: after}
+	if before != nil && before.Path != path {
+		tx.V = 5
+	}
 	if jsonFile != nil {
 		tx.JSONFile = jsonFile
 		// Remove the old source before adding the new one. A crash can leave
@@ -507,7 +548,11 @@ func editCodex(data []byte, action, path, executable string, r HookRecord) ([]by
 		return nil, r, diagnosticError("config_parse_failed", err)
 	}
 	if r.Managed != "" {
-		expected, err := codexNotifyRecord(r, executable)
+		recorded := executable
+		if action == "install" {
+			recorded = ""
+		}
+		expected, err := codexNotifyRecord(r, recorded)
 		if err != nil {
 			return nil, r, err
 		}
@@ -515,6 +560,15 @@ func editCodex(data []byte, action, path, executable string, r HookRecord) ([]by
 			if action == "uninstall" {
 				out, err := restoreCodexNotify(data, start, end, r)
 				return out, r, err
+			}
+			if action == "install" && expected[0] != executable {
+				// Restore in memory first so the new wrapper keeps the user's
+				// original notifier, including comments and its exact arguments.
+				out, err := restoreCodexNotify(data, start, end, r)
+				if err != nil {
+					return nil, r, err
+				}
+				return editCodex(out, action, path, executable, HookRecord{})
 			}
 			return data, r, nil
 		}
@@ -705,8 +759,13 @@ func editClaude(data []byte, action, path, executable string, r HookRecord) ([]b
 		}
 		command = r.Managed
 	}
-	// Preserve the owned executable on repeat installs, just as the original
-	// notify entry does. A different caller binary must not look like user edits.
+	// Match the original command and handler before rendering an explicit
+	// install for the selected CLI. Other actions stay on the recorded path.
+	originalCommand := command
+	originalExecutable := strings.TrimSuffix(command, " notify --source claude")
+	if action == "install" {
+		command = shellQuote(executable) + " notify --source claude"
+	}
 	managedExecutable := strings.TrimSuffix(command, " notify --source claude")
 	events := []struct{ name, matcher string }{
 		{"UserPromptSubmit", ""},
@@ -721,11 +780,11 @@ func editClaude(data []byte, action, path, executable string, r HookRecord) ([]b
 				for _, cmd := range cmds {
 					var text string
 					_ = json.Unmarshal(cmd["command"], &text)
-					validManaged := knownClaudeCommand(event, text, command, managedExecutable)
+					validManaged := knownClaudeCommand(event, text, originalCommand, originalExecutable)
 					if action == "reconcile" && validManaged && r.ClaudeOwned[event] == "" {
 						return nil, r, diagnosticError("ownership_ambiguous", errors.New("Claude hook command has no ownership"))
 					}
-					if !validManaged && looksManagedClaude(text, command) {
+					if !validManaged && (looksManagedClaude(text, originalCommand) || looksManagedClaude(text, command)) {
 						return nil, r, diagnosticError("managed_semantics_changed", errors.New("managed Claude command was moved or modified; config unchanged"))
 					}
 				}
@@ -765,7 +824,7 @@ func editClaude(data []byte, action, path, executable string, r HookRecord) ([]b
 		expectedCommand := ""
 		if hasRecord {
 			var ok bool
-			expectedCommand, ok = recordedClaudeCommand(recorded, event.name, command, managedExecutable)
+			expectedCommand, ok = recordedClaudeCommand(recorded, event.name, originalCommand, originalExecutable)
 			if !ok {
 				return nil, r, diagnosticError("record_invalid", errors.New("invalid Claude hook ownership record"))
 			}

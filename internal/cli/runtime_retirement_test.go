@@ -141,7 +141,11 @@ func TestRuntimeRetirementRetriesAfterMarker(t *testing.T) {
 	if _, err := retireLocalPair(ctx, s, bytes.NewReader(packet)); err == nil {
 		t.Fatal("acknowledged cleanup on a conflicting Runtime installation")
 	}
-	if got, err := readRuntimeRecord(s, key); err != nil || !reflect.DeepEqual(got, conflict) {
+	if _, err := readRuntimeRecord(s, key); err == nil {
+		t.Fatal("conflicting Runtime identity admitted")
+	}
+	var got runtimeRecord
+	if err := doctorReadJSON(runtimeStateFile(s, key), 64<<10, &got); err != nil || !reflect.DeepEqual(got, conflict) {
 		t.Fatal("changed a conflicting Runtime", err)
 	}
 	if err := saveRuntimeRecord(s, key, record); err != nil {

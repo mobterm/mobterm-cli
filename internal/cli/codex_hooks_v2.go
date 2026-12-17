@@ -226,18 +226,32 @@ func editNativeTOML(data []byte, previous, target, executable string) ([]byte, e
 				end = last + newline + 1
 			}
 			edits = append(edits, codexTOMLEdit{start: start, end: end})
-		} else if handler && n.Kind == unstable.KeyValue && len(keys) == 1 && keys[0] == "timeout" && n.Value().Kind == unstable.Integer && !reflect.DeepEqual(old.Hooks[event], next.Hooks[event]) {
+		} else if handler && n.Kind == unstable.KeyValue && len(keys) == 1 && (keys[0] == "timeout" || keys[0] == "command") && !reflect.DeepEqual(old.Hooks[event], next.Hooks[event]) {
 			handlers, ok := next.Hooks[event][0]["hooks"].([]any)
 			if !ok || len(handlers) != 1 {
 				return nil, errCodexSpan
 			}
 			fields, _ := handlers[0].(map[string]any)
-			timeout, ok := fields["timeout"].(int64)
-			if !ok {
-				return nil, errCodexSpan
+			var replacement string
+			if keys[0] == "timeout" {
+				timeout, ok := fields["timeout"].(int64)
+				if !ok || n.Value().Kind != unstable.Integer {
+					return nil, errCodexSpan
+				}
+				replacement = strconv.FormatInt(timeout, 10)
+			} else {
+				command, ok := fields["command"].(string)
+				if !ok || n.Value().Kind != unstable.String {
+					return nil, errCodexSpan
+				}
+				if command == string(n.Value().Data) {
+					continue
+				}
+				encoded, _ := json.Marshal(command)
+				replacement = string(encoded)
 			}
 			raw := n.Value().Raw
-			edits = append(edits, codexTOMLEdit{int(raw.Offset), int(raw.Offset + raw.Length), strconv.FormatInt(timeout, 10)})
+			edits = append(edits, codexTOMLEdit{int(raw.Offset), int(raw.Offset + raw.Length), replacement})
 		}
 	}
 	if parser.Error() != nil {

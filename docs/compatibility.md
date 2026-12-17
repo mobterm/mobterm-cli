@@ -404,8 +404,26 @@ no terminal screen or full transcript is collected. A bridge payload that exceed
 4096 bytes first drops this optional summary. Missing native text stays absent.
 Generated assets and exact config references have local fingerprint ownership;
 interrupted transactions retain a retryable journal and never restore an entire
-user config as rollback. Changed or unowned adapter files prevent replacement. Readable user configurations may use file or directory aliases. Maintenance preserves supported aliases and checks the physical target. Uninstall
-uses the saved root and remains available without the Agent on PATH.
+user config as rollback. Changed or unowned adapter files prevent replacement.
+Agent settings may use file or directory aliases. The CLI needs search access
+through ancestor directories and preserves the physical target while editing.
+Pi can load its extension from a linked directory. Its credential-bearing file
+must remain a private regular file.
+
+After moving an Agent configuration directory, select the new location in
+the Agent environment and run `mobterm-cli hooks install --agent NAME`. If
+the former configuration is gone, the CLI checks the live entries at the new
+location and updates the saved path. Explicit removal also supports this move.
+If two configurations still exist, remove the managed integration from the
+original location first. An interrupted operation stays bound to its original
+target. Codex and Claude use a version 5 journal for relocations, so finish any
+interrupted relocation with a CLI that supports that format.
+
+After moving the CLI, run the same install command from the intended binary.
+It updates verified handlers in place, retaining third-party hooks, Codex's
+chained notifier and native trust settings. Automatic reconciliation continues
+to report changed paths for review. Uninstall remains available without the
+Agent on PATH.
 Summary assets use installation record revision 4 (wire adapter revision remains
 2). Upgrade the CLI and its owned assets together using the controlled installer,
 then reload/restart according to the host's rules. Old strict CLI decoders may

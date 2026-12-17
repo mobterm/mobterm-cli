@@ -347,6 +347,24 @@ An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
+The CLI resolves user service directory aliases to physical paths before
+publishing a launch agent, systemd unit or enablement link. It verifies the
+current route against the saved path before cleanup. A different destination
+or edited definition requires review.
+
+Runtime records bind the installation ID, private store and installation file
+identities, account and a local machine digest. Timestamp changes alone leave
+the binding intact. The CLI uses the system machine identifier locally and
+falls back to the hostname on systems without one. Neither the identifier nor
+its digest enters the wire protocol. A lifecycle check migrates an older
+record only when its original ownership evidence still matches.
+
+If a restored record has the same installation ID but its ownership cannot be
+verified, direct SSH and local `daemon status` report `runtime_identity_changed`.
+An explicit `daemon stop` can persist a stop for that record. It leaves manager
+jobs for verified cleanup and does not transfer the old connector or grants.
+Managed requests and launches still require a matching binding.
+
 A presence grant for an active Pair permits an authenticated outbound WSS
 connection. Redirects and compression are disabled. The CLI accepts a fixed JSON
 challenge schema up to 4096 bytes. The relay caps a proof challenge at
@@ -436,13 +454,17 @@ Local cleanup requires separate evidence from the original host. The
 read-only preview binds confirmation to the verified installation image,
 registered configurations, runtime generations, hook ownership and mode.
 The installer records a private image identity next to the managed executable.
-A directory alias is resolved to a physical destination. A matching installer
-record and image identity are required to replace an existing binary. If an
+A directory alias is resolved to a physical destination. Remote management and automatic replacement require a matching installer
+record and image identity. A local upgrade, explicit installer adoption or
+confirmed App replacement pins the current executable and previous record
+for this operation. A manual install gains no purge rights. If an
 Agent configuration cannot be safely cleaned up, a negotiated partial uninstall
 retains the executable, credentials and ownership records needed by those hooks.
 Status may expose its opaque installation generation as a same-host hint.
 Destructive execution checks the full digest, paths, device, inode and
-the registered identity of each configuration.
+the installation ID of each configuration. A fresh standard preview may
+include a restored copy of the selected store with that ID. Purge requires
+the original registered directory identity.
 The receipt carries diagnostic scope identifiers and steps, without Pair
 credentials or business payloads. Standard preserves cloud and local pairing
 responsibilities. Purge blocks on unresolved decisions, jobs or active pairs.

@@ -189,7 +189,7 @@ func TestNativeProtectsUnownedAndModifiedAssets(t *testing.T) {
 		})
 	}
 }
-func TestNativeRejectsFileAndParentSymlinks(t *testing.T) {
+func TestPiDistinguishesFileAndDirectorySymlinks(t *testing.T) {
 	for _, parent := range []bool{false, true} {
 		t.Run(map[bool]string{false: "file", true: "parent"}[parent], func(t *testing.T) {
 			s, path := setupNativeTest(t, "pi")
@@ -208,8 +208,21 @@ func TestNativeRejectsFileAndParentSymlinks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := changeHooks(context.Background(), s, "pi", "install", "", "/bin/mobterm-cli", false); err == nil {
-				t.Fatal("followed symlink")
+			err := changeHooks(t.Context(), s, "pi", "install", "", "/bin/mobterm-cli", false)
+			if !parent {
+				if err == nil {
+					t.Fatal("followed a file symlink")
+				}
+				return
+			}
+			if err != nil || !nativeHooksInstalled(s, "pi") {
+				t.Fatal("linked extension directory", err)
+			}
+			if err := changeHooks(t.Context(), s, "pi", "uninstall", "", "", false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Readlink(filepath.Dir(path)); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

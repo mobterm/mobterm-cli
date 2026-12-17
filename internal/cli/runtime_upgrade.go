@@ -150,24 +150,32 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 	// Lock order matches explicit operations: binary registry, config
 	// management, then short-lived store writes. A second executable can
 	// legitimately manage the same scope through the trusted local interface.
+	// Different origins can have been created before and after a hostname
+	// or timestamp change. Deduplicate the actual control lock directory.
 	lockedStores := make(map[string]bool)
 	for _, scope := range running {
-		if lockedStores[scope.record.Owner] {
+		controlDir := filepath.Join(scope.store.Dir, "runtime-v1")
+		identity, e := scopeDirectoryID(controlDir)
+		if e != nil {
+			return e
+		}
+		if lockedStores[identity] {
 			continue
 		}
-		unlock, e := lockFile(ctx, filepath.Join(scope.store.Dir, "runtime-v1", ".control"))
+		unlock, e := lockFile(ctx, filepath.Join(controlDir, ".control"))
 		if e != nil {
 			return e
 		}
 		defer unlock()
-		lockedStores[scope.record.Owner] = true
+		lockedStores[identity] = true
 	}
 	running, err = liveRuntimeInventory(ctx, dir)
 	if err != nil {
 		return err
 	}
 	for _, scope := range running {
-		if !lockedStores[scope.record.Owner] {
+		identity, e := scopeDirectoryID(filepath.Join(scope.store.Dir, "runtime-v1"))
+		if e != nil || !lockedStores[identity] {
 			return errors.New("runtime_inventory_changed")
 		}
 	}
@@ -270,7 +278,11 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 	}
 	if err == nil {
 		var current installProvenance
-		current, err = verifiedUpgradeImage(dest)
+		if prior.liveID != "" {
+			current, err = localUpgradeImage(dest)
+		} else {
+			current, err = verifiedUpgradeImage(dest)
+		}
 		if err == nil && current != prior {
 			err = errors.New("install_image_changed")
 		}

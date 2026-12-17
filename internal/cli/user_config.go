@@ -166,7 +166,7 @@ func userConfigGeneration(st unix.Stat_t) string {
 // Open every physical directory without following links. The final descriptor
 // anchors temporary creation and publication even if an ancestor is renamed.
 func openUserConfigDir(target string, create bool) (*os.File, error) {
-	fd, err := unix.Open("/", unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/", unix.O_DIRECTORY|userConfigSearch|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func openUserConfigDir(target string, create bool) (*os.File, error) {
 		if part == "" {
 			continue
 		}
-		flags := unix.O_DIRECTORY | unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		flags := userConfigSearch | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 		next, e := unix.Openat(fd, part, flags, 0)
 		if errors.Is(e, unix.ENOENT) && create {
 			if e = unix.Mkdirat(fd, part, 0700); e == nil || errors.Is(e, unix.EEXIST) {
@@ -188,6 +188,21 @@ func openUserConfigDir(target string, create bool) (*os.File, error) {
 		fd = next
 	}
 	return os.NewFile(uintptr(fd), filepath.Dir(target)), nil
+}
+
+// Search handles can create and rename entries but may not support fsync.
+// Sync the same directory when the user may also open it for reading. A
+// write/search-only directory still supports atomic publication of synced data.
+func syncUserConfigDir(parent int) error {
+	fd, err := unix.Openat(parent, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.EACCES) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return unix.Fsync(fd)
 }
 
 func lockUserConfig(ctx context.Context, path string) (func(), error) {
@@ -332,7 +347,7 @@ func publishUserConfig(change hookFileChange, preflight bool) error {
 		if err = unix.Unlinkat(dfd, base, 0); err != nil {
 			return err
 		}
-		return dir.Sync()
+		return syncUserConfigDir(dfd)
 	}
 	// Configure replacement metadata inside a private staging directory. A
 	// deliberately group-writable destination must not expose unfinished bytes.
@@ -395,7 +410,7 @@ func publishUserConfig(change hookFileChange, preflight bool) error {
 	if err != nil {
 		return err
 	}
-	return dir.Sync()
+	return syncUserConfigDir(dfd)
 }
 
 func copyUserConfigAttributes(source, dest *os.File, st unix.Stat_t) error {

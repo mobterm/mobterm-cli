@@ -56,6 +56,7 @@ type runtimeRecord struct {
 	APIURL               string                    `json:"api_url"`
 	Installation         string                    `json:"installation_id"`
 	Owner                string                    `json:"owner"`
+	Binding              string                    `json:"local_scope,omitempty"`
 	ID                   string                    `json:"runtime_id"`
 	Epoch                string                    `json:"run_epoch"`
 	Generation           int64                     `json:"stop_generation"`
@@ -149,13 +150,32 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 	if r.CredentialGeneration == 0 {
 		r.CredentialGeneration = 1
 	}
-	owner, err := runtimeOwner(s)
-	if err != nil || r.V != 1 || r.Owner != owner || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
+	if r.V != 1 || !bodyHashPattern.MatchString(r.Owner) || !opaqueID.MatchString(r.Installation) || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
 		return r, errors.New("runtime_identity_changed")
 	}
 	for _, grant := range r.Grants {
 		if !validRuntimeCapabilities(grant.Capabilities) {
 			return r, errors.New("runtime_grant_invalid")
+		}
+	}
+	if r.Binding == "" {
+		owner, err := runtimeOwner(s)
+		if err != nil {
+			return r, err
+		}
+		if owner != r.Owner {
+			return r, errRuntimeOwnerChanged
+		}
+	} else {
+		if !bodyHashPattern.MatchString(r.Binding) {
+			return r, errors.New("runtime_identity_changed")
+		}
+		binding, err := runtimeBinding(s, r)
+		if err != nil {
+			return r, err
+		}
+		if r.Binding != binding {
+			return r, errRuntimeOwnerChanged
 		}
 	}
 	return r, nil
@@ -265,7 +285,7 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	if framed && op != "status" && (!opaqueID.MatchString(q.OperationID) || !opaqueID.MatchString(q.RuntimeID) || q.Generation == nil || *q.Generation < 0) {
 		return nil, errors.New("runtime_generation_required")
 	}
-	result, err := manageRuntime(ctx, s, op, q, !framed)
+	result, err := manageRuntimeScope(ctx, s, op, q, !framed, true)
 	if err != nil {
 		return nil, err
 	}
@@ -306,10 +326,18 @@ func ensureRuntimeRecord(ctx context.Context, s Store, key string, q runtimeRequ
 		return errors.New("runtime_scope_capacity")
 	}
 	r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: q.InstallationID, Connector: randomID(), Grants: map[string]runtimeGrant{}}
+	r.Binding, err = runtimeBinding(s, r)
+	if err != nil {
+		return err
+	}
 	return saveRuntimeRecord(s, key, r)
 }
 
 func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, interactive bool) (runtimeStatus, error) {
+	return manageRuntimeScope(ctx, s, op, q, interactive, interactive)
+}
+
+func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeRequest, interactive, direct bool) (runtimeStatus, error) {
 	var result runtimeStatus
 	id, err := s.existingInstallation()
 	if err != nil || id != q.InstallationID {
@@ -338,6 +366,12 @@ func manageRuntime(ctx context.Context, s Store, op string, q runtimeRequest, in
 	}
 	defer control()
 	r, err := readRuntimeRecord(s, key)
+	if err == nil && r.Binding == "" && r.Installation == id {
+		r, err = migrateRuntimeBinding(ctx, s, key)
+	}
+	if direct && errors.Is(err, errRuntimeOwnerChanged) && r.Installation == id && (op == "status" || op == "stop") {
+		return inspectDetachedIdentity(ctx, s, key, r, op, q, interactive)
+	}
 	if err != nil {
 		return result, err
 	}

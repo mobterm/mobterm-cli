@@ -350,7 +350,7 @@ func planClassic(r HookRecord, executable string, data, jsonData []byte, file ho
 		if !enabled {
 			return tx, classicAttention("disabled").withDiagnostic("user_disabled", "agent_settings")
 		}
-		result, next, jsonChange, err = renderCodexLayout(data, jsonData, file, "reconcile", r.Path, executable, r)
+		result, next, jsonChange, err = renderCodexLayout(data, jsonData, file, "reconcile", r.Path, executable, executable, r)
 		if err != nil {
 			if detail, ok := errors.AsType[*integrationError](err); ok {
 				return tx, classicAttention(integrationDiagnostics[detail.code].reason).withDiagnostic(detail.code, "hooks_file")

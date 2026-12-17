@@ -79,17 +79,23 @@ physical destination before replacement. Clients can confirm the target with
 of the verified install record’s original bytes for an update. The installer
 checks the existing record under the installation lock after download
 and checks again before publishing the binary or handing off a Runtime update.
-An executable symlink or an existing binary without
-matching installer provenance stays in place. Update a manually installed or
-package-managed executable using its original installation method.
+A timestamp change alone is harmless when the file and digest still match.
+By default a changed binary or a binary without an installation record stays
+in place. To replace that file explicitly, run `sh install.sh --adopt` after
+reviewing the destination. This binds the existing regular executable and
+any previous record before downloading. Stop any active services using
+that executable first. The installer refuses a changed target or a symlink
+at the executable itself. For package-managed files, use the package manager.
 macOS release binaries are unsigned and not notarized.
 See [Release source verification](security.md#release-source-verification)
 for the trust boundary and what to check after a failed or interrupted install.
 
 ### PATH and Agent hooks
 
-Keep the executable at the absolute path recorded by the Agent hooks.
-For the current shell, run:
+Agent hooks use an absolute executable path. After moving the CLI, run
+`mobterm-cli hooks install --agent NAME` from the intended installation for
+each affected Agent. See [moving Agent settings](compatibility.md) for
+the ownership checks. For the current shell, run:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -138,10 +144,12 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 ## Upgrade
 
 Run this command as the account that installed the CLI to upgrade to the
-latest stable GitHub Release. The CLI needs its installation record and
-permission to stage and replace files in the installation directory. The
-old executable may be read-only. For manual and package-managed installs,
-use the original update method.
+latest stable GitHub Release. A local upgrade selects the running
+`mobterm-cli`, including a manual build or one moved to a custom directory.
+It verifies the file and any previous record again before replacing the binary.
+The account needs permission to stage and replace files in that directory.
+The old executable may be read-only. A manual install stays manual. For
+package-managed installs, use the package manager.
 
 ```sh
 mobterm-cli upgrade
@@ -341,8 +349,12 @@ It does not revoke cloud pairs. The account-local scope index covers at most
 installer. A copied executable, changed image, legacy unindexed installation,
 unknown live dependency or conflicting configuration ownership requires manual inspection.
 The index binds each configuration to its registered directory device/inode
-and installation ID. A path-only historical registration cannot authorize
-automated removal. Standard keeps receipts already handed off to the service.
+and installation ID. A restored directory can still be used for ordinary
+commands, including Agent integration. A new standard uninstall preview can
+include the selected restored directory with the same installation ID and skip
+missing directories. Purge still requires the original directory identity.
+A path-only historical registration cannot authorize automated removal.
+Standard keeps receipts already handed off to the service.
 Deliveries still waiting for a local submission block removal.
 
 Both previews check the recorded ownership of session services. On macOS they
@@ -394,6 +406,12 @@ If the binary is already removed, verify the receipt and paths independently.
 Reinstall explicitly with the installer when needed. If interrupted during the
 final removal, the installer can finish the exact verified image handoff from
 its private checkpoint. Re-enable runtime startup explicitly after reinstall.
+
+After a completed removal, a manual copy at the same path can run commands
+such as `hooks install` once the CLI verifies that the current process uses the
+new file. The old receipt grants no authority to delete the replacement.
+For a previously managed installation, use the current installer with
+`--adopt` to replace the copy with an indexed release.
 
 ### Manual uninstall for older or unmanaged versions
 

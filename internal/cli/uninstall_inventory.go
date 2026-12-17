@@ -148,7 +148,7 @@ func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, 
 	} else {
 		p.InstallGeneration = provenance.Generation
 		p.Image, err = uninstallImageIdentity(bin)
-		if err != nil || provenance.FileID == "" || imageFileID(bin) != provenance.FileID || !strings.HasPrefix(p.Image, provenance.Hash+":") {
+		if err != nil || provenance.FileID == "" || !sameImageNode(provenance.FileID, imageFileID(bin)) || !strings.HasPrefix(p.Image, provenance.Hash+":") {
 			p.block("binary_changed")
 		}
 	}
@@ -167,7 +167,21 @@ func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, 
 	}
 	for path, owner := range owners {
 		dirs = append(dirs, path)
-		if !registeredScopeCurrent(Store{path}, owner) {
+		cfg := Store{path}
+		if !registeredScopeCurrent(cfg, owner) {
+			// A standard preview can inspect the selected restored store.
+			// scanConfig binds its current directory, installation and files
+			// to the new confirmation. Never transfer purge authority.
+			if mode == "standard" {
+				if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if path == s.Dir {
+					if id, err := cfg.existingInstallation(); err == nil && id == owner.Installation {
+						continue
+					}
+				}
+			}
 			p.block("scope_identity_changed")
 		}
 	}
