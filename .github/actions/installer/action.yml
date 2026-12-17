@@ -4,6 +4,9 @@ inputs:
   artifact-id:
     description: Immutable distribution artifact ID
     required: true
+  source-run:
+    description: Workflow run which built the packages for a separate Mac check
+    required: false
   version:
     description: Release or CI version
     required: true
@@ -32,6 +35,8 @@ runs:
       with:
         artifact-ids: ${{ inputs.artifact-id }}
         digest-mismatch: error
+        github-token: ${{ inputs.source-run && github.token || '' }}
+        run-id: ${{ inputs.source-run || github.run_id }}
         path: dist
     - name: Verify and install the downloaded packages
       env:

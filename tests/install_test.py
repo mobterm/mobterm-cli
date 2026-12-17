@@ -1350,11 +1350,23 @@ if kind.endswith(".tar.gz"):
         self.destination.parent.parent.mkdir(mode=0o700)
         self.destination.parent.mkdir()
         self.destination.parent.chmod(0o775)
-        self.env["XDG_CONFIG_HOME"] = str(self.home / ".config")
-        service_dir = self.home / ("Library/LaunchAgents" if system == "darwin" else ".config/systemd/user")
-        service_dir.mkdir(parents=True)
-        service_dir.parent.chmod(0o775)
-        service_dir.chmod(0o775)
+        # The running systemd user manager doesn't search a subprocess's
+        # temporary HOME. Use its session-only unit path, leaving the real
+        # account's persistent configuration and directory modes untouched.
+        # TestRuntimeInstallSharedServiceDirectories covers 0775 on Linux.
+        config = self.home / ".config"
+        if system == "linux":
+            session = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.geteuid()}")
+            if session.is_absolute() and session.is_dir() and session.stat().st_uid == os.geteuid():
+                config = session
+        self.env["XDG_CONFIG_HOME"] = str(config)
+        service_dir = self.home / "Library/LaunchAgents" if system == "darwin" else config / "systemd/user"
+        if config == self.home / ".config":
+            service_dir.mkdir(parents=True)
+            service_dir.parent.chmod(0o775)
+            service_dir.chmod(0o775)
+        modes = {d: stat.S_IMODE(d.stat().st_mode)
+                 for d in (service_dir, service_dir.parent) if d.exists()}
         origin = "https://managed.invalid"
         install = [shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION, "--runtime-origin", origin]
         def daemon(op):
@@ -1375,6 +1387,7 @@ if kind.endswith(".tar.gz"):
         if status["supervision_backend"] != "unavailable":
             self.assertIn(status["service_level"], ("boot", "login"))
             path = Path(definition["path"])
+            self.assertEqual(path.parent.resolve(), service_dir.resolve())
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), definition["sha256"])
             self.assertNotIn(record["connector"].encode(), path.read_bytes())
             label = "com.mobterm.runtime." + hashlib.sha256(definition["token"].encode()).hexdigest()[:32]
@@ -1412,9 +1425,13 @@ if kind.endswith(".tar.gz"):
         self.assertEqual(restored["service_level"], live["service_level"])
         stopped = daemon("stop")
         self.assertTrue(stopped["manual_stop"])
-        if definition: self.assertFalse(Path(definition["path"]).exists())
-        for directory in (service_dir, service_dir.parent):
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
+        if definition:
+            path = Path(definition["path"])
+            self.assertFalse(path.exists())
+            if system == "linux":
+                self.assertFalse((service_dir / "default.target.wants" / path.name).is_symlink())
+        for directory, mode in modes.items():
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), mode)
         again = subprocess.run(install, env=self.env, capture_output=True, timeout=30)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         ensured = daemon("ensure")

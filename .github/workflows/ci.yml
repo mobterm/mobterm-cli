@@ -16,6 +16,10 @@ jobs:
     uses: ./.github/workflows/boundary.yml
 
   validate:
+    permissions:
+      contents: read
+      actions: write
+      checks: read
     uses: ./.github/workflows/change-validation.yml
     concurrency:
       # Each attempt owns its slot. Only a targeted retirement can evict it.
@@ -36,7 +40,7 @@ jobs:
         run: |
           echo "Boundary=$BOUNDARY validation=$VALIDATION profile=$PROFILE"
           test "$BOUNDARY" = success && test "$VALIDATION" = success || exit 1
-          case "$PROFILE" in docs|daily|integration|full) ;; *) exit 1 ;; esac
+          case "$PROFILE" in docs|daily|full) ;; *) exit 1 ;; esac
       - name: Record validated code
         if: success() && env.PROFILE != 'docs'
         run: echo "Code validation passed for $GITHUB_SHA ($PROFILE)." >> "$GITHUB_STEP_SUMMARY"

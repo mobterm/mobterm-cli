@@ -5,7 +5,22 @@ on:
       full:
         type: boolean
         default: false
-      integration:
+      release:
+        type: boolean
+        default: false
+      packages:
+        type: boolean
+        default: false
+      installer:
+        type: boolean
+        default: false
+      agents:
+        type: boolean
+        default: false
+      adapters:
+        type: boolean
+        default: false
+      macos:
         type: boolean
         default: false
       docs:
@@ -43,14 +58,15 @@ jobs:
           go vet ./...
           sh -n install.sh
           python3 tests/ci_helpers_test.py
+          python3 tests/ci_macos_test.py
           python3 tests/select_agent_samples_test.py -v
           python3 tests/darwin_codex_test.py -v
-      - if: ${{ !inputs.docs }}
+      - if: inputs.adapters
         uses: ./.github/actions/npm-downloads
         with:
           sample: adapter-contract
       - name: Controlled OpenCode and Pi adapter contracts
-        if: ${{ !inputs.docs }}
+        if: inputs.adapters
         run: |
           python3 scripts/ci-npm.py ci --prefix scripts/native-adapter-tests --ignore-scripts --no-audit --no-fund
           node scripts/test-native-adapters.mjs
@@ -66,21 +82,16 @@ jobs:
     with:
       runner: ${{ matrix.runner }}
       full: ${{ inputs.full }}
-      integration: ${{ inputs.integration }}
+      release: ${{ inputs.release }}
 
   compatibility:
-    name: Agent compatibility (${{ matrix.sample }}, ${{ matrix.runner }})
-    if: ${{ !inputs.docs && (inputs.full || inputs.integration) }}
-    runs-on: ${{ matrix.runner }}
+    name: Agent compatibility (${{ matrix.sample }})
+    if: inputs.agents
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        # Full runs already have an Intel Mac for Go and installer checks.
-        runner: ${{ fromJSON(inputs.full && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15-intel"]') }}
-        sample: [minimum]
-        include:
-          - sample: current
-            runner: ubuntu-24.04
+        sample: ${{ fromJSON(inputs.full && '["minimum","current"]' || '["minimum"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,12 +105,17 @@ jobs:
           hosts: 'true'
 
   packages:
-    if: ${{ !inputs.docs }}
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+    if: inputs.packages
     uses: ./.github/workflows/packages.yml
     with:
       version: ${{ inputs.version }}
       full: ${{ inputs.full }}
-      integration: ${{ inputs.integration }}
+      installer: ${{ inputs.installer }}
+      macos: ${{ inputs.macos }}
 
   gate:
     name: Validation gate
@@ -110,7 +126,9 @@ jobs:
       - name: Require each selected job and verified distribution
         env:
           DOCS: ${{ inputs.docs }}
-          REAL_AGENTS: ${{ inputs.full || inputs.integration }}
+          REAL_AGENTS: ${{ inputs.agents }}
+          BUILD: ${{ inputs.packages }}
+          NEED_BUILD: ${{ inputs.installer || inputs.macos }}
           CONTRACTS: ${{ needs.contracts.result }}
           NATIVE: ${{ needs.native.result }}
           PACKAGES: ${{ needs.packages.result }}
@@ -121,11 +139,16 @@ jobs:
           if [[ "$DOCS" == true ]]; then
             test "$REAL_AGENTS" = false
             test "$NATIVE" = skipped
-            test "$PACKAGES" = skipped
+            test "$BUILD" = false
           else
             test "$NATIVE" = success
+          fi
+          if [[ "$BUILD" == true ]]; then
             test "$PACKAGES" = success
             [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          else
+            test "$NEED_BUILD" = false
+            test "$PACKAGES" = skipped
           fi
           if [[ "$REAL_AGENTS" == true ]]; then
             test "$COMPATIBILITY" = success

@@ -13,6 +13,11 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       profile: ${{ steps.plan.outputs.profile }}
+      packages: ${{ steps.plan.outputs.packages }}
+      installer: ${{ steps.plan.outputs.installer }}
+      agents: ${{ steps.plan.outputs.agents }}
+      adapters: ${{ steps.plan.outputs.adapters }}
+      macos: ${{ steps.plan.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,11 +31,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_plan.py
   checks:
+    permissions:
+      contents: read
+      actions: write
+      checks: read
     needs: plan
     if: needs.plan.outputs.profile != 'superseded'
     uses: ./.github/workflows/validation.yml
     with:
       full: ${{ needs.plan.outputs.profile == 'full' }}
-      integration: ${{ needs.plan.outputs.profile == 'integration' }}
+      packages: ${{ needs.plan.outputs.packages == 'true' }}
+      installer: ${{ needs.plan.outputs.installer == 'true' }}
+      agents: ${{ needs.plan.outputs.agents == 'true' }}
+      adapters: ${{ needs.plan.outputs.adapters == 'true' }}
+      macos: ${{ needs.plan.outputs.macos == 'true' }}
       docs: ${{ needs.plan.outputs.profile == 'docs' }}
       version: v0.0.0

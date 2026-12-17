@@ -1,0 +1,39 @@
+name: macOS native validation
+run-name: "${{ inputs.runner }} for run ${{ inputs.source-run }} at ${{ inputs.commit }}"
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        required: true
+        type: choice
+        options: [macos-26, macos-15, macos-26-intel, macos-15-intel]
+      full:
+        required: true
+        type: boolean
+      source-run:
+        required: true
+        type: string
+      artifact-id:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    if: contains(fromJSON('["macos-26","macos-15","macos-26-intel","macos-15-intel"]'), inputs.runner)
+    uses: ./.github/workflows/native.yml
+    with:
+      runner: ${{ inputs.runner }}
+      full: ${{ inputs.full }}
+      source-run: ${{ inputs.source-run }}
+      artifact-id: ${{ inputs.artifact-id }}
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}

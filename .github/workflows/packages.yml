@@ -8,7 +8,10 @@ on:
       full:
         required: true
         type: boolean
-      integration:
+      installer:
+        required: true
+        type: boolean
+      macos:
         required: true
         type: boolean
     outputs:
@@ -34,6 +37,11 @@ jobs:
         with:
           workload: distribution
       - run: python3 tests/package_test.py -v
+      - name: Compile Darwin tests with read-only credentials
+        if: inputs.macos && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || github.actor == 'dependabot[bot]')
+        run: |
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/" ./...
+          echo 'Read-only event. Darwin tests compiled, native run unavailable.' >> "$GITHUB_STEP_SUMMARY"
       - id: targets
         if: inputs.full
         run: |
@@ -62,23 +70,37 @@ jobs:
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # A single allocation per Mac runs Go, the installer and any Agent checks.
+  # The supervisor alone can dispatch and cancel its own single-Mac workflow.
   macos:
+    if: inputs.macos && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     needs: build
-    name: Native ${{ matrix.runner }}
+    name: Check ${{ matrix.runner }}
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.full && 65 || 20 }}
     strategy:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON(inputs.full && '["macos-15-intel","macos-26-intel","macos-26","macos-15"]' || '["macos-26"]') }}
-    uses: ./.github/workflows/native.yml
-    with:
-      runner: ${{ matrix.runner }}
-      full: ${{ inputs.full }}
-      integration: ${{ inputs.integration }}
-      version: ${{ inputs.version }}
-      artifact-id: ${{ needs.build.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Require native success or confirmed runner shortage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.head_ref || github.ref_name }}
+          MAC_LABEL: ${{ matrix.runner }}
+          FULL: ${{ inputs.full }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: python3 -I scripts/ci_macos.py
 
   installer:
+    if: inputs.installer
     needs: build
     strategy:
       fail-fast: false

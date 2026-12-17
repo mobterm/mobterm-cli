@@ -39,10 +39,19 @@ jobs:
     uses: ./.github/workflows/boundary.yml
 
   validation:
+    permissions:
+      contents: read
+      actions: write
+      checks: read
     needs: identity
     uses: ./.github/workflows/validation.yml
     with:
-      full: true
+      release: true
+      packages: true
+      installer: true
+      agents: true
+      adapters: true
+      macos: true
       version: ${{ needs.identity.outputs.version }}
 
   release:

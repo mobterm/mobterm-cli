@@ -127,17 +127,34 @@ The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request 
 
 | Profile | Checks |
 | --- | --- |
-| Documentation | Public boundary and the compatibility document's Go contract. Changes to README, LICENSE and THIRD_PARTY also require the distribution packages. |
-| Daily | Linux amd64 short Race suite, macOS ARM short ordinary suite, real tmux on both, formatting, vet, adapter contracts, builds for all targets and native installation on the two primary hosts. |
-| Integration | The two primary hosts run unshortened suites, the minimum Agent sample and installers. Additional Linux minimum/current and Intel macOS configuration jobs exercise official hosts. |
-| Full | All eight native environments above run the unshortened Race suite, real tmux, minimum Agent sample and native installer. The additional fixed Agent samples, adapter contracts and [guest checks](#full-system-guests) also run. |
+| Documentation | Public history scan and compatibility document contract. README, LICENSE and THIRD_PARTY are package inputs and select daily validation with packaging. |
+| Daily | Ubuntu 24.04 amd64 short Race suite with real tmux, formatting, vet, shell syntax and CI fixtures. Further checks depend on the affected files. |
+| Release | Ubuntu 24.04 amd64 full Race suite, minimum Agent sample, adapter contracts, all packages, Linux installation and upgrade tests, and a short macOS 26 ARM suite with installation and Runtime reinstall. |
+| Full | Weekly and manual CI requests cover all eight native environments, full Race and installer suites, minimum Agent samples, fixed references and [system guests](#full-system-guests). |
 
-The [change planner](../scripts/ci_plan.py) evaluates both sides of a rename and expands Agent, platform and shared input changes. Unknown paths and changes to the workflows or toolchain select full validation. For a push, the comparison starts at a successful ancestor on the same branch whose CI gate recorded code validation. A docs-only or cancelled run cannot establish that baseline. With insufficient history the planner selects full coverage. The stable **CI gate** requires the public scan and the selected checks to succeed.
+The [planner](../scripts/ci_plan.py) combines both sides of a rename, Go
+build constraints and the affected consumers. Agent changes add adapter
+contracts and a pinned Linux host sample. Installation, upgrade and Runtime
+changes add Linux installation and upgrade tests. Packaging and toolchain
+changes build and verify every target. Darwin and launchd changes also
+request a short Mac run. Unknown input types or unavailable history enable
+all daily checks. A push compares against a successful ancestor on the same
+branch whose **CI gate** recorded code validation. A documentation-only or
+cancelled attempt cannot establish that baseline. Full runs are independent
+of daily history. The gate requires the public scan and all selected checks.
 
-Linux starts [Go checks](../.github/workflows/native.yml) alongside packaging.
-After packaging, each selected Mac runs Go, the [installer](../.github/actions/installer/action.yml)
-and any required Agent checks on one runner. Full validation uses four Mac
-allocations. Integration also requests an Intel Mac for the configuration sample.
+Linux [Go checks](../.github/workflows/native.yml) start alongside packaging.
+Each requested Mac has a [separate run](../.github/workflows/macos.yml) that
+checks out the parent commit and downloads its immutable artifact by run
+and artifact ID. The [supervisor](../scripts/ci_macos.py) follows only the
+run returned by GitHub. After two minutes queued without a runner, it
+requests cancellation and verifies that no runner or steps started. It
+also accepts GitHub's explicit hosted-runner acquisition failure for an
+unassigned job. The parent records a skip and links the cancelled run.
+A skip provides no native coverage for that host. Test failures, execution
+timeouts, operator cancellations and ambiguous results fail validation.
+Fork PRs and Dependabot have read-only credentials and cross-compile the
+Darwin tests instead of dispatching a Mac.
 
 Use `-short` locally to reproduce the daily Go selection. The unshortened suite exercises the 112,000-entry outbox reopen, real discovery and TLS deadlines and expanded launcher combinations. Both suites use temporary configuration. Race runs set `GORACE=atexit_sleep_ms=0` to avoid a one-second exit delay in each instrumented child. The [Go setup action](../.github/actions/setup-go/action.yml) separates build caches by platform, toolchain, dependencies and workload. Only the default branch saves them. Each suite runs with `-count=1`.
 
@@ -147,13 +164,12 @@ and allocated execution time. For a cancelled job without a runner, the
 wait ends at cancellation and contributes no execution time. Rerun summaries
 exclude jobs completed before the current attempt.
 
-A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds all archives once. Every installer and guest job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its target binary. Ubuntu 24.04 amd64 and the guests also feed their package to the Go upgrader and execute the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same full validation with a rehearsal version. Publication requires a stable tag push. Public downloads and end-user Gatekeeper behavior require separate evidence.
+A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds all archives once. Every installer and guest job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its target binary. Ubuntu 24.04 amd64 and the guests also feed their package to the Go upgrader and execute the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same release validation with a rehearsal version. Publication requires a stable tag push. Public downloads and end-user Gatekeeper behavior require separate evidence.
 
 ### Full-system guests
 
 `python3 scripts/package.py --vm-matrix` lists the targets without matching
-hosted runners. Each uses one Ubuntu 24.04 job in the full profile, including
-platform changes, weekly runs and release rehearsals. The job has a 40-minute
+hosted runners. Each uses one Ubuntu 24.04 job in weekly and manual full CI runs. The job has a 40-minute
 limit. Use its actual runner times in the CI attempt summary for cost comparisons.
 
 | Target | Guest | Service check |
@@ -186,7 +202,7 @@ for the conditions on native integrations.
 
 ## Agent lifecycle on Linux and macOS
 
-Linux checks the four full integration minimums and fixed references. On Intel
+Linux checks the four full integration minimums and adds fixed references in full CI. On Intel
 macOS the minimum sample also exercises native configuration and adapter loading.
 The full profile checks the Codex and Claude minimums on all eight native
 environments, reusing results on overlapping hosts. See the
@@ -298,7 +314,7 @@ python3 scripts/check-public-boundary.py --base "$BASE_SHA" --head "$HEAD_SHA"
 ```
 
 Use full commit IDs for both revisions. The public CI repeats the check independently of
-package building. Both results are required by the gate. Review the affected file locally when a rule
+package building. The gate requires a successful scan even when no build is selected. Review the affected file locally when a rule
 reports a finding.
 
 The scan includes member names and contents in ZIP (stored or deflated), tar

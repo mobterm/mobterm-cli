@@ -64,7 +64,10 @@ func openQuickProgress(t *testing.T, q quickStart, live quickResultReceipt) quic
 	key, _ := decode64(q.ResultKey, 32)
 	block, _ := aes.NewCipher(key)
 	gcm, _ := cipher.NewGCM(block)
-	nonce, _ := decode64(live.Nonce, 12)
+	nonce, err := decode64(live.Nonce, gcm.NonceSize())
+	if err != nil {
+		t.Fatal("invalid running job nonce", err)
+	}
 	body, _ := base64.StdEncoding.DecodeString(live.Ciphertext)
 	aad := strings.Join([]string{"mobterm/quick-command-progress/1", q.InstallationID, q.JobID, q.CommandID, q.RequestDigest}, "\n")
 	raw, err := gcm.Open(nil, nonce, body, []byte(aad))
@@ -130,7 +133,7 @@ func TestQuickWorkerLiveOutput(t *testing.T) {
 		t.Fatal("socket permissions", err)
 	}
 	time.Sleep(275 * time.Millisecond)
-	if next, ok := readQuickProgress(t.Context(), row); !ok || first != next {
+	if next, _ := waitSample(11); first != next {
 		t.Fatal("unchanged output caused a new sample")
 	}
 	wrong := row

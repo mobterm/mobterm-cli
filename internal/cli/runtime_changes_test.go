@@ -318,9 +318,6 @@ func TestRuntimeWatchRunningJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := runtimeChange{1, "changed", "jobs", p.PairID, 1}
-	var reply struct {
-		Live quickResultReceipt `json:"live"`
-	}
 	for until := time.Now().Add(3 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(until) {
 			t.Fatal("job output did not wake the subscriber")
@@ -329,6 +326,11 @@ func TestRuntimeWatchRunningJob(t *testing.T) {
 			continue
 		}
 		result := status()
+		// A hint and the subsequent status sample use separate socket reads.
+		// A running receipt may omit live even after a successful poll.
+		var reply struct {
+			Live *quickResultReceipt `json:"live"`
+		}
 		if !result.OK || json.Unmarshal(result.Result, &reply) != nil || len(in) != 1 {
 			t.Fatal("missing encrypted status", result.Error)
 		}
@@ -337,7 +339,7 @@ func TestRuntimeWatchRunningJob(t *testing.T) {
 			t.Fatal("status did not renew job watch")
 		}
 		ws.add(renewed)
-		if string(openQuickProgress(t, q, reply.Live).Output) == "output-live" {
+		if reply.Live != nil && string(openQuickProgress(t, q, *reply.Live).Output) == "output-live" {
 			break
 		}
 	}
