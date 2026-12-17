@@ -20,12 +20,17 @@ OpenCode watches the private store during plugin setup/cleanup, and Pi watches
 from session start to shutdown. The source notification and completion
 remain the existing event, independently of body-cache success.
 
-`hooks install --agent claude` prepares the classic Hooks and, on a compatible
-version, a fingerprint-owned plugin under the MobTerm state directory at
-`native/claude-reply`. Load this directory using Claude's own plugin mechanism
-(e.g. `claude --plugin-dir /absolute/path/to/native/claude-reply` in a new
-interactive terminal). Installation leaves active sessions and organization
-settings alone. `health.claude.reply_adapter=installed_load_unverified` describes
+Run `mobterm-cli hooks install --agent claude` to install or update the classic
+Hooks and the reply Mod. Start a fresh interactive `claude` session. Claude
+loads the Mod from `skills/mobterm-message-reply` under its user configuration
+directory. [Organization policies](https://code.claude.com/docs/en/plugins/org)
+can block skills-directory plugins. Mobterm leaves these settings unchanged.
+
+Earlier installations used a private `native/claude-reply` plugin directory.
+An explicit reinstall adds automatic loading and keeps that owned copy for
+existing launch commands. Background reconciliation retains the original
+layout. Uninstall removes only unmodified managed files. The status value
+`health.claude.reply_adapter=installed_load_unverified` describes
 the files. Only a live source-bound opportunity proves that the Mod loaded for
 this message. It captures the classic prompt ID at main turn start, requires
 the same native turn at completion, and calls `$.prompt.submit({text,asUser:true})`.

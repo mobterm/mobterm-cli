@@ -10,6 +10,34 @@ HMAC, original source and native claim/receipt rules described here. Granting
 or expanding access requires trusted SSH. A separate [native access grant](runtime-business-v1.md#native-access)
 permits inspection and restriction of a unified Pair’s existing permissions.
 
+## Launching the Agent
+
+After installing the [native adapter](native-interactions.md) and granting
+reply access, start the interactive `claude`, `opencode` or `pi` command in a
+shell, tmux or Herdr. A foreground TUI on another multiplexer can also reply
+through its native session when it has no recognized terminal context.
+
+For OpenCode V2, start `opencode` normally. In 2.5.1 the [default local
+service and standalone mode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/commands/handlers/default.ts#L106-L138)
+use the same [TUI plugin configuration](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/tui/src/plugin/context.tsx#L294-L312).
+For a completion without a terminal locator, the CLI verifies the local
+server's open database file and its relationship to the TUI. A shared
+service needs a verifiable loopback connection when it runs independently
+of the TUI. Explicit `--server` connections and in-memory databases cannot
+provide this proof.
+
+The CLI requires a physical transcript, session file or local database for a
+[completion without a locator](protocol-v2.md#completions-without-a-terminal-locator).
+It binds the reply to the original host process and the same managed adapter,
+checks that the host is still in the foreground job and checks the session
+cursor on each send. The normal restoration rules below still apply after a
+user resumes the same durable turn. A new input supersedes an earlier source
+across shell and pane boundaries.
+
+These completions do not offer **Jump to**. Known tmux and Herdr environments
+still go through target capture. A failed or ambiguous capture cannot become
+a plain-shell source. No reply uses terminal input injection.
+
 ## Discovery and local activation
 
 `status --installation-json --read-only` advertises `reply_protocols:[1,2]` and `reply_modes:["thread_append"]`. An absent version leaves notifications, Jump to and existing native interactions usable. Native support also requires the correct loaded adapter and source. Wire v1 Codex replies return `ordinary_reply_unavailable`, including shared and embedded/profile modes. A loaded logical thread does not identify the original TUI incarnation.

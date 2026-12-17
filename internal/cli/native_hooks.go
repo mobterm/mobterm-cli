@@ -23,6 +23,7 @@ type nativeOwnedFile struct {
 	PreviousSHA string `json:"previous_sha256,omitempty"`
 }
 type nativeHookRecord struct {
+	ClaudeSkill       bool                       `json:"claude_skill,omitempty"`
 	ConfigGuard       *hookFileChange            `json:"config_guard,omitempty"`
 	HostToken         string                     `json:"host_token,omitempty"`
 	V                 int                        `json:"v"`
@@ -144,7 +145,7 @@ func nativeRenderedFiles(s Store, agent, path, executable string) (map[string][]
 	if err := s.readJSON(nativeRecordName(agent), &record); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, "", err
 	}
-	return renderNativeAssets(s, agent, path, executable, record.HostToken)
+	return record.renderAssets(s, agent, path, executable, record.HostToken)
 }
 
 // Keep the logical extension path for Pi settings and fingerprint the actual
@@ -158,6 +159,59 @@ func piAssetPath(path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+func checkNewClaudeSkill(path string) error {
+	root := claudeSkillPath(path)
+	if err := nativeRealParents(filepath.Join(root, "plugin.json")); err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(name string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if name == root && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !entry.IsDir() || name != root && name != filepath.Join(root, "hooks") && name != filepath.Join(root, ".claude-plugin") {
+			return errors.New("Claude skill already exists without ownership; integration unchanged")
+		}
+		return nil
+	})
+}
+
+func claudeSkillPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "skills", "mobterm-message-reply")
+}
+
+// Only an explicit Hooks install can enroll a Claude skills-directory Mod.
+// Legacy journals and background reconciliation keep the original path.
+// An explicit upgrade retains the private copy for existing --plugin-dir
+// launches, with both sets covered by the same ownership and removal journal.
+func (r nativeHookRecord) renderAssets(s Store, agent, path, executable, token string) (map[string][]byte, string, error) {
+	files, reference, err := renderNativeAssets(s, agent, path, executable, token)
+	if err != nil || !r.ClaudeSkill {
+		return files, reference, err
+	}
+	if agent != "claude" {
+		return nil, "", errors.New("invalid native adapter")
+	}
+	skill := claudeSkillPath(path)
+	result := make(map[string][]byte)
+	for asset, data := range files {
+		rel, err := filepath.Rel(reference, asset)
+		if err != nil {
+			return nil, "", err
+		}
+		result[filepath.Join(skill, rel)] = data
+		if r.Reference == reference {
+			result[asset] = data
+		}
+	}
+	if r.Reference != reference {
+		reference = skill
+	}
+	return result, reference, nil
 }
 
 func renderNativeAssets(s Store, agent, path, executable, hostToken string) (map[string][]byte, string, error) {
@@ -267,7 +321,7 @@ func nativeValidateRecord(s Store, r nativeHookRecord, agent string) error {
 	if r.Agent != agent || r.Store != s.Dir || !filepath.IsAbs(r.Path) || !filepath.IsAbs(r.Executable) || r.Revision < 1 || len(r.Files) == 0 {
 		return errors.New("invalid native integration ownership record")
 	}
-	files, reference, err := renderNativeAssets(s, agent, r.Path, r.Executable, r.HostToken)
+	files, reference, err := r.renderAssets(s, agent, r.Path, r.Executable, r.HostToken)
 	if err != nil {
 		return err
 	}
@@ -340,6 +394,23 @@ func relocateNativeRecord(r *nativeHookRecord, path string) bool {
 			r.Files = map[string]nativeOwnedFile{asset: file}
 		}
 	}
+	if r.ClaudeSkill {
+		oldRoot, newRoot := claudeSkillPath(r.Path), claudeSkillPath(path)
+		relocated := make(map[string]nativeOwnedFile, len(r.Files))
+		for asset, file := range r.Files {
+			if strings.HasPrefix(asset, oldRoot+string(filepath.Separator)) {
+				if !formerConfigAbsent("claude", asset) {
+					return false
+				}
+				asset = newRoot + strings.TrimPrefix(asset, oldRoot)
+			}
+			relocated[asset] = file
+		}
+		r.Files = relocated
+		if r.Reference == oldRoot {
+			r.Reference = newRoot
+		}
+	}
 	r.Path = path
 	return true
 }
@@ -409,6 +480,20 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	}
 	if err != nil {
 		return err
+	}
+	if agent == "claude" && action == "install" && r.Pending == "" {
+		// Resolve a linked configuration root before installing credentials.
+		// Never traverse a plugin-directory symlink, including on uninstall.
+		if err := nativeRealParents(path); err != nil {
+			root, e := userConfigTarget(filepath.Dir(path))
+			if e != nil {
+				return e
+			}
+			path = filepath.Join(root, filepath.Base(path))
+			if owned && !r.ClaudeSkill && sameAgentConfigPath(agent, path, r.Path) {
+				r.Path = path
+			}
+		}
 	}
 	originalPath := r.Path
 	if owned {
@@ -483,7 +568,14 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	if action == "install" && hostToken == "" && r.Pending != "install" {
 		hostToken = randomID()
 	}
-	files, reference, err := renderNativeAssets(s, agent, path, executable, hostToken)
+	if agent == "claude" && action == "install" && r.Pending == "" && !r.ClaudeSkill {
+		// Do not turn an unrelated existing skill or its hooks into a plugin.
+		if err := checkNewClaudeSkill(path); err != nil {
+			return err
+		}
+		r.ClaudeSkill = true
+	}
+	files, reference, err := r.renderAssets(s, agent, path, executable, hostToken)
 	if err != nil {
 		return err
 	}
@@ -546,7 +638,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		if r.Pending == "uninstall" {
 			return errors.New("native uninstall is incomplete; retry uninstall first")
 		}
-		next := nativeHookRecord{V: 1, HostToken: hostToken, Agent: agent, Path: path, Reference: reference, Executable: executable, Store: s.Dir, Revision: nativeAdapterRevision, Pending: "install", Files: map[string]nativeOwnedFile{}}
+		next := nativeHookRecord{V: 1, ClaudeSkill: r.ClaudeSkill, HostToken: hostToken, Agent: agent, Path: path, Reference: reference, Executable: executable, Store: s.Dir, Revision: nativeAdapterRevision, Pending: "install", Files: map[string]nativeOwnedFile{}}
 		next.ReferenceRequired = owned && (r.Pending == "" || r.ReferenceRequired)
 		for asset, data := range files {
 			next.Files[asset] = nativeOwnedFile{SHA: nativeDigest(data)}

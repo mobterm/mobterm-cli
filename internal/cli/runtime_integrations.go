@@ -83,7 +83,12 @@ func integrationPaths(s Store, exe, agent string) ([]string, error) {
 			return nil, err
 		}
 		paths = append(paths, path, filepath.Join(s.Dir, nativeRecordName(agent)))
-		assets, _, err := renderNativeAssets(s, agent, path, exe, "")
+		layout := nativeHookRecord{}
+		if agent == "claude" {
+			layout.ClaudeSkill = true
+			layout.Reference = filepath.Join(s.Dir, "native", "claude-reply")
+		}
+		assets, _, err := layout.renderAssets(s, agent, path, exe, "")
 		if err != nil {
 			return nil, err
 		}

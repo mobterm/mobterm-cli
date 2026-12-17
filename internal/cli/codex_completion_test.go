@@ -119,7 +119,7 @@ func TestUnboundCodexPayload(t *testing.T) {
 	if _, err := sealRun(key, e, p, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []func(*RunPayload){func(v *RunPayload) { v.Locator = l }, func(v *RunPayload) { v.Source = nil }, func(v *RunPayload) { v.InstallationID = "" }, func(v *RunPayload) { v.Agent = "pi" }, func(v *RunPayload) { v.Approval = &ApprovalHint{} }} {
+	for _, change := range []func(*RunPayload){func(v *RunPayload) { v.Locator = l }, func(v *RunPayload) { v.Source = nil }, func(v *RunPayload) { v.InstallationID = "" }, func(v *RunPayload) { v.Agent = "unknown" }, func(v *RunPayload) { v.Approval = &ApprovalHint{} }} {
 		bad := p
 		change(&bad)
 		if _, err := sealRun(key, e, bad, nil); err == nil {
@@ -238,5 +238,52 @@ func TestCodexCompletionFirstRegistrationOrder(t *testing.T) {
 	db, err = loadRuns(bFirst)
 	if err != nil || len(db.Runs) != 1 || len(db.Intents) != 1 || db.LastSourceOrder != 1 {
 		t.Fatalf("late first observation changed store: %v", err)
+	}
+}
+
+func TestCodexCompletionWaitsOnlyForOriginalTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		finalID string
+		cancel  bool
+		want    error
+	}{
+		{"settled", "turn", false, nil},
+		{"new-input", "next", false, errCodexTurnUnconfirmed},
+		{"cancelled", "turn", true, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var reads atomic.Int32
+			client := codexTestRPC(t, func(req map[string]json.RawMessage) (any, bool) {
+				switch string(req["method"]) {
+				case `"thread/read"`:
+					return map[string]any{"thread": map[string]any{"id": "thread", "sessionId": "thread", "source": "vscode", "threadSource": "user", "parentThreadId": nil, "originator": "codex-tui", "ephemeral": false, "status": map[string]string{"type": "active"}}}, true
+				case `"thread/turns/list"`:
+					turn := map[string]any{"id": "turn", "status": "completed"}
+					switch reads.Add(1) {
+					case 1:
+						turn["status"] = "inProgress"
+						if tc.cancel {
+							cancel()
+						}
+					case 2:
+						turn["completedAt"] = nil
+					default:
+						turn["id"], turn["completedAt"] = tc.finalID, 12345
+					}
+					return map[string]any{"data": []any{turn}}, true
+				default:
+					t.Error("unexpected native operation", string(req["method"]))
+					return nil, false
+				}
+			})
+			var at int64
+			err := client.confirmCompletionTime(ctx, "thread", "turn", &at)
+			if err != tc.want || (err == nil && at != 12345) || (err != nil && at != 0) || (tc.cancel && reads.Load() != 1) || reads.Load() > 3 {
+				t.Fatalf("err=%v completedAt=%d turn reads=%d", err, at, reads.Load())
+			}
+		})
 	}
 }

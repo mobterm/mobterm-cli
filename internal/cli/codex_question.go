@@ -129,9 +129,12 @@ func (c *codexRPC) questionSource(ctx context.Context, installation string) (*co
 }
 
 func (c *codexRPC) questionState(ctx context.Context, p codexAsyncHook) (bool, error) {
-	t, _, err := c.rootTurn(ctx, p.SessionID, p.TurnID, "inProgress")
+	t, latest, err := c.rootTurn(ctx, p.SessionID, p.TurnID)
 	if err != nil {
 		return false, err
+	}
+	if latest.Status != "inProgress" {
+		return false, errCodexTurnUnconfirmed
 	}
 	if t.Path != p.TranscriptPath || t.Status.Type != "active" {
 		return false, errors.New("codex_thread_identity_unverified")

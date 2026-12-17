@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Stored only on the paired host. This is provenance for a notification, not
@@ -110,11 +111,47 @@ func (c *codexRPC) confirmCompletion(ctx context.Context, thread, turn string) e
 }
 
 func (c *codexRPC) confirmCompletionTime(ctx context.Context, thread, turn string, completedAt *int64) error {
-	_, latest, err := c.rootTurn(ctx, thread, turn, "completed")
-	if err == nil && completedAt != nil {
-		*completedAt = latest.CompletedAt
+	// Codex spawns notify before the app-server finishes publishing turn
+	// metadata. A completed turn with no completedAt can generate an inbox
+	// event without an append source. Give only this same turn a short
+	// chance to settle, on the original connection and under the order lock.
+	delays := [...]time.Duration{20, 60, 160}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, latest, err := c.rootTurn(ctx, thread, turn)
+		if err != nil {
+			return err
+		}
+		switch latest.Status {
+		case "completed":
+			if completedAt == nil {
+				return nil
+			}
+			if latest.CompletedAt != 0 || attempt == len(delays) {
+				// A timestamp-less completion remains notification-only.
+				*completedAt = latest.CompletedAt
+				return nil
+			}
+		case "inProgress":
+			if attempt == len(delays) {
+				return errCodexTurnUnconfirmed
+			}
+		default:
+			return errCodexTurnUnconfirmed
+		}
+		if attempt == 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Second)
+			defer cancel()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delays[attempt] * time.Millisecond):
+		}
 	}
-	return err
 }
 
 type codexRootThread struct {
@@ -137,9 +174,11 @@ type codexLatestTurn struct {
 	CompletedAt int64  `json:"completedAt"`
 }
 
+var errCodexTurnUnconfirmed = errors.New("codex_completion_turn_unconfirmed")
+
 // Both notifications require the same root and latest native turn. Request
 // metadata only, never the items or the contents of the rollout file.
-func (c *codexRPC) rootTurn(ctx context.Context, thread, turn, status string) (codexRootThread, codexLatestTurn, error) {
+func (c *codexRPC) rootTurn(ctx context.Context, thread, turn string) (codexRootThread, codexLatestTurn, error) {
 	var metadata struct {
 		Thread codexRootThread `json:"thread"`
 	}
@@ -170,8 +209,8 @@ func (c *codexRPC) rootTurn(ctx context.Context, thread, turn, status string) (c
 	var latest struct {
 		Data []codexLatestTurn `json:"data"`
 	}
-	if json.Unmarshal(result, &latest) != nil || len(latest.Data) != 1 || latest.Data[0].ID != turn || latest.Data[0].Status != status {
-		return *t, zero, errors.New("codex_completion_turn_unconfirmed")
+	if json.Unmarshal(result, &latest) != nil || len(latest.Data) != 1 || latest.Data[0].ID != turn {
+		return *t, zero, errCodexTurnUnconfirmed
 	}
 	return *t, latest.Data[0], nil
 }

@@ -28,7 +28,8 @@ func replyRegistration(s Store, agent string, f replyWaitInput, l Locator, renew
 	if err := nativeRuntimeVersionError(agent, f.Version, f.ServerVersion); err != nil {
 		return replyRecord{}, err
 	}
-	if f.Expires <= now || f.Expires > now+300 || l.validate() != nil || l.OccupantID == "" {
+	unbound := installationOnly(l) && nativeCompletionAgent(agent) && renewable && f.Storage != ""
+	if f.Expires <= now || f.Expires > now+300 || !unbound && (l.validate() != nil || l.OccupantID == "") {
 		return replyRecord{}, errors.New("reply_opportunity_unavailable")
 	}
 	for _, id := range []string{f.Session, f.Run, f.Event, f.Instance} {
@@ -125,6 +126,9 @@ func replyCheckNative(ctx context.Context, s Store, api API, r replyRecord) (Pai
 	if c.PolicyGeneration != r.Frame.PolicyGeneration {
 		return p, c, errors.New("reply_policy_changed")
 	}
+	if installationOnly(r.Locator) && !nativeForeground(ctx, r.ParentPID) {
+		return p, c, errors.New("native_session_unavailable")
+	}
 	if !r.Renewable {
 		if err = approvalTarget(ctx, s, r.Locator); err != nil {
 			return p, c, err
@@ -151,7 +155,7 @@ func replyWait(ctx context.Context, s Store, api API, agent string, in io.Reader
 	if err != nil {
 		return nil, err
 	}
-	l, err := captureTarget(ctx, id)
+	l, err := captureNativeContext(ctx, id, agent)
 	if err != nil {
 		return nil, err
 	}

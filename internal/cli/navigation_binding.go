@@ -74,16 +74,31 @@ func navigationRead(s Store, name string, out any) error {
 }
 
 func navigationForeground(ctx context.Context, pid int) bool {
+	return pid > 1 && foregroundGroup(ctx, pid) == strconv.Itoa(pid)
+}
+
+// A native runtime started by a launcher can be a member of the foreground
+// job without being its leader. This check conveys no navigation authority.
+func nativeForeground(ctx context.Context, pid int) bool {
+	return pid > 1 && foregroundGroup(ctx, pid) != ""
+}
+
+func foregroundGroup(ctx context.Context, pid int) string {
 	// Read only numeric process groups. A still-live, backgrounded TUI cannot
 	// attest the session currently displayed in a reused shell.
 	out, err := commandOutput(ctx, "/bin/ps", "-p", strconv.Itoa(pid), "-o", "pgid=", "-o", "tpgid=")
 	if err != nil {
-		return false
+		return ""
 	}
 	f := strings.Fields(string(out))
-	// Group membership alone could describe a sibling in a pipeline or a
-	// non-job-control shell. Only the foreground job leader can attest.
-	return pid > 1 && len(f) == 2 && f[0] == strconv.Itoa(pid) && f[0] == f[1]
+	if len(f) != 2 || f[0] != f[1] {
+		return ""
+	}
+	group, err := strconv.Atoi(f[0])
+	if err != nil || group <= 1 {
+		return ""
+	}
+	return f[0]
 }
 
 func navigationTarget(ctx context.Context, s Store, pid int) (Locator, error) {

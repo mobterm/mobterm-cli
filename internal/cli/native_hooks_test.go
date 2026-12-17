@@ -480,3 +480,92 @@ func TestOpenCodePendingEditRemainsBoundToItsOriginalTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeDirectLaunchAdapterUpgrade(t *testing.T) {
+	s := testStore(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	path, err := nativeConfigPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Before automatic loading the complete managed installation consisted
+	// solely of the private --plugin-dir copy.
+	legacy := nativeHookRecord{V: 1, Agent: "claude", Path: path, Store: s.Dir, Revision: nativeAdapterRevision, Executable: exe, HostToken: randomID(), Files: map[string]nativeOwnedFile{}}
+	assets, ref, err := renderNativeAssets(s, "claude", path, exe, legacy.HostToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.Reference = ref
+	for name, body := range assets {
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Files[name] = nativeOwnedFile{SHA: nativeDigest(body)}
+	}
+	if err := s.writeJSON(nativeRecordName("claude"), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeHooksInstalled(s, "claude") {
+		t.Fatal("private plugin invalidated")
+	}
+	plan, result := planNativeReconcile(t.Context(), s, "claude", path, exe)
+	if result.Status == "available" && plan.next.ClaudeSkill {
+		t.Fatal("implicit plugin activation")
+	}
+	install := func(action string) error {
+		return changeNativeHooks(t.Context(), s, "claude", action, path, exe, false)
+	}
+	skill := claudeSkillPath(path)
+	if err := os.MkdirAll(skill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	conflict := filepath.Join(skill, "SKILL.md")
+	if err := os.WriteFile(conflict, []byte("user"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if install("install") == nil {
+		t.Fatal("took over a user skill")
+	}
+	if data, err := os.ReadFile(conflict); err != nil || string(data) != "user" {
+		t.Fatal("modified user skill")
+	}
+	if err := os.Remove(conflict); err != nil {
+		t.Fatal(err)
+	}
+	if err := install("install"); err != nil {
+		t.Fatal(err)
+	}
+	var active nativeHookRecord
+	if err := s.readJSON(nativeRecordName("claude"), &active); err != nil || !active.ClaudeSkill || len(active.Files) != 6 || !nativeHooksInstalled(s, "claude") {
+		t.Fatal("missing upgraded layout", err)
+	}
+	entry := filepath.Join(skill, "hooks", "register.js")
+	data, err := os.ReadFile(entry)
+	if err != nil || !bytes.Equal(data, assets[filepath.Join(ref, "hooks", "register.js")]) {
+		t.Fatal("Mod differs after upgrade")
+	}
+	if err := os.WriteFile(entry, []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if install("install") == nil || install("uninstall") == nil {
+		t.Fatal("overwrote a modified Mod")
+	}
+	if err := os.WriteFile(entry, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install("uninstall"); err != nil {
+		t.Fatal(err)
+	}
+	for name := range active.Files {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Fatal("managed Mod survived uninstall", err)
+		}
+	}
+}

@@ -579,6 +579,10 @@ func replyCommand(ctx context.Context, s Store, api API, op string, in io.Reader
 		result.Reason = reason
 		return result, nil
 	}
+	if installationOnly(r.Locator) && !nativeForeground(ctx, r.ParentPID) {
+		result.Reason = "native_session_unavailable"
+		return result, nil
+	}
 	if !r.Renewable {
 		if err = approvalTarget(ctx, s, r.Locator); err != nil {
 			result.Reason = "target_unconfirmed"

@@ -278,12 +278,17 @@ turn completes, first with no grant and then with explicit follow-up consent.
 Verify a repeated decision returns the existing native receipt.
 
 For the real Codex TUI and shared daemon, supply the verified standalone
-Codex 0.171.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
+Codex 0.171.0 or 0.178.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
 uses an isolated home, local synthetic services and its own terminal server.
+The shell case uses tmux to drive two test PTYs. It removes both tmux
+environment variables before starting each shell and checks that the
+callbacks have no inherited tmux or Herdr pane ID.
+
 Run each command with the built CLI:
 
 ```sh
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY"
+python3 scripts/test-codex-shared-daemon.py shell --cli ./mobterm-cli --codex "$CODEX_BINARY"
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --first-registration
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --no-daemon
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --queue-lifecycle
@@ -295,6 +300,14 @@ or [the Pi/OpenCode test](../scripts/test-plugin-native-reply.py) using the
 invocation in each script and a supported native executable. The
 [hook measurement tool](../scripts/measure-codex-hooks.py) documents its
 fixture and real-tmux scenarios in `--help`.
+
+To check ordinary replies without a terminal locator, set `CLAUDE_BINARY`,
+`OPENCODE_BINARY` or `PI_BINARY` to a supported absolute executable path and run
+`go test ./internal/cli -run '^TestLive(Claude|OpenCode|Pi)ShellReply$' -count=1 -v`.
+An unset binary skips its case. Each case uses an isolated tmux PTY with the
+multiplexer variables removed, a local model and a test relay. The checks
+cover notification, unavailable navigation, reply inspection, submission,
+native message history and status after exit.
 
 Report the revision, OS/architecture, Agent and terminal versions, commands,
 and observed results. Separate fixture checks and real host loading from API

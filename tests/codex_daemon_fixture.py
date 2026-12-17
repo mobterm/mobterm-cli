@@ -215,6 +215,7 @@ class Client:
 class CodexFixture:
     def __init__(self, stack, kind, cli, native, herdr=None, *, queue_lifecycle=False):
         self.kind = kind
+        self.tmux_driver = kind in ("tmux", "shell")
         self.cli = cli.resolve(strict=True)
         self.native = native.resolve(strict=True)
         self.herdr = herdr.resolve(strict=True) if herdr else None
@@ -233,12 +234,13 @@ class CodexFixture:
         initial = self.initial = identity(native)
         assess_native(native)
         assert identity(native) == initial
-        expected = "0cc2c99ee61041ecde0c848f85861ea9cb6e45c5c136fd66383a7eb2198e307c"
-        if (
-            digest(native) != expected
-            or json.loads((native.parent.parent / "codex-package.json").read_text())["version"] != "0.171.0"
-        ):
-            sys.exit("Expected the pinned signed Codex 0.171.0 standalone Darwin x86_64 binary.")
+        releases = {
+            "0.171.0": "0cc2c99ee61041ecde0c848f85861ea9cb6e45c5c136fd66383a7eb2198e307c",
+            "0.178.0": "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b",
+        }
+        version = json.loads((native.parent.parent / "codex-package.json").read_text())["version"]
+        if digest(native) != releases.get(version):
+            sys.exit("Expected a pinned signed standalone Codex Darwin x86_64 binary (" + ", ".join(releases) + ").")
         env = self.env = dict(
             HOME=str(root),
             CODEX_HOME=str(profile),
@@ -354,18 +356,18 @@ trust_level = "trusted"
             return json.loads(c.makefile("rb").readline())["result"]["snapshot"]
 
     def visible(self, p):
-        if self.kind == "tmux":
+        if self.tmux_driver:
             return self.tm("capture-pane", "-p", "-t", p)
         return self.hd("pane", "read", "--source", "visible", "--raw", p)
 
     def key(self, p, k):
-        if self.kind == "tmux":
+        if self.tmux_driver:
             self.tm("send-keys", "-t", p, k)
         else:
             self.hd("pane", "send-keys", p, k)
 
     def enter(self, p, s):
-        if self.kind == "tmux":
+        if self.tmux_driver:
             self.tm("send-keys", "-t", p, "-l", s)
         else:
             self.hd("pane", "send-text", p, s)
@@ -383,13 +385,20 @@ trust_level = "trusted"
         until(lambda: "gpt-5.1" in self.visible(p), 70)
         time.sleep(0.3)
 
+    def launch_command(self, command):
+        # In shell mode tmux drives the test PTY only. Neither the
+        # shell, Codex nor its callbacks may see a terminal locator.
+        if self.kind == "shell":
+            return "env -u TMUX -u TMUX_PANE /bin/sh -c " + shlex.quote(command)
+        return command
+
     def first_pane(self, *, no_daemon=False):
         assert identity(self.native) == self.initial
         self.stop_daemon = not no_daemon
         launch = "codex --no-daemon" if no_daemon else "codex"
-        if self.kind == "tmux":
+        if self.tmux_driver:
             log(version=self.tm("-V"))
-            self.tm("new-session", "-d", "-s", "probe", "-x", "150", "-y", "55", "-c", str(self.work), launch)
+            self.tm("new-session", "-d", "-s", "probe", "-x", "150", "-y", "55", "-c", str(self.work), self.launch_command(launch))
             a = self.tm("display-message", "-p", "-t", "probe", "#{pane_id}")
             self.ready(a)
         else:
@@ -414,8 +423,8 @@ trust_level = "trusted"
         return a, first
 
     def second_pane(self, a, first):
-        if self.kind == "tmux":
-            b = self.tm("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", a, "-c", str(self.work), "codex")
+        if self.tmux_driver:
+            b = self.tm("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", a, "-c", str(self.work), self.launch_command("codex"))
         else:
             self.hd("pane", "split", "--pane", a, "--direction", "right", "--cwd", str(self.work))
             b = next(p["pane_id"] for p in self.snap()["panes"] if p["pane_id"] != a)
@@ -424,7 +433,9 @@ trust_level = "trusted"
         self.ready(b)
         self.enter(b, "mobile-probe-second")
         second = self.notice("mobile-probe-second")
-        field = "tmux" if self.kind == "tmux" else "herdr"
+        if self.kind == "shell":
+            assert all(not d["tmux"] and not d["herdr"] for d in (first, second))
+        field = "herdr" if self.kind == "herdr" else "tmux"
         log(
             panes=[a, b],
             notify_env=[first[field], second[field]],
@@ -435,7 +446,7 @@ trust_level = "trusted"
 
     def close(self):
         self.release.set()
-        if self.kind == "tmux":
+        if self.tmux_driver:
             self.tm("kill-server", check=False)
         elif self.mux:
             self.hd("server", "stop", check=False)

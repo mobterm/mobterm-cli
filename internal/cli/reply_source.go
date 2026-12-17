@@ -104,13 +104,16 @@ func advanceReplyHead(db *RunStore, a Activity, scope string, now int64) bool {
 }
 
 func replyIntentBinding(a Activity, l Locator, pair Pair, parentBirth string) *replyBinding {
-	if a.Reminder != "turn_completed" || a.ChildWait != nil || l.OccupantID == "" {
+	if a.Reminder != "turn_completed" || a.ChildWait != nil {
 		return nil
 	}
 	if a.Agent != "codex" && parentBirth == "" {
 		return nil
 	}
 	if err := a.identifySession(); err != nil {
+		return nil
+	}
+	if l.OccupantID == "" && !(installationOnly(l) && nativeCompletionAgent(a.Agent) && a.storageID != "") {
 		return nil
 	}
 	logical := a.LogicalSession
@@ -182,7 +185,11 @@ func readReply(s Store, id string) (replyRecord, error) {
 	if err != nil {
 		return r, err
 	}
-	if mode.Perm()&0077 != 0 || json.Unmarshal(raw, &r) != nil || r.V != 1 || r.SourceID != id || r.Expires <= 0 || !bodyHashPattern.MatchString(r.Cursor) || r.Locator.OccupantID == "" {
+	if mode.Perm()&0077 != 0 || json.Unmarshal(raw, &r) != nil || r.V != 1 || r.SourceID != id || r.Expires <= 0 || !bodyHashPattern.MatchString(r.Cursor) {
+		return r, errors.New("invalid_reply_record")
+	}
+	if r.Locator.OccupantID == "" && (!installationOnly(r.Locator) || !nativeCompletionAgent(r.Agent) ||
+		!r.Renewable || !bodyHashPattern.MatchString(r.NativeStorage) || !bodyHashPattern.MatchString(r.LogicalSession)) {
 		return r, errors.New("invalid_reply_record")
 	}
 	switch r.State {

@@ -19,6 +19,20 @@ network failure are unavailable, not permission to downgrade. An explicit old-AP
 404 or a complete disabled receipt permits v1 selection before admission. API
 admission and delivery check the current capability generation again.
 
+### Completions without a terminal locator
+
+A compatible device registers `unbound_completions_v1:true` with its current
+capability generation. The Pair sender checks the optional boolean on a
+fresh capability read. Only true together with enabled v2 states and inbox
+permits a Claude, OpenCode or Pi completion without a terminal locator.
+An absent or false value suppresses this representation for that Pair.
+
+The encrypted run contains `installation_id`, a Pair-scoped `source` and
+`state:turn_completed`. The outer kind is `turn_completed` or a policy-reduced
+`state`. It carries no locator, approval or interaction. The host retains
+the local storage identity, input cursor and [reply proof](reply-v1.md).
+Codex shared-daemon completions retain their existing v2 negotiation.
+
 ### Shared-daemon Codex questions
 
 The optional device, inbox and Pair capability `codex_questions_v1` defaults

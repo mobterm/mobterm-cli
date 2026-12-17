@@ -14,6 +14,7 @@ import (
 )
 
 type RunCapabilities struct {
+	UnboundCompletions   bool            `json:"unbound_completions_v1,omitempty"`
 	CodexQuestions       bool            `json:"codex_questions_v1,omitempty"`
 	NotificationsEnabled *bool           `json:"notifications_enabled,omitempty"`
 	V                    int             `json:"v"`
@@ -50,9 +51,11 @@ func parseRunCapabilities(m map[string]any, p Pair) (RunCapabilities, error) {
 	if m["pair_id"] != p.PairID || m["installation_id"] != p.InstallationID {
 		return c, errors.New("invalid_capability_receipt")
 	}
-	if field, ok := m["codex_questions_v1"]; ok {
-		if _, valid := field.(bool); !valid {
-			return c, errors.New("invalid_capability_receipt")
+	for _, name := range []string{"codex_questions_v1", "unbound_completions_v1"} {
+		if field, ok := m[name]; ok {
+			if _, valid := field.(bool); !valid {
+				return c, errors.New("invalid_capability_receipt")
+			}
 		}
 	}
 	for _, name := range []string{"enabled", "states", "inbox"} {
@@ -651,6 +654,9 @@ func payloadForRun(r StoredRun, stream string) RunPayload {
 		}
 	}
 	p := RunPayload{Summary: r.Summary, V: 2, Locator: r.Locator, Agent: r.Agent, SessionID: r.Session, RunID: r.Run, StreamID: stream, Revision: r.Revision, State: r.State, OccurredAt: r.Updated, Tools: tools, Approval: r.Approval, Interaction: r.Interaction, ActiveToolCount: active}
+	if installationOnly(r.Locator) && nativeCompletionAgent(r.Agent) {
+		p.InstallationID, p.Locator = r.Locator.InstallationID, Locator{}
+	}
 	if r.CodexRuntime != nil && r.Locator == (Locator{}) {
 		p.InstallationID = r.CodexRuntime.Installation
 	}
@@ -913,7 +919,8 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 		if intent.Envelope == nil {
 			var c RunCapabilities
 			var e error
-			if intent.Payload.Interaction != nil || intent.Payload.Approval != nil {
+			nativeCompletion := intent.Payload.InstallationID != "" && nativeCompletionAgent(intent.Payload.Agent)
+			if intent.Payload.Interaction != nil || intent.Payload.Approval != nil || nativeCompletion {
 				// A new grant may postdate the observation cache. Never strip a
 				// freshly registered request using a stale authorization clock.
 				c, e = runCapabilities(ctx, s, api, p)
@@ -936,6 +943,11 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 					last = removeRunIntent(ctx, s, key, intent.Occurrence)
 					continue
 				}
+			}
+			if nativeCompletion &&
+				(!c.Enabled || !c.States || !c.Inbox || !c.UnboundCompletions || intent.Payload.InstallationID != p.InstallationID) {
+				last = removeRunIntent(ctx, s, key, intent.Occurrence)
+				continue
 			}
 			if intent.Payload.codexQuestion() && (!c.Enabled || !c.States || !c.Inbox || !c.CodexQuestions || intent.Payload.InstallationID != p.InstallationID) {
 				// No legacy encoding can safely carry this question.

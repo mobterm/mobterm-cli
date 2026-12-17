@@ -297,10 +297,11 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 			if id, e := s.existingInstallation(); e == nil {
 				// A slow optional probe must leave time to record the base Stop.
 				probe, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-				l, probeErr := captureTarget(probe, id)
+				l, probeErr := captureNativeContext(probe, id, source)
 				cancel()
-				if probeErr == nil && l.OccupantID != "" && l.validate() == nil {
+				if probeErr == nil {
 					capture.locator = l
+					capture.target = claudeBodyTarget(l, a.storageID)
 					capture.body = newAssistantBody(p.LastAssistantMessage)
 				}
 			}
@@ -403,9 +404,9 @@ func claudeCycleEvent(ctx context.Context, s Store, session, transcript, action,
 		cycle.StopID = randomID()
 		cycle.BodyTarget = ""
 		cycle.Bodies = nil
-		if len(capture) > 0 && capture[0].locator.OccupantID != "" && cycle.PromptID == promptID {
+		if len(capture) > 0 && capture[0].target != "" && cycle.PromptID == promptID {
 			c := capture[0]
-			cycle.BodyTarget = nativeTargetIdentity("", c.locator)
+			cycle.BodyTarget = c.target
 			cycle.Bodies = map[string]*bodyRef{}
 			pairs, readErr := s.pairs()
 			if readErr == nil {
@@ -484,7 +485,15 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 	if err != nil {
 		return nil, err
 	}
-	l, err := captureHookTarget(ctx, id, source, input.Type != "agent-turn-complete")
+	var l Locator
+	if nativeCompletionAgent(source) {
+		l, err = captureNativeContext(ctx, id, source)
+		if err == nil && installationOnly(l) {
+			return nil, observeNativeSession(ctx, s, api, l, a, input)
+		}
+	} else {
+		l, err = captureHookTarget(ctx, id, source, input.Type != "agent-turn-complete")
+	}
 	if err != nil && source == "codex" && input.Type == "agent-turn-complete" && input.AgentID == "" {
 		return nil, publishUnboundCodexCompletion(ctx, s, api, id, a, err)
 	}
@@ -585,6 +594,7 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 }
 
 type claudeBodyCapture struct {
+	target  string
 	id      string
 	locator Locator
 	body    assistantBody
@@ -600,7 +610,7 @@ func (s Store) claudeBodies(a Activity, l Locator) map[string]*bodyRef {
 		return nil
 	}
 	c := cycles[key]
-	if a.ClaudeStop == "" || c.StopID != a.ClaudeStop || c.Cycle != a.Run || stops[key] != a.Run || c.BodyTarget != nativeTargetIdentity("", l) || c.Updated+86400 <= time.Now().Unix() {
+	if a.ClaudeStop == "" || c.StopID != a.ClaudeStop || c.Cycle != a.Run || stops[key] != a.Run || c.BodyTarget == "" || c.BodyTarget != claudeBodyTarget(l, a.storageID) || c.Updated+86400 <= time.Now().Unix() {
 		return nil
 	}
 	return c.Bodies

@@ -9,9 +9,13 @@ A verified completion notification from a default shared Codex daemon can receiv
 
 Install the compatible CLI first, update the App, then confirm remote interaction for the Pair (or the append scope on a legacy Pair). Discovery requires both reply protocol 2 and mode `thread_append`. Embedded operation, older notices without a verified append source, and a replaced or unsupported daemon leave the action unavailable. Disable the local scope before rolling back. Preserve the private claim store and App ledger through upgrades and rollback so a previous unknown decision remains query-only.
 
+Start `codex` normally in a shell or a multiplexer such as tmux or Herdr. Multiple TUIs can share a daemon whose notification children inherit the first pane’s environment. Append therefore uses the verified native thread even when there is no terminal locator. Starting a separate server or using `--no-daemon` does not establish this binding.
+
 ## Delivery identity and limits
 
 A trusted Codex notify callback verifies the immediate daemon parent, native peer and process birth, original home, root TUI thread and completed turn. The host identifies the source by installation, canonical configuration home, exact thread and exact turn. It freezes the daemon incarnation as the storage identity and the native completion time as the original seven-day eligibility clock. Before fan-out delivery becomes eligible, it binds the Pair, origin, event and sealed envelope digest to this source. A changed runtime cannot overwrite the original slot. Runtime details and source storage stay on the paired host.
+
+Codex can [spawn the completion callback](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/hooks/src/legacy_notify.rs) before the latest turn metadata settles. If the exact turn is still in progress or lacks its completion timestamp, the CLI briefly rechecks the same daemon connection. A newer turn stops the check. A confirmed completion without a native timestamp can still produce a notification, with no append access.
 
 The local writer lock serializes all audience claims. A private atomic record stores the winning decision, client message ID and SHA-256 digest before a single native mutation. It contains no plaintext message. ACK loss, cancellation, process death or disk failure after that boundary leaves a query responsibility. The host retains a claim for at least 90 days. Registration collects expired metadata into permanent digest-only replay fences. Limits are 2,048 resident sources, 32,768 compacted fences and 8 MiB of host metadata. Capacity exhaustion disables new eligible sources where necessary and preserves prior records. The App retains its existing body-free 90-day responsibility ledger.
 

@@ -112,7 +112,7 @@ type nativeReconcilePlan struct {
 func (p nativeReconcilePlan) apply(ctx context.Context, s Store) error {
 	if !p.recovering && p.next.HostToken == "" {
 		p.next.HostToken = randomID()
-		files, _, err := renderNativeAssets(s, p.next.Agent, p.next.Path, p.next.Executable, p.next.HostToken)
+		files, _, err := p.next.renderAssets(s, p.next.Agent, p.next.Path, p.next.Executable, p.next.HostToken)
 		if err != nil {
 			return err
 		}
@@ -216,7 +216,7 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 			changed = true
 		}
 	}
-	p.files, _, err = renderNativeAssets(s, agent, path, executable, r.HostToken)
+	p.files, _, err = r.renderAssets(s, agent, path, executable, r.HostToken)
 	if err != nil {
 		return p, conflict
 	}

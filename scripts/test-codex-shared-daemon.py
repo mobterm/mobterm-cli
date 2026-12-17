@@ -2,7 +2,7 @@
 """Reproduce shared Codex daemon ownership and queue races with synthetic local input.
 
 The named Codex package must be the signed standalone Darwin x86_64 release
-for Codex 0.171.0. Each invocation owns a fresh private fixture.
+for Codex 0.171.0 or 0.178.0. Each invocation owns a fresh private fixture.
 """
 
 import argparse
@@ -31,7 +31,7 @@ from codex_daemon_fixture import CodexFixture, Client, ids, log, prepare_runner,
 from darwin_codex import identity
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("mux", choices=("tmux", "herdr"))
+parser.add_argument("mux", choices=("tmux", "herdr", "shell"))
 parser.add_argument("--cli", type=Path, required=True)
 parser.add_argument("--codex", type=Path, required=True)
 parser.add_argument("--herdr", type=Path)
@@ -41,6 +41,8 @@ mode.add_argument("--no-daemon", action="store_true", help="Probe an embedded TU
 mode.add_argument("--queue-lifecycle", action="store_true", help="Probe cold resume and interruption in a disposable native app-server")
 args = parser.parse_args()
 kind = args.mux
+if kind == "shell" and args.no_daemon:
+    parser.error("--no-daemon requires a terminal locator")
 if kind == "herdr" and args.herdr is None:
     parser.error("--herdr is required with herdr")
 
@@ -490,7 +492,7 @@ try:
         embedded_probe(a, first)
         sys.exit(0)
     b, second = fixture.second_pane(a, first)
-    field = "tmux" if kind == "tmux" else "herdr"
+    field = "herdr" if kind == "herdr" else "tmux"
     c = Client(profile)
     def admitted(d):
         try:
@@ -512,6 +514,14 @@ try:
     # A fixture notice records callback entry. Wait for its authenticated delivery
     # before advancing the same thread and testing the intentional queue race.
     until(lambda: admitted(first) and admitted(second))
+    # A delivered notice alone does not prove the CLI can resolve an inspect.
+    sources = json.loads((store / "reply-append-v2.json").read_text())["sources"].values()
+    for notice_record in (first, second):
+        [slot] = [s for s in sources if (s["thread"], s["turn"]) == ids(notice_record)]
+        binding = slot["participants"][pair]
+        assert slot["created"] > 0 and slot["runtime"]["peer_pid"] == notice_record["ppid"]
+        assert binding["origin"] == origin and (root / (binding["event"] + ".delivery")).is_file()
+    log(verified_append_bindings=2)
     for i, (p, other, d) in enumerate([(a, b, first), (b, a, second)]):
         # The local mock responds instantly. Native status can settle just after notify.
         until(lambda: check(c, d))
@@ -570,7 +580,7 @@ try:
         same_pid_daemon=changed["ppid"] == first["ppid"],
     )
     # Replace the test TUI with an inert shell in the same pane. Keep the other TUI attached.
-    if kind == "tmux":
+    if fixture.tmux_driver:
         tm("respawn-pane", "-k", "-t", b, "/bin/sh")
     else:
         enter(b, "/quit")

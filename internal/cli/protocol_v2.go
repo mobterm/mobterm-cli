@@ -68,7 +68,7 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 	}
 	if p.InstallationID != "" {
 		completion := p.State == "turn_completed" && (e.Kind == "turn_completed" || e.Kind == "state") && p.Interaction == nil
-		if !opaqueID.MatchString(p.InstallationID) || p.Locator != (Locator{}) || p.Agent != "codex" || p.Source == nil || p.Approval != nil || (!completion && !p.validCodexQuestion(e.Kind)) {
+		if !opaqueID.MatchString(p.InstallationID) || p.Locator != (Locator{}) || p.Agent != "codex" && !nativeCompletionAgent(p.Agent) || p.Source == nil || p.Approval != nil || (!completion && !p.validCodexQuestion(e.Kind)) {
 			return e, errors.New("invalid_unbound_completion")
 		}
 	} else if err := p.Locator.validate(); err != nil {

@@ -53,22 +53,34 @@ func serveClaudeFixtureCompletion(w http.ResponseWriter, model string, stream bo
 }
 
 func TestLivePiReboundReply(t *testing.T) {
-	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), false)
+	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), false, false)
+}
+
+func TestLivePiShellReply(t *testing.T) {
+	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), false, true)
 }
 
 func TestLiveClaudeReboundReply(t *testing.T) {
-	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), false)
+	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), false, false)
+}
+
+func TestLiveClaudeShellReply(t *testing.T) {
+	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), false, true)
 }
 
 func TestLiveOpenCodeReboundReply(t *testing.T) {
-	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), false)
+	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), false, false)
+}
+
+func TestLiveOpenCodeShellReply(t *testing.T) {
+	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), false, true)
 }
 
 func TestLiveOpenCodePermissionScope(t *testing.T) {
-	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), true)
+	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), true, false)
 }
 
-func testLiveAgentHost(t *testing.T, agent, binary string, permissionCase bool) {
+func testLiveAgentHost(t *testing.T, agent, binary string, permissionCase, shell bool) {
 	t.Helper()
 	if binary == "" {
 		t.Skipf("set %s_BINARY for the interactive reply test", strings.ToUpper(agent))
@@ -99,7 +111,9 @@ func testLiveAgentHost(t *testing.T, agent, binary string, permissionCase bool) 
 		case strings.HasSuffix(r.URL.Path, "/interaction-capabilities"):
 			printJSON(w, interactionTestGrant(p))
 		case strings.HasSuffix(r.URL.Path, "/capabilities"):
-			printJSON(w, activityCaps(p))
+			caps := activityCaps(p)
+			caps["unbound_completions_v1"] = true
+			printJSON(w, caps)
 		case strings.HasSuffix(r.URL.Path, "/events"), strings.Contains(r.URL.Path, "/snapshots/"):
 			var envelope Envelope
 			if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
@@ -234,7 +248,7 @@ data: [DONE]
 				check(os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600))
 			}
 		}
-		configJSON := fmt.Sprintf(`{"model":"fixture/local","update":"disable",%s"providers":{"fixture":{"package":"@opencode/ai/providers/openai-compatible","env":["MOBTERM_FIXTURE_KEY"],"settings":{"baseURL":%q},"models":{"local":{"name":"Fixture","capabilities":{"tools":true},"limit":{"context":32000,"output":1024}}}}}}`, permission, model.URL+"/v1")
+		configJSON := fmt.Sprintf(`{"model":"fixture/local","update":"disable",%s"providers":{"fixture":{"package":"@opencode/ai/providers/openai-compatible","env":["MOBTERM_FIXTURE_KEY"],"settings":{"baseURL":%q},"models":{"local":{"name":"Fixture","capabilities":{"tools":true,"input":["text"],"output":["text"]},"limit":{"context":32000,"output":1024}}}}}}`, permission, model.URL+"/v1")
 		check(os.WriteFile(filepath.Join(config, "opencode.json"), []byte(configJSON), 0600))
 	} else {
 		configJSON := fmt.Sprintf(`{"hasCompletedOnboarding":true,"theme":"dark","projects":{%q:{"hasTrustDialogAccepted":true}},"customApiKeyResponses":{"approved":["offline-fixture"]}}`, root)
@@ -254,7 +268,7 @@ data: [DONE]
 		env = append(env, "CLAUDE_CONFIG_DIR="+config, "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ANTHROPIC_API_KEY=offline-fixture", "ANTHROPIC_BASE_URL="+model.URL)
 	}
 	if agent == "opencode" {
-		env = append(env, "OPENCODE_CONFIG_DIR="+config, "OPENCODE_DISABLE_AUTOUPDATE=1", "MOBTERM_FIXTURE_KEY=synthetic", "XDG_CONFIG_HOME="+filepath.Join(root, "xdg-config"), "XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_STATE_HOME="+filepath.Join(root, "state"), "XDG_CACHE_HOME="+filepath.Join(root, "cache"))
+		env = append(env, "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "OPENCODE_CONFIG_DIR="+config, "OPENCODE_DISABLE_AUTOUPDATE=1", "MOBTERM_FIXTURE_KEY=synthetic", "XDG_CONFIG_HOME="+filepath.Join(root, "xdg-config"), "XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_STATE_HOME="+filepath.Join(root, "state"), "XDG_CACHE_HOME="+filepath.Join(root, "cache"))
 	}
 	command := func(cmd string, args ...string) string {
 		t.Helper()
@@ -280,15 +294,34 @@ data: [DONE]
 	file := filepath.Join(root, "session.jsonl")
 	launch := "exec " + shellQuote(binary) + " --provider fixture --model local --session " + shellQuote(file)
 	if agent == "claude" {
-		launch = "exec " + shellQuote(binary) + " --plugin-dir " + shellQuote(filepath.Join(s.Dir, "native", "claude-reply")) + " --model sonnet"
+		launch = "exec " + shellQuote(binary) + " --model sonnet"
 	}
 	originalLaunch := launch + " " + shellQuote(seed)
 	if agent == "opencode" {
 		launch = "exec " + shellQuote(binary) + " --standalone"
-		originalLaunch = launch + " --prompt " + shellQuote(seed)
+		originalLaunch = launch
+	}
+	if shell {
+		// Allocate a controlling PTY without advertising any multiplexer.
+		originalLaunch = "exec /usr/bin/env -u TMUX -u TMUX_PANE " + strings.TrimPrefix(originalLaunch, "exec ")
 	}
 	pane := tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-x", "120", "-y", "35", "-c", root, originalLaunch)
 	defer exec.Command("tmux", "-S", socket, "kill-server").Run()
+	if agent == "opencode" {
+		// --prompt can run before OpenCode selects the loopback model. Only
+		// enter the synthetic first prompt in this test-owned PTY after the
+		// fixture appears. Every follow-up must arrive through the native API.
+		until := time.Now().Add(45 * time.Second)
+		for !strings.Contains(tmux("capture-pane", "-p", "-t", pane), "Fixture") {
+			if time.Now().After(until) {
+				t.Fatal("OpenCode did not select the isolated fixture model")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		tmux("send-keys", "-t", pane, "-l", seed)
+		time.Sleep(250 * time.Millisecond)
+		tmux("send-keys", "-t", pane, "Enter")
+	}
 	// A short native sender can leave a durable notification for normal outbox recovery.
 	flushDue := func(kind string) {
 		records, e := outboxRecords(ctx, s, p.PairID, false)
@@ -341,31 +374,39 @@ data: [DONE]
 	if original.NativeTurn == "" || original.NativeStorage == "" {
 		t.Fatal("real source did not register a stable storage and assistant entry")
 	}
-	tmux("respawn-pane", "-k", "-t", pane, "exec /bin/sleep 120")
-	if agent == "claude" {
-		launch += " --resume " + shellQuote(original.Session)
-		// Keep a real interactive PTY for Claude, while this new host has no
-		// multiplexer namespace through which the adapter can prove a locator.
-		launch = "exec /usr/bin/env -u TMUX -u TMUX_PANE " + strings.TrimPrefix(launch, "exec ")
-	}
-	if agent == "opencode" {
-		launch += " --session " + shellQuote(original.Session)
-	}
-	newPane := tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-c", root, launch)
-	if newPane == pane {
-		t.Fatal("expected a different pane")
-	}
-	for ctx.Err() == nil {
-		host, e := currentNativeHost(s, original.NativeStorage, func(h nativeHost) bool { return h.Logical == original.LogicalSession })
-		if e == nil && host.PID != original.ParentPID {
-			break
+	newPane := pane
+	if shell {
+		payload := summaryPlaintext(t, p, envelope)
+		if payload["locator"] != nil || payload["installation_id"] != id || payload["agent"] != agent || !installationOnly(original.Locator) {
+			t.Fatal("shell completion leaked or fabricated a locator")
 		}
-		time.Sleep(50 * time.Millisecond)
+	} else {
+		tmux("respawn-pane", "-k", "-t", pane, "exec /bin/sleep 120")
+		if agent == "claude" {
+			launch += " --resume " + shellQuote(original.Session)
+			// Keep a real interactive PTY for Claude, while this new host has no
+			// multiplexer namespace through which the adapter can prove a locator.
+			launch = "exec /usr/bin/env -u TMUX -u TMUX_PANE " + strings.TrimPrefix(launch, "exec ")
+		}
+		if agent == "opencode" {
+			launch += " --session " + shellQuote(original.Session)
+		}
+		newPane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-c", root, launch)
+		if newPane == pane {
+			t.Fatal("expected a different pane")
+		}
+		for ctx.Err() == nil {
+			host, e := currentNativeHost(s, original.NativeStorage, func(h nativeHost) bool { return h.Logical == original.LogicalSession })
+			if e == nil && host.PID != original.ParentPID {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	f.Expires = time.Now().Unix() + 30
 	latest, e := replyRequest(ctx, s, api, p, "latest", f)
 	check(e)
-	if agent == "claude" {
+	if agent == "claude" || shell {
 		if latest.State != "unavailable" || latest.Reason != "navigation_binding_unconfirmed" || latest.Locator != nil {
 			t.Fatalf("unmapped PTY produced a navigation target: %s %s", latest.State, latest.Reason)
 		}
@@ -379,7 +420,11 @@ data: [DONE]
 	}
 	current, err := readReply(s, original.SourceID)
 	check(err)
-	if current.ParentPID == original.ParentPID || current.ParentBirth == original.ParentBirth || current.OwnerToken == original.OwnerToken || current.NativeTurn != original.NativeTurn || current.Locator != original.Locator {
+	if shell {
+		if current.ParentPID != original.ParentPID || current.ParentBirth != original.ParentBirth || current.OwnerToken != original.OwnerToken {
+			t.Fatal("fresh shell reply changed its original owner")
+		}
+	} else if current.ParentPID == original.ParentPID || current.ParentBirth == original.ParentBirth || current.OwnerToken == original.OwnerToken || current.NativeTurn != original.NativeTurn || current.Locator != original.Locator {
 		t.Fatal("rebind did not keep the exact source and transfer the live waiter")
 	}
 	decision := replySendFrame(f, current, text)

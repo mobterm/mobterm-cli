@@ -67,6 +67,12 @@ thread requires a separate grant and local activation. Each Agent has one minimu
 integration. See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 
+For [Claude Code, OpenCode and Pi](docs/reply-v1.md#launching-the-agent),
+install the native integration, grant reply access and launch the interactive
+Agent as usual. A supported phone can reply to a verified completion in a
+plain shell as well as in tmux or Herdr. On an earlier Claude installation,
+reinstall its integration to enable automatic loading on the next launch.
+
 Mobterm encrypts a bounded response excerpt for the phone. When available,
 the full reply stays on the host for authorized reading over SSH or in encrypted pages through the Remote Runtime. Quick
 Command output also stays out of notification payloads.

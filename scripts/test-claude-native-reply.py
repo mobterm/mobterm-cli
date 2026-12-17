@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix="mobterm-claude-reply-") as tmp:
          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1","ANTHROPIC_API_KEY":"offline-fixture",
          "ANTHROPIC_BASE_URL":f"http://127.0.0.1:{server.server_port}","NO_PROXY":"127.0.0.1"}
     subprocess.run([cli,"hooks","install","--agent","claude","--json"],cwd=root,env=env,check=True,capture_output=True)
-    plugin=store/"native/claude-reply"
+    plugin=config/"skills/mobterm-message-reply"
     subprocess.run([binary,"plugin","validate",plugin],cwd=root,env=env,check=True,capture_output=True)
     (config/".claude.json").write_text(json.dumps({"hasCompletedOnboarding":True,"theme":"dark",
         "projects":{str(root):{"hasTrustDialogAccepted":True}},"customApiKeyResponses":{"approved":["offline-fixture"]}}))
@@ -176,7 +176,7 @@ elif args[:2]==['reply','receipt']:
         master,slave=pty.openpty()
         try:
             fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",40,120,0,0))
-            proc=subprocess.Popen([binary,"--plugin-dir",plugin,"--model","sonnet",*extra],cwd=root,env=env,
+            proc=subprocess.Popen([binary,"--model","sonnet",*extra],cwd=root,env=env,
                 stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
         finally:
             os.close(slave)
