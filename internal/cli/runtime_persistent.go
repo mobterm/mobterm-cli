@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,20 +103,22 @@ func verifyEnableLink(path string) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil || filepath.Clean(filepath.Join(filepath.Dir(link), target)) != path && target != path {
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	if err != nil || target != path {
 		return false, errors.New("runtime_service_definition_changed")
 	}
 	return true, nil
 }
 
 func prepareRuntimeDirectory(path string) error {
+	// Service directories belong to the user's service manager, not the
+	// private runtime store. A group write bit does not prevent registration.
 	if err := nativeRealParents(path); err != nil {
 		return err
 	}
 	if err := ensureDir(filepath.Dir(path), false); err != nil {
-		return err
-	}
-	if err := reconcileSafeParents(path); err != nil {
 		return err
 	}
 	return unix.Access(filepath.Dir(path), unix.W_OK|unix.X_OK)
@@ -165,6 +168,11 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
 		return errors.New("runtime_service_definition_conflict")
 	}
+	if platformOS == "linux" {
+		if _, e := os.Lstat(runtimeEnableLink(path)); !errors.Is(e, os.ErrNotExist) {
+			return errors.New("runtime_service_definition_conflict")
+		}
+	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return err
@@ -189,20 +197,20 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
 	_, err = f.Write(data)
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(f.Name())
 		return err
 	}
-	if err = os.Link(f.Name(), path); err != nil {
+	if err = errors.Join(os.Link(f.Name(), path), os.Remove(f.Name())); err != nil {
 		return err
 	}
-	if err = os.Remove(f.Name()); err != nil {
+	if _, err = verifyRuntimeDefinition(&d); err != nil {
 		return err
 	}
 	if platformOS == "linux" {
 		link := runtimeEnableLink(path)
-		if err = reconcileSafeParents(link); err != nil {
+		if err = nativeRealParents(link); err != nil {
 			return err
 		}
 		return os.Symlink("../"+filepath.Base(path), link)
@@ -228,19 +236,41 @@ func verifyRuntimeDefinition(d *runtimeServiceDefinition) (string, error) {
 		if d.Path != expected {
 			return "", errors.New("runtime_service_definition_changed")
 		}
-	} else if err != nil || d.Path != expected || nativeMigrationNode(d.Path, true) != nil {
+	} else if err != nil || d.Path != expected || nativeRealParents(d.Path) != nil {
 		return "", errors.New("runtime_service_definition_changed")
 	}
-	i, err := os.Lstat(d.Path)
+	entry, err := os.Lstat(d.Path)
 	if err != nil {
 		return "", err
 	}
-	st := i.Sys().(*syscall.Stat_t)
-	if d.System && (!i.Mode().IsRegular() || i.Mode().Perm()&0022 != 0 || st.Uid != 0 || platformOS == "freebsd" && i.Mode().Perm()&0001 == 0) {
+	if !entry.Mode().IsRegular() {
 		return "", errors.New("runtime_service_definition_changed")
 	}
-	b, _, err := secureReadWithMode(d.Path, 64<<10)
-	if err != nil || st.Nlink != 1 || digest(string(b)) != d.Hash {
+	// Derive the owner, permissions, stamp and digest from one open file even
+	// when the containing directory is shared.
+	f, err := os.OpenFile(d.Path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	i, err := f.Stat()
+	if err != nil || !os.SameFile(entry, i) || !i.Mode().IsRegular() || i.Size() > 64<<10 {
+		return "", errors.New("runtime_service_definition_changed")
+	}
+	st := i.Sys().(*syscall.Stat_t)
+	if d.System {
+		if i.Mode().Perm()&0022 != 0 || st.Uid != 0 || platformOS == "freebsd" && i.Mode().Perm()&0001 == 0 {
+			return "", errors.New("runtime_service_definition_changed")
+		}
+	} else if st.Uid != uint32(os.Geteuid()) || i.Mode().Perm()&0077 != 0 {
+		return "", errors.New("runtime_service_definition_changed")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, i.Size()+1))
+	if err != nil || int64(len(b)) != i.Size() || st.Nlink != 1 || digest(string(b)) != d.Hash {
+		return "", errors.New("runtime_service_definition_changed")
+	}
+	visible, statErr := os.Lstat(d.Path)
+	if statErr != nil || !os.SameFile(i, visible) {
 		return "", errors.New("runtime_service_definition_changed")
 	}
 	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, i.Size(), i.ModTime().UnixNano()), nil

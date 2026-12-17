@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -18,6 +19,9 @@ import (
 
 func TestUserConfigLinkedLifecyclePreservesAttributes(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Chmod(root, 0775); err != nil {
+		t.Fatal(err)
+	}
 	config := filepath.Join(root, "config.toml")
 	link := filepath.Join(root, "linked.toml")
 	original := []byte("model = 'original'\n")
@@ -100,15 +104,19 @@ func TestUserConfigLinkedLifecyclePreservesAttributes(t *testing.T) {
 }
 
 func TestUserConfigRefusesUnpreservableWriteWithoutPendingOperation(t *testing.T) {
-	for _, reason := range []string{"hardlink", "read_only", "shared_directory"} {
+	for _, reason := range []string{"hardlink", "read_only", "read_only_dir", "invalid_toml"} {
 		t.Run(reason, func(t *testing.T) {
-			if reason == "read_only" && os.Geteuid() == 0 {
+			if strings.HasPrefix(reason, "read_only") && os.Geteuid() == 0 {
 				t.Skip("requires an unprivileged process")
 			}
-			root := t.TempDir()
-			s := testStore(t)
-			config := filepath.Join(root, "config.toml")
+			s, config, _ := codexLayoutEnvironment(t)
+			root := filepath.Dir(config)
 			original := []byte("model='original'\n")
+			want := "config_write_limited"
+			if reason == "invalid_toml" {
+				original = []byte("[")
+				want = ""
+			}
 			if err := os.WriteFile(config, original, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -118,8 +126,9 @@ func TestUserConfigRefusesUnpreservableWriteWithoutPendingOperation(t *testing.T
 				err = os.Link(config, filepath.Join(root, "other.toml"))
 			case "read_only":
 				err = os.Chmod(config, 0400)
-			case "shared_directory":
-				err = os.Chmod(root, 0777)
+			case "read_only_dir":
+				err = os.Chmod(root, 0500)
+				defer os.Chmod(root, 0700)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -127,8 +136,17 @@ func TestUserConfigRefusesUnpreservableWriteWithoutPendingOperation(t *testing.T
 			if data, _, err := readHookFile(config); err != nil || !bytes.Equal(original, data) {
 				t.Fatalf("read failed: %v", err)
 			}
-			if err = changeClassicHooks(context.Background(), s, "codex", "install", config, "/bin/mobterm-cli", false); err == nil {
-				t.Fatal("unsafe replacement succeeded")
+			var out, diag bytes.Buffer
+			var receipt struct {
+				V                    int
+				Agent, Action, Error string
+				OK                   *bool
+			}
+			code := run([]string{"hooks", "install", "--agent", "codex", "--json"}, nil, &out, &diag)
+			if code != 1 || json.Unmarshal(out.Bytes(), &receipt) != nil || receipt.V != 1 ||
+				receipt.Agent != "codex" || receipt.Action != "install" || receipt.OK == nil ||
+				*receipt.OK || receipt.Error != want || strings.Contains(out.String(), config) {
+				t.Fatal(code, out.String(), diag.String())
 			}
 			if data, err := os.ReadFile(config); err != nil || !bytes.Equal(original, data) {
 				t.Fatalf("modified input: %v", err)
@@ -257,6 +275,65 @@ func TestUserConfigJournalRecoversSharedFileModes(t *testing.T) {
 			}
 			if _, err = readHookTransaction(s, "codex"); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("pending journal remains", err)
+			}
+		})
+	}
+}
+
+func TestUserConfigSharedDirectoryLifecycle(t *testing.T) {
+	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
+		t.Run(agent, func(t *testing.T) {
+			s, _ := discoveryEnvironment(t)
+			var path string
+			var err error
+			if agent == "codex" || agent == "claude" {
+				path, err = configPath(agent)
+			} else {
+				path, err = nativeConfigPath(agent)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(path)
+			if err = os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{os.Getenv("HOME"), dir} {
+				if err = os.Chmod(d, 0775); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if agent == "codex" {
+				writeLayoutFile(t, path, []byte(trustCodexTOML), 0600)
+				writeLayoutFile(t, filepath.Join(dir, "hooks.json"), []byte(userCodexJSON), 0644)
+			}
+			for _, action := range []string{"install", "install", "uninstall"} {
+				var out, diag bytes.Buffer
+				var receipt struct {
+					OK    bool
+					Error string
+				}
+				if run([]string{"hooks", action, "--agent", agent, "--json"}, nil, &out, &diag) != 0 || json.Unmarshal(out.Bytes(), &receipt) != nil || !receipt.OK || receipt.Error != "" {
+					t.Fatal(action, out.String(), diag.String())
+				}
+				if action == "install" {
+					if err := doctorDirectory(s.Dir); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := os.Stat(path); err != nil {
+						t.Fatal(err)
+					}
+					for _, row := range runReconcileTest(t, true, 0).Agents {
+						if row.Agent == agent && row.Status != "current" {
+							t.Fatal(row)
+						}
+					}
+				}
+				for _, d := range []string{os.Getenv("HOME"), dir} {
+					if info, err := os.Stat(d); err != nil || info.Mode().Perm() != 0775 {
+						t.Fatal("directory permissions changed", d, err)
+					}
+				}
 			}
 		})
 	}

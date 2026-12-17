@@ -13,6 +13,9 @@ import (
 )
 
 func TestRuntimeInstallServiceUnavailable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged account")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -36,11 +39,11 @@ func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0775); err != nil {
+	if err := os.Chmod(dir, 0555); err != nil {
 		t.Fatal(err)
 	}
 	if canRegisterRuntimeService("systemd") {
-		t.Fatal("unsafe service directory accepted")
+		t.Fatal("read-only service directory accepted")
 	}
 
 	// Older installers could persist the automatic policy even though the
@@ -75,8 +78,118 @@ func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	if err != nil || observed.Epoch != started.Epoch || observed.Health != "ready" || observed.ServiceLevel != "manual" {
 		t.Fatal("failed to verify local process", observed, err)
 	}
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0775 {
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0555 {
 		t.Fatal("changed user directory permissions", err)
+	}
+}
+
+func TestRuntimeInstallSharedServiceDirectories(t *testing.T) {
+	if platformOS == "freebsd" {
+		t.Skip("no user service manager")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	s, _, key, r := supervisedFixture(t)
+	path, err := runtimeDefinitionPath(r.ServiceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := "launchd"
+	dirs := []string{filepath.Dir(filepath.Dir(path)), filepath.Dir(path)}
+	if platformOS == "linux" {
+		backend = "systemd"
+		dirs = append(dirs, filepath.Dir(runtimeEnableLink(path)))
+	}
+	if err = os.MkdirAll(dirs[len(dirs)-1], 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, parent := range dirs {
+		if err = os.Chmod(parent, 0775); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !canRegisterRuntimeService(backend) {
+		t.Fatal("writable service directories rejected")
+	}
+	// Never claim a service file or enablement link already in use.
+	slots := []string{path}
+	if platformOS == "linux" {
+		slots = append(slots, runtimeEnableLink(path))
+	}
+	for _, slot := range slots {
+		if err = os.WriteFile(slot, []byte("unrelated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err = installRuntimeDefinition(t.Context(), s, key, &r); err == nil || r.Definition != nil {
+			t.Fatal("accepted occupied service path")
+		}
+		if got, err := os.ReadFile(slot); err != nil || string(got) != "unrelated" {
+			t.Fatal("changed preexisting entry", err)
+		}
+		if err = os.Remove(slot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = installRuntimeDefinition(t.Context(), s, key, &r); err != nil {
+		t.Fatal(err)
+	}
+	if platformOS == "linux" {
+		if enabled, err := serviceEnabled(t.Context(), r.Definition); err != nil || !enabled {
+			t.Fatal("cannot verify enabled service", err)
+		}
+	}
+	if _, err = admitSupervisedRuntime(t.Context(), s, key, r.ServiceToken); err != nil {
+		t.Fatal("service was not admitted", err)
+	}
+	// Stop, maintenance and uninstall use the same ownership check.
+	files, err := verifiedRuntimeServiceFiles(s, key, r, r.ServiceToken)
+	if err != nil || files.definition != path || files.definitionStamp == "" {
+		t.Fatal("cannot verify service for cleanup", err)
+	}
+	for _, parent := range dirs {
+		if info, err := os.Stat(parent); err != nil || info.Mode().Perm() != 0775 {
+			t.Fatal("changed service directory permissions", err)
+		}
+	}
+	if err = os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifyRuntimeDefinition(r.Definition); err == nil {
+		t.Fatal("accepted non-private service definition")
+	}
+	if err = os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifiedRuntimeServiceFiles(s, key, r, r.ServiceToken); err == nil {
+		t.Fatal("edited definition accepted for removal")
+	}
+}
+
+func TestRuntimeEnableLinkInSharedDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fixture.service")
+	link := runtimeEnableLink(path)
+	if err := os.Mkdir(filepath.Dir(link), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(link), 0775); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"../fixture.service", path, "../other.service", "/../fixture.service"} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		enabled, err := verifyEnableLink(path)
+		want := target == "../fixture.service" || target == path
+		if enabled != want || (err == nil) != want {
+			t.Fatalf("target %q enabled=%t err=%v", target, enabled, err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

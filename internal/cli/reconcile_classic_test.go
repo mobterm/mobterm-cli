@@ -18,6 +18,9 @@ func TestReconcileClassicNotifyOnly(t *testing.T) {
 	for _, source := range []string{"toml", "json"} {
 		t.Run(source, func(t *testing.T) {
 			s, path, exe := codexLayoutEnvironment(t)
+			if err := os.Chmod(filepath.Dir(path), 0775); err != nil {
+				t.Fatal(err)
+			}
 			jsonPath := filepath.Join(filepath.Dir(path), "hooks.json")
 			original := "notify = ['third-party', '--flag']\nmodel='keep'\n" + trustCodexTOML
 			if source == "toml" {

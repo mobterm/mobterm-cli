@@ -605,7 +605,7 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 		executable = r.Executable
 		for asset, owned := range r.Files {
 			raw, exists, _, err := nativeRead(asset)
-			if err != nil || exists && nativeMigrationNode(asset, true) != nil {
+			if err != nil || exists && nativeMigrationNode(asset) != nil {
 				return retain("hook_asset_unverified")
 			}
 			if exists && nativeDigest(raw) != owned.SHA {

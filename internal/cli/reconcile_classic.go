@@ -97,7 +97,7 @@ func codexStateChange(before, after, beforeJSON, afterJSON []byte, path string, 
 			}
 			sources = append(sources, selected)
 		}
-		if resolved, e := userConfigTarget(source.path, false); e == nil && !slices.Contains(sources, resolved) {
+		if resolved, e := userConfigTarget(source.path); e == nil && !slices.Contains(sources, resolved) {
 			sources = append(sources, resolved)
 		}
 		for _, rawKey := range stateKeys {
@@ -433,7 +433,7 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if check || planned.Status != "available" {
 		return planned
 	}
-	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true); err != nil {
+	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock")); err != nil {
 		return classicAttention("ownership_conflict").withError(err, "installation", "record_read_failed")
 	}
 	unlock, err := s.lock(ctx)
@@ -444,7 +444,7 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if checkUninstallFence(s) != nil {
 		return classicAttention("write_failed").withDiagnostic("maintenance_in_progress", "installation")
 	}
-	target, err := userConfigTarget(path, true)
+	target, err := userConfigTarget(path)
 	if err != nil || initial.Identity != nil && initial.Identity.Target != target {
 		return classicAttention("write_failed").withDiagnostic("config_write_limited", "agent_config")
 	}

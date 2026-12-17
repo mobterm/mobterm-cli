@@ -1312,6 +1312,11 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.destination.parent.parent.mkdir(mode=0o700)
         self.destination.parent.mkdir()
         self.destination.parent.chmod(0o775)
+        self.env["XDG_CONFIG_HOME"] = str(self.home / ".config")
+        service_dir = self.home / ("Library/LaunchAgents" if system == "darwin" else ".config/systemd/user")
+        service_dir.mkdir(parents=True)
+        service_dir.parent.chmod(0o775)
+        service_dir.chmod(0o775)
         origin = "https://managed.invalid"
         install = [shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION, "--runtime-origin", origin]
         def daemon(op):
@@ -1370,6 +1375,8 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         stopped = daemon("stop")
         self.assertTrue(stopped["manual_stop"])
         if definition: self.assertFalse(Path(definition["path"]).exists())
+        for directory in (service_dir, service_dir.parent):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
         again = subprocess.run(install, env=self.env, capture_output=True, timeout=30)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         ensured = daemon("ensure")
@@ -1388,7 +1395,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.home.chmod(0o700)
         directory = self.home / ("Library/LaunchAgents" if system == "darwin" else ".config/systemd/user/default.target.wants")
         directory.mkdir(parents=True)
-        directory.chmod(0o775)
+        directory.chmod(0o555)
         origin = "https://fallback.invalid"
 
         def daemon(op):
@@ -1422,7 +1429,7 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.assertNotEqual(receipt["run_epoch"], stopped["run_epoch"])
         self.assertEqual(daemon("status")["run_epoch"], receipt["run_epoch"])
         self.assertEqual(list(directory.iterdir()), [])
-        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o555)
 
     def test_real_packages(self):
         self.arm_cpu_fixture()

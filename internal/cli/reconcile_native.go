@@ -52,7 +52,7 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 		return result
 	}
 
-	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock"), true); err != nil {
+	if err := nativeMigrationNode(filepath.Join(s.Dir, ".lock")); err != nil {
 		return nativeComponent("attention", "ownership_conflict").withError(err, "installation", "record_read_failed")
 	}
 	unlock, err := s.lock(ctx)
@@ -126,39 +126,10 @@ func (p nativeReconcilePlan) apply(ctx context.Context, s Store) error {
 	return commitNativeInstall(ctx, s, p.next, p.files, p.config, p.result, p.file, p.recovering)
 }
 
-// Directory write access controls replacement of a regular file. Walk the
-// chain as far as the filesystem root; permit a root-owned sticky temporary
-// ancestor only above an existing, account-owned private directory.
-func reconcileSafeParents(path string) error {
+// Credentials in Mobterm-owned adapter files and private locks must stay
+// private. Their containing Agent directory can be shared by the user.
+func nativeMigrationNode(path string) error {
 	if err := nativeRealParents(path); err != nil {
-		return err
-	}
-	uid := uint32(os.Geteuid())
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir) // nativeRealParents admits only the system aliases.
-		if err != nil {
-			return err
-		}
-		owner, ok := info.Sys().(*syscall.Stat_t)
-		if !info.IsDir() {
-			return diagnosticError("unsafe_file_type", errors.New("unexpected migration directory type"))
-		}
-		if !ok || (owner.Uid != uid && owner.Uid != 0) || dir == filepath.Dir(path) && owner.Uid != uid {
-			return diagnosticError("unsafe_owner", errors.New("unsafe migration directory owner"))
-		}
-		if info.Mode().Perm()&0022 != 0 && (dir == filepath.Dir(path) || owner.Uid != 0 || info.Mode()&os.ModeSticky == 0) {
-			return diagnosticError("unsafe_permissions", errors.New("writable migration directory"))
-		}
-		if filepath.Dir(dir) == dir {
-			return nil
-		}
-	}
-}
-
-// Use the same effective UID as the private ownership record. A replacement
-// file from another account is not adopted even if its contents happen to match.
-func nativeMigrationNode(path string, private bool) error {
-	if err := reconcileSafeParents(path); err != nil {
 		return err
 	}
 	info, err := os.Lstat(path)
@@ -168,10 +139,6 @@ func nativeMigrationNode(path string, private bool) error {
 	if err != nil {
 		return err
 	}
-	disallowed := os.FileMode(0022)
-	if private {
-		disallowed = 0077
-	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
 	if !info.Mode().IsRegular() {
 		return diagnosticError("unsafe_file_type", errors.New("unexpected migration file type"))
@@ -179,7 +146,7 @@ func nativeMigrationNode(path string, private bool) error {
 	if !ok || owner.Uid != uint32(os.Geteuid()) {
 		return diagnosticError("unsafe_owner", errors.New("unsafe migration file owner"))
 	}
-	if info.Mode().Perm()&disallowed != 0 {
+	if info.Mode().Perm()&0077 != 0 {
 		return diagnosticError("unsafe_permissions", errors.New("unsafe migration file permissions"))
 	}
 	return nil
@@ -270,7 +237,7 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 			missing++
 			continue
 		}
-		if err := nativeMigrationNode(asset, true); err != nil {
+		if err := nativeMigrationNode(asset); err != nil {
 			return p, conflict.withError(err, "owned_asset", "config_read_failed")
 		}
 		if !nativeAllowed(data, exists, file, r.Pending) {

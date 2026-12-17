@@ -5,10 +5,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The group mode mask includes named POSIX ACL grants on Linux.
-func userConfigLinkParent(path string) error { return nil }
-func userConfigPrivateStage(fd int) error    { return nil }
-func userConfigDirPermissions(fd int) error  { return nil }
+// Linux includes named POSIX ACL grants in the staging directory mode mask.
+func userConfigPrivateStage(fd int) error { return nil }
 
 func preserveConfigPlatformAttributes(src, dst int) error {
 	a, err := unix.IoctlGetInt(src, unix.FS_IOC_GETFLAGS)

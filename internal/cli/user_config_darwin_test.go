@@ -25,7 +25,7 @@ func TestUserConfigDarwinDirectoryACL(t *testing.T) {
 		{"current_user", []string{self + " allow add_file,delete_child"}, false, false},
 		{"inherited_current_user", []string{self + " allow add_file,delete_child,directory_inherit,file_inherit"}, false, false},
 		{"inherited_current_user_plain_file", []string{self + " allow add_file,delete_child,directory_inherit,file_inherit"}, false, true},
-		{"external", []string{"everyone allow add_file,delete_child"}, true, false},
+		{"external", []string{"everyone allow add_file,delete_child"}, false, false},
 		{"effective_only_on_stage", []string{"everyone allow add_file,directory_inherit,only_inherit"}, true, false},
 		{"inherit_only", []string{"everyone allow add_file,file_inherit,only_inherit"}, false, false},
 		{"earlier_deny", []string{"user:nobody deny delete_child", "user:nobody allow delete_child"}, false, false},
@@ -72,7 +72,7 @@ func TestUserConfigDarwinDirectoryACL(t *testing.T) {
 			err := changeClassicHooks(context.Background(), s, "codex", "install", path, "/bin/mobterm-cli", false)
 			if tc.blocked {
 				if err == nil {
-					t.Fatal("writable external directory ACL accepted")
+					t.Fatal("non-private staging directory ACL accepted")
 				}
 			} else {
 				if err != nil {

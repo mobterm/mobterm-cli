@@ -113,6 +113,12 @@ without knowing the source. A new App facing an old CLI asks for a CLI update be
 Existing ownership inspection, removal, history and decision recovery stay available. Public envelope fields, AAD,
 locator types, policies and token generations are unchanged.
 
+A failed `hooks install` or `hooks uninstall` can return exit 1 with a matching
+v1 receipt and `ok:false`. The optional `error:"config_write_limited"` indicates
+that a configuration update could not be saved. Other components may already
+have changed. Clients should read the current state without resending the
+write. Managed integration receipts use the same fields.
+
 ## Read-only Agent discovery
 
 `mobterm-cli status --agents-json` returns a single JSON line with required
@@ -290,7 +296,10 @@ A complete set of recorded Codex event groups found only in the other source
 reports `config_source_changed`; split or ambiguous groups require manual
 review. An ownership record or recovery journal with two spellings of the same
 structured field is invalid. Event names and asset paths remain case-sensitive.
-A check reads the user configuration and verifies managed content. It does not test write access or acquire a lock. Maintenance checks the actual target, locks and access when applying the edit. Private credentials and ownership records retain their stricter checks.
+A check reads the user configuration and verifies managed content. It does not test write access or acquire a lock. Maintenance checks the actual target, locks and access when applying the edit.
+Agent configuration directories, including link parents, can be group-writable.
+The CLI preserves existing directory permissions and verifies the selected
+target and the file contents again before replacement. Private credentials and ownership records retain their stricter checks.
 
 For a combined upgrade, JSON records binary replacement (`upgraded`), version
 readback (`verified`), `integration_state` and an optional `integrations`

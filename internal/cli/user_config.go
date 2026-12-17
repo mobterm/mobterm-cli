@@ -24,15 +24,14 @@ type userConfigIdentity struct {
 	File      string `json:"file,omitempty"`
 }
 
-func userConfigRoute(path string, maintenance bool) (userConfigIdentity, error) {
+func userConfigRoute(path string) (userConfigIdentity, error) {
 	var identity userConfigIdentity
 	if !filepath.IsAbs(path) {
 		return identity, errors.New("agent configuration path must be absolute")
 	}
 	parts := strings.Split(path, "/")
 	current := "/"
-	redirectable := false
-	var links, ancestors []string
+	var links []string
 	for len(parts) != 0 {
 		part := parts[0]
 		parts = parts[1:]
@@ -53,38 +52,17 @@ func userConfigRoute(path string, maintenance bool) (userConfigIdentity, error) 
 		if err != nil {
 			return identity, err
 		}
-		if maintenance {
-			var dir unix.Stat_t
-			if err = unix.Lstat(parent, &dir); err != nil {
-				return identity, err
-			}
-			ancestors = append(ancestors, parent)
-			trustedOwner := st.Uid == 0 || st.Uid == uint32(os.Geteuid())
-			protectedEntry := dir.Mode&0022 == 0 || dir.Mode&unix.S_ISVTX != 0 && trustedOwner
-			redirectable = redirectable || !(dir.Uid == 0 || dir.Uid == uint32(os.Geteuid())) || !protectedEntry
-		}
 		if st.Mode&unix.S_IFMT != unix.S_IFLNK {
 			continue
 		}
 		if len(links) >= 40 {
 			return identity, errors.New("too many configuration links")
 		}
-		if maintenance && (redirectable || st.Uid != 0 && st.Uid != uint32(os.Geteuid())) {
-			return identity, errors.New("configuration link can be redirected by another account")
-		}
 		if _, err := os.Stat(current); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return identity, errors.New("configuration link has no target")
 			}
 			return identity, err
-		}
-		if maintenance {
-			for _, ancestor := range ancestors {
-				if err := userConfigLinkParent(ancestor); err != nil {
-					return identity, err
-				}
-			}
-			ancestors = nil
 		}
 		target, err := os.Readlink(current)
 		if err != nil {
@@ -110,24 +88,24 @@ func userConfigRoute(path string, maintenance bool) (userConfigIdentity, error) 
 	return identity, nil
 }
 
-func userConfigTarget(path string, maintenance bool) (string, error) {
-	route, err := userConfigRoute(path, maintenance)
+func userConfigTarget(path string) (string, error) {
+	route, err := userConfigRoute(path)
 	return route.Target, err
 }
 func sameUserConfigPath(a, b string) bool {
 	if a == b {
 		return true
 	}
-	x, err := userConfigTarget(a, false)
+	x, err := userConfigTarget(a)
 	if err != nil {
 		return false
 	}
-	y, err := userConfigTarget(b, false)
+	y, err := userConfigTarget(b)
 	return err == nil && x == y
 }
 
 func readUserConfig(path string) ([]byte, hookFileChange, error) {
-	route, err := userConfigRoute(path, false)
+	route, err := userConfigRoute(path)
 	if err != nil {
 		return nil, hookFileChange{}, err
 	}
@@ -170,7 +148,7 @@ func readUserConfig(path string) ([]byte, hookFileChange, error) {
 		return nil, file, err
 	}
 	if route.Links != "" {
-		current, e := userConfigRoute(path, false)
+		current, e := userConfigRoute(path)
 		if e != nil || !sameConfigRoute(&route, &current) {
 			return nil, file, errors.New("configuration link changed during read")
 		}
@@ -213,7 +191,7 @@ func openUserConfigDir(target string, create bool) (*os.File, error) {
 }
 
 func lockUserConfig(ctx context.Context, path string) (func(), error) {
-	target, err := userConfigTarget(path, true)
+	target, err := userConfigTarget(path)
 	if err != nil {
 		return nil, err
 	}
@@ -221,11 +199,7 @@ func lockUserConfig(ctx context.Context, path string) (func(), error) {
 }
 
 func lockUserConfigTarget(ctx context.Context, path, target string) (func(), error) {
-	current, err := userConfigTarget(path, true)
-	if err != nil || current != target {
-		return nil, errors.New("configuration target changed before locking")
-	}
-	selected, err := userConfigTarget(path, true)
+	selected, err := userConfigTarget(path)
 	if err != nil {
 		return nil, err
 	}
@@ -234,12 +208,12 @@ func lockUserConfigTarget(ctx context.Context, path, target string) (func(), err
 	}
 	dir, err := openUserConfigDir(target, true)
 	if err != nil {
-		return nil, err
+		return nil, diagnosticError("config_write_limited", err)
 	}
 	defer dir.Close()
 	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(target)+".mobterm-lock", unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		return nil, err
+		return nil, diagnosticError("config_write_limited", err)
 	}
 	f := os.NewFile(uintptr(fd), target+".mobterm-lock")
 	var held unix.Stat_t
@@ -250,7 +224,7 @@ func lockUserConfigTarget(ctx context.Context, path, target string) (func(), err
 	if err == nil {
 		err = waitFlock(ctx, f, unix.LOCK_EX, 20*time.Millisecond)
 	}
-	current, e := userConfigTarget(path, true)
+	current, e := userConfigTarget(path)
 	var visible unix.Stat_t
 	if err == nil && (e != nil || current != target || unix.Lstat(target+".mobterm-lock", &visible) != nil || visible.Dev != held.Dev || visible.Ino != held.Ino) {
 		err = errors.New("configuration target changed while locking")
@@ -281,10 +255,11 @@ func legacyConfigRoute(path string) error {
 	return err
 }
 
-// Only mutation needs these checks. Reading a regular file, including through
-// a shared directory, does not imply authority to rename its directory entry.
+// Use actual opens and staging operations to establish access. The Agent's
+// directory can be shared. Bind publication to the original directory, file
+// generation and contents even if a link or directory entry changes.
 func publishUserConfig(change hookFileChange, preflight bool) error {
-	route, err := userConfigRoute(change.Path, true)
+	route, err := userConfigRoute(change.Path)
 	if err != nil {
 		return err
 	}
@@ -303,12 +278,6 @@ func publishUserConfig(change hookFileChange, preflight bool) error {
 	}
 	if route.Directory != fmt.Sprintf("%d.%d", parent.Dev, parent.Ino) {
 		return errors.New("configuration directory changed before write")
-	}
-	if parent.Uid != 0 && parent.Uid != uint32(os.Geteuid()) || parent.Mode&0022 != 0 && parent.Mode&unix.S_ISVTX == 0 {
-		return errors.New("cannot safely replace a configuration entry in a directory writable by another account")
-	}
-	if err = userConfigDirPermissions(dfd); err != nil {
-		return err
 	}
 	base := filepath.Base(route.Target)
 	var orig *os.File
@@ -329,12 +298,9 @@ func publishUserConfig(change hookFileChange, preflight bool) error {
 		if st.Nlink != 1 || st.Mode&07000 != 0 {
 			return errors.New("cannot preserve configuration hard links or special mode during replacement")
 		}
-		if parent.Mode&0022 != 0 && st.Uid != uint32(os.Geteuid()) && st.Uid != 0 {
-			return errors.New("another account can replace the configuration in this sticky directory")
-		}
 	}
 	verify := func() error {
-		current, e := userConfigRoute(change.Path, true)
+		current, e := userConfigRoute(change.Path)
 		if e != nil || !sameConfigRoute(change.Identity, &current) {
 			return errors.New("configuration route changed during write")
 		}
@@ -380,6 +346,13 @@ func publishUserConfig(change hookFileChange, preflight bool) error {
 		return err
 	}
 	defer unix.Close(sfd)
+	var stage unix.Stat_t
+	if err = unix.Fstat(sfd, &stage); err != nil {
+		return err
+	}
+	if stage.Uid != uint32(os.Geteuid()) || stage.Mode&0077 != 0 {
+		return errors.New("staging directory is not private")
+	}
 	if err = userConfigPrivateStage(sfd); err != nil {
 		return err
 	}

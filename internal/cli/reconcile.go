@@ -100,9 +100,6 @@ func reconcileCandidate(s Store, agent, component string) (bool, error) {
 	if exists, err := checkNode(s.Dir, true); err != nil || !exists {
 		return false, err
 	}
-	if err := reconcileSafeParents(filepath.Join(s.Dir, "ownership")); err != nil {
-		return false, err
-	}
 	names := []string{nativeRecordName(agent)}
 	if component == "hooks" {
 		names = []string{"hooks-" + agent + ".json", hookTransactionName(agent)}

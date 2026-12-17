@@ -128,6 +128,11 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 		err = changeHooks(ctx, s, agent, action, "", executable, true)
 	}
 	receipt := map[string]any{"v": 1, "agent": agent, "action": action, "ok": err == nil}
+	// Only expose the stable classification. The underlying filesystem error
+	// can include a user path, and a previous component may already be installed.
+	if cause, ok := errors.AsType[*integrationError](err); ok && cause.code == "config_write_limited" {
+		receipt["error"] = cause.code
+	}
 	if finishOnly && err == nil {
 		receipt["recovered"] = true
 	}
@@ -191,7 +196,7 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if err != nil {
 		return err
 	}
-	target, err := userConfigTarget(path, true)
+	target, err := userConfigTarget(path)
 	if err != nil {
 		return err
 	}

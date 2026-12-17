@@ -227,7 +227,7 @@ func TestReconcileNativePendingProof(t *testing.T) {
 	}
 }
 
-func TestReconcileNativeRefusesWritableParentsAndUnsafeLocks(t *testing.T) {
+func TestReconcileNativeAcceptsSharedDirectoriesAndProtectsPrivateLocks(t *testing.T) {
 	for _, tc := range []struct{ agent, problem string }{
 		{"pi", "config parent"}, {"opencode", "config parent"}, {"pi", "config ancestor"},
 		{"opencode", "asset parent"}, {"pi", "config lock"}, {"pi", "store lock"},
@@ -258,7 +258,7 @@ func TestReconcileNativeRefusesWritableParentsAndUnsafeLocks(t *testing.T) {
 			}
 			defer os.Chmod(path, old.Mode().Perm())
 			before := f.snapshot(t)
-			if tc.agent == "opencode" && tc.problem == "config parent" || tc.problem == "config lock" {
+			if tc.problem != "store lock" {
 				if got := f.run(true); got.Status != "available" {
 					t.Fatal(got)
 				}
@@ -267,8 +267,7 @@ func TestReconcileNativeRefusesWritableParentsAndUnsafeLocks(t *testing.T) {
 				}
 				return
 			}
-			if got := f.run(true); tc.problem == "store lock" && got.Status != "available" ||
-				tc.problem != "store lock" && got.Reason != "ownership_conflict" {
+			if got := f.run(true); got.Status != "available" {
 				t.Fatal(got)
 			}
 			if got := f.run(false); got.Reason != "ownership_conflict" {

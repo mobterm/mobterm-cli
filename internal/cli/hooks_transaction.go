@@ -176,7 +176,7 @@ func finishHookTransaction(s Store, tx hookTransaction) error {
 		}
 		ctx, cancel := hooksContext()
 		defer cancel()
-		target, err := userConfigTarget(tx.JSONFile.Path, true)
+		target, err := userConfigTarget(tx.JSONFile.Path)
 		if err != nil {
 			return err
 		}

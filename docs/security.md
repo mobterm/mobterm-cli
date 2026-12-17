@@ -73,9 +73,14 @@ terminal state. The result key, command text, stdout and stderr stay outside
 the notification protocol. See the [wire contract](notification-v3.md).
 
 Setup and target verification run over an independently authenticated, non-PTY
-SSH channel. They never write to a foreground terminal. Private state and credential-bearing adapters require a controlled location. User Agent settings are inspected as bounded regular files, including through configured file and directory aliases. Existing mode, ownership and group-write access alone do not identify a configuration conflict.
+SSH channel. They never write to a foreground terminal. The CLI protects private state and credential-bearing adapter files with restrictive permissions. User Agent settings are inspected as bounded regular files, including through configured file and directory aliases. Existing mode, ownership and group-write access alone do not identify a configuration conflict.
 
-A configuration edit locks the physical target, verifies the recorded content and file identity, and opens the original for writing before publishing a replacement. It preserves supported permissions, owner, group, ACLs and extended attributes. If the filesystem cannot preserve them, another account can replace the entry, or replacement would break a hard link, the CLI leaves that file in place and reports the local maintenance failure. New files use restrictive permissions. The locks coordinate Mobterm writers. Other editors do not participate in those locks.
+A configuration edit locks the physical target, verifies the recorded content and file identity, and opens the original for writing before publishing a replacement. It preserves supported permissions, owner, group, ACLs and extended attributes. If the filesystem cannot preserve them, the target changes during verification, or replacement would break a hard link, the CLI leaves that file in place and reports the local maintenance failure. New files use restrictive permissions. The locks coordinate Mobterm writers. Other editors do not participate in those locks.
+
+The account controls access to its Agent configuration and user service directories.
+The CLI uses the account’s actual access and leaves directory permissions unchanged.
+Anyone able to replace entries there may change the hooks or services the account runs.
+Keep write access limited to people you trust.
 
 No global service credential can authorize a command. The service cannot invoke
 this CLI or read SSH keys. Notifications do not grant host trust, bypass an

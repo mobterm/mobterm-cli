@@ -70,7 +70,7 @@ func nativeConfigPath(agent string) (string, error) {
 		}
 		// Bind a configured root alias before entering the private extensions directory.
 		if err := nativeRealParents(filepath.Join(root, "settings.json")); err != nil {
-			resolved, e := userConfigTarget(root, true)
+			resolved, e := userConfigTarget(root)
 			if e != nil {
 				return "", e
 			}
@@ -283,7 +283,7 @@ func nativeHooksInstalled(s Store, agent string) bool {
 		return false
 	}
 	for path, file := range r.Files {
-		if err := nativeMigrationNode(path, true); err != nil {
+		if err := nativeMigrationNode(path); err != nil {
 			return false
 		}
 		b, exists, _, err := nativeRead(path)
@@ -378,15 +378,15 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		path = r.Path
 	}
 	if agent == "pi" {
-		// The generated extension contains a credential. Protect its directory
+		// The generated extension contains a credential. Protect the asset
 		// and reject a link at the extension itself on install as well as repair.
 		if err := nativeRealParents(path); err != nil {
 			return err
 		}
 		if err := ensureDir(filepath.Dir(path), false); err != nil {
-			return err
+			return diagnosticError("config_write_limited", err)
 		}
-		if err := nativeMigrationNode(path, true); err != nil {
+		if err := nativeMigrationNode(path); err != nil {
 			return err
 		}
 	}
@@ -464,7 +464,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 				return e
 			}
 			if exists {
-				if err := nativeMigrationNode(asset, true); err != nil {
+				if err := nativeMigrationNode(asset); err != nil {
 					return err
 				}
 			}
@@ -544,11 +544,11 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 			return nativeIncomplete(errors.New("native asset changed concurrently"))
 		}
 		if exists {
-			if err := nativeMigrationNode(asset, true); err != nil {
+			if err := nativeMigrationNode(asset); err != nil {
 				return nativeIncomplete(err)
 			}
 			if err = os.Remove(asset); err != nil {
-				return nativeIncomplete(err)
+				return nativeIncomplete(diagnosticError("config_write_limited", err))
 			}
 		}
 	}
@@ -639,7 +639,7 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 		if err := ctx.Err(); err != nil {
 			return nativeIncomplete(err)
 		}
-		if err := nativeMigrationNode(asset, true); err != nil {
+		if err := nativeMigrationNode(asset); err != nil {
 			return nativeIncomplete(err)
 		}
 		current, exists, currentMode, err := nativeRead(asset)
@@ -656,7 +656,7 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 				}
 			}
 			if err = atomicWrite(asset, data, currentMode&0600); err != nil {
-				return nativeIncomplete(err)
+				return nativeIncomplete(diagnosticError("config_write_limited", err))
 			}
 		}
 	}

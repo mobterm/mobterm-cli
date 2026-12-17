@@ -406,14 +406,9 @@ func openCodexRoot(home string) (int, error) {
 	if !filepath.IsAbs(home) || len(home) > 4096 {
 		return -1, errors.New("invalid_codex_root")
 	}
-	resolved, err := userConfigTarget(home, true)
+	resolved, err := userConfigTarget(home)
 	if err != nil {
 		return -1, err
-	}
-	if resolved != home {
-		if err := reconcileSafeParents(filepath.Join(resolved, "sessions")); err != nil {
-			return -1, err
-		}
 	}
 	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {

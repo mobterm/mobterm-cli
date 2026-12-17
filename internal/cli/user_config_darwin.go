@@ -43,18 +43,6 @@ func configFileSecurity(fd int) ([]byte, error) {
 	return buf[start : start+size], nil
 }
 
-func userConfigLinkParent(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	return userConfigDirPermissions(fd)
-}
-
-func userConfigPrivateStage(fd int) error   { return checkConfigDirACL(fd, true) }
-func userConfigDirPermissions(fd int) error { return checkConfigDirACL(fd, false) }
-
 // Darwin ACL principals are UUIDs, even for a local numeric UID. Resolve
 // the process account only if an effective grant needs an identity check.
 var configUserUUID = sync.OnceValue(func() []byte {
@@ -73,7 +61,7 @@ var configUserUUID = sync.OnceValue(func() []byte {
 	return id
 })
 
-func checkConfigDirACL(fd int, private bool) error {
+func userConfigPrivateStage(fd int) error {
 	acl, err := configFileSecurity(fd)
 	if err != nil || len(acl) == 0 {
 		return err
@@ -89,9 +77,6 @@ func checkConfigDirACL(fd int, private bool) error {
 		acePermit      = 1
 		aceDeny        = 2
 		aceOnlyInherit = 1 << 8
-		// Directory creation/removal and security-changing rights, including
-		// generic write/all. A private staging directory also guards traversal.
-		directoryWrite = (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 21) | (1 << 23)
 	)
 	denied := map[[16]byte]uint32{}
 	for i := 0; i < int(count); i++ {
@@ -106,9 +91,6 @@ func checkConfigDirACL(fd int, private bool) error {
 			denied[principal] |= rights
 		case acePermit:
 			rights &^= denied[principal]
-			if !private {
-				rights &= directoryWrite
-			}
 			if rights == 0 {
 				continue
 			}

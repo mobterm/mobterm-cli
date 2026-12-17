@@ -189,7 +189,7 @@ func doctorDirectory(dir string) error {
 	if !ok || !info.IsDir() || info.Mode().Perm()&0077 != 0 || stat.Uid != uint32(os.Geteuid()) {
 		return errDoctorUnsafe
 	}
-	return reconcileSafeParents(filepath.Join(dir, "ownership"))
+	return nil
 }
 
 // Check authority and permissions on the same descriptor that supplies the

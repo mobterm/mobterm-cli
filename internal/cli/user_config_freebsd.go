@@ -70,26 +70,7 @@ func configACL(fd int) (*freeBSDACL, int, error) {
 	return nil, 0, nil
 }
 
-func userConfigLinkParent(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	return userConfigDirPermissions(fd)
-}
-
-func userConfigPrivateStage(fd int) error   { return checkFreeBSDDir(fd, true) }
-func userConfigDirPermissions(fd int) error { return checkFreeBSDDir(fd, false) }
-
-func checkFreeBSDDir(fd int, private bool) error {
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return err
-	}
-	if private && (st.Uid != uint32(os.Geteuid()) || st.Mode&0077 != 0) {
-		return errors.New("staging directory is not private")
-	}
+func userConfigPrivateStage(fd int) error {
 	acl, kind, err := configACL(fd)
 	if err != nil || kind != aclNFS4 {
 		// POSIX.1e grants are covered by the group mode mask.
@@ -105,14 +86,7 @@ func checkFreeBSDDir(fd int, private bool) error {
 		control     = 0x400 | 0x2000 | 0x4000
 		traverse    = 0x1 | 0x8
 	)
-	mask := uint32(create | remove | control)
-	if private {
-		mask |= traverse
-	} else if st.Mode&unix.S_ISVTX != 0 {
-		// Sticky public parents (e.g. /tmp) allow creating new
-		// children but protect existing entries owned by this account.
-		mask = control
-	}
+	const mask = create | remove | control | traverse
 	for _, e := range acl.Entries[:acl.Count] {
 		if e.Type != allow || e.Flags&inheritOnly != 0 || e.Tag == owner || e.Tag == user && (e.ID == 0 || e.ID == uint32(os.Geteuid())) {
 			continue
