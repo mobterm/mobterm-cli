@@ -217,6 +217,13 @@ the user's intent. Confirm exit from the observed state. A healthy control loop 
 `health=ready` while the relay is offline. Only fresh signed Pair evidence verifies
 that a business route is available.
 
+On a running daemon, `relay_reason` describes the shared socket. The first
+grant or a confirmation that wakes a refused connector can return
+`reconnecting` while the dial is pending. Revoking the last grant leaves
+the process running with `relay_reason=offline`. Other active grants keep
+their shared connection. If the relay hint is missing, read `daemon status`
+again to check the connector.
+
 Disabling supervision after a supervised process has exited retires its service
 and clears the old cooldown. The result is a stopped, detached instance. A
 previous manual stop still suppresses `ensure`; use `start` to run it again.

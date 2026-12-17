@@ -131,7 +131,6 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		return runtimeRelayRetry{}
 	}
 	health.connected.Store(true)
-	defer health.connected.Store(false)
 	defer c.CloseNow()
 	c.SetReadLimit(runtimeBusinessLimit)
 	stream, cancel := context.WithCancel(ctx)
@@ -142,7 +141,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		slots <- i
 	}
 	rejectSlot := make(chan struct{}, 1)
-	defer func() { cancel(); workers.Wait() }()
+	defer func() { health.connected.Store(false); cancel(); workers.Wait() }()
 	if runtimeEventsAccepted(resp) {
 		watches := make(chan runtimeWatch, runtimeWatchLimit)
 		stream = context.WithValue(stream, runtimeWatchContextKey{}, watches)

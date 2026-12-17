@@ -445,9 +445,11 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 			return runtimeStatus{}, err
 		}
 		if live != nil {
-			if _, err = runtimeIPC(s, key, current); err != nil {
+			confirmed, err := runtimeIPC(s, key, current)
+			if err != nil {
 				return runtimeStatus{}, err
 			}
+			result = runtimeProjection(ctx, s, key, current, confirmed, false)
 		}
 		return addRuntimeEnrollment(result, current, op, q), nil
 	}
@@ -658,7 +660,13 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		}
 	}
 	if live != nil && (op == "enroll" || op == "revoke" || op == "rotate-connector") {
-		_, _ = runtimeIPC(s, key, r)
+		// The grant is already durable. A missed wakeup reply must not carry
+		// the previous connector's state into the new enrollment receipt.
+		if updated, err := runtimeIPC(s, key, r); err == nil {
+			live = updated
+		} else {
+			live.RelayReason, live.RelayConnected = "", false
+		}
 	}
 	result = runtimeProjection(ctx, s, key, r, live, unresponsive)
 	if adopt {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,6 +244,96 @@ func TestRuntimeStopReplayRequiresExitEvidence(t *testing.T) {
 	if err != nil || !stopped.ManualStop || stopped.State != "stopped" || stopped.Generation != initial.Generation+1 {
 		t.Fatal(stopped, err)
 	}
+}
+
+func TestRuntimeRelayStatusAcrossEnrollment(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var registered atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !registered.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		conn, err := websocket.Accept(w, req, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		<-conn.CloseRead(req.Context()).Done()
+	}))
+	defer server.Close()
+	s, q, _ := runtimeFixture(t, server.URL)
+	cert := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", cert)
+	t.Setenv("GODEBUG", "x509sslcertoverrideplatform=1")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	p := testPair(q.InstallationID, server.URL)
+	if err := s.savePair(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	started, err := manageRuntime(ctx, s, "start", q, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := manageRuntime(stop, s, "stop", q, true); err != nil {
+			t.Error(err)
+		}
+	}()
+	check := func(op string, request runtimeRequest, reason string) runtimeStatus {
+		t.Helper()
+		v, err := manageRuntime(ctx, s, op, request, false)
+		if err != nil || v.State != "running" || v.Epoch != started.Epoch || v.RelayReason != reason || v.RelayConnected != (reason == "connected") {
+			t.Fatalf("%s: state=%s relay=%s connected=%t, want running with %s, err=%v", op, v.State, v.RelayReason, v.RelayConnected, reason, err)
+		}
+		return v
+	}
+	await := func(reason string) {
+		t.Helper()
+		for {
+			v, err := manageRuntime(ctx, s, "status", q, false)
+			if err != nil || v.RelayConnected != (v.RelayReason == "connected") {
+				t.Fatal("inconsistent relay status", err)
+			}
+			if v.RelayReason == reason {
+				return
+			}
+			if !sleepRuntime(ctx, 25*time.Millisecond) {
+				t.Fatalf("relay stayed %s, want %s", v.RelayReason, reason)
+			}
+		}
+	}
+	check("status", q, "offline")
+	grant := q
+	grant.Generation, grant.PairID, grant.OperationID, grant.GrantGeneration = &started.Generation, p.PairID, newRuntimeUUID(), 1
+	enrolled := check("enroll", grant, "reconnecting")
+	await("authorization_required")
+	registered.Store(true)
+	check("confirm-enrollment", grant, "reconnecting")
+	await("connected")
+	check("confirm-enrollment", grant, "connected")
+	// Adding and retiring another Pair must leave the shared socket alone.
+	peer := p
+	peer.PairID = newRuntimeUUID()
+	if err := s.savePair(ctx, peer); err != nil {
+		t.Fatal(err)
+	}
+	other := grant
+	other.Generation, other.PairID, other.OperationID = &enrolled.Generation, peer.PairID, newRuntimeUUID()
+	shared := check("enroll", other, "connected")
+	check("confirm-enrollment", other, "connected")
+	other.Generation, other.OperationID, other.GrantGeneration = &shared.Generation, newRuntimeUUID(), 2
+	remaining := check("revoke", other, "connected")
+	grant.Generation, grant.OperationID, grant.GrantGeneration = &remaining.Generation, newRuntimeUUID(), 2
+	check("revoke", grant, "offline")
+	check("status", q, "offline")
 }
 
 func TestRuntimePresenceConnectionAndGrant(t *testing.T) {

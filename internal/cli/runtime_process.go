@@ -373,7 +373,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			return false
 		}
 	}
-	refresh := func(r runtimeRecord) error {
+	refresh := func(r runtimeRecord, peer *net.UnixConn) error {
 		wanted := false
 		for _, g := range r.Grants {
 			if g.KeyDigest != "" {
@@ -384,9 +384,24 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		// A refusal from a dial in flight may arrive after confirmation. Drain
 		// the old dial before using the committed binding, but leave a healthy
 		// shared connection serving its other Pairs.
-		confirmedWhileOffline := networkConfirmation != r.RelayConfirmation && !connected.connected.Load()
+		reason := connected.Reason()
+		confirmedWhileOffline := networkConfirmation != r.RelayConfirmation && reason != "connected"
 		networkConfirmation = r.RelayConfirmation
-		if closeNetwork != nil && (!wanted || networkCredential != r.Connector || confirmedWhileOffline || networkGeneration != r.Generation && (connected.Reason() == "authorization_required" || connected.Reason() == "protocol_rejected")) {
+		refused := reason == "authorization_required" || reason == "protocol_rejected"
+		replace := networkCredential != r.Connector || confirmedWhileOffline || networkGeneration != r.Generation && refused
+		if peer != nil {
+			// Report the connector for this grant snapshot. Reply before draining
+			// workers, which may take longer than the authenticated IPC deadline.
+			if !wanted {
+				reason = "offline"
+			} else if closeNetwork == nil || replace {
+				reason = "reconnecting"
+			}
+			live.RelayReason, live.RelayConnected = reason, reason == "connected"
+			live.WorkHealth = connected.WorkHealth()
+			replyRuntimeStatus(peer, live)
+		}
+		if closeNetwork != nil && (!wanted || replace) {
 			closeNetwork()
 			if !waitForDrain(networkDone) {
 				return errors.New("runtime_worker_drain_timeout")
@@ -395,6 +410,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		}
 		if wanted && closeNetwork == nil {
 			networkCredential, networkGeneration = r.Connector, r.Generation
+			reconnecting := "reconnecting"
+			connected.reason.Store(&reconnecting)
 			var netCtx context.Context
 			netCtx, closeNetwork = context.WithCancel(runCtx)
 			networkDone = make(chan struct{})
@@ -412,7 +429,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}()
 	stopAccept := context.AfterFunc(runCtx, func() { listener.Close() })
 	defer stopAccept()
-	if err := refresh(r); err != nil {
+	if err := refresh(r, nil); err != nil {
 		return err
 	}
 	for {
@@ -440,24 +457,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			}
 			return nil
 		}
-		if c != nil {
-			_, uid, e := codexSocketPeer(c)
-			if e == nil && uid == os.Geteuid() {
-				c.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
-				live.RelayConnected = connected.connected.Load()
-				live.RelayReason = connected.Reason()
-				live.WorkHealth = connected.WorkHealth()
-				status := live
-				var greeting [1]byte
-				c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-				if _, err := io.ReadFull(c, greeting[:]); err == nil && greeting[0] == 1 {
-					status.Business = installedRuntimeBusiness()
-				}
-				_ = json.NewEncoder(c).Encode(status)
-			}
-			c.Close()
-		}
-		if err := refresh(current); err != nil {
+		if err := refresh(current, c); err != nil {
 			return err
 		}
 		// The same control loop that serves IPC, reloads consent and synchronizes
@@ -469,4 +469,19 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			notifyRuntimeManager("WATCHDOG=1")
 		}
 	}
+}
+
+func replyRuntimeStatus(c *net.UnixConn, status runtimeLive) {
+	defer c.Close()
+	_, uid, err := codexSocketPeer(c)
+	if err != nil || uid != os.Geteuid() {
+		return
+	}
+	c.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
+	var greeting [1]byte
+	c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	if _, err := io.ReadFull(c, greeting[:]); err == nil && greeting[0] == 1 {
+		status.Business = installedRuntimeBusiness()
+	}
+	_ = json.NewEncoder(c).Encode(status)
 }
