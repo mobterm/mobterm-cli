@@ -47,6 +47,23 @@ Phone display requires observation on the device.
 - Machine protocols, stdin frames, Agent callbacks and the single-line
   `version` probe keep their established formats, including with forced color.
 
+### Read pairing status
+
+`mobterm-cli status` checks each saved Pair. If a pending attempt receives
+HTTP 401 `unauthorized`, the CLI checks whether another locally active Pair
+has a matching active response for the same installation and API origin.
+When it does, the rejected attempt appears as a warning and does not make
+the command fail. In `status --json` its entry in `pairs` has
+`status: credentials_review_required`, `http_status: 401` and
+`action: reconcile_or_abandon_pending`. Its `local_status` stays `pending`
+or `pending_review`. The CLI keeps the record because an authentication
+failure alone cannot establish whether a previous claim succeeded.
+
+Without a verified active Pair for that origin, the rejection still fails
+the command. Other request failures also retain their nonzero exit.
+Use [`status --json --pair ID`](protocol-v1.md#pair-setup-over-ssh) to verify a specific
+Pair. A failed check always exits nonzero, even when another Pair is active.
+
 ### Inspect existing Agent integrations
 
 When status reports `continue_install`, `mobterm-cli hooks install --agent NAME --finish-pending --json` finishes only the recorded transaction. Its success receipt includes `recovered: true`. It can run after an Agent downgrade, refuses a missing or conflicting transaction, and leaves other unconfigured components alone. Use ordinary uninstall for a pending removal.

@@ -54,17 +54,23 @@ func writeHumanResult(w io.Writer, caps terminalCaps, args []string, value any) 
 
 func (r humanResult) status(result map[string]any) {
 	r.line("title", "Pairing")
+	review := false
 	if pairs, ok := result["pairs"].([]map[string]any); ok {
 		if len(pairs) == 0 {
 			r.line("warning", "No saved pairs. Pair this host in MobTerm.")
 		}
 		for _, pair := range pairs {
-			r.pair(pair)
+			if r.pair(pair) {
+				review = true
+			}
 		}
 	} else if _, specific := result["pair_id"]; specific {
-		r.pair(result)
+		review = r.pair(result)
 	} else {
 		r.line("warning", "Pairing status unavailable.")
+	}
+	if review {
+		r.line("hint", "hint: Check the saved pairing with mobterm-cli pairs reconcile --help.")
 	}
 
 	if health, ok := result["health"].(map[string]agentHealth); ok {
@@ -111,7 +117,7 @@ func pairLabel(result map[string]any) string {
 	return "Pair"
 }
 
-func (r humanResult) pair(pair map[string]any) {
+func (r humanResult) pair(pair map[string]any) (needsReview bool) {
 	label := pairLabel(pair)
 	role, summary := "warning", "API status unconfirmed"
 	switch pair["status"] {
@@ -125,16 +131,21 @@ func (r humanResult) pair(pair map[string]any) {
 		summary = "revoked at API"
 	case "expired":
 		summary = "expired at API"
-	case "api_unavailable":
-		summary = "API unavailable"
+	case "credentials_review_required", "api_unavailable":
+		failure, _ := pair["failure"].(*PairingFailure)
+		if pair["http_status"] == 401 || failure != nil && failure.HTTPStatus == 401 {
+			summary = "credentials rejected (HTTP 401)"
+		} else if pair["status"] == "api_unavailable" {
+			summary = "API unavailable"
+		} else {
+			summary = "credentials need review"
+		}
 	}
 	if local, ok := pair["local_status"].(string); ok && local != "" {
 		summary += " (local: " + strings.ReplaceAll(safeCode(local), "_", " ") + ")"
 	}
 	r.line(role, label+"  "+summary)
-	if pair["action"] == "reconcile_or_abandon_pending" || pair["action"] == "reconcile_credentials" {
-		r.line("hint", "hint: Check the saved pairing with mobterm-cli pairs reconcile --help.")
-	}
+	return pair["action"] == "reconcile_or_abandon_pending" || pair["action"] == "reconcile_credentials"
 }
 
 func (r humanResult) hooks(result map[string]any) {

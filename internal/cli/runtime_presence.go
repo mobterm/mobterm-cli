@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,41 @@ func (h *runtimeRelayHealth) WorkHealth() string {
 type runtimeRelayRetry struct {
 	after   time.Duration
 	refusal string
+	status  int
+}
+
+// The first dial may beat the controller's binding PUT. If the controller
+// disconnects after committing, it cannot immediately send its SSH confirmation.
+// Allow one read for this exact pending enrollment. A matching cloud grant
+// permits another dial only. Never mark the local grant confirmed here.
+func runtimeBindingCommitted(ctx context.Context, s Store, key string, r runtimeRecord, api API, after time.Duration) bool {
+	for pairID, g := range r.Grants {
+		if g.KeyDigest == "" || g.Confirmed || g.OperationID == "" || g.OperationID != r.LastOperation || !opaqueID.MatchString(pairID) {
+			continue
+		}
+		current := func() bool {
+			latest, err := readRuntimeRecord(s, key)
+			active := latest.Grants[pairID]
+			if err != nil || latest.ID != r.ID || latest.Epoch != r.Epoch || latest.Generation != r.Generation ||
+				latest.ManualStop || latest.PendingRotation != nil || latest.Connector != r.Connector ||
+				latest.CredentialGeneration != r.CredentialGeneration || latest.RelayConfirmation != r.RelayConfirmation ||
+				active.KeyDigest != g.KeyDigest || active.Generation != g.Generation || active.OperationID != g.OperationID ||
+				active.Confirmed || !slices.Equal(active.Capabilities, g.Capabilities) {
+				return false
+			}
+			p, err := replyPair(s, pairID)
+			return err == nil && p.InstallationID == r.Installation && strings.TrimSuffix(p.APIURL, "/") == r.APIURL &&
+				g.KeyDigest == digest(p.EncryptionKey) && ctx.Err() == nil
+		}
+		if !sleepRuntime(ctx, max(after, 10*time.Second)) || !current() {
+			return false
+		}
+		check, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		grant, err := readRuntimeCloudGrant(check, api, r, pairID, false)
+		return err == nil && grant.GrantGeneration == g.Generation && slices.Equal(grant.Capabilities, g.Capabilities) && current()
+	}
+	return false
 }
 
 func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecord, health *runtimeRelayHealth) {
@@ -76,7 +112,7 @@ func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecor
 	client.Transport = api.Client.Transport
 	backoff := time.Second
 	seen := make(map[string]int64)
-	for ctx.Err() == nil {
+	for first := true; ctx.Err() == nil; first = false {
 		reason := "reconnecting"
 		health.reason.Store(&reason)
 		start := time.Now()
@@ -91,12 +127,20 @@ func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecor
 			if err == nil && latest.Connector == r.Connector && latest.Epoch == r.Epoch &&
 				latest.CredentialGeneration == r.CredentialGeneration && latest.PendingRotation == nil {
 				health.reason.Store(&retry.refusal)
+				if first && retry.status == http.StatusUnauthorized && runtimeBindingCommitted(ctx, s, key, r, api, retry.after) {
+					continue
+				}
 				<-ctx.Done()
 				return
 			}
 		}
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
+		}
+		// A restarted connector can meet its previous half-open socket. Keep
+		// checking for its release, always respecting the relay's Retry-After.
+		if retry.status == http.StatusConflict && retry.after > 0 {
+			backoff = min(backoff, 30*time.Second)
 		}
 		delay := max(retry.after, backoff/2+rand.N(backoff/2))
 		if backoff >= time.Minute || retry.after >= time.Minute {
@@ -113,13 +157,13 @@ func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecor
 func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, r runtimeRecord, client *http.Client, seen map[string]int64, health *runtimeRelayHealth, api API) runtimeRelayRetry {
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
-	headers := http.Header{"Authorization": {"Bearer " + r.Connector}, "X-Mobterm-Events": {"2"}}
+	headers := http.Header{"Authorization": {"Bearer " + r.Connector}, "X-Mobterm-Events": {"2"}, "X-Mobterm-Heartbeat": {"1"}}
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
 	if err != nil {
 		if resp != nil {
 			defer resp.Body.Close()
-			retry := runtimeRelayRetry{after: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+			retry := runtimeRelayRetry{status: resp.StatusCode, after: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 			switch resp.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden:
 				retry.refusal = "authorization_required"
@@ -147,26 +191,14 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		stream = context.WithValue(stream, runtimeWatchContextKey{}, watches)
 		workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })
 	}
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
-		tick := time.NewTicker(time.Minute)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stream.Done():
-				return
-			case <-tick.C:
-				ping, done := context.WithTimeout(stream, 5*time.Second)
-				err := c.Ping(ping)
-				done()
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	var pong chan struct{}
+	if slices.Equal(resp.Header.Values("X-Mobterm-Heartbeat"), []string{"1"}) {
+		pong = make(chan struct{}, 1)
+	}
+	workers.Go(func() {
+		defer cancel()
+		runtimeKeepAlive(stream, c, pong)
+	})
 	// Apply backpressure before parsing or touching disk. Invalid input can
 	// consume the bounded read budget, but one pair cannot disconnect peers.
 	window := time.Now()
@@ -190,6 +222,13 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			return runtimeRelayRetry{}
 		}
 		if kind != websocket.MessageText {
+			continue
+		}
+		if pong != nil && string(raw) == `{"type":"pong"}` {
+			select {
+			case pong <- struct{}{}:
+			default:
+			}
 			continue
 		}
 		var fields map[string]json.RawMessage
@@ -256,6 +295,47 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		}
 	}
 	return runtimeRelayRetry{}
+}
+
+// A negotiated text heartbeat lets the relay notice a lost connector even
+// when its platform still answers protocol pings. Only the socket reader
+// consumes replies. A timeout cancels this stream and drains its workers.
+func runtimeKeepAlive(ctx context.Context, c *websocket.Conn, pong <-chan struct{}) {
+	interval, timeout := time.Minute, 5*time.Second
+	if pong != nil {
+		interval, timeout = 30*time.Second, 8*time.Second
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		ping, done := context.WithTimeout(ctx, timeout)
+		var err error
+		if pong == nil {
+			err = c.Ping(ping)
+		} else {
+			// Discard a duplicate left over from the previous interval.
+			select {
+			case <-pong:
+			default:
+			}
+			if err = c.Write(ping, websocket.MessageText, []byte(`{"type":"ping"}`)); err == nil {
+				select {
+				case <-pong:
+				case <-ping.Done():
+					err = ping.Err()
+				}
+			}
+		}
+		done()
+		if err != nil {
+			return
+		}
+	}
 }
 
 func answerRuntimePresence(ctx context.Context, s Store, key string, connected runtimeRecord, q runtimePresenceChallenge, seen map[string]int64) (runtimePresenceReceipt, error) {

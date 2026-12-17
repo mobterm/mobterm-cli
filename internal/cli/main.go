@@ -111,30 +111,69 @@ func status(ctx context.Context, s Store, a API, pairID string, installationOnly
 		}
 		return result, nil
 	}
-	list := []map[string]any{}
+	list, err := allPairStatus(ctx, s, a, id, pairs)
+	result["pairs"] = list
+	if len(list) == 0 {
+		result["status"] = "unpaired"
+	}
+	return result, err
+}
+
+func allPairStatus(ctx context.Context, s Store, a API, installation string, pairs map[string]Pair) ([]map[string]any, error) {
+	list := make([]map[string]any, 0, len(pairs))
+	verified := make(map[string]bool)
+	type pendingRejection struct {
+		origin string
+		item   map[string]any
+		err    error
+	}
+	var pending []pendingRejection
 	var firstErr error
 	for id, p := range pairs {
+		origin := strings.TrimSuffix(p.APIURL, "/")
+		current := p.InstallationID == installation && p.PairID == id && p.SetupPacket.validate() == nil
 		v, e := a.pairQuery(ctx, s, p, "GET", "/v1/pairs/"+id, nil)
+		if e == nil && v == nil {
+			e = errors.New("invalid API response")
+		}
 		if e != nil {
-			if firstErr == nil {
+			v = map[string]any{"pair_id": id, "status": "api_unavailable"}
+			if reason := confirmedPairRetirement(p, nil, e); reason != "" {
+				v["status"] = reason
+			}
+			ae, ok := e.(*APIError)
+			unauthorized := ok && ae.Status == 401 && ae.Code == "unauthorized"
+			if unauthorized {
+				v["http_status"] = ae.Status
+			}
+			if unauthorized && current && (p.Status == "pending" || p.Status == "pending_review") {
+				v["action"] = "reconcile_or_abandon_pending"
+				pending = append(pending, pendingRejection{origin, v, e})
+			} else if firstErr == nil {
 				firstErr = e
 			}
-			v = map[string]any{"pair_id": id, "status": "api_unavailable"}
-			var ae *APIError
-			if errors.As(e, &ae) && ae.Status == 410 && (ae.Code == "pair_revoked" || ae.Code == "pair_expired") {
-				v["status"] = strings.TrimPrefix(ae.Code, "pair_")
-			}
+		} else if current && p.Status == "active" && v["pair_id"] == id && activePairResponse(p, v, false) {
+			verified[origin] = true
 		}
 		v["local_saved"] = true
 		v["local_status"] = p.Status
 		list = append(list, v)
 	}
-	result["pairs"] = list
-	if len(list) == 0 {
-		result["status"] = "unpaired"
+	// A rejected pending claim says nothing about a different, verified Pair.
+	// Decide after all reads so map order cannot change the outcome.
+	for _, rejection := range pending {
+		if verified[rejection.origin] {
+			rejection.item["status"] = "credentials_review_required"
+		} else if firstErr == nil {
+			firstErr = rejection.err
+		}
 	}
-	return result, firstErr
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return list, ctx.Err()
+	}
+	return list, firstErr
 }
+
 func addStatusDiagnostics(ctx context.Context, s Store, pairID string, result map[string]any) {
 	for key, value := range agentDiagnostics(ctx, s) {
 		result[key] = value

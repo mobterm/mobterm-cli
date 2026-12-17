@@ -260,3 +260,153 @@ func TestPairingRunEmitsOneSafeFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusPendingAuthWarnings(t *testing.T) {
+	s := testStore(t)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := testPair(id, "https://api.invalid")
+	pending, review := active, active
+	pending.PairID, pending.Status = "pending_fixture_0000000001", "pending"
+	review.PairID, review.Status = "pending_fixture_0000000002", "pending_review"
+	review.APIURL += "/"
+	for _, p := range []Pair{active, pending, review} {
+		if err := s.savePair(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(s.Dir, "pairs.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = releaseTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" {
+			t.Fatal("unexpected pairing write")
+		}
+		if r.URL.Path == "/v1/pairs/"+active.PairID {
+			b, _ := json.Marshal(map[string]string{"pair_id": active.PairID, "installation_id": id, "status": "active"})
+			return releaseResponse(200, b), nil
+		}
+		return releaseResponse(401, []byte(`{"error":"unauthorized"}`)), nil
+	})
+
+	var out, diag bytes.Buffer
+	var report struct {
+		Pairs []map[string]any `json:"pairs"`
+	}
+	if run([]string{"status", "--json"}, nil, &out, &diag) != 0 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Pairs) != 3 {
+		t.Fatal("full status failed despite a verified active Pair")
+	}
+	warnings := 0
+	for _, item := range report.Pairs {
+		if item["pair_id"] == active.PairID && item["status"] == "active" {
+			continue
+		}
+		if item["status"] != "credentials_review_required" || item["http_status"] != float64(401) ||
+			item["action"] != "reconcile_or_abandon_pending" || item["local_saved"] != true {
+			t.Fatal("missing per-attempt authentication warning")
+		}
+		warnings++
+	}
+	if warnings != 2 {
+		t.Fatal("unexpected warning count")
+	}
+	result, err := status(context.Background(), s, newAPI(), "", false)
+	human := humanOutput("status", result)
+	if err != nil || !strings.Contains(human, "active at API") || strings.Count(human, "HTTP 401") != 2 ||
+		strings.Count(human, "pairs reconcile --help") != 1 || strings.Contains(human, "API unavailable") {
+		t.Fatalf("misleading terminal result: %q", human)
+	}
+	out.Reset()
+	diag.Reset()
+	var scoped struct {
+		Failure PairingFailure `json:"failure"`
+	}
+	if run([]string{"status", "--json", "--pair", pending.PairID}, nil, &out, &diag) != 1 ||
+		json.Unmarshal(out.Bytes(), &scoped) != nil || scoped.Failure.HTTPStatus != 401 || scoped.Failure.Code != "api_rejected" {
+		t.Fatal("targeted authentication failure was masked")
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("status changed saved credentials")
+	}
+}
+
+func TestStatusPendingWarningRequiresVerifiedPeer(t *testing.T) {
+	for _, scenario := range []string{"only_pending", "other_origin", "wrong_installation", "wrong_pair", "missing_pair", "local_pending", "active_401", "pending_503", "mixed_failure", "unknown_401", "null_response", "unreachable", "cancelled"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := testStore(t)
+			id, _ := s.installation()
+			active := testPair(id, "https://api.invalid")
+			pending := active
+			pending.PairID, pending.Status = "pending_fixture_0000000001", "pending"
+			switch scenario {
+			case "other_origin":
+				pending.APIURL = "https://other.invalid"
+			case "wrong_installation":
+				pending.InstallationID = "installation_fixture_00000002"
+			case "local_pending":
+				active.Status = "pending"
+			case "active_401":
+				pending.Status = "active"
+			}
+			pairs := map[string]Pair{pending.PairID: pending}
+			if scenario != "only_pending" {
+				pairs[active.PairID] = active
+			}
+			if scenario == "mixed_failure" {
+				third := active
+				third.PairID = "third_fixture_0000000001"
+				pairs[third.PairID] = third
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			a := API{&http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if scenario == "cancelled" && calls == len(pairs) {
+					cancel()
+				}
+				code, body := 401, map[string]string{"error": "unauthorized"}
+				switch r.URL.Path {
+				case "/v1/pairs/" + active.PairID:
+					code, body = 200, map[string]string{"pair_id": active.PairID, "installation_id": id, "status": "active"}
+					switch scenario {
+					case "wrong_pair":
+						body["pair_id"] = pending.PairID
+					case "missing_pair":
+						delete(body, "pair_id")
+					case "null_response":
+						body = nil
+					}
+				case "/v1/pairs/third_fixture_0000000001":
+					code = 503
+				default:
+					switch scenario {
+					case "pending_503":
+						code = 503
+					case "unknown_401":
+						body["error"] = "unknown"
+					case "unreachable":
+						return nil, errors.New("unreachable")
+					}
+				}
+				b, _ := json.Marshal(body)
+				return releaseResponse(code, b), nil
+			})}}
+			_, err := allPairStatus(ctx, s, a, id, pairs)
+			if err == nil || scenario == "cancelled" && !errors.Is(err, context.Canceled) {
+				t.Fatal("pairing failure masked")
+			}
+			if scenario == "mixed_failure" && pairingFailureMetadata(err).HTTPStatus != 503 {
+				t.Fatal("rejected pending attempt obscured another Pair's failure")
+			}
+		})
+	}
+}

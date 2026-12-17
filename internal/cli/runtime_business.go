@@ -283,24 +283,9 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	g.CloudChecked = time.Time{}
 	check, cancel := context.WithTimeout(ctx, runtimeGrantWindow)
 	defer cancel()
-	url := r.APIURL + "/runtime/v1/connect/" + r.ID + "/grants/" + g.Pair.PairID
-	if g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send" {
-		url += "?purpose=notification-send"
-	}
-	raw, err := runtimeCredentialRequest(check, api.Client, http.MethodGet, url, r.Connector, nil)
-	var grant struct {
-		PairID               string   `json:"pair_id"`
-		RuntimeID            string   `json:"runtime_id"`
-		InstallationID       string   `json:"installation_id"`
-		CredentialGeneration int64    `json:"credential_generation"`
-		GrantGeneration      int64    `json:"grant_generation"`
-		Enabled              bool     `json:"enabled"`
-		Capabilities         []string `json:"capabilities"`
-	}
-	if err != nil || decodeQuickResultObject(raw, &grant) != nil || !grant.Enabled ||
-		grant.PairID != g.Pair.PairID || grant.RuntimeID != g.Envelope.RuntimeID ||
-		grant.InstallationID != g.Envelope.InstallationID || grant.CredentialGeneration != g.Envelope.CredentialGeneration ||
-		grant.GrantGeneration != g.Envelope.GrantGeneration || !validRuntimeCapabilities(grant.Capabilities) ||
+	grant, err := readRuntimeCloudGrant(check, api, r, g.Pair.PairID, g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send")
+	if err != nil || grant.RuntimeID != g.Envelope.RuntimeID || grant.InstallationID != g.Envelope.InstallationID ||
+		grant.CredentialGeneration != g.Envelope.CredentialGeneration || grant.GrantGeneration != g.Envelope.GrantGeneration ||
 		!slices.Contains(grant.Capabilities, g.Capability) {
 		return errors.New("runtime_cloud_grant_unconfirmed")
 	}
@@ -308,6 +293,31 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	// A slow response must not create an additional authorization lease.
 	g.CloudChecked = checkedAt
 	return nil
+}
+
+type runtimeCloudGrant struct {
+	PairID               string   `json:"pair_id"`
+	RuntimeID            string   `json:"runtime_id"`
+	InstallationID       string   `json:"installation_id"`
+	CredentialGeneration int64    `json:"credential_generation"`
+	GrantGeneration      int64    `json:"grant_generation"`
+	Enabled              bool     `json:"enabled"`
+	Capabilities         []string `json:"capabilities"`
+}
+
+func readRuntimeCloudGrant(ctx context.Context, api API, r runtimeRecord, pair string, delivery bool) (runtimeCloudGrant, error) {
+	url := r.APIURL + "/runtime/v1/connect/" + r.ID + "/grants/" + pair
+	if delivery {
+		url += "?purpose=notification-send"
+	}
+	raw, err := runtimeCredentialRequest(ctx, api.Client, http.MethodGet, url, r.Connector, nil)
+	var grant runtimeCloudGrant
+	if err != nil || decodeQuickResultObject(raw, &grant) != nil || !grant.Enabled ||
+		grant.PairID != pair || grant.RuntimeID != r.ID || grant.InstallationID != r.Installation ||
+		grant.CredentialGeneration != r.CredentialGeneration || !validRuntimeCapabilities(grant.Capabilities) {
+		return runtimeCloudGrant{}, errors.New("runtime_cloud_grant_unconfirmed")
+	}
+	return grant, nil
 }
 
 func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) (runtimeBusinessRequest, error) {

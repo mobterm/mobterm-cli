@@ -28,6 +28,34 @@ replaced or mismatched grant is rejected. A healthy shared socket continues
 serving its other Pairs, and a stopped daemon stays stopped. A new signed
 challenge is still required to prove that the daemon is online.
 
+The initial connector upgrade can race the binding PUT. If the first dial
+returns HTTP 401 and the latest local operation is an unconfirmed enrollment,
+the daemon waits ten seconds or a longer `Retry-After`, then checks that
+Pair's enabled grant once over HTTPS. This covers a controller disconnect
+between a successful PUT and SSH confirmation. The daemon checks the local
+grant before and after the read. Matching Pair, installation, Runtime,
+credential and grant generations and capabilities allow one new dial.
+The controller still completes its original confirmation over SSH. This
+check cannot change permissions, mark an enrollment confirmed or restart
+a stopped process. A further refusal, a mismatched grant, HTTP 403 or
+HTTP 426 leaves the connector waiting for a local state change.
+
+## Connector heartbeat
+
+The connector offers `X-Mobterm-Heartbeat: 1` independently of change hints.
+Only a 101 reply echoing this single value enables the heartbeat. The host
+sends the exact text frame `{"type":"ping"}` every 30 seconds and expects
+`{"type":"pong"}` within eight seconds. A timeout cancels the stream and
+the daemon drains its workers before reconnecting. Older relays retain
+the WebSocket protocol ping every minute with a five-second timeout.
+
+After 100 seconds without a negotiated heartbeat the relay can discard a
+stale socket during a route lookup or a new authenticated connection.
+While the previous connection remains live, an HTTP 409 with `Retry-After`
+limits the daemon's own backoff to 30 seconds. The server delay always
+applies as a minimum. Heartbeats only check the connection. They carry
+no Pair data, establish no authority and never replay an operation.
+
 ## Authentication
 
 The CLI accepts a challenge of at most 4096 bytes. For interoperability,
