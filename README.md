@@ -1,12 +1,12 @@
 # mobterm-cli
 
-The remote companion CLI for Mobterm. Install it on the host where you run
-your coding Agent to get completion notifications in the Mobterm App. When
+The remote companion CLI for MobTerm. Install it on the host where you run
+your coding Agent to get completion notifications in the MobTerm App. When
 the CLI can verify the original terminal, you can jump back to it from your phone.
 
 - **Follow an Agent session.** Receive notifications from Codex, Claude Code,
-  OpenCode or Pi. Native approvals, questions and message replies require
-  explicit authorization and depend on the Agent, version and session mode.
+  OpenCode or Pi. The App sets up replies for supported sessions automatically.
+  Native approvals and questions still require their own grants.
 - **Run a Quick Command.** Start an eligible command over SSH and disconnect
   while it runs. The App can notify you on completion and retrieve its result.
 - **Find a workspace.** Browse tmux and Herdr directories through an authorized
@@ -17,10 +17,11 @@ This source tree targets **Linux** (amd64, arm64, ARMv7 with VFPv3),
 host archive, then check [host requirements](docs/install.md#host-requirements)
 and [Agent availability](docs/compatibility.md#host-availability).
 Windows is unsupported. This repository
-contains the MIT-licensed Go CLI and its public protocols. The Mobterm App
+contains the MIT-licensed Go CLI and its public protocols. The MobTerm App
 and notification service are separate components. Ordinary SSH workflows need no resident daemon.
 Packages with install-time service support start the [Remote Runtime](docs/usage.md#optional-remote-runtime) locally.
-After explicit enrollment, its outbound connection supports scoped management,
+The App enrolls each Pair for the relay over trusted SSH. Its outbound
+connection can also carry previously authorized management operations,
 Agent interactions and existing job recovery. Starting a Quick Command,
 updating the CLI and granting new permissions still require trusted host access.
 The host exposes no public listening port.
@@ -29,7 +30,7 @@ The host exposes no public listening port.
 
 ## Installation
 
-On the remote host, sign in as the same OS user that Mobterm connects to over
+On the remote host, sign in as the same OS user that MobTerm connects to over
 SSH and that runs the Agent. Install the latest stable release and check it:
 
 ```sh
@@ -45,7 +46,7 @@ PATH setup, see the [installation guide](docs/install.md).
 
 ## Getting started
 
-1. In the Mobterm App, open **Agent Notifications** for the saved connection
+1. In the MobTerm App, open **Agent Notifications** for the saved connection
    and pair the installation. The App passes the secret over host-verified
    SSH. Keep it out of shell commands and logs.
 2. Allow notifications on the phone, enable delivery for the server and
@@ -55,25 +56,28 @@ PATH setup, see the [installation guide](docs/install.md).
 4. Send a test notification and check the phone. To try **Jump to**, complete
    a real Agent turn in a supported terminal with a verifiable target.
 
-You can also pair from **Manage mobterm CLI** before enabling push.
-Review and grant [host management](docs/usage.md#what-the-management-grant-covers)
-separately. Starting the service or pairing alone grants no Runtime access.
+You can also pair from **Manage MobTerm CLI** before enabling push. The
+current App sets up the relay and runtime status automatically. With server
+delivery on, it also activates supported replies and Codex appends. Older
+clients may ask you to enable these features separately. See
+[pairing and permissions](docs/usage.md#pair-a-saved-connection) for how
+existing grants and withdrawals are handled.
 
 Launch Codex with `codex` as usual. With compatible versions, verified questions
 and completions from its shared daemon can reach the inbox even without a
 known terminal. Enable needs-input reminders for questions. Answer blocking
-questions in the original terminal. Sending a follow-up to the original
-thread requires a separate grant and local activation. Each Agent has one minimum version for its complete
+questions in the original terminal. To send a new message to the original
+thread, open a verified completion notification. Each Agent has one minimum version for its complete
 integration. See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 
 For [Claude Code, OpenCode and Pi](docs/reply-v1.md#launching-the-agent),
-install the native integration, grant reply access and launch the interactive
+install the native integration and launch the interactive
 Agent as usual. A supported phone can reply to a verified completion in a
 plain shell as well as in tmux or Herdr. On an earlier Claude installation,
 reinstall its integration to enable automatic loading on the next launch.
 
-Mobterm encrypts a bounded response excerpt for the phone. When available,
+MobTerm encrypts a bounded response excerpt for the phone. When available,
 the full reply stays on the host for authorized reading over SSH or in encrypted pages through the Remote Runtime. Quick
 Command output also stays out of notification payloads.
 [Security and privacy](docs/security.md) describes the data and trust boundaries.

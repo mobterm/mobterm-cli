@@ -1,21 +1,25 @@
-# Using Mobterm CLI with the App
+# Using MobTerm CLI with the App
 
 ## Pair a saved connection
 
 [Install the CLI](install.md) on the remote host under the same account that
-runs your Agent. In the Mobterm App, open **Agent Notifications** or
-**Manage mobterm CLI** for the saved connection. Both use the compatible
+runs your Agent. In the MobTerm App, open **Agent Notifications** or
+**Manage MobTerm CLI** for the saved connection. Both use the compatible
 service and trusted SSH for pairing.
 
-- **Host management.** You can pair before granting notification permission
-  or receiving an APNs token. Choose whether to grant [host management](#what-the-management-grant-covers)
-  during setup. If enrollment fails after pairing, keep the Pair and resume
-  enrollment. The local service alone grants no remote access.
+- **Relay.** You can pair before granting notification permission or
+  receiving an APNs token. The current App uses the verified SSH connection
+  to enroll the Pair for presence and runtime status. A manual service stop
+  stays in effect. See [what the management grant covers](#what-the-management-grant-covers).
 - **Notifications.** Allow notifications on the phone and check the server’s
   delivery switch. A Pair created without push starts muted. Registering a
   token later preserves that setting. Enable the Agent events you want.
   Turn completion, input requests, abnormal endings and QuickCommand
   completions all start off for a new Pair.
+- **Replies.** With server delivery on, the App automatically activates
+  supported Agent replies and Codex appends for this Pair. Install and load
+  the native integration, then open a completion notice to write a message.
+  Only tapping **Send** submits it.
 
 The App checks the installation and sends the secret setup packet directly to
 the CLI over an authenticated, host-verified SSH connection. Keep the packet
@@ -23,20 +27,21 @@ out of command lines, environment variables, URLs, terminals and logs. Each
 phone pairs separately. Use the App to revoke a Pair when you want to stop its
 access. Removing an Agent integration leaves the Pair in place.
 
-New pairings can choose notifications only or confirm full remote interaction.
-Each Pair has its own consent. Full interaction lets you handle supported
-original approvals, questions, forms and replies individually from your phone.
-An existing Pair keeps its previous grants until you confirm migration. Use
-the Pair’s remote interaction setting to stop new actions. Its ordinary
-notifications and original decision receipts stay available. The Pi tool gate
-requires additional consent because it can block tools while waiting for a decision.
-If the cloud setting is saved but the host is unavailable, restore the trusted
-SSH connection and resume the same operation. See [remote access](remote-access-v1.md).
+Older clients may offer separate enrollment and interaction choices. After
+an upgrade, reconnect over SSH or open the CLI management page to let the
+App verify the host and complete any pending setup. Opening a reply editor
+can also trigger this check. A failed enrollment leaves the Pair intact.
+The App preserves existing grants and respects previous withdrawals.
+
+Automatic setup grants no new permission to approve tools, answer questions,
+submit forms or administer the host. Existing [remote access](remote-access-v1.md)
+grants still apply to their original Pair. The Pi tool gate requires separate
+consent because it can block tools while waiting for a decision.
 
 ## Activate your Agent
 
 Run these commands as the Agent user. Discovery works before pairing, leaves
-Mobterm state untouched and makes no notification API request:
+MobTerm state untouched and makes no notification API request:
 
 ```sh
 mobterm-cli status --agents-json
@@ -45,7 +50,7 @@ mobterm-cli status --agents-json
 Check the detected version against the Agent’s [complete integration minimum](compatibility.md#notification-version-policy-and-fixed-samples).
 If it is too old, update the Agent before installing or repairing its integration.
 Existing notification history, configuration inspection and uninstall remain available.
-If the App asks for an updated Mobterm CLI, run [`mobterm-cli upgrade`](install.md#upgrade)
+If the App asks for an updated MobTerm CLI, run [`mobterm-cli upgrade`](install.md#upgrade)
 on that host for the latest stable release and check again. A failed
 probe needs investigation even if the executable exists. Choose your Agent in
 the App or install its integration on the host. For example, for Codex:
@@ -66,7 +71,7 @@ Use the same configuration roots in the SSH session and the running Agent.
 Codex and Claude respect `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. OpenCode uses
 `cli.json` in `OPENCODE_CONFIG_DIR` or the `opencode` directory under
 `XDG_CONFIG_HOME` (default `~/.config`). Pi loads extensions under
-`PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Mobterm keeps its own private
+`PI_CODING_AGENT_DIR` (default `~/.pi/agent`). MobTerm keeps its own private
 state under `~/.config/mobterm` unless you set `MOBTERM_CONFIG_DIR` to a
 different private directory.
 
@@ -110,8 +115,8 @@ increase unread counts. Abnormal-end reminders are opt-in.
   has a different occupant. Herdr can locate a unique terminal within the
   same namespace and socket incarnation. Open older tmux notices manually
   if they lack a strong identity. See [target resolution](protocol-v1.md#strong-identity-and-explicit-movement).
-- **Answer or approve.** Enable only the actions you need for this Pair and
-  Agent. Inspect the original native request over an authorized Runtime or
+- **Answer or approve.** If this Pair and Agent already have the required
+  grants, inspect the original native request over an authorized Runtime or
   trusted SSH. For decisions outside the Runtime grant, return to the original Agent.
   Reading a message or opening its terminal grants no permission. Available
   actions and host loading requirements are listed in [native interactions](native-interactions.md).
@@ -124,9 +129,9 @@ increase unread counts. Abnormal-end reminders are opt-in.
 - **Reply to a completion.** On supported Claude, OpenCode and Pi hosts the
   current source must qualify for a [native reply](reply-v1.md). With a
   verified default Codex shared daemon, a completion can reach the inbox
-  without an identified pane. Appending to the original thread separately
-  requires reply protocol 2, a verified queue, the cloud follow-up grant and
-  explicit local append authorization. Embedded `codex --no-daemon` is an
+  without an identified pane. Appending to the original thread requires
+  reply protocol 2 and a verified queue. The App synchronizes the cloud
+  follow-up grant and local append activation. Embedded `codex --no-daemon` is an
   optional pane-owned mode without this append capability. See
   [Codex terminal ownership](compatibility.md#codex-terminal-ownership)
   and [conversation append](reply-v2.md).
@@ -218,7 +223,8 @@ attempt, use `mobterm-cli pairs abandon --pair PENDING_PAIR_ID --json`.
 This discards its local secrets. Revoke an active Pair in the App. After
 confirmed cloud cancellation, reconnect over trusted SSH so the App can
 finish cleanup on the original installation. This also withdraws that Pair's
-Runtime grant. Turning off just the Runtime grant keeps the Pair available.
+Runtime grant. A Pair whose relay grant was withdrawn by an older client
+can still receive notifications.
 After a reinstall you can pair the newly verified server separately. The old
 cleanup still belongs to the original installation.
 
@@ -319,13 +325,16 @@ and explicitly start. A manual stop during recovery keeps automatic recovery dis
 If stop reports a service cleanup error, check local status for the process
 state and retry stop once the session service can be verified.
 Without a session manager, use an explicit start or an authorized `daemon ensure`.
-Opening or reconnecting a terminal in the App does not start the Runtime.
+During enrollment the App can ensure that an eligible standalone service
+is running. Reconnecting never clears a manual stop.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 
 ### What the management grant covers
 
-Pair over trusted SSH and review the scope before granting access. A running
-service alone grants no device access. For supported operations, the App
+Automatic enrollment uses trusted SSH and requests only the supported
+subset of `runtime.status/v1`, `agent.reply/v1` and `agent.append/v2`.
+The last two require an eligible Pair with server notification delivery on.
+A running service alone grants no device access. For supported operations, the App
 prefers HTTPS and the host's outbound encrypted connection. The available
 actions depend on the installed version, current grants and account permissions.
 
@@ -348,21 +357,18 @@ After a refusal or identity mismatch, check the pairing and permissions.
 If a change may have reached the host, check the original operation before
 acting again. A lost connection alone cannot confirm an uninstall.
 
-At first pairing, the optional management grant covers presence and
-supported management capabilities. When configuring an existing Pair,
-the App can also request the reply and append channels its native policy
-permits. Expanding an enrollment requires explicit confirmation. The
+Older clients could request additional host management capabilities. The
+current App continues to use those grants where available. The
 [capability table](runtime-business-v1.md#capabilities-and-operations)
 covers reading a selected notification, verifying its source, delivery
 maintenance and the other operations. Normal replies, Codex appends and
 human decisions still require the original Agent policy and native adapter
-checks. Turning off native interaction can leave presence and host management
-available. Revoking Runtime enrollment withdraws its transport grants.
+checks. Revoking the Pair withdraws its transport grants.
 
 To answer a supported Claude form or deny a group of OpenCode permission
-requests over the Runtime, update the client and CLI, then confirm the new
-management grant over trusted SSH. Check the affected group before denying
-it. A change in the pending requests invalidates that choice. Existing v1
-enrollments keep their original permissions.
+requests over the Runtime, the Pair needs `agent.interaction/v2` and the
+corresponding native permissions. Check the affected group before denying
+it. A change in the pending requests invalidates that choice. Existing
+`agent.interaction/v1` enrollments keep their original permissions.
 
 To remove the CLI, run `mobterm-cli uninstall --dry-run` first. Standard retains local data. The preview lists integrations that must be retained. When other integrations can be removed independently, confirmation leaves the executable available for residual hooks. Purge requires explicit confirmation. Check the [uninstall guide and interruption recovery](install.md#uninstall) for blocked jobs, retained data and older installations.

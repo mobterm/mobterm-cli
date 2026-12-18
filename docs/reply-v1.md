@@ -12,8 +12,10 @@ permits inspection and restriction of a unified Pair’s existing permissions.
 
 ## Launching the Agent
 
-After installing the [native adapter](native-interactions.md) and granting
-reply access, start the interactive `claude`, `opencode` or `pi` command in a
+Install and load the [native adapter](native-interactions.md), then pair the
+host and enable server notification delivery. The current App activates
+supported replies automatically. Older clients may require a separate
+confirmation. Start the interactive `claude`, `opencode` or `pi` command in a
 shell, tmux or Herdr. A foreground TUI on another multiplexer can also reply
 through its native session when it has no recognized terminal context.
 
@@ -42,9 +44,13 @@ a plain-shell source. No reply uses terminal input injection.
 
 `status --installation-json --read-only` advertises `reply_protocols:[1,2]` and `reply_modes:["thread_append"]`. An absent version leaves notifications, Jump to and existing native interactions usable. Native support also requires the correct loaded adapter and source. Wire v1 Codex replies return `ordinary_reply_unavailable`, including shared and embedded/profile modes. A loaded logical thread does not identify the original TUI incarnation.
 
-Unified Pairs use [remote access v1](remote-access-v1.md) for local activations. For legacy Pairs, after explicit user confirmation and an authenticated API policy update, invoke `reply configure --stdin-frame` with `v:1,api_url,installation_id,pair_id,agent,enabled,activation_revision:1,policy_generation,expected_revision,nonce,expires_at,proof`. Activation checks the active Pair, exact API generation and enabled per-Agent `followupMessage` grant. On success the CLI echoes the fields, installation ID, incremented `configuration_revision`, `configuration_saved:true` and `loaded:"unknown"`. Query `reply configuration --stdin-frame` with `v:1,pair_id` for the locally saved per-Agent generation map in `activations` and local CAS revisions in `revisions` (a missing Agent has revision zero). Confirm and sign that revision. Each successful configure increments it, including disable, preventing an old signed enable from undoing a later disable in the same cloud generation. A saved activation is distinct from an adapter currently handling a specific source.
+Unified Pairs use [remote access v1](remote-access-v1.md) for local activations. On legacy Pairs the current App checks the cloud policy and the local activation revisions over the verified connection. It updates the eligible Agents' `followupMessage` grants in one authenticated policy write when needed. Existing approvals and other interactions retain their grants. An empty activation with a nonzero revision records a previous local disable and is excluded from automatic setup.
 
-A pre-upgrade interaction opt-in, including Codex async follow-up, contains no ordinary-reply activation. Installation does not enable it. Changing the API policy generation requires new confirmation, even when the effective boolean remains true. The existing local interaction disable also removes the matching ordinary activation. Each finite opportunity captures the participating local activations. Turning the feature off and on cannot restore an old opportunity. Install a compatible CLI first, update the App, then explicitly enable and load the adapter. Rollback preserves private receipts and replay tombstones.
+To activate a legacy reply under the current grant, invoke `reply configure --stdin-frame` with `v:1,api_url,installation_id,pair_id,agent,enabled,activation_revision:1,policy_generation,expected_revision,nonce,expires_at,proof`. Activation checks the active Pair, exact API generation and enabled per-Agent `followupMessage` grant. On success the CLI echoes the fields, installation ID, incremented `configuration_revision`, `configuration_saved:true` and `loaded:"unknown"`. Query `reply configuration --stdin-frame` with `v:1,pair_id` for the locally saved per-Agent generation map in `activations` and local CAS revisions in `revisions` (a missing Agent has revision zero). Confirm and sign that revision. Each successful configure increments it, including disable, preventing an old signed enable from undoing a later disable in the same cloud generation. A saved activation is distinct from an adapter currently handling a specific source.
+
+A pre-upgrade interaction grant, including Codex async follow-up, contains no ordinary-reply activation. Installation alone does not activate replies. A change to the API policy generation requires a matching local activation even if the effective boolean remains true. The current App synchronizes that generation over trusted SSH during pairing or the next eligible connection, CLI management check or active reply attempt. Older clients may ask for confirmation again.
+
+Disabling the corresponding local interaction also removes its ordinary activation. Each finite opportunity captures the participating local activations. A new activation cannot restore an old opportunity. After upgrading the CLI and App, load the adapter and use a fresh completion notification. Rollback preserves private receipts and replay tombstones.
 
 ## Operations and proof
 
