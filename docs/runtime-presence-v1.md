@@ -98,6 +98,12 @@ The host may include `X-Mobterm-Events: 2` when upgrading
 single value enables host hints on this connection. Without the echo both
 peers continue using the existing presence and business messages.
 
+The host can additionally offer `X-Mobterm-Runtime-Watch: 1`. The `runtime`
+topic requires the same 101 response to echo both headers exactly once,
+with their respective single values. Missing, duplicate or unsupported
+Runtime Watch values leave other negotiated topics enabled. Neither
+negotiation depends on the heartbeat extension.
+
 Each hint is one text frame with exactly these fields.
 
 ```json
@@ -119,6 +125,17 @@ a host watch. Replaying a cached receipt does not renew it.
 | `agents` | `management.doctor/v1` or `management.integrations/v1` inspection | Agent executable and integration file metadata within the inspected scope |
 | `access` | `management.access/v1` inspection | This Pair's local native policy |
 | `jobs` | `quick.result/v1` status for a running job | New combined output or the end of the original running state |
+| `runtime` | `management.inventory/v1` inspection | Policy source, local service registration class and tracked installation generation |
+| `runtime` | `management.lifecycle/v1` inspection with `action: status` | The inventory signals above, supervision mode and recovery count |
+
+The two Runtime reads have independent leases for the same Pair.
+Version-only reads, uninstall previews and operation receipts cannot start
+or renew them. Sampling checks the local Runtime record and official
+installation metadata, ignoring timestamps, token values and activity
+caused by the read itself. It does not run service manager commands or
+hash the executable. A service manager change outside this record can
+remain invisible until the next authenticated inspection. Obtain fresh
+presence evidence for connection and run changes.
 
 Each watch lasts 90 seconds at most. The host checks local authority before
 sampling and again before sending. It keeps up to 32 watches per connector

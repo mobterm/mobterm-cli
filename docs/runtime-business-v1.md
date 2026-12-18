@@ -86,6 +86,12 @@ generation only for a tracked official installation whose current executable
 matches its recorded file identity. Inventory alone cannot authorize an
 update, lifecycle change or additional capability.
 
+On a connector that negotiated [Runtime change hints](runtime-presence-v1.md#optional-change-hints),
+a fresh successful inventory inspection or lifecycle status inspection
+can start a short-lived watch for this Pair. The `runtime.status/v1`
+version read never starts one. Refresh through the original authorized
+inspection after a hint.
+
 ## Doctor inspection and scoped repair
 
 The `management.doctor/v1` grant uses `mobterm/runtime/doctor/1/request` and

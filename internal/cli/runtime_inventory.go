@@ -22,6 +22,7 @@ func inspectRuntimeInventory(ctx context.Context, s Store, api API, key string) 
 	if err != nil {
 		return inventory, err
 	}
+	seedRuntimeHostWatch(ctx, r)
 	var service runtimeStatus
 	setRuntimeServiceLevel(ctx, s, key, r, &service)
 	if err = runtimeBusinessLocalCheck(ctx, s); err != nil {

@@ -21,6 +21,10 @@ func runtimeEventsAccepted(r *http.Response) bool {
 	return r != nil && r.StatusCode == http.StatusSwitchingProtocols && slices.Equal(r.Header.Values("X-Mobterm-Events"), []string{"2"})
 }
 
+func runtimeHostWatchAccepted(r *http.Response) bool {
+	return runtimeEventsAccepted(r) && slices.Equal(r.Header.Values("X-Mobterm-Runtime-Watch"), []string{"1"})
+}
+
 // The only public shape. A hint has no authority, payload or object identity.
 type runtimeChange struct {
 	V          int    `json:"v"`
@@ -32,31 +36,39 @@ type runtimeChange struct {
 
 type runtimeWatchContextKey struct{}
 
+type runtimeWatchSink struct {
+	in   chan<- runtimeWatch
+	host bool
+}
+
 type runtimeWatchID struct {
-	pair, topic, agent string
-	job                quickResultIdentity
-	workspace          runtimeWorkspaceFrame
+	pair, topic, capability, agent string
+	job                            quickResultIdentity
+	workspace                      runtimeWorkspaceFrame
 }
 
 type runtimeWatch struct {
 	runtimeWatchID
-	capability, binding, jobKeyDigest string
-	generation, stopGeneration        int64
-	digest                            string
-	next, expires                     time.Time
+	binding, jobKeyDigest      string
+	generation, stopGeneration int64
+	digest                     string
+	next, expires              time.Time
 }
 
 // Only successful, fresh reads from a negotiated connector can renew interest.
 // Keep no request, Pair secret, job key, command or response in the watcher.
 func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result any) {
-	in, ok := ctx.Value(runtimeWatchContextKey{}).(chan runtimeWatch)
+	sink, ok := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink)
 	if !ok || ctx.Err() != nil {
 		return
 	}
 	g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-	w := runtimeWatch{capability: q.Capability, generation: g.Envelope.GrantGeneration, stopGeneration: g.Envelope.StopGeneration, binding: accessBinding(g.Pair)}
-	w.pair = g.Pair.PairID
+	w := runtimeWatch{generation: g.Envelope.GrantGeneration, stopGeneration: g.Envelope.StopGeneration, binding: accessBinding(g.Pair)}
+	w.pair, w.capability = g.Pair.PairID, q.Capability
 	switch {
+	case sink.host && q.Operation == "inspect" && g.watchDigest != "" &&
+		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):
+		w.topic, w.digest = "runtime", g.watchDigest
 	case q.workspace != nil && q.Operation == "read" && g.watchDigest != "":
 		w.topic, w.workspace, w.digest = "workspace", *q.workspace, g.watchDigest
 	case q.Operation == "inspect" && (q.doctorFrame != nil || q.integration != nil):
@@ -68,9 +80,9 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 		w.topic = "access"
 		reply, _ := result.(map[string]any)
 		if reply["mode"] == "unified" {
-			w.digest = runtimeAccessHash([]any{reply["policy_generation"], reply["revision"], reply["enabled"], reply["pi_gate"]})
+			w.digest = runtimeWatchHash([]any{reply["policy_generation"], reply["revision"], reply["enabled"], reply["pi_gate"]})
 		} else if reply["legacy_configuration_known"] == true {
-			w.digest = runtimeAccessHash([]any{reply["legacy_approvals"], reply["legacy_interactions"], reply["legacy_replies"]})
+			w.digest = runtimeWatchHash([]any{reply["legacy_approvals"], reply["legacy_interactions"], reply["legacy_replies"]})
 		}
 	case q.Operation == "status" && q.jobLookup != nil:
 		reply, _ := result.(map[string]any)
@@ -86,25 +98,25 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	}
 	w.expires = time.Now().Add(runtimeWatchLease)
 	select {
-	case in <- w:
+	case sink.in <- w:
 	default: // Optional hints must never hold up a receipt.
 	}
 }
 
 // A lease observes only the original local grant and connector incarnation.
 // The relay independently checks current cloud authority before forwarding.
-func (w runtimeWatch) allowed(s Store, key string, connected runtimeRecord) bool {
+func (w runtimeWatch) authorizedRecord(s Store, key string, connected runtimeRecord) (runtimeRecord, bool) {
 	if !time.Now().Before(w.expires) {
-		return false
+		return runtimeRecord{}, false
 	}
 	r, err := readRuntimeRecord(s, key)
 	if err != nil || r.ManualStop || r.ID != connected.ID || r.Installation != connected.Installation ||
 		r.Epoch != connected.Epoch || r.Generation != w.stopGeneration || r.CredentialGeneration != connected.CredentialGeneration {
-		return false
+		return runtimeRecord{}, false
 	}
 	p, err := replyPair(s, w.pair)
 	g := r.Grants[w.pair]
-	return err == nil && p.InstallationID == r.Installation && strings.TrimSuffix(p.APIURL, "/") == r.APIURL &&
+	return r, err == nil && p.InstallationID == r.Installation && strings.TrimSuffix(p.APIURL, "/") == r.APIURL &&
 		accessBinding(p) == w.binding && g.Generation == w.generation && g.KeyDigest == digest(p.EncryptionKey) && slices.Contains(g.Capabilities, w.capability)
 }
 
@@ -170,13 +182,16 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 				continue
 			}
 		}
-		if !w.allowed(s, key, r) {
+		record, allowed := w.authorizedRecord(s, key, r)
+		if !allowed {
 			delete(ws, id)
 			continue
 		}
 		var current string
 		var finished bool
 		switch w.topic {
+		case "runtime":
+			current = runtimeHostDigest(record, w.capability)
 		case "workspace":
 			if _, ok := directories[w.workspace]; !ok {
 				directories[w.workspace] = watchDirectory(ctx, s, w.workspace)
@@ -240,7 +255,7 @@ func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeReco
 				queue = queue[1:]
 				w := pending[event]
 				delete(pending, event)
-				if ctx.Err() != nil || !w.allowed(s, key, r) {
+				if _, allowed := w.authorizedRecord(s, key, r); !allowed || ctx.Err() != nil {
 					continue
 				}
 				raw, _ := json.Marshal(event)

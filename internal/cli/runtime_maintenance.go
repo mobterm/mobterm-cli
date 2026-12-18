@@ -92,6 +92,7 @@ func inspectManagedLifecycle(ctx context.Context, s Store, g *runtimeBusinessGat
 		preview.ActiveJobs = []string{}
 		return preview, runtimeBusinessLocalCheck(ctx, s)
 	}
+	seedRuntimeHostWatch(ctx, r)
 	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}
 	status, err := manageRuntime(ctx, s, "status", q, false)
 	if err != nil {

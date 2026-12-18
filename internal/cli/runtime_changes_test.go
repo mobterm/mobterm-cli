@@ -69,15 +69,40 @@ func TestRuntimeWatchNegotiatedTmuxWebSocket(t *testing.T) {
 		t.Fatal("missed session creation")
 	}
 	request := watchRequest(t, r, p, runtimeWorkspaceCapability, "read", f)
+	next := watchConnector(t, fx, r, request, false)
+	var receipt runtimeBusinessEnvelope
+	if err = json.Unmarshal(next(), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	reply, _ := businessResultFixture(t, p, &receipt)
+	var directory struct{ Data []byte }
+	if !reply.OK || json.Unmarshal(reply.Result, &directory) != nil || len(directory.Data) == 0 {
+		t.Fatal("missing directory", reply.Error)
+	}
+	run("rename-session", "-t", "original", "renamed")
+	var event runtimeChange
+	if decodeQuickResultObject(next(), &event) != nil || event != (runtimeChange{1, "changed", "workspace", p.PairID, 1}) {
+		t.Fatal("wrong or overbroad change notification")
+	}
+	run("kill-session", "-t", "renamed")
+	if got := watchDirectory(t.Context(), fx.s, f); got != empty {
+		t.Fatal("session deletion not reflected")
+	}
+}
+
+func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, host bool) func() []byte {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
-	defer cancel()
 	messages := make(chan []byte, 2)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Header.Get("Authorization") != "Bearer "+r.Connector || req.Header.Get("X-Mobterm-Events") != "2" {
+		if req.Header.Get("Authorization") != "Bearer "+r.Connector || req.Header.Get("X-Mobterm-Events") != "2" || req.Header.Get("X-Mobterm-Runtime-Watch") != "1" {
 			t.Error("missing connector authority or negotiation")
 			return
 		}
 		w.Header().Set("X-Mobterm-Events", "2")
+		if host {
+			w.Header().Set("X-Mobterm-Runtime-Watch", "1")
+		}
 		c, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)
@@ -113,8 +138,8 @@ func TestRuntimeWatchNegotiatedTmuxWebSocket(t *testing.T) {
 		defer close(done)
 		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &runtimeRelayHealth{}, fx.api)
 	}()
-	defer func() { cancel(); <-done; server.Close() }()
-	next := func() []byte {
+	t.Cleanup(func() { cancel(); <-done; server.Close() })
+	return func() []byte {
 		t.Helper()
 		select {
 		case raw := <-messages:
@@ -124,23 +149,46 @@ func TestRuntimeWatchNegotiatedTmuxWebSocket(t *testing.T) {
 			return nil
 		}
 	}
+}
+
+func TestRuntimeWatchNegotiatedHostWebSocket(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, []string{runtimeInventoryCapability})
+	p := fx.pairs[0]
+	request := watchRequest(t, r, p, runtimeInventoryCapability, "inspect", map[string]int{"v": 1})
+	next := watchConnector(t, fx, r, request, true)
 	var receipt runtimeBusinessEnvelope
-	if err = json.Unmarshal(next(), &receipt); err != nil {
+	if err := json.Unmarshal(next(), &receipt); err != nil {
 		t.Fatal(err)
 	}
 	reply, _ := businessResultFixture(t, p, &receipt)
-	var directory struct{ Data []byte }
-	if !reply.OK || json.Unmarshal(reply.Result, &directory) != nil || len(directory.Data) == 0 {
-		t.Fatal("missing directory", reply.Error)
+	var inventory runtimeInventory
+	if !reply.OK || json.Unmarshal(reply.Result, &inventory) != nil || inventory.PolicySource != "" {
+		t.Fatal("missing inventory", reply.Error)
 	}
-	run("rename-session", "-t", "original", "renamed")
+	r.PolicySource = "explicit"
+	if err := saveRuntimeRecord(fx.s, digest(r.APIURL), r); err != nil {
+		t.Fatal(err)
+	}
 	var event runtimeChange
-	if decodeQuickResultObject(next(), &event) != nil || event != (runtimeChange{1, "changed", "workspace", p.PairID, 1}) {
-		t.Fatal("wrong or overbroad change notification")
+	if decodeQuickResultObject(next(), &event) != nil || event != (runtimeChange{1, "changed", "runtime", p.PairID, 1}) {
+		t.Fatal("wrong or overbroad runtime change notification")
 	}
-	run("kill-session", "-t", "renamed")
-	if got := watchDirectory(t.Context(), fx.s, f); got != empty {
-		t.Fatal("session deletion not reflected")
+}
+
+func TestRuntimeWatchHostNegotiation(t *testing.T) {
+	for _, events := range [][]string{nil, {"1"}, {"2", "2"}, {"2, 1"}, {"2"}} {
+		for _, host := range [][]string{nil, {"2"}, {"1", "1"}, {"1, 1"}, {"1"}} {
+			r := &http.Response{StatusCode: 101, Header: http.Header{"X-Mobterm-Events": events, "X-Mobterm-Runtime-Watch": host}}
+			want := len(events) == 1 && events[0] == "2" && len(host) == 1 && host[0] == "1"
+			if runtimeHostWatchAccepted(r) != want {
+				t.Fatal("bad runtime negotiation", events, host)
+			}
+			r.StatusCode = 200
+			if runtimeHostWatchAccepted(r) {
+				t.Fatal("accepted runtime watch without upgrade")
+			}
+		}
 	}
 }
 
@@ -186,7 +234,12 @@ func TestRuntimeWatchOptInAndStructuralDigest(t *testing.T) {
 
 func readWithWatches(t *testing.T, fx replyFixture, r runtimeRecord, in chan runtimeWatch, e runtimeBusinessEnvelope) runtimeBusinessReply {
 	t.Helper()
-	ctx := context.WithValue(t.Context(), runtimeWatchContextKey{}, in)
+	return readWithWatchSink(t, fx, r, runtimeWatchSink{in: in, host: true}, e)
+}
+
+func readWithWatchSink(t *testing.T, fx replyFixture, r runtimeRecord, sink runtimeWatchSink, e runtimeBusinessEnvelope) runtimeBusinessReply {
+	t.Helper()
+	ctx := context.WithValue(t.Context(), runtimeWatchContextKey{}, sink)
 	raw, _ := json.Marshal(e)
 	out, err := handleRuntimeBusiness(ctx, fx.s, digest(r.APIURL), r, fx.api, raw)
 	if err != nil {
@@ -203,6 +256,111 @@ func pollNow(t *testing.T, s Store, r runtimeRecord, ws runtimeWatches) map[runt
 		ws[id] = w
 	}
 	return ws.poll(t.Context(), s, digest(r.APIURL), r)
+}
+
+func TestRuntimeWatchHostScopeAndRevocation(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, []string{runtimeInventoryCapability, runtimeLifecycleCapability, runtimeStatusCapability})
+	p := fx.pairs[0]
+	in := make(chan runtimeWatch, 4)
+	frame := map[string]int{"v": 1}
+	inventory := func() runtimeBusinessEnvelope {
+		return watchRequest(t, r, p, runtimeInventoryCapability, "inspect", frame)
+	}
+	if !readWithWatchSink(t, fx, r, runtimeWatchSink{in: in}, inventory()).OK || len(in) != 0 {
+		t.Fatal("legacy connection changed behavior")
+	}
+	status := watchRequest(t, r, p, runtimeStatusCapability, "status", frame)
+	if !readWithWatches(t, fx, r, in, status).OK || len(in) != 0 {
+		t.Fatal("version-only read started a watch")
+	}
+	unverified := watchRequest(t, r, p, runtimeLifecycleCapability, "inspect", lifecycleFrame{V: 1, Action: "status"})
+	if readWithWatches(t, fx, r, in, unverified).OK || len(in) != 0 {
+		t.Fatal("failed lifecycle inspection started a watch")
+	}
+	query := inventory()
+	if !readWithWatches(t, fx, r, in, query).OK || len(in) != 1 {
+		t.Fatal("missing inventory watch")
+	}
+	ws := runtimeWatches{}
+	ws.add(<-in)
+	if !readWithWatches(t, fx, r, in, query).OK || len(in) != 0 {
+		t.Fatal("cached read renewed a watch")
+	}
+	expect := func(changed bool) {
+		t.Helper()
+		if err := saveRuntimeRecord(fx.s, digest(r.APIURL), r); err != nil {
+			t.Fatal(err)
+		}
+		events := pollNow(t, fx.s, r, ws)
+		_, seen := events[runtimeChange{1, "changed", "runtime", p.PairID, 1}]
+		if seen != changed || len(events) > 1 || !changed && len(events) > 0 {
+			t.Fatal("unexpected runtime hints", len(events))
+		}
+	}
+	r.SupervisionRevision, r.Recovery.Count = newRuntimeUUID(), 1
+	expect(false) // Neither field is part of inventory.
+
+	// Model a successful lifecycle read without installing the test binary.
+	g := &runtimeBusinessGate{Pair: p, Capability: runtimeLifecycleCapability, Envelope: unverified}
+	ctx := context.WithValue(t.Context(), runtimeBusinessContextKey{}, g)
+	ctx = context.WithValue(ctx, runtimeWatchContextKey{}, runtimeWatchSink{in: in, host: true})
+	seedRuntimeHostWatch(ctx, r)
+	q := runtimeBusinessRequest{Capability: g.Capability, Operation: "inspect", lifecycle: &lifecycleFrame{V: 1, Action: "uninstall"}}
+	registerRuntimeWatch(ctx, q, nil)
+	if len(in) != 0 {
+		t.Fatal("uninstall preview registered a watch")
+	}
+	q.lifecycle.Action = "status"
+	registerRuntimeWatch(ctx, q, nil)
+	if len(in) != 1 {
+		t.Fatal("missing lifecycle watch")
+	}
+	ws.add(<-in)
+	if len(ws) != 2 {
+		t.Fatal("one capability overwrote the other")
+	}
+	r.Recovery.LastRecoveryAt, r.Recovery.StartedAt = 100, 200
+	r.SupervisionRevision = newRuntimeUUID()
+	expect(false)
+	r.Recovery.Count++
+	expect(true)
+	r.SupervisionRevision = ""
+	expect(true)
+	r.PolicySource = "disabled"
+	expect(true)
+	expect(false)
+	grant := r.Grants[p.PairID]
+	grant.Capabilities = []string{runtimeStatusCapability}
+	r.Grants[p.PairID] = grant
+	r.PolicySource = "install"
+	expect(false)
+	if len(ws) != 0 {
+		t.Fatal("retained watches after revocation")
+	}
+}
+
+func TestRuntimeWatchHostInstallGeneration(t *testing.T) {
+	_, bin := testUninstallInstall(t)
+	r := runtimeRecord{Executable: bin}
+	initial := runtimeHostDigest(r, runtimeInventoryCapability)
+	now := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(bin, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeHostDigest(r, runtimeInventoryCapability) != initial {
+		t.Fatal("timestamp-only update triggered a hint")
+	}
+	p, err := readInstallProvenance(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWrite(filepath.Join(installMetadataDir(bin), "image"), []byte(p.Hash+" .mobterm-cli-install.fixture2 "+imageFileID(bin)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeHostDigest(r, runtimeInventoryCapability) == initial {
+		t.Fatal("missed installation generation")
+	}
 }
 
 func TestRuntimeWatchAgentAndAccess(t *testing.T) {

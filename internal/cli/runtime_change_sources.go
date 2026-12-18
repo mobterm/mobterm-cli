@@ -10,6 +10,33 @@ import (
 	"time"
 )
 
+// An immutable process version does not need polling. Only inspect the
+// installed slot and local policy that can change within this run epoch.
+// Full image checks and service manager probes stay on the managed read.
+func seedRuntimeHostWatch(ctx context.Context, r runtimeRecord) {
+	sink, _ := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink)
+	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); sink.host && ok {
+		g.watchDigest = runtimeHostDigest(r, g.Capability)
+	}
+}
+
+func runtimeHostDigest(r runtimeRecord, capability string) string {
+	var generation string
+	if officialInstallPath(r.Executable) {
+		p, err := readInstallProvenance(r.Executable)
+		if err == nil && p.Generation != "untracked" && sameImageNode(p.FileID, imageFileID(r.Executable)) {
+			generation = p.Generation
+		}
+	}
+	// Observe registration class, never token values or probe timestamps.
+	d := serviceDefinition(r, r.ServiceToken)
+	fields := []any{generation, r.PolicySource, r.ServiceToken != "", d != nil, d != nil && d.System}
+	if capability == runtimeLifecycleCapability {
+		fields = append(fields, r.SupervisionRevision != "", r.Recovery.Count)
+	}
+	return runtimeWatchHash(fields)
+}
+
 // Ignore changing terminal activity, output size, titles and Agent revisions.
 // Hash the same topology projection for the initial read and later samples.
 func runtimeDirectoryDigest(result map[string]any) string {
@@ -122,10 +149,10 @@ func (w runtimeWatch) accessDigest(s Store) string {
 		}
 		data = []any{legacy["legacy_approvals"], legacy["legacy_interactions"], legacy["legacy_replies"]}
 	}
-	return runtimeAccessHash(data)
+	return runtimeWatchHash(data)
 }
 
-func runtimeAccessHash(data any) string {
+func runtimeWatchHash(data any) string {
 	b, _ := json.Marshal(data)
 	return nativeDigest(b)
 }
