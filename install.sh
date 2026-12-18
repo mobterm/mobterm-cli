@@ -1,5 +1,7 @@
 #!/bin/sh
 # Install only the verified Release binary. Existing managed runtimes use their recorded local CLI for the transition.
+# Parse the whole installer before a piped download can make changes.
+{
 set -eu
 umask 077
 
@@ -208,6 +210,7 @@ fetch() {
     esac
     deadline=$(( $(date +%s) + budget ))
     hops=0
+    retried=0
     while :; do
         code=source_mismatch
         case $url in *[[:space:][:cntrl:]]*|*\\*|*'#'*) fail 'Invalid release URL.' ;; esac
@@ -239,11 +242,28 @@ fetch() {
             case $kind in asset) code=integrity ;; *) code=metadata ;; esac
             fail 'GitHub response exceeds the size limit.'
         fi
-        [ "$curl_status" = 0 ] || fail 'Cannot complete GitHub request.'
+        # One fresh GET within the original deadline, even across redirects.
+        # Never replay a rate-limited response or an installer operation.
         {
-            IFS= read -r status && IFS= read -r redirect || fail 'Invalid GitHub response.'
-            if IFS= read -r extra; then code=source_mismatch; fail 'Invalid redirect.'; fi
+            status=
+            IFS= read -r status || [ "$curl_status" != 0 ] || fail 'Invalid GitHub response.'
+            if [ "$curl_status" = 0 ]; then
+                IFS= read -r redirect || fail 'Invalid GitHub response.'
+                if IFS= read -r extra; then code=source_mismatch; fail 'Invalid redirect.'; fi
+            fi
         } < "$work/response"
+        case $retried:$curl_status:$status in
+            0:0:408|0:0:502|0:0:503|0:0:504|\
+            0:6:000|0:7:000|0:28:000|0:52:000|0:56:000|0:92:000|\
+            0:18:200|0:28:200|0:56:200|0:92:200)
+                if [ "$((deadline - $(date +%s)))" -gt 1 ] &&
+                    LC_ALL=C awk 'tolower($0) ~ /^retry-after:/ { found=1 } END { exit found }' "$work/headers"; then
+                    retried=1
+                    command -p sleep 1 || fail 'Cannot wait for GitHub request.'
+                    continue
+                fi ;;
+        esac
+        [ "$curl_status" = 0 ] || fail 'Cannot complete GitHub request.'
         case $status in
             200) return ;;
             301|302|303|307|308)
@@ -986,3 +1006,4 @@ case :${PATH:-}: in
     *) printf 'PATH does not include %s. Add it to your interactive and non-interactive SSH PATH, or use the absolute path above.\n' "$logical_dir" ;;
 esac
 printf 'Continue pairing and Agent hook configuration in the corresponding Mobterm App connection.\n'
+}

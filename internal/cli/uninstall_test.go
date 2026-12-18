@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func testUninstallInstall(t *testing.T) (Store, string) {
@@ -481,5 +483,55 @@ func TestUninstallAfterManualHookRemoval(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(data, replacement) {
 		t.Fatal("lost current notifier")
+	}
+}
+
+func TestUninstallTerminalCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	result := make(chan bool, 1)
+	go func() { result <- confirmTerminalUninstall(ctx, r, "standard") }()
+	if _, err := io.WriteString(w, "standard"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case confirmed := <-result:
+		if confirmed {
+			t.Fatal("accepted interrupted terminal input")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("still waiting for terminal input")
+	}
+	if !confirmTerminalUninstall(t.Context(), bytes.NewBufferString("standard\n"), "standard") ||
+		confirmTerminalUninstall(t.Context(), bytes.NewBufferString("standard\n"), "purge") {
+		t.Fatal("terminal confirmation lost the selected mode")
+	}
+	s, bin := testUninstallInstall(t)
+	p := inventoryUninstall(t.Context(), s, bin, "standard", newRuntimeUUID())
+	got := executeUninstall(ctx, s, bin, confirmUninstall(p))
+	if got.State != "blocked" || !slices.Contains(got.Blockers, "cancelled") {
+		t.Fatal("cancelled plan advanced", got)
+	}
+	entries, err := os.ReadDir(installMetadataDir(bin))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "image" {
+		t.Fatal("cancelled plan changed installation metadata", err)
+	}
+}
+
+func TestUninstallPartialResumeHint(t *testing.T) {
+	p := uninstallPlan{State: "partial", AllowPartial: true, Operation: newRuntimeUUID()}
+	var terminal bytes.Buffer
+	printUninstall(&terminal, p, false)
+	if !bytes.Contains(terminal.Bytes(), []byte("uninstall --resume "+p.Operation+" --dry-run")) {
+		t.Fatal("missing operation-bound preview", terminal.String())
+	}
+	p.Steps = []string{"installation_retained"}
+	terminal.Reset()
+	printUninstall(&terminal, p, false)
+	if bytes.Contains(terminal.Bytes(), []byte("--resume")) {
+		t.Fatal("settled retained installation suggested resume")
 	}
 }

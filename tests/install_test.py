@@ -422,6 +422,49 @@ other::r-x}"
                 self.assert_preserved()
         self.assertFalse(Path(self.env["REQUESTS"]).exists())
 
+    def test_interrupted_installer_input(self):
+        self.old_binary()
+        before = self.home_snapshot()
+        # A truncated stream after the replacement statement must never
+        # publish a binary without the matching ownership record.
+        source = self.installer.read_bytes().split(b"committed=1\nif [ -d", 1)
+        self.assertEqual(len(source), 2)
+        result = subprocess.run([shutil.which("sh"), "-s"], env=self.env, input=source[0],
+                                capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.home_snapshot(), before)
+        self.assertFalse(Path(self.env["REQUESTS"]).exists())
+
+    def test_download_retry(self):
+        self.write_tool("curl", MOCK_CURL.replace("destination.write_bytes(body)", """
+if kind == env["FLAKY"] and pathlib.Path(env["REQUESTS"]).read_text().splitlines().count(url) == 1:
+    destination.write_bytes(b"partial")
+    print(env["STATUS"])
+    print("")
+    sys.exit(int(env["EXIT"]))
+destination.write_bytes(body)
+"""))
+        requests = Path(self.env["REQUESTS"])
+        for kind, status, exit_code in (("release", 502, 0), ("checksums.txt", 200, 18),
+                                        (f"mobterm-cli_{VERSION}_linux_amd64.tar.gz", "000", 7)):
+            with self.subTest(kind=kind):
+                self.env.update(FLAKY=kind, STATUS=str(status), EXIT=str(exit_code))
+                requests.write_text("")
+                self.run_install("--version", VERSION, "--request-id", REQUEST_ID, stdin=True)
+                self.assertEqual(self.destination.read_bytes(), PAYLOAD)
+                paths = requests.read_text().splitlines()
+                self.assertEqual(len(paths), 6)
+                self.assertEqual(len(set(paths)), 5)
+        self.write_tool("curl", MOCK_CURL)
+        self.env.update(OVERRIDE_KIND="release")
+        for status, headers, attempts, code in ((503, "", 2, "network"), (504, "Retry-After: 60", 1, "network"),
+                                               (429, "", 1, "rate_limited")):
+            self.old_binary()
+            requests.write_text("")
+            self.env.update(OVERRIDE_STATUS=str(status), OVERRIDE_HEADERS=headers)
+            self.assert_marker("before_replace", code)
+            self.assertEqual(requests.read_text().splitlines().count(API + "/releases/tags/" + VERSION), attempts)
+
     def test_http_failures(self):
         self.old_binary()
         for failure in ("all", "checksums.txt", f"mobterm-cli_{VERSION}_linux_amd64.tar.gz"):
@@ -1482,7 +1525,9 @@ if kind.endswith(".tar.gz"):
         self.assertEqual((receipt["state"], receipt["health"], receipt["manual_stop"]), ("running", "ready", False))
         self.assertGreater(receipt["stop_generation"], stopped["stop_generation"])
         self.assertNotEqual(receipt["run_epoch"], stopped["run_epoch"])
-        self.assertEqual(daemon("status")["run_epoch"], receipt["run_epoch"])
+        observed = daemon("status")
+        for field in ("run_epoch", "service_level", "service_reason", "supervision_backend"):
+            self.assertEqual(receipt[field], observed[field], field)
         self.assertEqual(list(directory.iterdir()), [])
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o555)
 

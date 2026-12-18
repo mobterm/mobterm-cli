@@ -750,6 +750,10 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		target, err = upgradeWithProgress(downloadCtx, target, dest, progress, &rtReport)
 		stopDownload()
 		upgraded := rtReport.InstalledVersion != ""
+		if human && upgraded && err != nil {
+			rtReport.displayPartialUpgrade(humanResult{diagnostic, detectTerminal(diagnostic, display)}, dest, withIntegrations, err)
+			return 1
+		}
 		if err == nil && withIntegrations {
 			result := upgradeIntegrations(ctx, dest, target)
 			result.Upgraded = upgraded

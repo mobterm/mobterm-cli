@@ -51,6 +51,13 @@ curl -fsSL -o install.sh https://raw.githubusercontent.com/mobterm/mobterm-cli/m
 less install.sh
 ```
 
+The shell parses the complete installer before making changes. During
+installation and `mobterm-cli upgrade`, a dropped connection, interrupted
+download or HTTP 408, 502, 503 or 504 can trigger one more GET within the
+original download deadline. Rate limits, errors carrying `Retry-After`
+and source or checksum failures stop the download. This retry applies
+only to release downloads.
+
 Run `sh install.sh` for the latest stable binary. To choose a specific binary,
 replace `vX.Y.Z` with an existing stable tag from [Releases](https://github.com/mobterm/mobterm-cli/releases):
 
@@ -338,7 +345,10 @@ mobterm-cli uninstall
 
 Confirm the displayed mode at the terminal to remove the verified binary,
 stop its registered runtimes and user-session services, and remove its managed
-hook entries. Standard retains credentials, history, results and configuration.
+hook entries. Press Ctrl+C at the confirmation prompt to cancel. Reading the
+preview takes no time away from execution. After confirmation the CLI
+rechecks the plan under the installation lock. Standard retains credentials,
+history, results and configuration.
 On a supporting build the terminal preview lists each previously enrolled
 runtime whose remote-management access will be withdrawn from every bound
 Pair. Confirming this scope rotates its connector credential. Reinstalling

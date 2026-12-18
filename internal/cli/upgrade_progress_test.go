@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -102,6 +103,101 @@ func TestUpgradeProgressPlainAndNever(t *testing.T) {
 		}
 		if p.currentStage() != "Verifying SHA-256" {
 			t.Fatal("failure stage lost when progress was disabled")
+		}
+	}
+}
+
+func TestUpgradeTransientGetRetry(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		status       int
+		retryAfter   string
+		wantAttempts int
+		wantSuccess  bool
+	}{
+		{"dropped connection", 0, "", 2, true},
+		{"interrupted package", 200, "", 2, true},
+		{"gateway", 502, "", 2, true},
+		{"unavailable", 503, "", 2, false},
+		{"server cooldown", 503, "60", 1, false},
+		{"rate limit", 429, "", 1, false},
+		{"forbidden", 403, "", 1, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				start := time.Now()
+				transport := releaseTransport(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					deadline, ok := req.Context().Deadline()
+					if !ok || !deadline.Equal(start.Add(30*time.Second)) || req.Method != http.MethodGet {
+						t.Fatal("request changed deadline or method")
+					}
+					body := io.Reader(strings.NewReader("verified"))
+					status := 200
+					if attempts == 1 || !test.wantSuccess {
+						status = test.status
+						switch status {
+						case 0:
+							return nil, io.EOF
+						case 200:
+							body = io.MultiReader(strings.NewReader("bad"), iotest.ErrReader(io.ErrUnexpectedEOF))
+						}
+					}
+					return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {test.retryAfter}}, Body: io.NopCloser(body), ContentLength: 8}, nil
+				})
+				p := newUpgradeProgress(io.Discard, func() terminalCaps { return terminalCaps{Width: 80} }, "plain")
+				b, err := download(t.Context(), transport, "https://github.com/archive", githubAsset, 8, p)
+				if attempts != test.wantAttempts || (err == nil) != test.wantSuccess || test.wantSuccess && (string(b) != "verified" || p.read != 8) {
+					t.Fatalf("attempts=%d read=%d result=%q err=%v", attempts, p.read, b, err)
+				}
+			})
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		attempts := 0
+		transport := releaseTransport(func(req *http.Request) (*http.Response, error) {
+			attempts++
+			return nil, io.EOF
+		})
+		_, err := download(ctx, transport, "https://github.com/archive", githubAsset, 8, nil)
+		if attempts != 1 || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("retried after deadline", err)
+		}
+	})
+}
+
+func TestUpgradeRetrySharesRedirectLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		transport := releaseTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 3 {
+				return releaseResponse(http.StatusBadGateway, nil), nil
+			}
+			resp := releaseResponse(http.StatusFound, nil)
+			resp.Header.Set("Location", "https://api.github.com/next")
+			return resp, nil
+		})
+		_, err := download(t.Context(), transport, "https://api.github.com/start", githubMetadata, 256, nil)
+		if !errors.Is(err, errReleaseSource) || calls != 7 {
+			t.Fatalf("requests %d, err %v", calls, err)
+		}
+	})
+}
+
+func TestUpgradePartialResult(t *testing.T) {
+	for _, migrate := range []bool{true, false} {
+		var out bytes.Buffer
+		report := runtimeUpdateReport{InstalledVersion: "v1.2.3"}
+		report.displayPartialUpgrade(humanResult{&out, terminalCaps{Width: 200}}, "/test/\x1b[31m/mobterm-cli", migrate, errors.New("runtime_relay_unconfirmed"))
+		text := out.String()
+		if !strings.Contains(text, "v1.2.3") || strings.Contains(text, "\x1b") ||
+			!strings.Contains(text, "runtime_relay_unconfirmed") || !strings.Contains(text, "daemon status") ||
+			strings.Contains(text, "Integration updates were skipped") != migrate {
+			t.Fatal(text)
 		}
 	}
 }

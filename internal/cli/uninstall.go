@@ -114,12 +114,20 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 		if len(p.Blockers) > 0 {
 			return 2
 		}
+		if ctx.Err() != nil {
+			fmt.Fprintln(diag, "Preview interrupted. Review the plan again.")
+			return 1
+		}
+		cancel()
 		fmt.Fprintf(out, "Type %s to confirm the plan: ", mode)
-		line, err := bufio.NewReader(io.LimitReader(in, 64)).ReadString('\n')
-		if err != nil || strings.TrimSpace(line) != mode {
+		if !confirmTerminalUninstall(base, in, mode) {
 			fmt.Fprintln(out, "Cancelled.")
 			return 0
 		}
+		// Time spent reading the preview must not consume the execution
+		// budget. Recheck the frozen digest under the installation lock.
+		ctx, cancel = context.WithTimeout(base, 60*time.Second)
+		defer cancel()
 		q.Confirm = true
 		q.Digest = p.Digest
 	}
@@ -133,6 +141,23 @@ func runUninstall(s Store, args []string, in io.Reader, out, diag io.Writer) int
 	}
 	return 1
 }
+
+func confirmTerminalUninstall(ctx context.Context, in io.Reader, mode string) bool {
+	// A terminal read can stay blocked after SIGINT is caught. Cancellation
+	// exits the command without waiting for another line or using late input.
+	answer := make(chan bool, 1)
+	go func() {
+		line, err := bufio.NewReader(io.LimitReader(in, 64)).ReadString('\n')
+		answer <- err == nil && strings.TrimSpace(line) == mode
+	}()
+	select {
+	case ok := <-answer:
+		return ok && ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 	if asJSON {
 		printJSON(out, p)
@@ -159,6 +184,9 @@ func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 	if len(p.Blockers) > 0 {
 		fmt.Fprintln(out, "Resolve the listed items, then preview again. For unmanaged installs, follow the manual uninstall guide.")
 	}
+	if p.State == "partial" && !p.retainedInstallation() && notificationUUID.MatchString(p.Operation) {
+		fmt.Fprintf(out, "Preview remaining work with mobterm-cli uninstall --resume %s --dry-run\n", p.Operation)
+	}
 }
 
 func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfirm) uninstallPlan {
@@ -175,6 +203,9 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 	}
 	if !q.valid() {
 		return reject("blocked", "invalid_confirmation")
+	}
+	if ctx.Err() != nil {
+		return reject("blocked", "cancelled")
 	}
 	if len(p.Blockers) > 0 {
 		return reject("blocked", "")
@@ -263,6 +294,9 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 		if err != nil {
 			return reject("blocked", "runtime_capability_not_authorized")
 		}
+	}
+	if ctx.Err() != nil {
+		return reject("blocked", "cancelled")
 	}
 	if p.purge == nil {
 		// Installer checks this marker while holding the same directory lock.

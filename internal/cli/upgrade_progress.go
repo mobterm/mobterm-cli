@@ -76,7 +76,7 @@ func (p *upgradeProgress) begin(stage, short string) {
 func (p *upgradeProgress) startBody(total int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.body, p.total = true, total
+	p.body, p.read, p.total = true, 0, total
 }
 
 func (p *upgradeProgress) Write(b []byte) (int, error) {
@@ -198,4 +198,15 @@ func (p *upgradeProgress) frame(width int, unicode bool, elapsed time.Duration) 
 		}
 	}
 	return p.short[:min(width, len(p.short))]
+}
+
+// The binary can already be on disk even though its registration or
+// Runtime recovery failed. Never prompt a blind repeat of the replacement.
+func (r runtimeUpdateReport) displayPartialUpgrade(h humanResult, dest string, withIntegrations bool, err error) {
+	h.line("warning", "Replaced mobterm-cli with "+terminalText(r.InstalledVersion)+" at "+terminalText(dest)+".")
+	h.line("error", "Post-install checks failed. "+terminalText(strings.ReplaceAll(commandErrorText(err), "\n", ", ")))
+	if withIntegrations {
+		h.line("warning", "Integration updates were skipped.")
+	}
+	h.line("hint", "Check the installed version and run mobterm-cli daemon status --origin HTTPS_ORIGIN --json for each affected origin before retrying.")
 }

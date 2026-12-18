@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -74,17 +76,41 @@ func secondaryReleaseRateLimit(resp *http.Response, endpoint *url.URL) bool {
 }
 
 func download(ctx context.Context, transport http.RoundTripper, raw, media string, limit int64, progress *upgradeProgress) ([]byte, error) {
+	// Retry only a transient GET, starting at the original trusted URL.
+	// Both attempts and their redirects share a single download deadline.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	redirects := 0
+	data, retry, err := downloadAttempt(ctx, transport, raw, media, limit, progress, &redirects)
+	if !retry {
+		return data, err
+	}
+	if !sleepRuntime(ctx, time.Second) {
+		return nil, ctx.Err()
+	}
+	data, _, err = downloadAttempt(ctx, transport, raw, media, limit, progress, &redirects)
+	return data, err
+}
+
+func transientReleaseRead(err error) bool {
+	var network net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EPIPE) || errors.As(err, &network) && network.Timeout()
+}
+
+func downloadAttempt(ctx context.Context, transport http.RoundTripper, raw, media string, limit int64, progress *upgradeProgress, redirects *int) ([]byte, bool, error) {
 	r, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if e != nil || !trustedReleaseURL(r.URL, media) {
-		return nil, errReleaseSource
+		return nil, false, errReleaseSource
 	}
 	r.Header.Set("Accept", media)
 	endpoint := r.URL
 	c := &http.Client{
-		Timeout:   30 * time.Second,
 		Transport: transport,
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) > 5 || !trustedReleaseURL(next.URL, media) {
+		CheckRedirect: func(next *http.Request, _ []*http.Request) error {
+			*redirects++
+			if *redirects > 5 || !trustedReleaseURL(next.URL, media) {
 				return errReleaseSource
 			}
 			endpoint = next.URL
@@ -94,22 +120,25 @@ func download(ctx context.Context, transport http.RoundTripper, raw, media strin
 	resp, e := c.Do(r)
 	if e != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 		if errors.Is(e, errReleaseSource) {
-			return nil, errReleaseSource
+			return nil, false, errReleaseSource
 		}
-		return nil, errors.New("release download failed")
+		return nil, transientReleaseRead(e), errors.New("release download failed")
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, errReleaseNotFound
+		return nil, false, errReleaseNotFound
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden &&
 		(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" || secondaryReleaseRateLimit(resp, endpoint)):
-		return nil, errors.New("GitHub rate limit reached; retry later")
+		return nil, false, errors.New("GitHub rate limit reached; retry later")
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("release download HTTP %d", resp.StatusCode)
+		retry := resp.Header.Get("Retry-After") == "" && (resp.StatusCode == http.StatusRequestTimeout ||
+			resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable ||
+			resp.StatusCode == http.StatusGatewayTimeout)
+		return nil, retry, fmt.Errorf("release download HTTP %d", resp.StatusCode)
 	}
 	body := io.LimitReader(resp.Body, limit+1)
 	if progress != nil && progress.mode != "never" {
@@ -119,14 +148,14 @@ func download(ctx context.Context, transport http.RoundTripper, raw, media strin
 	b, e := io.ReadAll(body)
 	if e != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
-		return nil, errors.New("release download interrupted")
+		return nil, resp.Header.Get("Retry-After") == "" && transientReleaseRead(e), errors.New("release download interrupted")
 	}
 	if int64(len(b)) > limit {
-		return nil, errors.New("release asset exceeds limit")
+		return nil, false, errors.New("release asset exceeds limit")
 	}
-	return b, nil
+	return b, false, nil
 }
 
 func extractBinary(archive []byte) ([]byte, error) { return extractInstallPackage(archive, "", nil) }

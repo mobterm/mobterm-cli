@@ -86,6 +86,9 @@ default command returns that version, `upgraded: false` and exit 0.
 `--with-integrations` still runs the requested integration checks and
 updates. Check the exit code as well. A failed latest lookup has an empty
 `version`, and a runtime recovery failure can occur after replacement.
+In this case interactive output identifies the replacement version and path.
+Check `daemon status` for each affected origin before retrying. Requested
+integration updates run only after a successful upgrade or version check.
 
 On an interactive run, progress goes to stderr and the installed version and
 path go to stdout. `--progress=auto` draws a single line for slower updates.
@@ -180,7 +183,8 @@ The read-only `capabilities --json` response advertises the same persistent
 service protocol as installation status so live updates can check it before stopping a scope.
 These two operations require local arguments. They accept no stdin frame.
 
-On status, `service_level` reports `boot`, `login`, `session` (legacy service)
+On status and successful lifecycle actions (start, stop, restart, ensure,
+supervision changes and install adoption), `service_level` reports `boot`, `login`, `session` (legacy service)
 or `manual`. Optional `policy_source` records install, explicit enable, disable
 or administrator selection (`install`, `explicit`, `disabled`, `administrator`).
 An older record may omit the source. `service_reason` reports an unavailable manager or registration directory,
@@ -219,7 +223,7 @@ Checks of a running or manually stopped scope through ensure are idempotent.
 Builds advertising `runtime_supervision_protocols:[1]` accept `enable-supervision`
 and `disable-supervision` with the same scope, operation and generation checks.
 The read-only `capabilities --json` also reports `runtime_supervision_backend` without initializing a scope. After a mode change, read status again. Optional fields include `supervision_mode`
-(`detached` or `user_session`), `supervision_backend` on status (`systemd`, `launchd`
+(`detached` or `user_session`), `supervision_backend` on status and lifecycle actions (`systemd`, `launchd`
 or `unavailable`), local `health`, `relay_reason`, `recovery_count`, `last_recovery_at`
 and `cooldown_until` (Unix seconds). Between supervised attempts, status reports
 `state=starting` with `health=recovering` when the session manager confirms the

@@ -213,6 +213,11 @@ func TestRuntimeLifecycleProcesses(t *testing.T) {
 	if err != nil || restarted.ManualStop || restarted.Epoch == epoch {
 		t.Fatal(restarted, err)
 	}
+	for _, result := range []runtimeStatus{stopped, again, suppressed, restarted} {
+		if result.ServiceLevel != "manual" || result.SupervisionBackend == "" || result.SupervisionBackend != now.SupervisionBackend {
+			t.Fatalf("inconsistent service receipt for %s: %+v", result.State, result)
+		}
+	}
 	if staleResult, err := manageRuntime(t.Context(), s, "stop", stop, false); err == nil {
 		t.Fatal(staleResult)
 	}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -417,10 +418,21 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 	if unresponsive && op != "status" && op != "stop" && op != "disable-supervision" && !(op == "restart" && r.ServiceToken != "") && op != "revoke" {
 		return result, err
 	}
+	// Keep action receipts and idempotent responses consistent with status.
+	// Reuse the manager probe for policy decisions, but inspect registration
+	// against the final record after starting or retiring a service.
+	probeBackend := sync.OnceValue(func() string { return runtimeSupervisionBackend(ctx) })
+	withService := func(status runtimeStatus) runtimeStatus {
+		switch op {
+		case "status", "adopt-install", "start", "stop", "restart", "ensure", "enable-supervision", "disable-supervision":
+			setRuntimeServiceLevel(ctx, s, key, r, &status)
+			status.SupervisionBackend = probeBackend()
+		}
+		return status
+	}
 	result = runtimeProjection(ctx, s, key, r, live, unresponsive)
 	if op == "status" || op == "adopt-install" {
-		setRuntimeServiceLevel(ctx, s, key, r, &result)
-		result.SupervisionBackend = runtimeSupervisionBackend(ctx)
+		result = withService(result)
 		if op == "status" {
 			return result, nil
 		}
@@ -481,12 +493,12 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 				return runtimeStatus{}, err
 			}
 			live, err = observeRuntime(s, key, r)
-			return runtimeProjection(ctx, s, key, r, live, err != nil), nil
+			return withService(runtimeProjection(ctx, s, key, r, live, err != nil)), nil
 		}
-		return addRuntimeEnrollment(result, r, op, q), nil
+		return withService(addRuntimeEnrollment(result, r, op, q)), nil
 	}
 	if q.RuntimeID == r.ID && op == "ensure" && (r.ManualStop || live != nil) {
-		return result, nil
+		return withService(result), nil
 	}
 	if q.RuntimeID != r.ID || q.Generation == nil || *q.Generation != r.Generation {
 		return runtimeStatus{}, errors.New("runtime_generation_changed")
@@ -519,7 +531,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		op == "enable-supervision" && r.SupervisionRevision == "" ||
 		op == "disable-supervision" && r.SupervisionRevision != ""
 	if op == "enable-supervision" {
-		backend := runtimeSupervisionBackend(ctx)
+		backend := probeBackend()
 		if backend == "unavailable" || officialInstallPath(binary) && !canRegisterRuntimeService(backend) {
 			return result, errors.New("runtime_supervision_unavailable")
 		}
@@ -539,13 +551,13 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 	}
 	if op == "ensure" && r.SupervisionRevision != "" && (r.ServiceToken != "" || r.Recovery.CooldownUntil > time.Now().Unix()) {
 		// The session manager owns this attempt. An ensure must not reset its budget.
-		return result, nil
+		return withService(result), nil
 	}
 	if wantStart && r.SupervisionRevision != "" && live == nil && r.Recovery.CooldownUntil > time.Now().Unix() {
 		return result, errors.New("runtime_recovery_cooldown")
 	}
 	if wantStart && r.SupervisionRevision != "" && (live == nil || restart) && !adopt {
-		backend := runtimeSupervisionBackend(ctx)
+		backend := probeBackend()
 		if op == "start" && live == nil && r.PolicySource == "install" && r.Definition == nil {
 			// A previous installer may have committed its intent before discovering
 			// that the service directory was unavailable. Existing tokens still
@@ -669,10 +681,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		}
 	}
 	result = runtimeProjection(ctx, s, key, r, live, unresponsive)
-	if adopt {
-		setRuntimeServiceLevel(ctx, s, key, r, &result)
-	}
-	return addRuntimeEnrollment(result, r, op, q), nil
+	return withService(addRuntimeEnrollment(result, r, op, q)), nil
 }
 
 // A trusted SSH confirmation may wake the exact grant that was committed at
