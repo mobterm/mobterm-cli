@@ -223,7 +223,9 @@ capability_generation,interactions,expires_at}` with a 60-second grant.
 The existing global policy generation remains the only authorization clock.
 
 The encrypted reminder adds optional `interaction:{v:1,request_id,digest,kind,
-expires_at,unavailable_reason?}`; it never includes full questions or answers.
+expires_at,unavailable_reason?}` with no question text or answers. An optional
+[question excerpt](protocol-v2.md#question-excerpts) travels separately inside
+the same encrypted reminder. It cannot supply a response or replace inspection.
 Each reminder freezes its own hint instead of selecting the run's newest request.
 Ciphertext/APNs limits and AAD stay unchanged. Old clients ignore the optional
 hint and retain Jump to; new clients against an old API/CLI keep old functionality

@@ -177,8 +177,14 @@ func TestCodexQuestionEnrollmentAndDelivery(t *testing.T) {
 				key, _ := decode64(p.EncryptionKey, 32)
 				plain, err := authenticatePayload(key, e)
 				var payload RunPayload
-				if err != nil || json.Unmarshal(plain, &payload) != nil || payload.InstallationID != id || payload.Locator != (Locator{}) || bytes.Contains(plain, []byte("Choose one")) || bytes.Contains(plain, []byte("private/fixture")) {
+				if err != nil || json.Unmarshal(plain, &payload) != nil || payload.InstallationID != id || payload.Locator != (Locator{}) || bytes.Contains(plain, []byte("private/fixture")) {
 					t.Error("unsafe unbound envelope", err)
+				}
+				wire, _ := json.Marshal(e)
+				if bytes.Contains(wire, []byte("Choose one")) || bytes.Contains(plain, []byte("options")) ||
+					e.Kind == "needs_input" && payload.QuestionPreview != "Choose one" ||
+					e.Kind != "needs_input" && payload.QuestionPreview != "" {
+					t.Error("question excerpt missing or outside encrypted reminder")
 				}
 				switch e.Kind {
 				case "needs_input", "state":
@@ -431,6 +437,57 @@ func TestCodexQuestionRuntimeReadOnly(t *testing.T) {
 		frame.Envelope, frame.Command = d.EnvelopeDigest, "release"
 		if reply := call(capability, "send", frame); reply.OK {
 			t.Fatal("read-only event allowed a mutation")
+		}
+	}
+}
+
+func TestQuestionPreviewRequiresCurrentPairAndOriginalRequest(t *testing.T) {
+	for _, async := range []bool{true, false} {
+		s := testStore(t)
+		id, err := s.installation()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := testPair(id, "")
+		if err = s.savePair(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		a, r := questionReceipt(t, questionHook(async), &codexRuntimeSource{Installation: id, Home: "/synthetic"}, p)
+		if ok, err := registerInteractionWaitLocked(s, r, a); err != nil || !ok {
+			t.Fatal("registration failed", err)
+		}
+		db, err := loadRuns(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := db.Intents[digest(p.PairID+"\x00"+a.Occurrence)]
+		caps := RunCapabilities{V: 2, Enabled: true, Inbox: true, States: true, CodexQuestions: true}
+		preview := func(payload RunPayload) string { return notificationQuestionPreview(s, p, caps, payload) }
+		if intent.Payload.QuestionPreview != "" || preview(intent.Payload) != "Choose one" {
+			t.Fatal("missing or persisted prompt")
+		}
+		for _, change := range []func(*RunPayload){
+			func(x *RunPayload) { x.Interaction = nil },
+			func(x *RunPayload) { x.Interaction.Digest = digest("other") },
+			func(x *RunPayload) { x.Interaction.ExpiresAt-- },
+			func(x *RunPayload) { x.Agent = "pi" },
+			func(x *RunPayload) { x.RunID = "other" },
+			func(x *RunPayload) { x.SessionID = "other" },
+			func(x *RunPayload) { x.State = "waiting_approval" },
+		} {
+			bad, h := intent.Payload, *a.Interaction
+			bad.Interaction = &h
+			change(&bad)
+			if preview(bad) != "" {
+				t.Fatal("prompt leaked into a different request")
+			}
+		}
+		row := localAccess{Operation: randomID(), Binding: accessBinding(p), Revision: 1}
+		if err = s.writeJSON(accessFile, accessRows{p.PairID: row}); err != nil {
+			t.Fatal(err)
+		}
+		if preview(intent.Payload) != "" {
+			t.Fatal("disabled access still disclosed prompt")
 		}
 	}
 }

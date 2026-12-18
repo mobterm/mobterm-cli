@@ -333,3 +333,30 @@ func TestOpenCodeDenyScopeBoundToServerAndNativeRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationQuestionPromptExcludesOptionsAndNonQuestions(t *testing.T) {
+	claude, err := claudeQuestionSpec(json.RawMessage(`{"questions":[{"question":"选择哪个版本？","header":"Private header","options":[{"label":"One","description":"Private option"},{"label":"Two","description":"Other option"}],"multiSelect":false}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude.Agent = "claude"
+	form, err := openCodeFormSpec(json.RawMessage(`{"id":"frm_question","sessionID":"session","metadata":{"kind":"question"},"fields":[{"key":"id","type":"string","title":"Choose a version?","default":"Private default"}]}`), "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	form.Agent = "opencode"
+	if questionPrompt(claude) != "选择哪个版本？" || questionPrompt(form) != "Choose a version?" {
+		t.Fatal("expected just the first question")
+	}
+	form.NativeMetadata = nil
+	claude.Kind = "planApproval"
+	for _, other := range []InteractionSpec{form, claude,
+		{Agent: "pi", Kind: "question", Title: "Private prompt"},
+		{Agent: "codex", Kind: "approval", Message: "Private command", ToolInput: json.RawMessage(`{"questions":[{"question":"Private"}]}`)},
+		{Agent: "claude", Kind: "elicitation", Message: "Private URL"},
+	} {
+		if questionPrompt(other) != "" {
+			t.Fatal("non-question exposed a preview")
+		}
+	}
+}

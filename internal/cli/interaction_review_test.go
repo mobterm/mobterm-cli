@@ -449,3 +449,39 @@ func TestOpenCodeConcurrentPermissionAfterFrozenDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationQuestionPreviewUsesGrantedNativeQuestion(t *testing.T) {
+	for _, agent := range []string{"claude", "opencode"} {
+		t.Run(agent, func(t *testing.T) {
+			s, api, pair, locator, notices := reviewInteractionSetup(t)
+			policy := InteractionPolicy{pair.PairID: {"claude": {"question": 3}, "opencode": {"form": 3}}}
+			if err := s.writeJSON("interaction-policy-v1.json", policy); err != nil {
+				t.Fatal(err)
+			}
+			var spec InteractionSpec
+			var err error
+			if agent == "claude" {
+				spec, err = claudeQuestionSpec(json.RawMessage(`{"questions":[{"question":"Choose version?","header":"Private","options":[{"label":"One"},{"label":"Two"}]}]}`))
+			} else {
+				spec, err = openCodeFormSpec(json.RawMessage(`{"id":"frm_example","sessionID":"session","metadata":{"kind":"question"},"fields":[{"key":"q","type":"string","title":"Choose version?","default":"Private"}]}`), "session")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			ctx, waitSenders := withInteractionSenders(ctx)
+			done := make(chan error, 1)
+			defer func() { cancel(); <-done; waitSenders() }()
+			go func() {
+				activity := Activity{Agent: agent, Session: "session", Run: "turn", Instance: "runtime", State: "waiting_input", Reminder: "needs_input", Occurrence: "observed"}
+				_, e := interactionNativeWait(ctx, s, api, locator, activity, spec)
+				done <- e
+				close(done)
+			}()
+			notice := reviewNotice(t, notices, done)
+			if notice.QuestionPreview != "Choose version?" || notice.Summary != "" || notice.Interaction == nil {
+				t.Fatal("expected only a native question prompt in encrypted preview")
+			}
+		})
+	}
+}

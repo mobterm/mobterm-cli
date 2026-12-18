@@ -951,8 +951,10 @@ ignores extension flags; an old API still provides generic ungrouped notificatio
 but cannot guarantee NSE spool/preview invocation. The NSE decrypts details on the device.
 Agent preview can include a separately permitted local connection name.
 [Message excerpts](security.md#message-summaries-and-preview-consent) have
-an independent, default-off preview setting. A processing-time locked key, missing group, timeout or
-error falls back to original safe content while retaining the system thread ID.
+an independent preview setting. When permitted, a locked extension may
+use its separate key after first unlock to display only the excerpt and
+generic event type. Missing keys, unavailable storage, timeout or error
+fall back to original safe content while retaining the system thread ID.
 
 Optional grouping requires no CLI update, re-pairing or coordinated upgrade.
 New App settings work with an old API; system grouping requires an API that

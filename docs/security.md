@@ -189,10 +189,13 @@ separate private files; outbox metadata retains only the local archive reference
 size, content digest and exact envelope binding; logs and additional APNs/userInfo/spool fields contain
 no plaintext summary. Same-event re-entry and retries reuse the original envelope.
 
-App records show the original authenticated event's summary independently of a
-later run snapshot. System notification summary preview requires its own local,
-default-off permission; an existing Agent/connection-name preview preference is
-not consent to response text. The extension also checks the current pair,
+App records show the original authenticated event's excerpt independently of
+later run snapshots. Some requests include an encrypted
+[question excerpt](protocol-v2.md#question-excerpts) under the same bounds.
+The current App defaults to showing message excerpts, preserves an explicit
+choice and follows system preview settings. Agent and connection-name
+visibility have separate controls. A locked extension can show permitted
+excerpts after first unlock without adding Agent, tool or connection names. The extension also checks the current pair,
 installation, keys, validity, system previews and publication revision. Turning
 summary preview off retracts delivered detailed notifications which actually
 contained a summary, respecting revision races; it does not delete App history,
@@ -245,7 +248,7 @@ without opening it. Blocking reminders require a current native wait and
 never authorize input. Only an accepted async request may enter the
 [existing gated follow-up path](native-interactions.md#original-tui-paths)
 on the original socket. A decoder registration grants neither remote access
-nor permission to send. The encrypted hint carries no question text or answers.
+nor permission to send. The hint contains no request text. Only a short first question can travel in the separate encrypted preview field. Answers never enter the preview.
 A push already handed off cannot be withdrawn by the host.
 
 ## Navigation on a visible notice

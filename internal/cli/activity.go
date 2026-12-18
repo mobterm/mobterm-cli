@@ -748,7 +748,13 @@ func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent,
 		intent.Payload.Source = &source
 		intent.Payload = fitRunDisplayBudget(intent.Payload)
 	}
-	e, err := sealRun(raw, Envelope{V: 2, PairID: p.PairID, EventID: digest(intent.Occurrence + "\x00" + p.PairID), Kind: intent.Kind, StreamID: intent.Payload.StreamID, Revision: intent.Payload.Revision, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: intent.ExpiresAt}, intent.Payload, nil)
+	// Only the sealed reminder carries the prompt excerpt. Never copy it to
+	// the run store, the outbox's hint, a state update or a different Pair.
+	wire := intent.Payload
+	if intent.Kind == "needs_input" {
+		wire.QuestionPreview = notificationQuestionPreview(s, p, c, wire)
+	}
+	e, err := sealRun(raw, Envelope{V: 2, PairID: p.PairID, EventID: digest(intent.Occurrence + "\x00" + p.PairID), Kind: intent.Kind, StreamID: intent.Payload.StreamID, Revision: intent.Payload.Revision, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: intent.ExpiresAt}, wire, nil)
 	if err != nil {
 		return intent, err
 	}

@@ -26,6 +26,7 @@ type ApprovalHint struct {
 type RunPayload struct {
 	Source          *noticeSource    `json:"source,omitempty"`
 	Summary         string           `json:"summary,omitempty"`
+	QuestionPreview string           `json:"question_preview,omitempty"`
 	Interaction     *InteractionHint `json:"interaction,omitempty"`
 	ActiveToolCount int              `json:"active_tool_count"`
 	ToolsTruncated  bool             `json:"tools_truncated"`
@@ -87,6 +88,11 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 		return e, errors.New("invalid_nonce")
 	}
 	p.Summary = cleanMessageSummary(p.Summary)
+	if e.Kind != "needs_input" || p.State != "waiting_input" || p.Interaction == nil || p.Approval != nil || p.Summary != "" {
+		p.QuestionPreview = ""
+	} else {
+		p.QuestionPreview = cleanMessageSummary(p.QuestionPreview)
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return e, err
@@ -110,6 +116,10 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 			if _, err = rand.Read(nonce); err != nil {
 				return e, err
 			}
+		}
+		if p.QuestionPreview != "" {
+			p.QuestionPreview = truncateMessageSummary(p.QuestionPreview, len([]rune(p.QuestionPreview))/2, 512)
+			continue
 		}
 		if p.Summary != "" {
 			p.Summary = truncateMessageSummary(p.Summary, len([]rune(p.Summary))/2, 512)

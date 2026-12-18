@@ -46,8 +46,9 @@ missing states/inbox support suppresses this representation without a v1 retry.
 
 The encrypted run uses `installation_id` with no locator, `source`, `agent:codex`,
 `state:waiting_input` and an [interaction hint](interaction-v1.md). The outer
-kind remains `needs_input` or its policy-reduced `state`. There is no summary,
-approval, terminal destination or append grant. The event expires with its
+kind remains `needs_input` or its policy-reduced `state`. There is no reply
+`summary`, approval, terminal destination or append grant. An encrypted
+`needs_input` may include a [question excerpt](#question-excerpts). The event expires with its
 request, within 300 seconds. A synchronous `question` always has the read-only
 reason `codex_tui_attach_only_unavailable` or `complete_context_exceeds_limit`.
 An accepted async call uses `followupMessage`. Each native call gets a separate
@@ -147,7 +148,7 @@ purposes get independent nonces. A reminder itself supplies the recoverable
 latest snapshot, so the CLI does not send another snapshot at that revision.
 
 Plaintext is `{v:2,locator?,installation_id?,source?,agent,session_id,run_id,stream_id,revision,state,
-occurred_at,tools,active_tool_count,tools_truncated,approval?,interaction?,summary?}`. `locator` is the
+occurred_at,tools,active_tool_count,tools_truncated,approval?,interaction?,summary?,question_preview?}`. `locator` is the
 existing strong locator. A verified Codex shared-daemon completion with no current terminal binding omits `locator` and carries the Pair installation ID in `installation_id` instead. Its `source` includes an opaque Pair-scoped logical session and integer run order. For shared-daemon completions, the host serializes the native current-turn confirmation and durable order assignment for the same logical session. A delayed callback first seen after a newer completion cannot claim a higher order. Per-Pair policy still determines which admitted completions advance that Pair’s visible head. The wire never includes the native store path, runtime socket or peer PID. This representation requires v2 inbox negotiation. It also applies when policy reduces the completion to state; it carries neither request nor approval authority. The CLI will not manufacture a v1 target if v2 is disabled. Agent is codex/claude/opencode/pi. State is starting,
 running, tool_pending, tool_running, waiting_input, waiting_approval,
 turn_completed, failed or interrupted. `occurred_at` is Unix seconds. Session,
@@ -420,6 +421,27 @@ request. The optional hint contains no question/answer body. Legacy clients may
 ignore it. Envelope/AAD/ciphertext/APNs limits do not change. Old approval and new
 interaction hints must not create two actionable authorities for one request.
 
+## Question excerpts
+
+The optional top-level `question_preview` in a v2 `needs_input` plaintext
+contains a bounded excerpt from the first native question. The only sources
+are Codex `request_user_input` and accepted `request_user_input_async`, Claude
+Code `AskUserQuestion`, and the first visible prompt of an OpenCode form
+explicitly identified as a question. Pi extension dialogs do not supply a
+trusted question field. The sender excludes options, descriptions, defaults,
+answers, ordinary forms, tool inputs and plan contents. It checks the original
+Pair, session, run, target, live request digest and access before encryption.
+A shared-daemon Codex read-only audience must qualify for inspection of its
+own request. This excerpt grants no inspection or response capability.
+
+The field follows the same text, size and preview limits as `summary`. It
+is omitted on v1 and state-only delivery. Only the frozen ciphertext retains
+the excerpt in the outbox. Omit optional text before dropping any required
+request or target data. Consumers use the field only for `waiting_input`
+and the matching Agent and interaction kind. Older decoders ignore it. A
+missing, invalid or oversized excerpt leaves the authenticated reminder usable.
+Full requests still require [separate inspection](interaction-v1.md).
+
 ## Attributed response summaries
 
 The optional top-level `summary` belongs to this authenticated activity/reminder,
@@ -447,8 +469,7 @@ error. There is no extra API interface, plaintext column or server summarizer.
 
 App list, detail and permitted system preview show event status plus this
 message's plain-text excerpt. Latest reported run state remains a separate detail;
-completion means “this response ended”. System summary consent is independent,
-local and default off, including when loading an old snapshot. Marker revision 2
+completion means “this response ended”. The current App controls system previews independently of Agent and connection-name visibility. It preserves an explicit local choice and defaults to showing excerpts subject to system settings. Marker revision 2
 records only actually displayed details, so consent withdrawal can retract the
 matching delivered notification without changing history, unread state or grants.
 

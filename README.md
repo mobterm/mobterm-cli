@@ -77,7 +77,7 @@ Agent as usual. A supported phone can reply to a verified completion in a
 plain shell as well as in tmux or Herdr. On an earlier Claude installation,
 reinstall its integration to enable automatic loading on the next launch.
 
-MobTerm encrypts a bounded response excerpt for the phone. When available,
+MobTerm encrypts short excerpts of replies and [supported questions](docs/protocol-v2.md#question-excerpts) for the phone. When available,
 the full reply stays on the host for authorized reading over SSH or in encrypted pages through the Remote Runtime. Quick
 Command output also stays out of notification payloads.
 [Security and privacy](docs/security.md) describes the data and trust boundaries.
