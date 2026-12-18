@@ -56,6 +56,11 @@ func newOwnedAPI() (API, func()) {
 	return API{&http.Client{Transport: transport, Timeout: apiRequestTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("redirect refused") }}}, closeIdle
 }
 func (a API) request(ctx context.Context, p Pair, method, path string, body any) (result map[string]any, requestErr error) {
+	if recovery := localAgentRecovery(ctx); recovery != nil {
+		if err := recovery.checkPair(p); err != nil {
+			return nil, err
+		}
+	}
 	// Keep the last second of a finite command budget for durable result commits.
 	deadline := time.Now().Add(apiRequestTimeout)
 	if end, ok := ctx.Deadline(); ok {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -275,24 +276,47 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 	if !ok || !g.requiresFreshGrant() {
 		return nil
 	}
-	r, err := readRuntimeRecord(s, g.Key)
-	if err != nil {
-		return errors.New("runtime_cloud_grant_unconfirmed")
-	}
-	checkedAt := time.Now()
 	g.CloudChecked = time.Time{}
-	check, cancel := context.WithTimeout(ctx, runtimeGrantWindow)
-	defer cancel()
-	grant, err := readRuntimeCloudGrant(check, api, r, g.Pair.PairID, g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send")
-	if err != nil || grant.RuntimeID != g.Envelope.RuntimeID || grant.InstallationID != g.Envelope.InstallationID ||
-		grant.CredentialGeneration != g.Envelope.CredentialGeneration || grant.GrantGeneration != g.Envelope.GrantGeneration ||
-		!slices.Contains(grant.Capabilities, g.Capability) {
-		return errors.New("runtime_cloud_grant_unconfirmed")
+	delivery := g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send"
+	for attempt := 0; ; attempt++ {
+		r, err := readRuntimeRecord(s, g.Key)
+		if err != nil {
+			return errors.New("runtime_cloud_grant_unconfirmed")
+		}
+		// Only a new GET may establish a new snapshot. Charge all network
+		// time against its two seconds and retain the outer operation deadline.
+		checkedAt := time.Now()
+		check, cancel := context.WithDeadline(ctx, checkedAt.Add(runtimeGrantWindow))
+		grant, err := readRuntimeCloudGrant(check, api, r, g.Pair.PairID, delivery)
+		cancel()
+		if err == nil {
+			if grant.RuntimeID != g.Envelope.RuntimeID || grant.InstallationID != g.Envelope.InstallationID ||
+				grant.CredentialGeneration != g.Envelope.CredentialGeneration || grant.GrantGeneration != g.Envelope.GrantGeneration ||
+				!slices.Contains(grant.Capabilities, g.Capability) {
+				return errors.New("runtime_cloud_grant_unconfirmed")
+			}
+			if ctx.Err() == nil && time.Since(checkedAt) < runtimeGrantWindow {
+				g.CloudChecked = checkedAt
+				return nil
+			}
+			err = &runtimeReadFailure{code: "runtime_api_unavailable"}
+		}
+		var transient *runtimeReadFailure
+		if !errors.As(err, &transient) || transient.opaqueAuth {
+			return errors.New("runtime_cloud_grant_unconfirmed")
+		}
+		// Never re-enter the handler, reissue a mutation, or wait past a
+		// short request budget. A longer Retry-After rules out this retry.
+		delay := max(transient.after, 100*time.Millisecond+rand.N(150*time.Millisecond))
+		end, bounded := ctx.Deadline()
+		if attempt != 0 || delay > runtimeGrantWindow || bounded && time.Until(end) < delay+250*time.Millisecond ||
+			!sleepRuntime(ctx, delay) {
+			return errors.New("runtime_cloud_grant_unavailable")
+		}
+		if err := runtimeBusinessLocalCheck(ctx, s); err != nil {
+			return err
+		}
 	}
-	// Charge network time against the snapshot's two-second claim budget.
-	// A slow response must not create an additional authorization lease.
-	g.CloudChecked = checkedAt
-	return nil
 }
 
 type runtimeCloudGrant struct {
@@ -311,8 +335,11 @@ func readRuntimeCloudGrant(ctx context.Context, api API, r runtimeRecord, pair s
 		url += "?purpose=notification-send"
 	}
 	raw, err := runtimeCredentialRequest(ctx, api.Client, http.MethodGet, url, r.Connector, nil)
+	if err != nil {
+		return runtimeCloudGrant{}, err
+	}
 	var grant runtimeCloudGrant
-	if err != nil || decodeQuickResultObject(raw, &grant) != nil || !grant.Enabled ||
+	if decodeQuickResultObject(raw, &grant) != nil || !grant.Enabled ||
 		grant.PairID != pair || grant.RuntimeID != r.ID || grant.InstallationID != r.Installation ||
 		grant.CredentialGeneration != r.CredentialGeneration || !validRuntimeCapabilities(grant.Capabilities) {
 		return runtimeCloudGrant{}, errors.New("runtime_cloud_grant_unconfirmed")

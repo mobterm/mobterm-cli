@@ -308,25 +308,30 @@ func TestResolvedRequestPreservesOtherWaitsAndTools(t *testing.T) {
 }
 
 func TestCapabilitiesRetryAfterPersistsAcrossCalls(t *testing.T) {
-	s := testStore(t)
-	id, _ := s.installation()
-	p := testPair(id, "")
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.Header().Set("Retry-After", "60")
-		w.WriteHeader(429)
-		printJSON(w, map[string]any{"error": "rate_limited"})
-	}))
-	defer server.Close()
-	p.APIURL = server.URL
-	for i := 0; i < 3; i++ {
-		if _, err := cachedRunCapabilities(context.Background(), s, API{server.Client()}, p); err == nil {
-			t.Fatal("429 hidden")
-		}
-	}
-	if requests != 1 {
-		t.Fatal("Retry-After not persisted", requests)
+	for _, status := range []int{429, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			s := testStore(t)
+			id, _ := s.installation()
+			p := testPair(id, "")
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(status)
+				printJSON(w, map[string]any{"error": "try_later"})
+			}))
+			defer server.Close()
+			p.APIURL = server.URL
+			for range 3 {
+				_, err := cachedRunCapabilities(t.Context(), s, API{server.Client()}, p)
+				if ae, ok := err.(*APIError); !ok || ae.Status != status || ae.RetryAfter <= 0 {
+					t.Fatal("retry status lost", err)
+				}
+			}
+			if requests.Load() != 1 {
+				t.Fatal("Retry-After not persisted", requests.Load())
+			}
+		})
 	}
 }
 

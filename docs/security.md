@@ -103,6 +103,11 @@ event within the command budget, sharing that limit across fresh sending and
 recovery. Jittered backoff respects Retry-After and cancellation and waits outside
 store locks. Short observation callers remain single-attempt. Later events or
 explicit flush can recover up to 32 due deliveries, with at most four requests at once.
+A running Runtime can retry locally admitted Agent events for active Pairs
+in its installation and API origin. Each request rechecks the current Pair,
+Runtime epoch and stop state. It uses the original notification sender
+credential and native eligibility checks. It never invokes a remote
+management operation, executes a command or resubmits a reply or decision.
 A delivery reserves at most 12 POST attempts across calls. Durable owner leases
 and exact-envelope reuse protect concurrent hook/flush operations. Per-event
 service handoff ends local POST recovery; receipt refresh only performs GETs. Interactive test/status expose failures instead of

@@ -615,7 +615,7 @@ The local retry cache contains ciphertext and a locator digest, never hook conte
 Same pair/source identity keeps nonce, expiry and ciphertext identical across
 re-entry. Expired entries are rejected and retained as tombstones for another day.
 The bounded cache holds 512 entries; saturation fails visibly to stderr while
-allowing the Agent to continue. No daemon or scheduled retry is started. Cross-system
+allowing the Agent to continue. The Hook itself starts no daemon. Cross-system
 delivery is not exactly-once.
 
 ## Request protection and daily admission budgets
@@ -800,8 +800,17 @@ locks, honor cancellation, and only wait when at least five seconds remain after
 the delay. Other callers retain single-attempt behavior. Subsequent invocations
 or explicit flush recover remaining persisted work. Flush selects
 at most 32 records with at most 4 concurrent requests and pair round-robin.
-The v1 notify/outbox path installs no daemon, cron or listener and does not wake
-an idle host. Current native observation/approval paths may launch a short-lived
+The v1 notify/outbox path installs no daemon, cron or listener.
+A running Runtime also checks locally admitted Agent events at startup,
+after relay connections and at 30-second intervals. It uses the same
+per-event due time, lease, attempt ceiling and handoff rules. A pass
+handles up to 32 due events across active Pairs for the same installation
+and HTTPS origin, with up to four concurrent requests. No relay connection
+is required. Manual test sends are excluded, and QuickCommand completion
+recovery remains separate. The `waiting_for` field retains its original
+fallback value for clients that do not know the Runtime's status.
+
+Current native observation/approval paths may launch a short-lived
 `activity dispatch` child: 12 seconds total, at most 5 seconds of network draining,
 one active and at most one pending successor per config root, no child spawning
 another child. See [the dispatcher contract](compatibility.md#codex-approval-and-observation-dispatch).

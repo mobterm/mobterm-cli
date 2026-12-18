@@ -80,6 +80,12 @@ two-second grant window and connector recovery after Pair removal. The
 delivery checks use a virtual clock and local HTTP fixtures to simulate
 revocation during a receipt query or before reading the queue summary.
 
+Run `go test -race ./internal/cli -run '^TestRuntime(Reconnect|Heartbeat|EnrollmentBeforeBinding|BusinessGrantReadRecovery)' -count=1`
+to check a silent connection loss followed by a half-open socket conflict,
+network return, server cooldowns, opaque gateway denials and the two-second
+grant window. The virtual clock and in-memory WebSocket peer exercise the
+retry sequence without changing the machine's network settings.
+
 `TestRuntimeSupervisedChildCrashFreezeAndFences` freezes a verified child
 and holds the configuration lock throughout a status query. The existing
 scope must report unresponsive IPC while that lock is still held.

@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -86,10 +88,14 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 					return client, nil
 				}}
 				defer transport.CloseIdleConnections()
-				health := &runtimeRelayHealth{}
+				wake := make(chan struct{}, 1)
+				health := &runtimeRelayHealth{deliveryWake: wake}
 				client := &http.Client{Transport: transport}
 				r := runtimeRecord{APIURL: "https://relay.invalid", ID: newRuntimeUUID(), Connector: randomID()}
 				runtimePresenceConnectionWithAPI(ctx, Store{}, "", r, client, nil, health, API{client})
+				if len(wake) != 1 {
+					t.Fatal("successful upgrade did not wake pending deliveries")
+				}
 				want := 75 * time.Second
 				if tc.negotiated {
 					want = 68 * time.Second
@@ -102,6 +108,66 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 	}
 }
 
+func TestRuntimeReconnectLostHeartbeatAndHalfOpenSocket(t *testing.T) {
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		start := time.Now()
+		var calls atomic.Int32
+		wake := make(chan struct{}, 1)
+		health := &runtimeRelayHealth{deliveryWake: wake}
+		server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			n := calls.Add(1)
+			if n == 2 {
+				if delay := time.Since(start); delay < 38500*time.Millisecond || delay > 39*time.Second {
+					t.Error("unexpected first reconnect time", delay)
+				}
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(409)
+				return
+			}
+			if n == 3 {
+				if delay := time.Since(start); delay < 43500*time.Millisecond || delay > 44*time.Second {
+					t.Error("unexpected second reconnect time", delay)
+				}
+			}
+			w.Header().Set("X-Mobterm-Heartbeat", "1")
+			ws, err := websocket.Accept(w, req, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.CloseNow()
+			if _, b, err := ws.Read(ctx); err != nil || string(b) != `{"type":"ping"}` || health.Reason() != "connected" {
+				t.Error("missing negotiated heartbeat")
+			}
+			select {
+			case <-wake:
+			default:
+				t.Error("missing delivery wake")
+			}
+			if n == 1 {
+				// Blackhole the first connection without returning a close frame.
+				_, _, _ = ws.Read(ctx)
+			} else {
+				cancel()
+			}
+		})}
+		http.DefaultTransport = &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			client, peer := net.Pipe()
+			go server.Serve(&runtimePipeListener{peer})
+			return client, nil
+		}}
+		r := runtimeRecord{APIURL: "https://relay.invalid", ID: newRuntimeUUID(), Connector: randomID()}
+		runRuntimePresence(ctx, Store{}, "", r, health)
+		if calls.Load() != 3 || health.connected.Load() || ctx.Err() != context.Canceled {
+			t.Fatal("did not recover after the previous socket expired")
+		}
+	})
+}
+
 func TestRuntimeEnrollmentBeforeBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -111,6 +177,13 @@ func TestRuntimeEnrollmentBeforeBinding(t *testing.T) {
 		{"committed", 401, 1, 2},
 		{"not committed", 401, 1, 1},
 		{"confirmed", 401, 0, 1},
+		{"confirmed forbidden", 403, 0, 1},
+		{"gateway unauthorized", 401, 1, 2},
+		{"gateway forbidden", 403, 1, 2},
+		{"gateway revoked", 403, 1, 1},
+		{"gateway stopped", 403, 0, 1},
+		{"gateway probe interrupted", 403, 2, 2},
+		{"gateway probe blocked", 403, 2, 2},
 		{"wrong generation", 401, 1, 1},
 		{"capabilities changed", 401, 1, 1},
 		{"revoked during read", 401, 1, 1},
@@ -129,7 +202,9 @@ func TestRuntimeEnrollmentBeforeBinding(t *testing.T) {
 			if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "confirmed" {
+			gateway := strings.HasPrefix(tc.name, "gateway")
+			confirmed := strings.HasPrefix(tc.name, "confirmed") || gateway
+			if confirmed {
 				if _, err := manageRuntime(t.Context(), s, "confirm-enrollment", q, false); err != nil {
 					t.Fatal(err)
 				}
@@ -152,7 +227,7 @@ func TestRuntimeEnrollmentBeforeBinding(t *testing.T) {
 					switch req.URL.Path {
 					case "/runtime/v1/connect/" + r.ID:
 						dials++
-						if tc.name == "stopped during delay" {
+						if tc.name == "stopped during delay" || tc.name == "gateway stopped" {
 							time.AfterFunc(time.Second, func() {
 								stop := r
 								stop.ManualStop = true
@@ -163,15 +238,30 @@ func TestRuntimeEnrollmentBeforeBinding(t *testing.T) {
 						}
 						w.Header().Set("Retry-After", "13")
 						w.WriteHeader(tc.status)
+						if gateway && dials == 1 {
+							_, _ = w.WriteString("<html>temporarily unavailable</html>")
+						} else {
+							_, _ = w.WriteString(`{"error":"unauthorized"}`)
+						}
 					case "/runtime/v1/connect/" + r.ID + "/grants/" + p.PairID:
 						reads++
-						if time.Since(start) != 13*time.Second {
+						if time.Since(start) != 13*time.Second+time.Duration(reads-1)*33*time.Second {
 							t.Error("ignored Retry-After")
+						}
+						if reads == 1 && strings.HasPrefix(tc.name, "gateway probe") {
+							w.Header().Set("Retry-After", "33")
+							if tc.name == "gateway probe interrupted" {
+								w.WriteHeader(503)
+							} else {
+								w.WriteHeader(403)
+							}
+							return w.Result(), nil
 						}
 						grant := runtimeCloudGrant{p.PairID, r.ID, r.Installation, r.CredentialGeneration, 1, true, q.Capabilities}
 						switch tc.name {
-						case "not committed":
+						case "not committed", "gateway revoked":
 							w.WriteHeader(401)
+							_, _ = w.WriteString(`{"error":"unauthorized"}`)
 							return w.Result(), nil
 						case "wrong generation":
 							grant.GrantGeneration++
@@ -199,7 +289,7 @@ func TestRuntimeEnrollmentBeforeBinding(t *testing.T) {
 				}
 			})
 			current, err := readRuntimeRecord(s, key)
-			if err != nil || current.Grants[p.PairID].Confirmed != (tc.name == "confirmed") {
+			if err != nil || current.Grants[p.PairID].Confirmed != confirmed {
 				t.Fatal("changed host confirmation", err)
 			}
 		})
@@ -217,7 +307,7 @@ func TestRuntimeHeartbeatConflictBackoff(t *testing.T) {
 		http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
 			if calls > 0 {
 				delay := time.Since(last)
-				if calls == 9 && delay != 45*time.Second || calls != 9 && (delay < 15*time.Second || delay > 30*time.Second) {
+				if calls == 9 && delay != 45*time.Second || calls != 9 && delay != 5*time.Second {
 					t.Errorf("attempt %d waited %s", calls, delay)
 				}
 			}
@@ -227,7 +317,7 @@ func TestRuntimeHeartbeatConflictBackoff(t *testing.T) {
 				cancel()
 			}
 			w := httptest.NewRecorder()
-			w.Header().Set("Retry-After", "15")
+			w.Header().Set("Retry-After", "5")
 			if calls == 9 {
 				w.Header().Set("Retry-After", "45")
 			}
@@ -238,6 +328,72 @@ func TestRuntimeHeartbeatConflictBackoff(t *testing.T) {
 		runRuntimePresence(ctx, Store{}, "", r, &runtimeRelayHealth{})
 		if calls != 10 {
 			t.Error("stopped before previous socket was released")
+		}
+	})
+}
+
+func TestRuntimeReconnectSchedule(t *testing.T) {
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		last, calls := time.Now(), 0
+		http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+			if calls > 0 {
+				delay := time.Since(last)
+				cap := min(20*time.Second, time.Second<<(calls-1))
+				if calls == 8 {
+					if delay != 80*time.Second {
+						t.Fatalf("server delay shortened to %s", delay)
+					}
+				} else if delay < cap/2 || delay > cap {
+					t.Fatalf("attempt %d waited %s", calls, delay)
+				}
+			}
+			last = time.Now()
+			calls++
+			if calls == 10 {
+				cancel()
+			}
+			w := httptest.NewRecorder()
+			if calls == 8 {
+				w.Header().Set("Retry-After", "80")
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return w.Result(), nil
+		})
+		r := runtimeRecord{APIURL: "https://relay.invalid", ID: newRuntimeUUID(), Connector: randomID()}
+		runRuntimePresence(ctx, Store{}, "", r, &runtimeRelayHealth{})
+		if calls != 10 {
+			t.Fatal("stopped retrying after temporary errors")
+		}
+	})
+}
+
+func TestRuntimeReconnectNetworkReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		scans := 0
+		addresses := func() ([]net.Addr, error) {
+			scans++
+			addrs := []net.Addr{&net.IPNet{IP: net.IPv4(127, 0, 0, 1)}}
+			if scans >= 3 {
+				addrs = append(addrs, &net.IPNet{IP: net.IPv4(192, 0, 2, 1)})
+			}
+			return addrs, nil
+		}
+		if !waitRuntimeReconnect(t.Context(), 20*time.Second, addresses) || time.Since(start) != 4*time.Second {
+			t.Fatal("missed return of usable address")
+		}
+		start = time.Now()
+		if !waitRuntimeReconnect(t.Context(), 11*time.Second, addresses) || time.Since(start) != 11*time.Second {
+			t.Fatal("unchanged network must keep ordinary retry timer")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if waitRuntimeReconnect(ctx, 20*time.Second, addresses) {
+			t.Fatal("cancelled network wait resumed")
 		}
 	})
 }

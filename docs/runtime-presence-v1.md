@@ -31,14 +31,23 @@ challenge is still required to prove that the daemon is online.
 The initial connector upgrade can race the binding PUT. If the first dial
 returns HTTP 401 and the latest local operation is an unconfirmed enrollment,
 the daemon waits ten seconds or a longer `Retry-After`, then checks that
-Pair's enabled grant once over HTTPS. This covers a controller disconnect
+Pair's enabled grant over HTTPS. This covers a controller disconnect
 between a successful PUT and SSH confirmation. The daemon checks the local
 grant before and after the read. Matching Pair, installation, Runtime,
 credential and grant generations and capabilities allow one new dial.
 The controller still completes its original confirmation over SSH. This
 check cannot change permissions, mark an enrollment confirmed or restart
-a stopped process. A further refusal, a mismatched grant, HTTP 403 or
-HTTP 426 leaves the connector waiting for a local state change.
+a stopped process. An explicit relay rejection or a mismatched grant ends
+the pending check.
+
+On an established installation, an HTTP 401 or 403 with a JSON error from
+the relay waits for a local authorization change. HTTP 426 always waits for
+a local change. For an opaque 401 or 403, such as a gateway HTML response,
+the daemon can check an already confirmed grant over HTTPS. Only a matching
+active grant and unchanged local state permit a new dial. Recovery starts
+after ten seconds and backs off to five minutes on repeated opaque refusals.
+Transient failures of the read itself defer another check for at least
+30 seconds. All these waits honor a longer `Retry-After`.
 
 ## Connector heartbeat
 
@@ -49,12 +58,20 @@ sends the exact text frame `{"type":"ping"}` every 30 seconds and expects
 the daemon drains its workers before reconnecting. Older relays retain
 the WebSocket protocol ping every minute with a five-second timeout.
 
-After 100 seconds without a negotiated heartbeat the relay can discard a
+After 50 seconds without a negotiated heartbeat the relay can discard a
 stale socket during a route lookup or a new authenticated connection.
 While the previous connection remains live, an HTTP 409 with `Retry-After`
-limits the daemon's own backoff to 30 seconds. The server delay always
+limits the daemon's own backoff to five seconds. The server delay always
 applies as a minimum. Heartbeats only check the connection. They carry
 no Pair data, establish no authority and never replay an operation.
+
+Each dial has an eight-second budget. Ordinary network failures use
+jittered exponential backoff from 0.5–1 second to 10–20 seconds. During
+longer network waits the daemon checks local interface addresses every
+two seconds. A new usable address can wake it early. The timer covers
+recovery on the same address. No external probe runs during these waits.
+Server cooldowns and policy closes retain their own minimum delays.
+A successful upgrade also wakes the [local Agent delivery queue](protocol-v1.md#durable-delivery-ownership).
 
 ## Authentication
 

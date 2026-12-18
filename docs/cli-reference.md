@@ -140,7 +140,8 @@ For a shared-daemon Codex question, `observe` waits at most 1.5 seconds within
 its own budget for a worker acknowledgment. A blocking question is checked
 after Hook return with six bounded delays inside a four-second context.
 The optional async follow-up waiter keeps its existing 300-second deadline.
-There is no idle retry scheduler.
+Hooks do not start an idle scheduler. A running Runtime can
+[retry pending Agent notifications](usage.md) over HTTPS.
 
 The App allows 135 seconds for the SSH `setup` exchange and 150 seconds for
 the overall setup call, including opening the stream. Its separate pairing

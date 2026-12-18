@@ -373,9 +373,18 @@ credential to read `/runtime/v1/connect/:runtime/grants/:pair`. The result must
 match the current Pair, installation, runtime, credential/grant generations,
 enabled status and capability. The final local source-claim lock also rechecks
 stop intent, epoch, current Pair key and local grant, and accepts the cloud
-snapshot for at most two seconds. The original Agent policy and native checks
-still apply. Cloud revocation and native execution are not a distributed atomic
-transaction; an already accepted native action cannot be recalled.
+snapshot for at most two seconds from the start of the successful GET.
+The original Agent policy and native checks still apply. Cloud revocation
+cannot recall an already accepted native action.
+
+A transport failure, timeout, HTTP 408, 429 or 5xx can trigger one fresh
+grant GET within the original operation deadline. The host honors
+`Retry-After` and skips a retry that would require more than two seconds
+of waiting. A denial, malformed grant or generation mismatch stops the read.
+`runtime_cloud_grant_unavailable` reports a transient failure to verify
+access. `runtime_cloud_grant_unconfirmed` covers rejection and mismatches,
+and older hosts also use it for network failures. Neither result licenses
+a resend or a switch to a different transport for the action.
 
 For replies and human decisions, select a transport before claiming the immutable Decision.
 Once a send might have been submitted, use the original request/Decision for

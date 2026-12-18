@@ -461,7 +461,8 @@ Pending work remains short-lived/conditionally triggered. The original v1 path
 used one immediate POST per hook delivery. Current completion/test/explicit flush
 may retry within the [current command budget](cli-reference.md#notification-api-request-deadlines);
 short observation paths retain their own limits. Future flushes use persisted,
-bounded attempts and exact envelopes. An idle host without another event/user retry will not wake itself.
+bounded attempts and exact envelopes. An idle host needs a running Runtime
+for [automatic Agent retries](protocol-v1.md#durable-delivery-ownership).
 Once service handoff is known, only bounded GET refreshes are allowed locally.
 Seven-day tombstones protect recognizable source identities; Claude human waits
 lack upstream occurrence IDs, and arbitrary raw callback replay beyond a retained

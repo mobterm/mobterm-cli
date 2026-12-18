@@ -65,6 +65,26 @@ func rotateRuntimeConnector(ctx context.Context, s Store, key string, r *runtime
 	return nil
 }
 
+// A transport error carries only a scheduling hint. Keep URLs, credentials,
+// headers and raw errors out of both the local and encrypted diagnostics.
+type runtimeReadFailure struct {
+	code       string
+	after      time.Duration
+	opaqueAuth bool
+}
+
+func (e *runtimeReadFailure) Error() string { return e.code }
+
+// A proxy can answer an upgrade or a grant check with an HTML challenge.
+// Such a response grants nothing, but does not establish a relay rejection.
+func runtimeExplicitRefusal(body io.Reader) bool {
+	var rejection struct {
+		Error string `json:"error"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, 1024))
+	return err == nil && json.Unmarshal(raw, &rejection) == nil && rejection.Error != ""
+}
+
 func runtimeCredentialRequest(ctx context.Context, client *http.Client, method, url, token string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
@@ -76,13 +96,27 @@ func runtimeCredentialRequest(ctx context.Context, client *http.Client, method, 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if method == http.MethodGet {
+			return nil, &runtimeReadFailure{code: "runtime_api_unavailable"}
+		}
 		return nil, errors.New("runtime_api_unavailable")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if method == http.MethodGet {
+			status := resp.StatusCode
+			opaque := (status == http.StatusUnauthorized || status == http.StatusForbidden) && !runtimeExplicitRefusal(resp.Body)
+			if opaque || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 {
+				return nil, &runtimeReadFailure{code: "runtime_credential_unconfirmed", opaqueAuth: opaque,
+					after: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+			}
+		}
 		return nil, errors.New("runtime_credential_unconfirmed")
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	if err != nil && method == http.MethodGet {
+		return nil, &runtimeReadFailure{code: "runtime_receipt_invalid"}
+	}
 	if err != nil || len(raw) > 4096 {
 		return nil, errors.New("runtime_receipt_invalid")
 	}

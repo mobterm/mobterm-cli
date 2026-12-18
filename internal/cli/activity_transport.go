@@ -44,12 +44,13 @@ func cachedRunCapabilities(ctx context.Context, s Store, api API, p Pair) (RunCa
 	c, err := runCapabilities(ctx, s, api, p)
 	if err != nil {
 		var ae *APIError
-		if errors.As(err, &ae) && ae.Status == 429 && len(cache) < 128 {
+		if errors.As(err, &ae) && (ae.Status == 429 || ae.Status >= 500 && ae.RetryAfter > 0) && len(cache) < 128 {
 			delay := ae.RetryAfter
 			if delay < time.Second {
 				delay = time.Second
 			}
-			cache[key] = capabilityCacheEntry{Until: time.Now().Add(delay).Unix(), Status: 429, Code: safeCode(ae.Code)}
+			next := time.Now().Add(delay)
+			cache[key] = capabilityCacheEntry{Until: next.Add(time.Second - time.Nanosecond).Unix(), Status: ae.Status, Code: safeCode(ae.Code)}
 			if saveErr := s.writeJSON("capabilities-cache-v2.json", cache); saveErr != nil {
 				return c, saveErr
 			}
@@ -113,6 +114,10 @@ func claimStateSend(ctx context.Context, s Store, pair string) (func(time.Durati
 // cannot monopolize every subsequent short flush, and one busy Pair cannot take
 // all four positions while another Pair has a critical reminder waiting.
 func scheduleRunIntents(db *RunStore, states bool) []string {
+	return scheduleEligibleRunIntents(db, states, nil)
+}
+
+func scheduleEligibleRunIntents(db *RunStore, states bool, recovery *agentRecovery) []string {
 	phase := 0
 	if states {
 		phase = 1
@@ -120,6 +125,9 @@ func scheduleRunIntents(db *RunStore, states bool) []string {
 	groups := map[string][]string{}
 	now := time.Now().Unix()
 	for key, intent := range db.Intents {
+		if recovery != nil && !recovery.acceptsIntent(intent) {
+			continue
+		}
 		if (intent.Kind == "state") != states || states && db.NextState[intent.PairID] > now {
 			continue
 		}

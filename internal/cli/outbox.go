@@ -336,6 +336,9 @@ func enqueueBodyDelivery(ctx context.Context, s Store, p Pair, kind, identity st
 	return enqueueBoundDelivery(ctx, s, p, kind, identity, l, agent, summary, ref, body, nil, nativeSource...)
 }
 func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, nativeSource ...string) (delivery, error) {
+	return enqueueBoundDeliveryUntil(ctx, s, p, kind, identity, l, agent, summary, ref, body, reply, 0, nativeSource...)
+}
+func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, expires int64, nativeSource ...string) (delivery, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return delivery{}, err
@@ -406,7 +409,13 @@ func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity s
 	if err != nil {
 		return delivery{}, err
 	}
-	e, err := sealAgentSummary(keyBytes, Envelope{V: 1, PairID: p.PairID, EventID: eventID, Kind: kind, ExpiresAt: now + 3600}, l, nil, agent, summary)
+	if expires == 0 {
+		expires = now + 3600
+	}
+	if expires <= now {
+		return delivery{}, errors.New("source_event_expired")
+	}
+	e, err := sealAgentSummary(keyBytes, Envelope{V: 1, PairID: p.PairID, EventID: eventID, Kind: kind, ExpiresAt: expires}, l, nil, agent, summary)
 	if err != nil {
 		return delivery{}, err
 	}
@@ -518,6 +527,14 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 		}
 		if current.State != "pending" || current.Next > now || current.Lease > now {
 			return errors.New("outbox_not_due")
+		}
+		if recovery := localAgentRecovery(ctx); recovery != nil {
+			if !recovery.acceptsDelivery(*current) {
+				return errors.New("outbox_not_due")
+			}
+			if err := recovery.checkPair(recovery.pairs[current.PairID]); err != nil {
+				return err
+			}
 		}
 		if e := restoreInteractionHint(s, current); e != nil {
 			return e
@@ -811,6 +828,33 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 	if err != nil {
 		return nil, err
 	}
+	results, failure := processOutbox(ctx, s, a, records, refresh)
+	if recoveryErr != nil {
+		failure = recoveryErr
+	}
+	// The summary is a separate authorized read after the workers settle.
+	// Never let an unavailable summary hide an earlier operation failure.
+	summaryCtx, err := deliveryGrantContext(ctx, s, a)
+	var summary map[string]any
+	if err == nil {
+		summaryCtx, cancel := settlementContext(summaryCtx)
+		defer cancel()
+		summary, err = outboxSummary(summaryCtx, s, pair)
+	}
+	if err != nil {
+		if deliveryGate(ctx) == nil {
+			return nil, err
+		}
+		if failure != nil {
+			return nil, failure
+		}
+		return nil, errors.New("runtime_delivery_summary_unconfirmed")
+	}
+	return map[string]any{"v": 1, "results": results, "outbox": summary}, failure
+}
+
+// Command flushes and the Runtime use the same fair selection and claim rules.
+func processOutbox(ctx context.Context, s Store, a API, records []delivery, refresh bool) ([]map[string]any, error) {
 	queues := map[string][]delivery{}
 	now := time.Now().Unix()
 	sort.Slice(records, func(i, j int) bool { return records[i].Created < records[j].Created })
@@ -878,32 +922,12 @@ func flushOutbox(ctx context.Context, s Store, a API, pair string, refresh bool)
 	}
 	wg.Wait()
 	close(failures)
-	failure := recoveryErr
-	for e := range failures {
-		if failure == nil {
-			failure = e
-		}
+	for err := range failures {
+		return results, err
 	}
-	// The summary is a separate authorized read after the workers settle.
-	// Never let an unavailable summary hide an earlier operation failure.
-	summaryCtx, err := deliveryGrantContext(ctx, s, a)
-	var summary map[string]any
-	if err == nil {
-		summaryCtx, cancel := settlementContext(summaryCtx)
-		defer cancel()
-		summary, err = outboxSummary(summaryCtx, s, pair)
-	}
-	if err != nil {
-		if deliveryGate(ctx) == nil {
-			return nil, err
-		}
-		if failure != nil {
-			return nil, failure
-		}
-		return nil, errors.New("runtime_delivery_summary_unconfirmed")
-	}
-	return map[string]any{"v": 1, "results": results, "outbox": summary}, failure
+	return results, nil
 }
+
 func refreshDelivery(ctx context.Context, s Store, a API, d delivery) (map[string]any, error) {
 	ctx, grantErr := deliveryGrantContext(ctx, s, a)
 	if grantErr != nil {

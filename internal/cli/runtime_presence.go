@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,9 +25,10 @@ func runtimeHTTPClient() *http.Client {
 }
 
 type runtimeRelayHealth struct {
-	connected atomic.Bool
-	reason    atomic.Pointer[string]
-	deadlines [4]atomic.Pointer[time.Time]
+	deliveryWake chan<- struct{}
+	connected    atomic.Bool
+	reason       atomic.Pointer[string]
+	deadlines    [4]atomic.Pointer[time.Time]
 }
 
 func (h *runtimeRelayHealth) Reason() string {
@@ -66,18 +68,19 @@ func (h *runtimeRelayHealth) WorkHealth() string {
 }
 
 type runtimeRelayRetry struct {
-	after   time.Duration
-	refusal string
-	status  int
+	after      time.Duration
+	refusal    string
+	status     int
+	opaqueAuth bool
 }
 
-// The first dial may beat the controller's binding PUT. If the controller
-// disconnects after committing, it cannot immediately send its SSH confirmation.
-// Allow one read for this exact pending enrollment. A matching cloud grant
-// permits another dial only. Never mark the local grant confirmed here.
-func runtimeBindingCommitted(ctx context.Context, s Store, key string, r runtimeRecord, api API, after time.Duration) bool {
+// A matching grant permits a new dial only. The first dial may beat the
+// controller's binding PUT. Only that race permits a pending enrollment.
+// For opaque gateway denials require a previously confirmed local grant.
+func runtimeBindingCommitted(ctx context.Context, s Store, key string, r runtimeRecord, api API, after time.Duration, confirmed bool) bool {
 	for pairID, g := range r.Grants {
-		if g.KeyDigest == "" || g.Confirmed || g.OperationID == "" || g.OperationID != r.LastOperation || !opaqueID.MatchString(pairID) {
+		if g.KeyDigest == "" || g.Confirmed != confirmed || g.OperationID == "" ||
+			!confirmed && g.OperationID != r.LastOperation || !opaqueID.MatchString(pairID) {
 			continue
 		}
 		current := func() bool {
@@ -87,20 +90,34 @@ func runtimeBindingCommitted(ctx context.Context, s Store, key string, r runtime
 				latest.ManualStop || latest.PendingRotation != nil || latest.Connector != r.Connector ||
 				latest.CredentialGeneration != r.CredentialGeneration || latest.RelayConfirmation != r.RelayConfirmation ||
 				active.KeyDigest != g.KeyDigest || active.Generation != g.Generation || active.OperationID != g.OperationID ||
-				active.Confirmed || !slices.Equal(active.Capabilities, g.Capabilities) {
+				active.Confirmed != confirmed || !slices.Equal(active.Capabilities, g.Capabilities) {
 				return false
 			}
 			p, err := replyPair(s, pairID)
 			return err == nil && p.InstallationID == r.Installation && strings.TrimSuffix(p.APIURL, "/") == r.APIURL &&
 				g.KeyDigest == digest(p.EncryptionKey) && ctx.Err() == nil
 		}
-		if !sleepRuntime(ctx, max(after, 10*time.Second)) || !current() {
-			return false
+		for {
+			if !sleepRuntime(ctx, max(after, 10*time.Second)) {
+				return false
+			}
+			after = 0
+			if !current() {
+				break
+			}
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			grant, err := readRuntimeCloudGrant(check, api, r, pairID, false)
+			cancel()
+			if err == nil && grant.GrantGeneration == g.Generation && slices.Equal(grant.Capabilities, g.Capabilities) && current() {
+				return true
+			}
+			var transient *runtimeReadFailure
+			if !errors.As(err, &transient) || transient.opaqueAuth && !confirmed {
+				// Losing this Pair cannot revoke another Pair's connector.
+				break
+			}
+			after = max(transient.after, 30*time.Second)
 		}
-		check, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		grant, err := readRuntimeCloudGrant(check, api, r, pairID, false)
-		return err == nil && grant.GrantGeneration == g.Generation && slices.Equal(grant.Capabilities, g.Capabilities) && current()
 	}
 	return false
 }
@@ -111,6 +128,7 @@ func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecor
 	client := runtimeHTTPClient()
 	client.Transport = api.Client.Transport
 	backoff := time.Second
+	authBackoff := 10 * time.Second
 	seen := make(map[string]int64)
 	for first := true; ctx.Err() == nil; first = false {
 		reason := "reconnecting"
@@ -127,30 +145,75 @@ func runRuntimePresence(ctx context.Context, s Store, key string, r runtimeRecor
 			if err == nil && latest.Connector == r.Connector && latest.Epoch == r.Epoch &&
 				latest.CredentialGeneration == r.CredentialGeneration && latest.PendingRotation == nil {
 				health.reason.Store(&retry.refusal)
-				if first && retry.status == http.StatusUnauthorized && runtimeBindingCommitted(ctx, s, key, r, api, retry.after) {
+				if first && retry.status == http.StatusUnauthorized && runtimeBindingCommitted(ctx, s, key, r, api, retry.after, false) {
+					continue
+				}
+				if retry.opaqueAuth && runtimeBindingCommitted(ctx, s, key, latest, api, max(authBackoff, retry.after), true) {
+					authBackoff = min(5*time.Minute, 2*authBackoff)
 					continue
 				}
 				<-ctx.Done()
 				return
 			}
 		}
+		authBackoff = 10 * time.Second
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
 		// A restarted connector can meet its previous half-open socket. Keep
 		// checking for its release, always respecting the relay's Retry-After.
 		if retry.status == http.StatusConflict && retry.after > 0 {
-			backoff = min(backoff, 30*time.Second)
+			backoff = min(backoff, 5*time.Second)
 		}
 		delay := max(retry.after, backoff/2+rand.N(backoff/2))
-		if backoff >= time.Minute || retry.after >= time.Minute {
+		if retry.after >= time.Minute {
 			cooldown := "cooldown"
 			health.reason.Store(&cooldown)
 		}
-		if !sleepRuntime(ctx, delay) {
+		if retry.status == 0 && retry.after == 0 {
+			if !waitRuntimeReconnect(ctx, delay, net.InterfaceAddrs) {
+				return
+			}
+		} else if !sleepRuntime(ctx, delay) {
 			return
 		}
-		backoff = min(5*time.Minute, 2*backoff)
+		backoff = min(20*time.Second, 2*backoff)
+	}
+}
+
+// Only during a local network backoff, wake early when a usable address
+// appears. This needs no external reachability probe or long-lived watcher.
+// Recoveries without interface changes use the bounded timer.
+func waitRuntimeReconnect(ctx context.Context, delay time.Duration, addrs func() ([]net.Addr, error)) bool {
+	const interval = 2 * time.Second
+	if delay <= interval {
+		return sleepRuntime(ctx, delay)
+	}
+	end := time.Now().Add(delay)
+	var previous map[string]bool
+	for {
+		list, err := addrs()
+		if err != nil {
+			return sleepRuntime(ctx, time.Until(end))
+		}
+		current := make(map[string]bool, len(list))
+		for _, address := range list {
+			network, ok := address.(*net.IPNet)
+			if !ok || !network.IP.IsGlobalUnicast() {
+				continue
+			}
+			if previous != nil && !previous[network.String()] {
+				return ctx.Err() == nil
+			}
+			current[network.String()] = true
+		}
+		previous = current
+		if remaining := time.Until(end); remaining <= interval {
+			return sleepRuntime(ctx, remaining)
+		}
+		if !sleepRuntime(ctx, interval) {
+			return false
+		}
 	}
 }
 
@@ -167,6 +230,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			switch resp.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden:
 				retry.refusal = "authorization_required"
+				retry.opaqueAuth = !runtimeExplicitRefusal(resp.Body)
 			case http.StatusUpgradeRequired:
 				retry.refusal = "protocol_rejected"
 			}
@@ -175,6 +239,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		return runtimeRelayRetry{}
 	}
 	health.connected.Store(true)
+	select {
+	case health.deliveryWake <- struct{}{}:
+	default:
+	}
 	defer c.CloseNow()
 	c.SetReadLimit(runtimeBusinessLimit)
 	stream, cancel := context.WithCancel(ctx)

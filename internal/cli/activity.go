@@ -853,6 +853,7 @@ func flushRunIntents(ctx context.Context, s Store, api API, states bool) error {
 // A retained-only close can send the closing snapshots on its existing
 // streams without delivering any unrelated queued reminders or receipts.
 func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool, runKey, occurrence string) error {
+	recovery := localAgentRecovery(ctx)
 	unlock, err := s.lockActivity(ctx, runKey != "")
 	if err != nil {
 		return err
@@ -873,7 +874,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 		sort.Strings(keys)
 	} else if err == nil {
 		previous := db.LastPair
-		keys = scheduleRunIntents(&db, states)
+		keys = scheduleEligibleRunIntents(&db, states, recovery)
 		if db.LastPair != previous {
 			err = saveRuns(s, db)
 		}
@@ -901,6 +902,9 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			continue
 		}
 		p, ok := pairs[intent.PairID]
+		if recovery != nil && (!ok || recovery.checkPair(p) != nil) {
+			continue
+		}
 		if !ok || p.Status != "active" || intent.ExpiresAt <= time.Now().Unix() {
 			_ = removeRunIntent(ctx, s, key, intent.Occurrence)
 			continue
@@ -929,6 +933,9 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			}
 			if e != nil {
 				last = e
+				continue
+			}
+			if recovery != nil && recovery.checkPair(p) != nil {
 				continue
 			}
 			if hint := intent.Payload.Approval; hint != nil {
@@ -962,7 +969,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 					continue
 				}
 				if intent.Kind == "turn_completed" || intent.Kind == "needs_input" {
-					d, e := enqueueBoundDelivery(ctx, s, p, intent.Kind, intent.Occurrence, intent.Payload.Locator, intent.Payload.Agent, intent.Payload.Summary, intent.Body, nil, intent.Reply)
+					d, e := enqueueBoundDeliveryUntil(ctx, s, p, intent.Kind, intent.Occurrence, intent.Payload.Locator, intent.Payload.Agent, intent.Payload.Summary, intent.Body, nil, intent.Reply, intent.ExpiresAt)
 					if e != nil {
 						last = e
 						continue
@@ -994,6 +1001,12 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 				}
 				if readErr == nil && request.Digest == hint.Digest && request.Kind == hint.Kind && request.Pairs[p.PairID] > 0 && request.Pairs[p.PairID] == c.PolicyGeneration {
 					grant, grantErr := interactionCapabilities(ctx, s, api, p)
+					if recovery != nil && grantErr != nil {
+						// A failed read cannot establish that a pending interaction
+						// should be stripped from the recovered notification.
+						last = grantErr
+						continue
+					}
 					interactionAllowed = grantErr == nil && grant.Enabled && grant.PolicyGeneration == c.PolicyGeneration && grant.Interactions[request.Agent][request.Kind] && (request.State == "unavailable" || interactionNotificationValid(s, hint, p.PairID))
 				}
 				if !interactionAllowed && !(readErr == nil && request.State == "unavailable" && request.installationID() == p.InstallationID) {
@@ -1064,7 +1077,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 		}
 		last = removeRunIntent(ctx, s, key, intent.Occurrence)
 	}
-	if states && runKey == "" && last == nil {
+	if states && runKey == "" && last == nil && recovery == nil {
 		// Check the already-loaded index. An expired child wait can enqueue
 		// its closing snapshot only after existing intents got their send turn.
 		for _, run := range db.Runs {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -663,6 +664,108 @@ func TestRuntimeBusinessEnvelopeExpiryAndConflict(t *testing.T) {
 	_, result, _ = callBusinessFixture(t, fx, r, changed)
 	if result.Error != "runtime_request_conflict" {
 		t.Fatal("request ID allowed new ciphertext", result)
+	}
+}
+
+func TestRuntimeBusinessGrantReadRecovery(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, runtimeBusinessCapabilities)
+	p := fx.pairs[0]
+	e := businessRequestFixture(t, r, p, "agent.reply/v1", "send", fx.frames[0])
+	for _, tc := range []struct {
+		name      string
+		wantCalls int
+		wantError string
+	}{
+		{"timeout then fresh", 2, ""},
+		{"rate limited", 2, ""},
+		{"long cooldown", 1, "runtime_cloud_grant_unavailable"},
+		{"repeated timeout", 2, "runtime_cloud_grant_unavailable"},
+		{"revoked during retry", 2, "runtime_cloud_grant_unconfirmed"},
+		{"stopped before retry", 1, "runtime_epoch_changed"},
+		{"denied", 1, "runtime_cloud_grant_unconfirmed"},
+		{"invalid grant", 1, "runtime_cloud_grant_unconfirmed"},
+		{"cancelled", 1, "runtime_cloud_grant_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "stopped before retry" {
+				t.Cleanup(func() {
+					if err := saveRuntimeRecord(fx.s, digest(p.APIURL), r); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			synctest.Test(t, func(t *testing.T) {
+				gate := &runtimeBusinessGate{Key: digest(p.APIURL), Envelope: e, Capability: e.Capability, Pair: p, CloudChecked: time.Now()}
+				ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), runtimeBusinessContextKey{}, gate), 10*time.Second)
+				defer cancel()
+				start, calls := time.Now(), 0
+				var last time.Time
+				transport := releaseTransport(func(req *http.Request) (*http.Response, error) {
+					calls++
+					last = time.Now()
+					if req.Method != "GET" || req.URL.Path != "/runtime/v1/connect/"+r.ID+"/grants/"+p.PairID || req.Header.Get("Authorization") != "Bearer "+r.Connector {
+						t.Fatal("retry changed original scope")
+					}
+					if calls == 2 && tc.name != "repeated timeout" && tc.name != "revoked during retry" {
+						if tc.name == "rate limited" && time.Since(start) != time.Second {
+							t.Fatal("ignored Retry-After")
+						}
+						time.Sleep(1500 * time.Millisecond)
+						return fx.api.Client.Transport.RoundTrip(req)
+					}
+					w := httptest.NewRecorder()
+					switch tc.name {
+					case "timeout then fresh", "repeated timeout":
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					case "rate limited", "long cooldown":
+						w.Header().Set("Retry-After", "1")
+						if tc.name == "long cooldown" {
+							w.Header().Set("Retry-After", "60")
+						}
+						w.WriteHeader(429)
+					case "denied", "revoked during retry":
+						if tc.name == "revoked during retry" && calls == 1 {
+							w.WriteHeader(503)
+						} else {
+							w.WriteHeader(403)
+							_, _ = w.WriteString(`{"error":"unauthorized"}`)
+						}
+					case "invalid grant":
+						_, _ = w.WriteString(`{}`)
+					case "stopped before retry":
+						stopped := r
+						stopped.ManualStop = true
+						if err := saveRuntimeRecord(fx.s, gate.Key, stopped); err != nil {
+							t.Fatal(err)
+						}
+						w.WriteHeader(503)
+					case "cancelled":
+						cancel()
+						return nil, context.Canceled
+					}
+					return w.Result(), nil
+				})
+				err := refreshRuntimeBusinessGrant(ctx, fx.s, API{&http.Client{Transport: transport}})
+				if calls != tc.wantCalls || (err == nil) != (tc.wantError == "") || err != nil && err.Error() != tc.wantError {
+					t.Fatalf("got %d reads, %v", calls, err)
+				}
+				if err != nil {
+					if !gate.CloudChecked.IsZero() {
+						t.Fatal("failed recheck kept previous snapshot")
+					}
+					return
+				}
+				if !gate.CloudChecked.Equal(last) || !gate.cloudGrantFresh() {
+					t.Fatal("grant must date from the successful GET start")
+				}
+				time.Sleep(501 * time.Millisecond)
+				if gate.cloudGrantFresh() {
+					t.Fatal("grant window extended past two seconds")
+				}
+			})
+		})
 	}
 }
 

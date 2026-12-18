@@ -243,10 +243,13 @@ App. Keep the private records intact. See
 | Retry pending sends during the current command | `mobterm-cli outbox flush --pair PAIR_ID --json` |
 | Look up receipts after handoff to the service | `mobterm-cli outbox refresh --pair PAIR_ID --json` |
 
-Pending Agent events wait for another Agent event or an explicit flush
-on an idle host. A running Runtime can also retry eligible
-[QuickCommand completions](quick-command-job-v1.md) for the original
-installation. Retries preserve the event, ciphertext and original expiry. A full
+While the Runtime is running it checks for due Agent reminders and state
+updates at startup, on relay connection and every 30 seconds. HTTPS retries
+work even if the relay is unavailable. Only active Pairs for the same
+installation and API origin qualify. Without a running Runtime, pending
+Agent events wait for another Agent event or an explicit flush.
+The Runtime handles eligible [QuickCommand completions](quick-command-job-v1.md)
+separately. Retries preserve the event, ciphertext and original expiry. A full
 queue reports an error and keeps valid pending events. See
 [durable delivery ownership](protocol-v1.md#durable-delivery-ownership) for
 retry, retention and handoff rules.

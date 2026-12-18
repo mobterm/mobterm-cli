@@ -341,7 +341,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		return err
 	}
 	live := runtimeLive{ID: r.ID, Epoch: epoch, PID: os.Getpid(), Birth: birth, Version: version}
-	var connected runtimeRelayHealth
+	wake := make(chan struct{}, 1)
+	connected := runtimeRelayHealth{deliveryWake: wake}
 	if ready != nil {
 		if _, err = ready.WriteString("ready\n"); err != nil {
 			return err
@@ -356,6 +357,13 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	go func() { defer close(journalDone); runRuntimeJournalCleanup(runCtx, s, key) }()
 	quickDone := make(chan struct{})
 	go func() { defer close(quickDone); runRuntimeQuickCompletions(runCtx, s, r) }()
+	agentDone := make(chan struct{})
+	go func() {
+		defer close(agentDone)
+		api, closeIdle := newOwnedAPI()
+		defer closeIdle()
+		runRuntimeAgentRecovery(runCtx, s, r, api, wake)
+	}()
 	var networkDone chan struct{}
 	var closeNetwork context.CancelFunc
 	var networkCredential string
@@ -423,7 +431,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		cancel()
 		// This loop is the daemon's process entry. A worker that cannot drain
 		// after cancellation must not keep a stuck service alive indefinitely.
-		if !waitForDrain(journalDone) || !waitForDrain(quickDone) || closeNetwork != nil && !waitForDrain(networkDone) {
+		if !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 	}()

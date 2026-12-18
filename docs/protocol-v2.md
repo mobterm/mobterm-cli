@@ -205,13 +205,17 @@ local commit margin. State claims are persisted under a process-shared lock
 before I/O (65-second crash lease), with at least two seconds between sends per
 Pair and longer server Retry-After respected. Observation/encoding capabilities
 are cached by exact origin/Pair/installation/credential for at most 60 seconds,
-bounded to 128 cache entries; a capability 429 persists its Retry-After instead
-of polling again on the next event. Approval inspect/decide/native consumption always
+bounded to 128 cache entries. A capability 429 or 5xx with Retry-After
+persists the delay across events. Approval inspect/decide/native consumption always
 bypass this cache and fetch current authorization. API capability, state and
 reminder routes have separate credential budgets while retaining aggregate abuse
 limits. A later rich event or explicit `activity flush`/unfiltered `outbox flush`
 resumes both intents and due outbox records, retaining event ID/nonce/ciphertext.
-No idle daemon, listening port or automatic future wakeup is created.
+A running Runtime [also retries](protocol-v1.md#durable-delivery-ownership)
+locally admitted reminders and snapshots, including intents awaiting
+capability negotiation. Each pass selects up to four reminders and four
+snapshots within its installation and API origin. A delayed v1 fallback
+retains the original intent expiry. Hooks do not create an idle daemon.
 
 ## Inbox, ACK, legacy migration and badge
 
