@@ -196,6 +196,13 @@ exclude jobs completed before the current attempt.
 
 A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds all archives once. Every installer and guest job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its target binary. Ubuntu 24.04 amd64 and the guests also feed their package to the Go upgrader and execute the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same release validation with a rehearsal version. Publication requires a stable tag push. Public downloads and end-user Gatekeeper behavior require separate evidence.
 
+The Ubuntu 24.04 amd64 upgrader step sets `MOBTERM_TEST_SYSTEMD_INSTALL=1`
+on a disposable runner with passwordless sudo. It checks that the upgraded
+daemon runs under systemd with administrator policy and boot startup. Cleanup
+verifies the unit against the test installation before disabling and removing
+it. Only enable this test on a disposable systemd host. Guests without systemd
+still check the unprivileged installation policy.
+
 ### Full-system guests
 
 `python3 scripts/package.py --vm-matrix` lists the targets without matching

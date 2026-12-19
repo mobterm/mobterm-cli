@@ -124,6 +124,8 @@ jobs:
           workload: upgrader
       - name: Exercise the Go upgrader with the downloaded release
         if: matrix.runner == 'ubuntu-24.04'
+        env:
+          MOBTERM_TEST_SYSTEMD_INSTALL: '1'
         run: |
           export MOBTERM_TEST_DIST="$PWD/dist" MOBTERM_TEST_VERSION="$PACKAGE_VERSION"
           MOBTERM_TEST_COMMIT=$(git rev-parse HEAD)

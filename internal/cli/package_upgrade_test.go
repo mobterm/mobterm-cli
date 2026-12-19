@@ -86,27 +86,76 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 
 	s, dest := testUninstallInstall(t)
 	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	const origin = "https://api.mobterm.app"
+	system := os.Getenv("MOBTERM_TEST_SYSTEMD_INSTALL") == "1"
+	if system {
+		if platformOS != "linux" || os.Geteuid() == 0 {
+			t.Fatal("system service upgrade requires an unprivileged Linux account")
+		}
+		t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, origin) })
+	} else if platformOS == "linux" {
+		if _, err := os.Stat("/run/systemd/system"); !os.IsNotExist(err) {
+			t.Fatal("systemd upgrade requires MOBTERM_TEST_SYSTEMD_INSTALL=1 on a disposable host")
+		}
+	}
 	if err := upgrade(t.Context(), "", dest); err != nil {
 		t.Fatal(err)
 	}
-	const origin = "https://api.mobterm.app"
 	if os.Geteuid() != 0 {
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			if _, code := installedCLI(ctx, dest, "daemon", "stop", "--origin", origin, "--json"); code != 0 {
-				t.Errorf("stopping upgraded test installation: exit %d", code)
-			}
-		})
+		policy := "install"
+		if system {
+			policy = "administrator"
+		} else {
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				if _, code := installedCLI(ctx, dest, "daemon", "stop", "--origin", origin, "--json"); code != 0 {
+					t.Errorf("stopping upgraded test installation: exit %d", code)
+				}
+			})
+		}
 		raw, code := installedCLI(t.Context(), dest, "daemon", "status", "--origin", origin, "--json")
 		var status runtimeStatus
-		if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" || status.PolicySource != "install" || status.RunningVersion != version {
+		if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" || status.PolicySource != policy || status.RunningVersion != version {
 			t.Fatalf("upgraded runtime: exit %d, state %q, policy %q, version %q", code, status.State, status.PolicySource, status.RunningVersion)
+		}
+		if system && (status.ServiceLevel != "boot" || status.SupervisionBackend != "systemd") {
+			t.Fatalf("upgraded service: level %q, backend %q", status.ServiceLevel, status.SupervisionBackend)
 		}
 	}
 	got, err := exec.CommandContext(t.Context(), dest, "version").CombinedOutput()
 	want := fmt.Sprintf("mobterm-cli %s %s %s/%s", version, commit, platformOS, platformArch)
 	if err != nil || strings.TrimSpace(string(got)) != want {
 		t.Fatalf("upgraded image version: %s, error %v; want %s", got, err, want)
+	}
+}
+
+// A system unit belongs to the administrator. Only retire the exact unit
+// generated for this test's temporary binary, configuration and account.
+func cleanupUpgradeUnit(t *testing.T, s Store, dest, origin string) {
+	t.Helper()
+	key := digest(origin)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil || r.Executable != dest || r.PolicySource != "administrator" || r.Definition == nil {
+		t.Fatalf("cannot identify upgraded test service: %v", err)
+	}
+	d := r.Definition
+	unit, err := serviceUnit(s, key, r)
+	if err != nil || !d.System || d.Token != r.ServiceToken || d.Path != linuxSystemUnitPath(r.ServiceToken) || d.Hash != digest(string(unit)) {
+		t.Fatal("unexpected test service definition")
+	}
+	if _, err := verifyRuntimeDefinition(d); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, args := range [][]string{
+		{"/usr/bin/systemctl", "--system", "disable", "--now", filepath.Base(d.Path)},
+		{"/usr/bin/unlink", d.Path},
+		{"/usr/bin/systemctl", "--system", "daemon-reload"},
+	} {
+		if err := runSystemInstallCommand(ctx, "", "/usr/bin/sudo", append([]string{"-n", "--"}, args...)...); err != nil {
+			t.Fatalf("retiring upgraded test service: %v", err)
+		}
 	}
 }
