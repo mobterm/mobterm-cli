@@ -172,8 +172,12 @@ mobterm-cli daemon stop --origin https://api.example.invalid --json
 ```
 
 Installed builds advertising `runtime_persistent_service_protocols:[1]` accept the
-local installer’s `daemon adopt-install --origin HTTPS_ORIGIN --json`. A
-manually stopped scope can request an administrator-owned definition through
+local installer’s `daemon adopt-install --origin HTTPS_ORIGIN --json`.
+On Linux with systemd, this command uses noninteractive sudo for system
+registration. `runtime_system_install_permission` requires administrator
+access. Pass `--user-service` to select user-level installation instead.
+For a registered system service, use systemctl for start, stop and restart.
+A manually stopped scope can request an administrator-owned definition through
 `daemon prepare-system --origin HTTPS_ORIGIN --json`. The plan contains
 `system_service.path`, `definition`, `uid` and `sha256`. Administrator registration
 and cleanup are separate actions described in the [installation guide](install.md#administrator-provisioned-boot-service).

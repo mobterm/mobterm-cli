@@ -212,6 +212,18 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 		for _, scope := range running {
 			if d := scope.record.Definition; d != nil {
 				if d.System {
+					// Reinstalling the same verified image needs no replacement
+					// or disruption of an administrator-owned service.
+					if platformOS == "linux" && claim == nil && prior.liveID == "" && target == version && prior.Hash == nativeDigest(data) {
+						current, e := verifiedUpgradeImage(dest)
+						if e != nil || current != prior {
+							return errors.New("install_image_changed")
+						}
+						if report != nil {
+							report.InstalledVersion, report.installedFileID = target, current.FileID
+						}
+						return nil
+					}
 					return errors.New("runtime_service_administrator_required")
 				}
 				if !slices.Contains(caps.PersistentProtocols, 1) {

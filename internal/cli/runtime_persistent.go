@@ -479,7 +479,13 @@ func adoptUpgradedScopes(ctx context.Context, s Store, bin string) error {
 		origins = []string{"https://api.mobterm.app"}
 	}
 	for _, origin := range origins {
-		if _, code := installedCLI(ctx, bin, "daemon", "adopt-install", "--origin", origin, "--json"); code != 0 {
+		if raw, code := installedCLI(ctx, bin, "daemon", "adopt-install", "--origin", origin, "--json"); code != 0 {
+			var failure struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(raw, &failure) == nil && failure.Error == errSystemInstallPermission.Error() {
+				return errors.New(systemInstallPermissionHint)
+			}
 			return errors.New("runtime_adoption_unconfirmed")
 		}
 	}

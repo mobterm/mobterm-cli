@@ -355,6 +355,16 @@ An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
+On Linux with systemd, local installation uses noninteractive sudo to
+publish a root-owned unit, reload the system manager and enable the exact
+service. A fixed shell script receives the unit through stdin, stages it in
+the system unit directory and refuses to replace any existing path. The
+unit specifies the non-root installation UID. Its environment and executable
+path are visible to local users. Pair credentials and the connector remain
+in the private store. Registration checks the unit's owner and digest,
+enabled state and manager PID against the authenticated local process.
+Framed daemon commands cannot request this privileged registration.
+
 The CLI resolves user service directory aliases to physical paths before
 publishing a launch agent, systemd unit or enablement link. It verifies the
 current route against the saved path before cleanup. A different destination

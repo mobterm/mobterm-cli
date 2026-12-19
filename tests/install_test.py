@@ -1411,7 +1411,7 @@ if kind.endswith(".tar.gz"):
         modes = {d: stat.S_IMODE(d.stat().st_mode)
                  for d in (service_dir, service_dir.parent) if d.exists()}
         origin = "https://managed.invalid"
-        install = [shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION, "--runtime-origin", origin]
+        install = [shutil.which("sh"), ROOT / "install.sh", "--user-service", "--version", DIST_VERSION, "--runtime-origin", origin]
         def daemon(op):
             result = subprocess.run([self.destination, "daemon", op, "--origin", origin, "--json"],
                                     env=self.env, capture_output=True, timeout=15)
@@ -1503,7 +1503,7 @@ if kind.endswith(".tar.gz"):
             return json.loads(result.stdout)
 
         self.addCleanup(lambda: daemon("stop") if self.destination.exists() else None)
-        result = subprocess.run([shutil.which("sh"), "-s", "--", "--version", DIST_VERSION, "--runtime-origin", origin],
+        result = subprocess.run([shutil.which("sh"), "-s", "--", "--user-service", "--version", DIST_VERSION, "--runtime-origin", origin],
                                 env=self.env, input=self.installer.read_bytes(), capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         status = daemon("status")

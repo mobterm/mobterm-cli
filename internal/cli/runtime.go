@@ -43,6 +43,7 @@ type runtimeRotation struct {
 }
 
 type runtimeRecord struct {
+	SystemInstallPending bool                      `json:"system_install_pending,omitempty"`
 	PolicySource         string                    `json:"policy_source,omitempty"`
 	Definition           *runtimeServiceDefinition `json:"service_definition,omitempty"`
 	Retirement           *runtimeRetirement        `json:"retirement,omitempty"`
@@ -248,9 +249,12 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	default:
 		return nil, errors.New("invalid_runtime_operation")
 	}
-	var framed, asJSON bool
+	var framed, asJSON, userService bool
 	var origin string
 	flags, err := flags("daemon", args[1:], func(f *flag.FlagSet) {
+		if op == "adopt-install" {
+			f.BoolVar(&userService, "user-service", false, "")
+		}
 		f.BoolVar(&framed, "stdin-frame", false, "")
 		f.BoolVar(&asJSON, "json", false, "")
 		f.StringVar(&origin, "origin", "", "")
@@ -286,6 +290,18 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 	}
 	if framed && op != "status" && (!opaqueID.MatchString(q.OperationID) || !opaqueID.MatchString(q.RuntimeID) || q.Generation == nil || *q.Generation < 0) {
 		return nil, errors.New("runtime_generation_required")
+	}
+	// Only a local installer may request privileged registration. Neither
+	// framed requests nor ordinary lifecycle commands enter this path.
+	if op == "adopt-install" && platformOS == "linux" && !userService {
+		if _, err := os.Stat("/run/systemd/system"); err == nil {
+			if os.Geteuid() == 0 {
+				return nil, errSystemInstallRoot
+			}
+			op = "adopt-system"
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, errSystemManagerUnavailable
+		}
 	}
 	result, err := manageRuntimeScope(ctx, s, op, q, !framed, true)
 	if err != nil {
@@ -388,11 +404,14 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 			return result, err
 		}
 	}
-	if op == "adopt-install" || op == "prepare-system" {
+	if op == "adopt-install" || op == "adopt-system" || op == "prepare-system" {
 		// Only the installed executable in its verified slot may adopt a scope.
 		if _, err := verifiedUpgradeImage(binary); err != nil || r.Executable != "" && r.Executable != binary {
 			return result, errors.New("runtime_installation_unverified")
 		}
+	}
+	if op == "adopt-system" {
+		return adoptSystemRuntime(ctx, s, key, r, binary, runSystemInstallCommand)
 	}
 	if op == "disable-supervision" && (r.PolicySource == "administrator" || r.Definition != nil && r.Definition.System) {
 		return result, errors.New("runtime_service_administrator_required")
@@ -427,7 +446,11 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		switch op {
 		case "status", "adopt-install", "start", "stop", "restart", "ensure", "enable-supervision", "disable-supervision":
 			setRuntimeServiceLevel(ctx, s, key, r, &status)
-			status.SupervisionBackend = probeBackend()
+			if r.Definition != nil && r.Definition.System && platformOS == "linux" {
+				status.SupervisionBackend = "systemd"
+			} else {
+				status.SupervisionBackend = probeBackend()
+			}
 		}
 		return status
 	}

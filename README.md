@@ -38,7 +38,10 @@ curl -fsSL https://raw.githubusercontent.com/mobterm/mobterm-cli/main/install.sh
 "$HOME/.local/bin/mobterm-cli" version
 ```
 
-The installer runs without sudo. macOS release binaries are unsigned and
+On Linux with systemd, run `sudo -v` before installing to authorize boot
+registration. Keep the installer and daemon under your own account.
+Use `sh install.sh --user-service` for user-level startup without sudo.
+macOS release binaries are unsigned and
 not notarized. For script inspection, checksums, a specific release or SSH
 PATH setup, see the [installation guide](docs/install.md).
 

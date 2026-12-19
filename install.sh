@@ -15,7 +15,7 @@ fail() {
     fi
     exit 1
 }
-usage() { fail 'Usage: sh install.sh [--adopt] [--version vX.Y.Z [--expected-release-id ID]] [--expected-platform OS/ARCH] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
+usage() { fail 'Usage: sh install.sh [--adopt] [--user-service] [--version vX.Y.Z [--expected-release-id ID]] [--expected-platform OS/ARCH] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
 
 version=
 expected_id=
@@ -24,8 +24,15 @@ runtime_origin=
 expected_install_dir=
 expected_install_state=
 recovering_checkpoint=0
+user_service=0
 adopt=0
 while [ "$#" -gt 0 ]; do
+    if [ "$1" = --user-service ]; then
+        [ "$user_service" = 0 ] || usage
+        user_service=1
+        shift
+        continue
+    fi
     if [ "$1" = --adopt ]; then
         [ "$adopt" = 0 ] || usage
         adopt=1
@@ -996,6 +1003,8 @@ if [ "$runtime_install" = 1 ]; then
     printf 'Applying local runtime policy for this installation.\n'
     if [ "$system" = freebsd ]; then
         "$destination" daemon adopt-locked-install --origin "${runtime_origin:-https://api.mobterm.app}" --json
+    elif [ "$system" = linux ] && [ "$user_service" = 1 ]; then
+        "$destination" daemon adopt-install --user-service --origin "${runtime_origin:-https://api.mobterm.app}" --json 7<&-
     else
         "$destination" daemon adopt-install --origin "${runtime_origin:-https://api.mobterm.app}" --json 7<&-
     fi || fail 'Executable installed; runtime setup incomplete. Check daemon status for this origin.'

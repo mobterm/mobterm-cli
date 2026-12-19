@@ -298,6 +298,9 @@ until enrollment. Multiple saved connections to the same scope share a process.
 Read `daemon status` for its running version, service level and relay health.
 The [installation guide](install.md#session-recovery) describes login and boot
 registration and the fallback when a user service manager is unavailable.
+On Linux with systemd, installation defaults to a system service under the
+installation account. Use systemctl for that service's lifecycle. The CLI's
+user service controls below apply to user-managed processes.
 FreeBSD starts the account's process in manual mode. An administrator can
 [register rc.d](install.md#administrator-provisioned-boot-service) for boot.
 A detached process can be lost when the host ends a session or container.

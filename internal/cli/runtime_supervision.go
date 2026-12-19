@@ -57,6 +57,7 @@ func validRuntimeSupervision(r runtimeRecord) bool {
 // A stop during that handoff must keep the old cleanup target and discard
 // the unlaunched replacement before contacting the session manager.
 func (r *runtimeRecord) fenceService() {
+	r.SystemInstallPending = false
 	if r.RetiredService == "" {
 		r.RetiredService = r.ServiceToken
 	}
@@ -380,6 +381,10 @@ func startDesiredRuntime(ctx context.Context, s Store, key string, r *runtimeRec
 	if cmd.Run() != nil {
 		return nil, errors.New("runtime_service_start_unconfirmed")
 	}
+	return waitForRuntimeService(ctx, s, key, r)
+}
+
+func waitForRuntimeService(ctx context.Context, s Store, key string, r *runtimeRecord) (*runtimeLive, error) {
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for {

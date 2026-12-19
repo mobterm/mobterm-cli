@@ -36,7 +36,14 @@ The [installer](../install.sh) uses POSIX sh, curl, tar, a SHA-256 utility
 `mkfifo`. FreeBSD uses `getfacl` for active runtime registrations and
 `lockf` for locks. Linux and macOS use `flock` or Perl for locks. On minimal
 BusyBox images check the available applets and install missing utilities
-or use the manual archive. The installer needs no Go toolchain, jq or sudo.
+or use the manual archive. The installer needs no Go toolchain or jq.
+
+On Linux hosts running systemd, the default installation registers a system
+service for startup before login. Run `sudo -v` in the installation terminal
+first if sudo requires authentication. Run the installer as the ordinary
+account that will run the daemon. For user-level registration without sudo,
+download the script and run `sh install.sh --user-service`.
+
 To install the latest published stable release:
 
 ```sh
@@ -217,12 +224,44 @@ recorded supervision opt-outs, maintenance fences and revoked grants survive ado
 
 | Host state | Registration and observed level |
 | --- | --- |
-| Linux user manager available | Private unit under the account's systemd user configuration, enabled under default.target. `boot` requires verified existing linger. Otherwise `login`. |
+| Linux running systemd | A root-owned unit under `/etc/systemd/system/` starts at `multi-user.target` as the installation UID. Successful registration reports `boot`. |
+| Linux with `--user-service` and a user manager | A user unit under the account's systemd configuration starts at `default.target`. Existing linger permits `boot`. Otherwise the level is `login`. |
 | macOS GUI domain available | A persistent plist under the account’s Library/LaunchAgents. It starts at login and reports `login`. |
 | FreeBSD | Detached by default. An administrator can register an rc.d service for a fixed account. |
-| User manager unavailable (including containers and OpenRC without a systemd user manager) | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
-| The account cannot write the user service directory or the systemd enable link | The installer starts a detached process. The directory permissions stay unchanged. |
+| Linux without systemd, or user mode without a user manager | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
+| User service mode with an unwritable service directory or enable link | The installer starts a detached process. The directory permissions stay unchanged. |
 | Effective UID zero | Runtime returns `unsupported`. Use the nonprivileged installation account. |
+
+#### Linux system service
+
+When `/run/systemd/system` exists, the CLI checks the system manager and
+noninteractive sudo access before stopping an eligible user service or
+detached process. The installer retains explicit stops and supervision choices.
+It uses `sudo -n` to publish a new unit, reload systemd and run
+`systemctl --system enable --now`. The daemon runs with `User=<installation UID>`.
+Its executable, home and private configuration must be accessible at boot.
+The installer leaves linger unchanged.
+
+If sudo is unavailable or denied, installation exits with an error. The CLI
+binary remains installed. The installer never prompts for a password over SSH
+or silently switches to a user service. To finish setup, use the same account,
+configuration directory and origin in an authorized terminal.
+
+```sh
+sudo -v
+"$HOME/.local/bin/mobterm-cli" daemon adopt-install --origin https://api.mobterm.app --json
+"$HOME/.local/bin/mobterm-cli" daemon status --origin https://api.mobterm.app --json
+```
+
+Check for `state=running`, `policy_source=administrator` and `service_level=boot`.
+When an administrator manages the service, use systemctl to stop, start or
+restart it. To identify the exact unit, run `daemon prepare-system` with
+the same origin and environment for the registered scope and read
+`system_service.path`. Reinstalling the identical release can reuse a live
+system service. Before changing the executable or uninstalling, follow the
+[administrator cleanup steps](#administrator-provisioned-boot-service).
+
+#### User services
 
 User service directories and their parents may be group-writable, including
 mode 0775. The CLI checks the account's access to the service directories
@@ -235,7 +274,7 @@ fallback after verifying retirement of any prior service. Explicit supervision
 requires a usable manager and service directory. A failed registration or a
 manager timeout after submission requires a status check before another start.
 
-The user installer leaves linger and system configuration to the host administrator.
+User service registration leaves linger and system configuration unchanged.
 The service starts with a restricted environment and revalidates the installation,
 scope, current service and stop intent on each launch. The installed definition
 and its private digest survive temporary runtime directory cleanup. Stop and
@@ -250,7 +289,7 @@ before treating a worker as stalled.
 
 #### Administrator-provisioned boot service
 
-For unattended startup with Linux systemd, macOS system launchd or FreeBSD rc.d,
+For manual administrator registration with Linux systemd, macOS system launchd or FreeBSD rc.d,
 the installation account first runs `daemon stop --origin HTTPS_ORIGIN --json`,
 then explicitly selects `daemon prepare-system --origin HTTPS_ORIGIN --json`.
 This records a new desired start and returns the proposed definition, absolute

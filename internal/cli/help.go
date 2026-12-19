@@ -48,7 +48,7 @@ var helpGroups = []helpGroup{
 		{name: "daemon", summary: "Manage the per-installation runtime.", children: []helpTopic{
 			{name: "status", summary: "Read the current local process and stop intent.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "start", summary: "Explicitly start the current user's runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
-			{name: "adopt-install", summary: "Apply the installed package’s local service policy.", usage: "--origin HTTPS_ORIGIN --json"},
+			{name: "adopt-install", summary: "Apply the installation policy. Linux systemd defaults to a system service.", usage: "--origin HTTPS_ORIGIN --json [--user-service]"},
 			{name: "prepare-system", summary: "Prepare a fixed-account definition for an administrator after an explicit stop.", usage: "--origin HTTPS_ORIGIN --json"},
 			{name: "enable-supervision", summary: "Enable local service recovery for this scope.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "disable-supervision", summary: "Return to on-demand startup.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},

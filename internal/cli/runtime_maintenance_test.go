@@ -174,6 +174,9 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	cli := func(action string) runtimeStatus {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, "daemon", action, "--origin", pair.APIURL, "--json")
+		if action == "adopt-install" {
+			cmd.Args = append(cmd.Args, "--user-service")
+		}
 		body, e := cmd.CombinedOutput()
 		if e != nil {
 			t.Fatalf("%s: %s %v", action, body, e)

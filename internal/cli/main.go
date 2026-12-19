@@ -193,6 +193,10 @@ func commandTimeout(args []string) time.Duration {
 		return 10 * time.Second
 	}
 	switch args[0] {
+	case "daemon":
+		if len(args) > 1 && args[1] == "adopt-install" {
+			return 30 * time.Second
+		}
 	case "job":
 		return 20 * time.Second
 	case "activity":
@@ -363,6 +367,9 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	case "daemon":
 		value, err = runtimeCommand(ctx, s, args[1:], in)
 		if err != nil {
+			if len(args) > 1 && args[1] == "adopt-install" {
+				systemInstallDiagnostic(diagnostic, err)
+			}
 			err = errors.New(safeCode(err.Error()))
 		}
 	case "capabilities":

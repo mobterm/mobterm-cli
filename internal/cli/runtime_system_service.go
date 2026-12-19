@@ -17,15 +17,18 @@ type runtimeSystemServicePlan struct {
 	UID        int    `json:"uid"`
 }
 
+func linuxSystemUnitPath(token string) string {
+	return filepath.Join("/etc/systemd/system", runtimeServiceLabel(token)+".service")
+}
+
 func runtimeSystemPath(token string) string {
 	if platformOS == "freebsd" {
 		return filepath.Join("/usr/local/etc/rc.d", rcServiceName(token))
 	}
-	label := runtimeServiceLabel(token)
 	if platformOS == "linux" {
-		return filepath.Join("/etc/systemd/system", label+".service")
+		return linuxSystemUnitPath(token)
 	}
-	return filepath.Join("/Library/LaunchDaemons", label+".plist")
+	return filepath.Join("/Library/LaunchDaemons", runtimeServiceLabel(token)+".plist")
 }
 
 func systemServiceUser() (string, error) {
@@ -43,6 +46,9 @@ func systemServiceUser() (string, error) {
 func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRecord, bin string) (runtimeStatus, error) {
 	var status runtimeStatus
 	replay := r.Definition != nil && r.Definition.System && r.Definition.Token == r.ServiceToken
+	if replay && (r.PolicySource != "administrator" || r.Executable != bin) {
+		return status, errors.New("runtime_service_definition_changed")
+	}
 	if !replay && (!r.ManualStop || r.Definition != nil || r.RetiredService != "" || r.ServiceToken != "") {
 		return status, errors.New("runtime_stop_first")
 	}
