@@ -91,6 +91,14 @@ Both messages contain type, runtime_id, installation_id, pair_id, nonce, credent
 
 The host checks the locally granted Pair and its current key, runtime identity and enabled generation before signing. Consumer and connector credentials authenticate distinct roles at the relay. Anyone with the Pair secret can produce a Pair proof. Restart and revocation invalidate cached evidence. A session-supervised recovery acquires the installation lifetime lock and advances the epoch and stop generation before a new proof can be signed. The [synthetic vector](../testdata/runtime-presence-v1.json) contains a request and its matching receipt.
 
+## Optional installation status
+
+An independent [runtime snapshot extension](runtime-business-v1.md#proactive-runtime-snapshots)
+lets the connector publish encrypted installation and service status for
+confirmed lifecycle grants. A status grant without lifecycle or inventory
+receives only the running version. Only opted-in device batch reads can include
+these frames. The presence challenge and proof schemas stay unchanged.
+
 ## Optional change hints
 
 The host may include `X-Mobterm-Events: 2` when upgrading
@@ -160,6 +168,21 @@ their grants and can obtain fresh proofs on the same connector. The shared
 connector remains in scope for installation route retirement.
 
 ## Connector rotation recovery
+
+An active daemon schedules connector renewal 30 days after issuance or the
+last successful rotation. A legacy record starts this interval locally.
+The interval is a renewal target, so an offline server can reconnect with
+its existing credential. Each API registration has its own timer. Rotation
+retains the installation, Runtime ID, run epoch, stop generation, Pair keys
+and grants. Each phone learns the new generation through presence and
+validates it against a fresh signed proof.
+
+The host checks the current generation before creating an automatic intent.
+It defers renewal during enrollment, active service changes and upgrades,
+or when no confirmed Pair remains. Interrupted attempts resume from the
+same local intent even if the old WSS credential no longer works. Retry
+delays increase from 30 seconds to 30 minutes. The control loop reconnects
+after verifying the replacement. Manual rotation remains available.
 
 The relay retains the installation's Runtime identity and credential generation
 after cleanup of its last Pair. Before rotating, the host journals a proposed

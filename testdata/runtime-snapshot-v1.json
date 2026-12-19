@@ -1,0 +1,25 @@
+{
+  "description": "Synthetic Runtime snapshot v1. Fixed nonce for tests only.",
+  "key_fixture": "runtime-business-v1.json",
+  "origin": "https://fixture.invalid",
+  "snapshot_plaintext": "{\"ok\":true,\"result\":{\"status\":{\"v\":1,\"api_url\":\"https://fixture.invalid\",\"installation_id\":\"install_fixture_0000000000000001\",\"runtime_id\":\"11111111-1111-4111-8111-111111111111\",\"run_epoch\":\"33333333-3333-4333-8333-333333333333\",\"stop_generation\":4,\"credential_generation\":2,\"manual_stop\":false,\"state\":\"running\",\"installed_version\":\"v0.0.2\",\"running_version\":\"v0.0.1\",\"runtime_business_protocols\":[1],\"runtime_capabilities\":[\"management.lifecycle/v1\",\"runtime.status/v1\"],\"health\":\"ready\",\"service_level\":\"manual\",\"supervision_mode\":\"detached\",\"relay_connected\":true},\"executable\":\"/home/example/.local/bin/mobterm-cli\",\"platform\":\"linux/amd64\",\"install_generation\":\".mobterm-cli-install.fixture\",\"supports_disable_supervision\":true}}",
+  "snapshot": {
+    "type": "runtime_snapshot",
+    "v": 1,
+    "runtime_id": "11111111-1111-4111-8111-111111111111",
+    "installation_id": "install_fixture_0000000000000001",
+    "pair_id": "pair_fixture_000000000000000001",
+    "request_id": "22222222-2222-4222-8222-222222222222",
+    "credential_generation": 2,
+    "grant_generation": 3,
+    "run_epoch": "33333333-3333-4333-8333-333333333333",
+    "stop_generation": 4,
+    "capability": "management.lifecycle/v1",
+    "operation": "inspect",
+    "issued_at": 2000000000,
+    "deadline": 2000000300,
+    "nonce": "DA0ODxAREhMUFRYX",
+    "ciphertext": "hnwb8sFFn8p8DWoGguKgCtMWZr474WTyqXOtknCRpF--QJ7H_YTun3HN4lsFiOxo15OdvnVBzFksOriwEmU71NlEl9Jhd-tmjlknDK0oE-qZJAz6IF-sj902n4PKKYkHe-SYhuAYCYvUuzVYweNZDOEu0YFe87eYDbaExlRAln4Z5LMa1jqJC0-nkYXzFFnPHLlwTc9_IgnBnFZOxvuoj4RKC56WWMBUgB2q6uj9vheJMpCkZF7Lh6iG8g9hjD4p7U7_5AH6h8j_INx280ISW16df1ZgUNdd-U8uGAtvsMFRZg_IKXquF1J0q9b86Vbf5zeuaTD4XAfP_kv_GToq0JXtTiCD3nQr4CPMYypk1LSmMi4JSO0Uawu8mUxOBXaJoykVoqrrPM89B_prYnJDkEdFziEhJhC0Zf17fpf-AujDpEoxCHULy-b0BL9rROLF_2sddUmRfzy_g5hN2VYDCfyKH2pqtgOnj2VKpkOR8exkTrKLhFHI_cxIKDAYz0_0psp29TGcKx2kIc0prj3kT0gMujrKgCx1Er0nVW59rjPXKLXlGiG4VfqpTqNncjWopXDiMh_Fp8jhw8gRqH8LbTIIftnkWXA9x3cL_VQBn1kKmKf4yfs0cxSoVwc2EjxOP8y7F5XpyAvaKtGa3Qv8xJSj8cGYYeRhzmhqzYPsKkm5mA6fsdFFPR2c6DCq_Q1FdEfNVx5W5T7ug08a1SDwMDNvUy1Hd3VmNe-3BblxvHyeAgRb9cbijfIwLbO-YebsjecKjHt3fAKTTzLhnUO_urI3NRir4GumJHZvYdGGXvm2O3UcK5Fk51lzJp8tDB2zFL5b2AafdRay_XQ65a3eM8gwND2bb2ItOVHnPiDhnGzcaS3Gf7axCVWN-D8cIvVon5U39kzy5Wt8KpLP_veiXn10qox2vSjRtqGD-z8nQTIuMnUIaeL4HWEx01LNudOLgN9vI-PgRWaBm0B1FnqkHN3FB_8Bb0zP4s6EV5TG0g"
+  },
+  "snapshot_aad_base64": "AAAAJG1vYnRlcm0vcnVudGltZS9saWZlY3ljbGUvMS9zbmFwc2hvdAAAABdodHRwczovL2ZpeHR1cmUuaW52YWxpZAAAACQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEAAAAgaW5zdGFsbF9maXh0dXJlXzAwMDAwMDAwMDAwMDAwMDEAAAAfcGFpcl9maXh0dXJlXzAwMDAwMDAwMDAwMDAwMDAwMQAAACQyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIAAAABMgAAAAEzAAAAJDMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMwAAAAE0AAAAF21hbmFnZW1lbnQubGlmZWN5Y2xlL3YxAAAAB2luc3BlY3QAAAAKMjAwMDAwMDAwMAAAAAoyMDAwMDAwMzAw"
+}

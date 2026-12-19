@@ -20,6 +20,7 @@ import (
 // Dispatch children of unit tests must execute the CLI, not recursively run
 // the test suite. The same subprocess path is used by the built executable.
 func TestMain(m *testing.M) {
+	configureUpgradeFixture()
 	if cert := os.Getenv("MOBTERM_TEST_RELAY_CERT"); cert != "" {
 		os.Exit(runReboundFixtureCLI(cert))
 	}

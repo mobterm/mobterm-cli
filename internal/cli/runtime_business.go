@@ -40,7 +40,7 @@ func runtimeJournalFor(capability, operation string) runtimeJournalKind {
 	case capability == runtimeWorkspaceCapability:
 		return runtimeDirectoryJournal
 	case capability == runtimeStatusCapability || operation == "read",
-		operation == "inspect" && capability != runtimeLifecycleCapability && runtimeBusinessRoutes[capability].verify == nil:
+		operation == "inspect" && capability != runtimeLifecycleCapability && capability != runtimeUpgradeCapability && runtimeBusinessRoutes[capability].verify == nil:
 		return runtimeReadJournal
 	default:
 		return runtimeQueryJournal
@@ -197,6 +197,18 @@ func saveRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, j 
 	return atomicWrite(runtimeBusinessJournalPath(s, key, kind), raw, 0600)
 }
 
+// The authenticated process can report its own version without inspecting
+// the installation or invoking a native Agent.
+type runtimeVersionStatus struct {
+	V              int    `json:"v"`
+	State          string `json:"state"`
+	RunningVersion string `json:"running_version"`
+}
+
+func runningRuntimeStatus() runtimeVersionStatus {
+	return runtimeVersionStatus{1, "running", version}
+}
+
 type runtimeBusinessGate struct {
 	TrustedLocal bool
 	watchDigest  string
@@ -262,6 +274,7 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 	p, err := replyPair(s, g.Pair.PairID)
 	grant := r.Grants[g.Pair.PairID]
 	if err != nil || p != g.Pair || grant.Generation != g.Envelope.GrantGeneration ||
+		g.Capability == runtimeUpgradeCapability && !grant.Confirmed ||
 		grant.KeyDigest != digest(p.EncryptionKey) || !slices.Contains(grant.Capabilities, g.Capability) {
 		return errors.New("runtime_capability_not_authorized")
 	}
@@ -374,8 +387,8 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		q.event = f
 		return q, err
 	}
-	if q.Capability == runtimeLifecycleCapability {
-		f, err := parseLifecycleFrame(q.Operation, wire.Frame)
+	if q.Capability == runtimeLifecycleCapability || q.Capability == runtimeUpgradeCapability {
+		f, err := parseMaintenanceFrame(q.Capability, q.Operation, wire.Frame)
 		q.lifecycle = f
 		return q, err
 	}
@@ -540,7 +553,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		if attempt.Receipt != nil {
 			return attempt.Receipt, nil
 		}
-		if rejectBusy || e.Capability == runtimeLifecycleCapability && e.Operation == "send" {
+		if rejectBusy || (e.Capability == runtimeLifecycleCapability || e.Capability == runtimeUpgradeCapability) && e.Operation == "send" {
 			return nil, nil
 		}
 		return fail(errors.New("runtime_delivery_unknown"))
@@ -621,13 +634,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	} else if q.Capability == runtimeInventoryCapability {
 		result, operationErr = inspectRuntimeInventory(requestCtx, s, api, key)
 	} else if q.Capability == runtimeStatusCapability {
-		// This code is running inside the authenticated process for this epoch.
-		// It only reports its own version and never invokes a native Agent.
-		result = struct {
-			V              int    `json:"v"`
-			State          string `json:"state"`
-			RunningVersion string `json:"running_version"`
-		}{1, "running", version}
+		result = runningRuntimeStatus()
 	} else {
 		result, operationErr = replyCommand(requestCtx, s, api, q.Operation, bytes.NewReader(interactionFrameBytes(q.Frame)))
 	}

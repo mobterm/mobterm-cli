@@ -52,6 +52,7 @@ type runtimeRecord struct {
 	RetiredService       string                    `json:"retired_service,omitempty"`
 	Recovery             runtimeRecovery           `json:"recovery,omitzero"`
 	CredentialGeneration int64                     `json:"credential_generation,omitempty"`
+	ConnectorIssuedAt    int64                     `json:"connector_issued_at,omitempty"`
 	PendingRotation      *runtimeRotation          `json:"pending_rotation,omitempty"`
 	V                    int                       `json:"v"`
 	APIURL               string                    `json:"api_url"`
@@ -326,7 +327,7 @@ func ensureRuntimeRecord(ctx context.Context, s Store, key string, q runtimeRequ
 	if err != nil || len(entries) >= 160 {
 		return errors.New("runtime_scope_capacity")
 	}
-	r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: q.InstallationID, Connector: randomID(), Grants: map[string]runtimeGrant{}}
+	r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: q.InstallationID, Connector: randomID(), ConnectorIssuedAt: time.Now().Unix(), Grants: map[string]runtimeGrant{}}
 	r.Binding, err = runtimeBinding(s, r)
 	if err != nil {
 		return err

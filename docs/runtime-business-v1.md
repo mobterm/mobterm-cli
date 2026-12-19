@@ -48,6 +48,7 @@ lists each capability, operation and relay admission pool.
 | `management.integrations/v1` | `inspect`, `send`, `status` | `integrations/1` |
 | `management.inventory/v1` | `inspect` | `inventory/1` |
 | `management.lifecycle/v1` | `inspect`, `send`, `status` | `lifecycle/1` |
+| `management.upgrade/v1` | `inspect`, `send`, `status` | `upgrade/1` |
 | `notification.body/v1` | `read` | `notification-body/1` |
 | `notification.delivery/v1` | `inspect`, `send`, `sync`, `status` | `notification-delivery/1` |
 | `notification.source/v1` | `read` | `notification-source/1` |
@@ -532,6 +533,101 @@ ignore `live`. Its absence is normal on older workers and during handoff or
 shutdown. Rate-limit full output reads to one per five seconds or slower
 while viewing a job, and back off on capacity errors. Each encrypted reply
 uses the ordinary query journal and replay window.
+
+## Proactive runtime snapshots
+
+A daemon offers `X-Mobterm-Runtime-Snapshot: 1` on its outbound connector.
+Only a 101 reply echoing that value exactly once enables this extension.
+The negotiation is independent of event hints and heartbeats. The host
+sends no unsolicited status to an older relay.
+
+The host publishes on connection and renews after three minutes. Its local
+IPC and consent checks wake one observer for installation, service policy,
+generation and recipient changes. A connector selects at most 32 confirmed
+Pairs, prioritizing lifecycle grants and sorting each group by Pair ID.
+It sends at most 64 reports per UTC minute. Each Pair can receive only
+one of the two forms below.
+
+| Local grant | Capability and operation | HKDF info and first AAD field | Encrypted result |
+| --- | --- | --- | --- |
+| Lifecycle, including grants that also have status or inventory | `management.lifecycle/v1` and `inspect` | `mobterm/runtime/lifecycle/1/snapshot` | [Lifecycle status](../testdata/runtime-snapshot-v1.json) from a verified installation |
+| Status without lifecycle or inventory | `runtime.status/v1` and `status` | `mobterm/runtime/status/1/snapshot` | [Running version](../testdata/runtime-status-snapshot-v1.json) with only `v:1`, `state:"running"` and `running_version` |
+
+One verified inspection supplies lifecycle recipients. A replacement
+process reports its installed version after the official installer has
+updated the image record. An untracked installation or a changed executable
+cannot produce a verified installation snapshot. Status-only reports
+read the version of the running process without checking the installed
+image or service configuration. Inventory grants without lifecycle
+continue using explicit inspection.
+
+Use the [encrypted envelope](#strict-encrypted-envelope) with
+`type: "runtime_snapshot"`, a fresh UUID in `request_id`, a fresh nonce
+and the corresponding Pair key. Set `deadline` to `issued_at + 300`.
+Ciphertext including the tag is at most 32,768 bytes before base64url
+encoding. The plaintext wraps the successful result in
+`{"ok":true,"result":{…}}`. Both example vectors use the key in
+[the business vector](../testdata/runtime-business-v1.json). Final
+sealing rechecks the local consent, Pair, installation, run, credential,
+stop and grant generations under the store lock. No business request or
+receipt is created.
+
+The relay checks active cloud authority on admission and again on read.
+An owning device can opt in with the same header on
+`POST /runtime/v1/presence` for up to 20 Pairs. An eligible item may
+include a `snapshot` envelope. Validate the complete tuple, timestamp,
+decryption and status identity. Ignore older reports and discard expired
+data. Verify an independent [presence proof](runtime-presence-v1.md) for
+the current run before showing the daemon as online. Use an authorized
+inspection for missing details or to prepare maintenance. A snapshot cannot
+authorize an operation or establish its outcome.
+
+## Managed upgrades
+
+An explicit `management.upgrade/v1` grant is independent of lifecycle,
+inventory and presence. Both peers must support the route before enrollment.
+A previous enrollment retains its original permissions until a new trusted
+grant is confirmed. Request and receipt domains are
+`mobterm/runtime/upgrade/1/{request,receipt}`.
+
+1. Send `inspect` with `{"v":1,"action":"status"}`. The reply has the same
+   verified host fields as a lifecycle inspection. Require a running official
+   installation, a single registered configuration and API origin, and
+   user-managed service policy. The host rejects untracked or administrator
+   installations, and requires a stable installed version.
+2. Confirm the specific newer official release. Send one `send` frame with
+   `v:1`, `action:"upgrade"`, `operation_id`, `installation_id`, `runtime_id`,
+   `run_epoch`, `stop_generation`, `expires_at`, `current_version`,
+   `install_generation`, `target_version` and `release_id`. The operation ID
+   is a lowercase UUID. The release ID is the positive integer from the
+   official release record, at most 2^53−1. Both version fields are stable
+   `vX.Y.Z` tags. Admission and helper claim require a live signed envelope
+   and a confirmation expiring within 30 seconds.
+3. Read the original receipt. If delivery is uncertain, send `status` under
+   the current authorized run with the exact original inner frame. Never
+   repeat the upgrade. Local claims remain queryable for 24 hours.
+
+A same-account worker can finish an accepted transfer after the admission
+deadline. It verifies the repository identity, stable tag and release ID,
+checks the archive and platform, and probes the staged CLI for service and
+grant compatibility. The worker rechecks local and cloud authorization
+before draining the old process and immediately before replacement. The
+installed path, installation generation, Pair keys and grants remain in
+place. The host verifies a new epoch, higher stop generation, running
+version and relay connection. If verification fails it attempts to restore
+the original image and service. A changed owner, explicit stop or other
+conflicting change fences recovery.
+
+Results carry `v:1`, the original `operation_id` and a `state` of
+`accepted`, `executing`, `not_seen`, `expired`, `failed` or `completed`.
+Completion includes `host` with the new verified status and
+`integration_state` of `complete`, `attention`, `unsupported` or
+`unconfirmed`. Integration reconciliation follows the verified replacement
+and is limited to CLI-owned entries. A failed result includes an `error`
+code. `runtime_upgrade_rolled_back` confirms restoration.
+`runtime_upgrade_rollback_unconfirmed` requires inspection of the installed
+image and service. A worker crash or loss of the service can leave the
+operation unresolved. Recover through trusted host access if necessary.
 
 ## Installed service maintenance
 

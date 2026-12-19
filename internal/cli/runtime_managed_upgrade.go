@@ -1,0 +1,280 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// A remote Pair can change only the executable used by its own registered
+// configuration and API origin. Never adopt an unmanaged installation here.
+func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeRecord, bin string, image installProvenance) error {
+	if r.PolicySource == "administrator" || r.Definition != nil && r.Definition.System {
+		return errors.New("runtime_service_administrator_required")
+	}
+	if r.ManualStop || r.PendingRotation != nil || r.Retirement != nil || r.RetiredService != "" ||
+		!releaseVersion.MatchString(version) || !strings.HasPrefix(image.Generation, ".mobterm-cli-install.") ||
+		!sameInstalledPath(bin, r.Executable) || !officialInstallPath(bin) || checkRuntimeInstallerGuard(bin) != nil {
+		return errors.New("runtime_upgrade_unavailable")
+	}
+	meta := installMetadataDir(bin)
+	owners, err := readScopeOwners(meta)
+	legacy, oldErr := installScopes(meta)
+	if err != nil || oldErr != nil || len(legacy) != 0 || len(owners) != 1 || !registeredScopeCurrent(s, owners[s.Dir]) {
+		return errors.New("runtime_shared_installation")
+	}
+	names, err := doctorRecordNames(ctx, filepath.Join(s.Dir, "runtime-v1"), 512, func(n string) bool {
+		return strings.HasSuffix(n, ".json") && bodyHashPattern.MatchString(strings.TrimSuffix(n, ".json"))
+	})
+	if err != nil || len(names) != 1 || names[0] != key+".json" {
+		return errors.New("runtime_shared_installation")
+	}
+	return nil
+}
+
+type managedUpgrade struct {
+	key   string
+	api   API
+	frame lifecycleFrame
+	gate  runtimeBusinessGate
+	host  *lifecycleHost
+}
+
+func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r runtimeRecord, p Pair, image installProvenance, work lifecycleWork) lifecycleResult {
+	f := work.Frame
+	res := lifecycleResult{V: 1, ID: f.ID, State: "failed", Error: "runtime_upgrade_unavailable"}
+	if f.CurrentVersion != version || f.InstallGeneration != image.Generation || !r.Grants[p.PairID].Confirmed ||
+		eligibleRuntimeUpgrade(ctx, s, key, r, bin, image) != nil {
+		return res
+	}
+	// The logical operation has already been claimed within its signed
+	// deadline. Bound the release transfer separately from that admission.
+	run, cancel := context.WithTimeout(ctx, 110*time.Second)
+	defer cancel()
+	target, ok := releaseTarget(platformOS, platformArch)
+	if !ok {
+		return res
+	}
+	release, err := officialRelease(run, f.TargetVersion, nil)
+	if err != nil || release.id != f.ReleaseID {
+		res.Error = "runtime_upgrade_release_unavailable"
+		return res
+	}
+	binary, features, err := release.verifiedPackage(run, target.archive(f.TargetVersion), nil)
+	if err != nil || !features.Index || !features.RuntimeInstall {
+		res.Error = "runtime_upgrade_download_failed"
+		return res
+	}
+	claim := managedUpgrade{key: key, api: api, frame: f, gate: runtimeBusinessGate{Key: key, Pair: p, Envelope: work.Envelope, Capability: runtimeUpgradeCapability}}
+	if err = replaceRuntimeBinaryWithClaim(run, s, bin, binary, 0, f.TargetVersion, nil, image, &claim); err != nil {
+		res.Error = safeCode(err.Error())
+		return res
+	}
+	res.State, res.Error, res.Host, res.IntegrationState = "completed", "", claim.host, "unconfirmed"
+	// The verified new CLI alone interprets and reconciles owned integrations.
+	// A partial hook repair cannot make a successful binary swap disappear.
+	if current, err := verifiedUpgradeImage(bin); err == nil && current.Hash == nativeDigest(binary) &&
+		current.Generation == image.Generation && claim.host != nil {
+		if _, err := claim.authorize(ctx, s, claim.host.Status.Epoch, claim.host.Status.Generation); err == nil {
+			res.IntegrationState = upgradeIntegrations(ctx, bin, f.TargetVersion).IntegrationState
+		}
+	}
+	return res
+}
+
+// Recheck the original cloud generation. Only an epoch minted by this worker
+// while holding registry and configuration control may replace the initial
+// epoch. The original envelope is immutable and remains bound to the receipt.
+func (u *managedUpgrade) authorize(ctx context.Context, s Store, epoch string, generation int64) (context.Context, error) {
+	g := u.gate
+	g.Envelope.RunEpoch, g.Envelope.StopGeneration = epoch, generation
+	g.Envelope.Deadline = time.Now().Unix() + 3
+	check := context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
+	if err := refreshRuntimeBusinessGrant(check, s, u.api); err != nil {
+		return check, err
+	}
+	return check, runtimeBusinessClaim(check, s)
+}
+
+// The caller holds the registry and management locks. Fence the current
+// incarnation before waiting for exit. Recovery never restores an old epoch,
+// rolls back credentials or grants, or clears an explicit stop.
+func (u *managedUpgrade) drain(ctx context.Context, s Store, prior runtimeRecord, initial bool) (runtimeRecord, error) {
+	if initial {
+		check, err := u.authorize(ctx, s, u.frame.Epoch, *u.frame.Generation)
+		if err != nil {
+			return prior, err
+		}
+		ctx = check
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return prior, err
+	}
+	current, err := readRuntimeRecord(s, u.key)
+	if err == nil && (current.ID != prior.ID || current.Installation != prior.Installation || current.Epoch != prior.Epoch ||
+		current.Generation != prior.Generation || current.ServiceToken != prior.ServiceToken || current.RetiredService != "" ||
+		current.ManualStop || checkUninstallFence(s) != nil) {
+		err = errors.New("runtime_intent_changed")
+	}
+	if err == nil && initial {
+		err = runtimeBusinessClaim(ctx, s)
+	}
+	if err == nil {
+		current.prepareUpgradeRun()
+		err = saveRuntimeRecord(s, u.key, current)
+	}
+	unlock()
+	if err != nil {
+		return prior, err
+	}
+	if err = retireRuntimeService(ctx, s, u.key, &current); err != nil {
+		return current, err
+	}
+	return current, waitRuntimeExit(ctx, s, u.key, prior)
+}
+
+func (u *managedUpgrade) swap(ctx context.Context, s Store, bin string, prior installProvenance, scope runtimeUpdateScope, binary []byte) error {
+	// Freeze the set of registered configuration owners while the registry
+	// and lifecycle control locks exclude other launches and transitions.
+	unlock, err := lockFile(ctx, filepath.Join(installMetadataDir(bin), ".scopes-lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := eligibleRuntimeUpgrade(ctx, s, u.key, scope.record, bin, prior); err != nil {
+		return err
+	}
+	old, mode, err := secureReadWithMode(bin, 64<<20)
+	if err != nil || nativeDigest(old) != prior.Hash || !sameImageNode(prior.FileID, imageFileID(bin)) {
+		return errors.New("install_image_changed")
+	}
+	current, err := u.drain(ctx, s, scope.record, true)
+	if err != nil {
+		if current.Epoch == scope.record.Epoch {
+			return err
+		}
+		// A stop can time out after the new epoch has been committed.
+		// Finish retiring that exact token before attempting restoration.
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		if retireRuntimeService(recovery, s, u.key, &current) != nil || waitRuntimeExit(recovery, s, u.key, scope.record) != nil ||
+			restoreRuntimeScopes(recovery, []runtimeUpdateScope{{store: s, key: u.key, record: current, version: u.frame.CurrentVersion, relayConnected: true}}, "", nil) != nil {
+			return errors.New("runtime_upgrade_rollback_unconfirmed")
+		}
+		return errors.New("runtime_upgrade_rolled_back")
+	}
+	hash := nativeDigest(binary)
+	// The post-drain check covers revocation while waiting for the old process.
+	if err = eligibleRuntimeUpgrade(ctx, s, u.key, current, bin, prior); err == nil {
+		err = u.install(ctx, s, bin, current, prior, binary, hash, mode)
+	}
+	run := []runtimeUpdateScope{{store: s, key: u.key, record: current, version: u.frame.CurrentVersion, relayConnected: true}}
+	if err == nil {
+		boot, cancel := context.WithTimeout(ctx, 12*time.Second)
+		err = restoreRuntimeScopes(boot, run, u.frame.TargetVersion, nil)
+		cancel()
+		if err == nil {
+			u.host, err = u.verify(ctx, s, bin, current, hash)
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	// Only this transaction's image may be removed during recovery. Preserve a
+	// concurrent replacement and report an unconfirmed outcome instead.
+	recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancel()
+	if u.rollback(recoverCtx, s, bin, current, prior, old, hash, mode) != nil {
+		return errors.New("runtime_upgrade_rollback_unconfirmed")
+	}
+	return errors.New("runtime_upgrade_rolled_back")
+}
+
+func (u *managedUpgrade) install(ctx context.Context, s Store, bin string, current runtimeRecord, prior installProvenance, data []byte, hash string, mode os.FileMode) error {
+	image, err := verifiedUpgradeImage(bin)
+	if err != nil || image != prior {
+		return errors.New("install_image_changed")
+	}
+	check, err := u.authorize(ctx, s, current.Epoch, current.Generation)
+	if err != nil {
+		return err
+	}
+	unlock, err := s.lock(check)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err = runtimeBusinessClaim(check, s); err != nil {
+		return err
+	}
+	if !sameImageNode(prior.FileID, imageFileID(bin)) {
+		return errors.New("install_image_changed")
+	}
+	if err = atomicWrite(bin, data, mode); err != nil {
+		return err
+	}
+	if err = recordUpgradeImage(bin, prior, hash, imageFileID(bin), true); err != nil {
+		return err
+	}
+	return rememberRuntimeBinary(s, bin)
+}
+
+func (u *managedUpgrade) verify(ctx context.Context, s Store, bin string, prior runtimeRecord, hash string) (*lifecycleHost, error) {
+	image, err := verifiedUpgradeImage(bin)
+	if err != nil || image.Hash != hash || image.Generation != u.frame.InstallGeneration {
+		return nil, errors.New("install_image_changed")
+	}
+	r, err := readRuntimeRecord(s, u.key)
+	if err != nil || r.ID != prior.ID || r.Installation != prior.Installation || r.Generation < prior.Generation ||
+		r.ManualStop || r.ServiceToken != prior.ServiceToken || r.Epoch == u.frame.Epoch {
+		return nil, errors.New("runtime_intent_changed")
+	}
+	live, err := observeRuntime(s, u.key, r)
+	if err != nil || live == nil || live.Version != u.frame.TargetVersion || !live.RelayConnected {
+		return nil, errors.New("runtime_running_version_unconfirmed")
+	}
+	status := runtimeProjection(ctx, s, u.key, r, live, false)
+	status.InstalledVersion = u.frame.TargetVersion
+	setRuntimeServiceLevel(ctx, s, u.key, r, &status)
+	status.SupervisionBackend = runtimeSupervisionBackend(ctx)
+	return &lifecycleHost{status, bin, platformOS + "/" + platformArch, image.Generation, true}, nil
+}
+
+func (u *managedUpgrade) rollback(ctx context.Context, s Store, bin string, staged runtimeRecord, prior installProvenance, old []byte, hash string, mode os.FileMode) error {
+	r, err := readRuntimeRecord(s, u.key)
+	if err != nil || r.ID != staged.ID || r.ManualStop || r.ServiceToken != staged.ServiceToken || r.Installation != staged.Installation ||
+		r.Generation < staged.Generation || checkUninstallFence(s) != nil {
+		return errors.New("runtime_intent_changed")
+	}
+	actual, err := runtimeBinaryDigest(bin)
+	if err != nil || actual != hash && actual != prior.Hash {
+		return errors.New("install_image_changed")
+	}
+	if actual == hash {
+		r, err = u.drain(ctx, s, r, false)
+		if err != nil {
+			return err
+		}
+		image, err := readInstallProvenance(bin)
+		if err != nil || image.Generation != prior.Generation || image.Hash != hash && image != prior {
+			return errors.New("install_image_changed")
+		}
+		if err = atomicWrite(bin, old, mode); err != nil {
+			return err
+		}
+		if err = recordUpgradeImage(bin, image, prior.Hash, imageFileID(bin), true); err != nil {
+			return err
+		}
+		if err = rememberRuntimeBinary(s, bin); err != nil {
+			return err
+		}
+	}
+	if restored, err := verifiedUpgradeImage(bin); err != nil || restored.Hash != prior.Hash || restored.Generation != prior.Generation {
+		return errors.New("install_image_changed")
+	}
+	return restoreRuntimeScopes(ctx, []runtimeUpdateScope{{store: s, key: u.key, record: r, version: u.frame.CurrentVersion, relayConnected: true}}, "", nil)
+}

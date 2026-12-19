@@ -138,6 +138,10 @@ func runtimeUpgradeServiceReady(ctx context.Context, scope runtimeUpdateScope) b
 }
 
 func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance) error {
+	return replaceRuntimeBinaryWithClaim(ctx, s, dest, data, mode, target, report, prior, nil)
+}
+
+func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance, claim *managedUpgrade) error {
 	dir, release, err := lockRuntimeRegistry(ctx, dest)
 	if err != nil {
 		return err
@@ -228,6 +232,13 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 			return errors.New("runtime_target_business_incompatible")
 		}
 	}
+	if claim != nil {
+		if len(running) != 1 || running[0].key != claim.key || !sameInstallScope(running[0].store.Dir, s.Dir) ||
+			running[0].version != claim.frame.CurrentVersion || !running[0].relayConnected {
+			return errors.New("runtime_shared_installation")
+		}
+		return claim.swap(ctx, s, dest, prior, running[0], data)
+	}
 	var drained []runtimeUpdateScope
 	restore := func(expected string) error {
 		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -248,13 +259,7 @@ func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte
 		if e == nil {
 			// Preserve grants, rotation journal and operator intent. Only the
 			// superseded epoch and its generation belong to this transition.
-			latest.Epoch = newRuntimeUUID()
-			latest.Generation++
-			if latest.ServiceToken != "" {
-				latest.RetiredService = latest.ServiceToken
-				latest.ServiceToken = newRuntimeUUID()
-				latest.Recovery = runtimeRecovery{}
-			}
+			latest.prepareUpgradeRun()
 			e = saveRuntimeRecord(scope.store, scope.key, latest)
 		}
 		unlock()
@@ -375,4 +380,14 @@ func restoreRuntimeScopes(ctx context.Context, drained []runtimeUpdateScope, exp
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (r *runtimeRecord) prepareUpgradeRun() {
+	r.Epoch = newRuntimeUUID()
+	r.Generation++
+	if r.ServiceToken != "" {
+		r.RetiredService = r.ServiceToken
+		r.ServiceToken = newRuntimeUUID()
+		r.Recovery = runtimeRecovery{}
+	}
 }

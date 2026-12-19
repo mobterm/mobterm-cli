@@ -270,7 +270,9 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		args[1] = "adopt-install"
 	}
 	if len(args) == 5 && args[0] == "daemon" && args[1] == "maintenance-worker" {
-		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		// The initial claim is still limited to the original signed deadline.
+		// A claimed upgrade can download, verify and recover a release.
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 		s := Store{Dir: args[2]}
 		if !safeUninstallPath(s.Dir) {

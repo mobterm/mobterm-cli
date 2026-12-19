@@ -150,6 +150,14 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 
 ## Upgrade
 
+The App can [update a running official installation](runtime-business-v1.md#managed-upgrades)
+with a separate upgrade grant. This requires one registered configuration
+and API origin and a supported user-managed service. Choose a newer stable
+release and confirm it once. The host keeps the original pairing and
+checks the replacement process and relay connection. If the check fails,
+it attempts to restore the previous binary and service. A lost connection
+requires checking the original operation before taking further action.
+
 Run this command as the account that installed the CLI to upgrade to the
 latest stable GitHub Release. A local upgrade selects the running
 `mobterm-cli`, including a manual build or one moved to a custom directory.

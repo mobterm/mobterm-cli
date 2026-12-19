@@ -389,6 +389,17 @@ checks the current Pair, key binding, capability, grant generation and
 Runtime incarnation before sending. Each subsequent read repeats the ordinary
 authorization checks. A hint carries no authority to inspect or execute.
 
+A confirmed lifecycle or eligible status grant allows the daemon to
+publish [encrypted status snapshots](runtime-business-v1.md#proactive-runtime-snapshots)
+without a recent read. This happens on compatible connections even when
+the App is closed. The relay can observe routing identity, generations,
+operation class, timing and size. It holds the latest encrypted report per
+Pair for at most five minutes. Version, executable path, capabilities and
+service details stay inside the Pair envelope. Only lifecycle grants can
+receive installation details. A status-only report exposes only the
+running version to the authorized App. Reports cannot authorize
+a lifecycle action or serve as completion receipts.
+
 Pair retirement and Runtime enrollment use the same store lock. Enrollment
 rechecks the active Pair at commit. A durable retirement marker prevents a
 late claim or enrollment from reactivating the Pair. A missing Pair alone
@@ -403,7 +414,13 @@ Explicit per-Pair grants select the permitted [business wire v1](runtime-busines
 operations. The host can return status and inventory, handle authorized Agent
 and notification requests, manage integrations and service state, list workspaces
 and recover existing jobs. Runtime enrollment does not authorize new shell
-commands, CLI updates or increases in host permissions.
+commands or increases in host permissions. Only an explicit
+[upgrade grant](runtime-business-v1.md#managed-upgrades) permits a verified
+update of an eligible installation. It accepts a newer stable release tag
+and its official numeric ID. The host chooses the repository, platform
+archive and installation path. The worker verifies the original account,
+installation and grants again before replacement. The original binary
+remains in worker memory for rollback until service verification ends.
 The authenticated running process advertises its supported operations through
 a versioned local status exchange before a new business grant is accepted.
 Requests and receipts use independent HKDF/AES-GCM domains; business plaintext

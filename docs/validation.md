@@ -64,6 +64,13 @@ running Agent's trust or loading state.
 
 ## Short Runtime resource checks
 
+Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntime(Snapshot|MaintenanceHelper)' -count=1`
+to verify both independent snapshot vectors, negotiation, local authorization
+fences, renewal and installation changes. The maintenance test uses a
+temporary installed executable under the current non-root account. It
+observes encrypted status from an actual WSS connector before and after
+a managed restart and verifies the worker receipt independently.
+
 `go test -race ./internal/cli -run 'Test(StoreCancellation|StoreCrossProcess|Runtime)'` exercises
 contended cancellation while an independent lock is still held, encrypted WSS
 requests, native claim arbitration, overload and expiry. The lock test records
@@ -89,6 +96,23 @@ retry sequence without changing the machine's network settings.
 `TestRuntimeSupervisedChildCrashFreezeAndFences` freezes a verified child
 and holds the configuration lock throughout a status query. The existing
 scope must report unresponsive IPC while that lock is still held.
+
+## Managed upgrade and rollback
+
+The following offline test runs a temporary installation under a non-root
+account. It uses synthetic release metadata, a local TLS relay and a
+separately built replacement CLI. The first run verifies rejection of a
+mismatched release ID, successful WSS upgrade, retained enrollment and
+the original operation lookup on the new run. The second run refuses the
+replacement connection and verifies rollback of both image and service.
+
+```sh
+fixture=$(mktemp -d) || exit 1
+go build -trimpath -buildvcs=false -ldflags '-s -w -X main.version=v1.2.3 -X main.commit=fixture' -o "$fixture/target" .
+MOBTERM_UPGRADE_TEST_BINARY="$fixture/target" GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntimeUpgrade(GrantScope|InstalledService)$' -count=1
+rm "$fixture/target"
+rmdir "$fixture"
+```
 
 ## Release packages and installer
 

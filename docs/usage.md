@@ -317,7 +317,9 @@ operation. A live scope changes mode with a restart. An exited scope stays
 stopped. Select `daemon enable-supervision` to use the applicable manager again.
 An authorization pause needs a verified enrollment or credential repair.
 
-If a connector rotation was interrupted, repeat
+The daemon schedules connector rotation after 30 days, keeps existing grants
+and retries an interrupted rotation automatically. This interval does not
+invalidate an offline connector. To recover an interrupted rotation manually, run
 `daemon rotate-connector --origin HTTPS_ORIGIN --json` on the original host
 to [check the journaled credential](runtime-presence-v1.md#connector-rotation-recovery).
 Recovering a completed rotation leaves withdrawn Pair grants disabled.
@@ -345,8 +347,16 @@ actions depend on the installed version, current grants and account permissions.
 | --- | --- |
 | Inspect status, manage integrations, run Doctor, browse workspaces or recover existing jobs | Authorized Runtime, with trusted SSH available for recovery |
 | Confirm a restart, stop, disable user service recovery or preview and confirm standard removal | Authorized Runtime on an eligible running installation |
-| Install or update the CLI, start a stopped service, enable supervision or expand access | Trusted SSH or local host administration |
+| Update an eligible official CLI to a newer stable release | Authorized Runtime with a separate upgrade grant |
+| Install the CLI, recover an incompatible update path, start a stopped service, enable supervision or expand access | Trusted SSH or local host administration |
 | Start a new Quick Command or open an interactive terminal | SSH for command submission, direct SSH or Mosh for the terminal |
+
+With the default status grant, compatible daemons can publish their
+running version to a paired App. With a confirmed lifecycle grant, the
+daemon sends encrypted installation and running versions at connection
+time, on local changes and about every three minutes. The App can reuse
+the latest report across views. Restarting requires a running daemon
+and explicit confirmation. A stopped service needs trusted host access.
 
 With compatible versions, a recently viewed workspace directory, Agent
 installation or native access setting can refresh when it changes on the
@@ -360,8 +370,11 @@ After a refusal or identity mismatch, check the pairing and permissions.
 If a change may have reached the host, check the original operation before
 acting again. A lost connection alone cannot confirm an uninstall.
 
-Older clients could request additional host management capabilities. The
-current App continues to use those grants where available. The
+Explicit management setup can request additional supported grants, including
+`management.lifecycle/v1` for service control and `management.upgrade/v1` for
+[verified upgrades](runtime-business-v1.md#managed-upgrades). A messaging-only Pair needs this separate setup
+over trusted SSH before it can receive installation reports or restart the
+daemon. The App also uses existing management grants where available. The
 [capability table](runtime-business-v1.md#capabilities-and-operations)
 covers reading a selected notification, verifying its source, delivery
 maintenance and the other operations. Normal replies, Codex appends and

@@ -46,6 +46,7 @@ var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
 	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel"}, nil},
 	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
+	runtimeUpgradeCapability:     {1, "upgrade", nativeOperations, nil},
 	runtimeSourceCapability:      {1, "notification-source", []string{"read"}, nil},
 	runtimeInteractionCapability: {1, "agent-interaction", nativeOperations, nil},
 	runtimeInteractionV2:         {2, "agent-interaction", nativeOperations, nil},
@@ -125,13 +126,20 @@ func runtimeBusinessUUID(s string) bool {
 
 func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 	const maxExact = int64(1<<53 - 1)
+	lifetime := int64(30)
+	if e.Type == "runtime_snapshot" {
+		if !(e.Capability == runtimeLifecycleCapability && e.Operation == "inspect" || e.Capability == runtimeStatusCapability && e.Operation == "status") {
+			return nil, "", errors.New("runtime_envelope_invalid")
+		}
+		lifetime = runtimeSnapshotLifetime
+	}
 	if e.V != 1 || !validRuntimeOrigin(origin) || !opaqueID.MatchString(e.PairID) ||
 		!opaqueID.MatchString(e.InstallationID) || !runtimeBusinessUUID(e.RuntimeID) ||
 		!runtimeBusinessUUID(e.RequestID) || !runtimeBusinessUUID(e.RunEpoch) ||
 		e.CredentialGeneration < 1 || e.CredentialGeneration > maxExact ||
 		e.GrantGeneration < 1 || e.GrantGeneration > maxExact || e.StopGeneration < 0 || e.StopGeneration > maxExact ||
 		!validRuntimeOperation(e.Capability, e.Operation) ||
-		e.IssuedAt <= 0 || e.IssuedAt > maxExact-30 || e.Deadline-e.IssuedAt != 30 {
+		e.IssuedAt <= 0 || e.IssuedAt > maxExact-lifetime || e.Deadline != e.IssuedAt+lifetime {
 		return nil, "", errors.New("runtime_envelope_invalid")
 	}
 	route := runtimeBusinessRoutes[e.Capability]
@@ -146,6 +154,8 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 		domain += "request"
 	case "business_receipt":
 		domain += "receipt"
+	case "runtime_snapshot":
+		domain += "snapshot"
 	default:
 		return nil, "", errors.New("runtime_message_unsupported")
 	}
@@ -195,7 +205,7 @@ func openRuntimeBusiness(key []byte, origin string, e runtimeBusinessEnvelope) (
 	if err != nil || len(nonce) != 12 {
 		return nil, errors.New("runtime_nonce_invalid")
 	}
-	sealed, err := runtimeRawURL(e.Ciphertext, runtimeBusinessInnerLimit+16)
+	sealed, err := runtimeRawURL(e.Ciphertext, e.ciphertextLimit())
 	if err != nil || len(sealed) < 16 {
 		return nil, errors.New("runtime_ciphertext_invalid")
 	}
@@ -210,9 +220,16 @@ func openRuntimeBusiness(key []byte, origin string, e runtimeBusinessEnvelope) (
 	return raw, nil
 }
 
+func (e runtimeBusinessEnvelope) ciphertextLimit() int {
+	if e.Type == "runtime_snapshot" {
+		return 32 << 10
+	}
+	return runtimeBusinessInnerLimit + 16
+}
+
 func sealRuntimeBusiness(key []byte, origin string, e runtimeBusinessEnvelope, raw, nonce []byte) (runtimeBusinessEnvelope, error) {
 	aad, purpose, err := e.aad(origin)
-	if err != nil || len(raw) > runtimeBusinessInnerLimit {
+	if err != nil || len(raw) > e.ciphertextLimit()-16 {
 		return runtimeBusinessEnvelope{}, errors.New("runtime_envelope_invalid")
 	}
 	aead, err := runtimeBusinessAEAD(key, e.PairID, purpose)

@@ -29,7 +29,7 @@ interactions and replies negotiate their versions independently.
 | Reply to a running Agent or append to a verified Codex thread | [Ordinary replies v1](reply-v1.md) and [Codex thread append v2](reply-v2.md) |
 | Authenticate optional runtime presence | [Presence v1](runtime-presence-v1.md) and [local lifecycle](cli-reference.md#local-remote-runtime-management) |
 | Check which operations a Pair can relay | [Business wire v1 and capability table](runtime-business-v1.md#capabilities-and-operations) |
-| Manage a verified installation | [Inventory](runtime-business-v1.md#installation-inventory), [integrations](runtime-business-v1.md#managed-agent-integrations) and [service lifecycle](runtime-business-v1.md#installed-service-maintenance) |
+| Manage a verified installation | [Inventory](runtime-business-v1.md#installation-inventory), [encrypted status snapshots](runtime-business-v1.md#proactive-runtime-snapshots), [integrations](runtime-business-v1.md#managed-agent-integrations), [service lifecycle](runtime-business-v1.md#installed-service-maintenance) and [upgrades](runtime-business-v1.md#managed-upgrades) |
 | Check a notification, its delivery or an existing job | [Body pages](runtime-business-v1.md#read-a-selected-notification-body), [delivery](runtime-business-v1.md#paired-notification-delivery) and [job recovery](runtime-business-v1.md#existing-quickcommand-jobs) |
 | Request a diagnostic or a scoped repair | [Doctor v1](doctor-v1.md) |
 

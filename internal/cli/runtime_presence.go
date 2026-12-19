@@ -26,6 +26,7 @@ func runtimeHTTPClient() *http.Client {
 
 type runtimeRelayHealth struct {
 	deliveryWake chan<- struct{}
+	snapshotWake chan struct{}
 	connected    atomic.Bool
 	reason       atomic.Pointer[string]
 	deadlines    [4]atomic.Pointer[time.Time]
@@ -224,6 +225,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		"Authorization":           {"Bearer " + r.Connector},
 		"X-Mobterm-Events":        {"2"},
 		"X-Mobterm-Runtime-Watch": {"1"},
+		runtimeSnapshotHeader:     {"1"},
 		"X-Mobterm-Heartbeat":     {"1"},
 	}
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
@@ -263,6 +265,9 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		watches := make(chan runtimeWatch, runtimeWatchLimit)
 		stream = context.WithValue(stream, runtimeWatchContextKey{}, runtimeWatchSink{in: watches, host: runtimeHostWatchAccepted(resp)})
 		workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })
+	}
+	if runtimeSnapshotAccepted(resp) {
+		workers.Go(func() { publishRuntimeSnapshots(stream, s, key, r, health.snapshotWake, c) })
 	}
 	var pong chan struct{}
 	if slices.Equal(resp.Header.Values("X-Mobterm-Heartbeat"), []string{"1"}) {

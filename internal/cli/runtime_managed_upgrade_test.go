@@ -1,0 +1,363 @@
+package cli
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestRuntimeUpgradeGrantScope(t *testing.T) {
+	generation := int64(3)
+	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Epoch: newRuntimeUUID(), Generation: &generation,
+		Runtime: newRuntimeUUID(), Installation: randomID(), CurrentVersion: "v1.0.0", TargetVersion: "v1.2.3", InstallGeneration: ".mobterm-cli-install.fixture", ReleaseID: 74, Expires: time.Now().Unix() + 29}
+	raw, _ := json.Marshal(f)
+	for _, op := range []string{"send", "status"} {
+		if _, err := parseMaintenanceFrame(runtimeUpgradeCapability, op, raw); err != nil {
+			t.Fatal(op, err)
+		}
+		if _, err := parseLifecycleFrame(op, raw); err == nil {
+			t.Fatal("lifecycle accepted upgrade")
+		}
+	}
+	for _, change := range []func(*lifecycleFrame){
+		func(v *lifecycleFrame) { v.Action = "restart" },
+		func(v *lifecycleFrame) { v.TargetVersion = v.CurrentVersion },
+		func(v *lifecycleFrame) { v.TargetVersion = "v0.0.1" },
+		func(v *lifecycleFrame) { v.TargetVersion = "v2.0.0-beta" },
+		func(v *lifecycleFrame) { v.TargetVersion = "https://fixture.invalid/latest" },
+		func(v *lifecycleFrame) { v.InstallGeneration = "untracked" },
+		func(v *lifecycleFrame) { v.ReleaseID = 0 },
+		func(v *lifecycleFrame) { v.ReleaseID = 1 << 53 },
+	} {
+		other := f
+		change(&other)
+		body, _ := json.Marshal(other)
+		if _, err := parseMaintenanceFrame(runtimeUpgradeCapability, "send", body); err == nil {
+			t.Fatal("unsafe upgrade accepted")
+		}
+	}
+	if _, err := parseMaintenanceFrame(runtimeUpgradeCapability, "inspect", []byte(`{"v":1,"action":"uninstall"}`)); err == nil {
+		t.Fatal("upgrade grant inspected removal")
+	}
+}
+
+// These routes exist only in test binaries installed by the fixture. Every
+// non-loopback request must match an offline fixture in the temporary HOME.
+func configureUpgradeFixture() {
+	if len(os.Args) < 3 || os.Args[1] != "daemon" || filepath.Base(os.Args[0]) != "mobterm-cli" {
+		return
+	}
+	root := filepath.Join(os.Getenv("MOBTERM_CONFIG_DIR"), "test-release")
+	if _, err := os.Stat(filepath.Join(root, "manifest")); err != nil {
+		return
+	}
+	version = "v1.0.0"
+	transport := http.DefaultTransport
+	http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Hostname() == "127.0.0.1" {
+			return transport.RoundTrip(req)
+		}
+		const repo = repositoryAPI + "example-org/renamed-cli"
+		var file string
+		switch req.URL.String() {
+		case repositoryAPI + releaseRepo, repo:
+			file = "repo"
+		case repo + "/releases/tags/v1.2.3":
+			file = "manifest"
+		default:
+			if !strings.HasPrefix(req.URL.String(), repo+"/releases/assets/") {
+				return releaseResponse(404, nil), nil
+			}
+			file = filepath.Base(req.URL.Path)
+		}
+		body, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil {
+			return releaseResponse(404, nil), nil
+		}
+		return releaseResponse(200, body), nil
+	})
+}
+
+func prepareUpgradeFixture(t *testing.T, s Store, target []byte) {
+	t.Helper()
+	root := filepath.Join(s.Dir, "test-release")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	gz, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	archive := tar.NewWriter(gz)
+	for name, b := range map[string][]byte{"mobterm-cli": target, "build-info.json": []byte(`{"install_index":1,"runtime_install":1,"version":"v1.2.3"}`)} {
+		if err := archive.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0755, Size: int64(len(b))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manifest := distributionFixture(t)
+	save("manifest", []byte(manifest))
+	save("repo", []byte(releaseFixture(t, "release-repository.json")))
+	var release struct {
+		Assets []struct {
+			Name string
+			ID   int
+		}
+	}
+	if err := json.Unmarshal([]byte(manifest), &release); err != nil {
+		t.Fatal(err)
+	}
+	platform, _ := releaseTarget(platformOS, platformArch)
+	name := platform.archive("v1.2.3")
+	for _, a := range release.Assets {
+		switch a.Name {
+		case name:
+			save(fmt.Sprint(a.ID), buf.Bytes())
+		case "checksums.txt":
+			save(fmt.Sprint(a.ID), []byte(nativeDigest(buf.Bytes())+"  "+name+"\n"))
+		}
+	}
+}
+
+func TestRuntimeUpgradeInstalledService(t *testing.T) {
+	path := os.Getenv("MOBTERM_UPGRADE_TEST_BINARY")
+	if path == "" || os.Geteuid() == 0 {
+		t.Skip("requires a native v1.2.3 fixture under a non-root account")
+	}
+	target, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rollback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rollback=%t", rollback), func(t *testing.T) { testManagedUpgrade(t, target, rollback) })
+	}
+}
+
+func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
+	s, bin := testUninstallInstall(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atomicWrite(bin, old, 0755); err != nil {
+		t.Fatal(err)
+	}
+	generation := ".mobterm-cli-install.fixture1"
+	if err = atomicWrite(filepath.Join(installMetadataDir(bin), "image"), []byte(nativeDigest(old)+" "+generation+" "+imageFileID(bin)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepareUpgradeFixture(t, s, target)
+	connections := make(chan *websocket.Conn, 8)
+	receipts := make(chan runtimeBusinessEnvelope, 8)
+	pair := testPair(id, "")
+	caps := []string{runtimeUpgradeCapability}
+	targetHash := nativeDigest(target)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r, err := readRuntimeRecord(s, digest("https://"+req.Host))
+		if err != nil || req.Header.Get("Authorization") != "Bearer "+r.Connector {
+			w.WriteHeader(403)
+			return
+		}
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/grants/"+pair.PairID):
+			printJSON(w, map[string]any{"pair_id": pair.PairID, "runtime_id": r.ID, "installation_id": id, "credential_generation": r.CredentialGeneration, "grant_generation": 1, "enabled": true, "capabilities": caps})
+		case strings.HasSuffix(req.URL.Path, "/receipts"):
+			var receipt runtimeBusinessEnvelope
+			if json.NewDecoder(req.Body).Decode(&receipt) != nil {
+				w.WriteHeader(400)
+				return
+			}
+			receipts <- receipt
+			w.Write([]byte("{}"))
+		default:
+			if installed, err := readInstallProvenance(bin); rollback && err == nil && installed.Hash == targetHash {
+				w.WriteHeader(503)
+				return
+			}
+			ws, err := websocket.Accept(w, req, nil)
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+			connections <- ws
+			for {
+				_, raw, err := ws.Read(req.Context())
+				if err != nil {
+					return
+				}
+				var out runtimeBusinessEnvelope
+				if json.Unmarshal(raw, &out) == nil && out.Type == "business_receipt" {
+					receipts <- out
+				}
+			}
+		}
+	}))
+	defer server.Close()
+	pair.APIURL = server.URL
+	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	cert := filepath.Join(os.Getenv("HOME"), "ca.pem")
+	if err = os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", cert)
+	t.Setenv("GODEBUG", "x509sslcertoverrideplatform=1")
+	if err = s.savePair(t.Context(), pair); err != nil {
+		t.Fatal(err)
+	}
+	cli := func(op string, f *runtimeRequest) runtimeStatus {
+		t.Helper()
+		args := []string{"daemon", op, "--origin", server.URL, "--json"}
+		if f != nil {
+			args = []string{"daemon", op, "--stdin-frame", "--json"}
+		}
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		if f != nil {
+			cmd.Stdin = bytes.NewReader(interactionFrameBytes(f))
+		}
+		raw, e := cmd.CombinedOutput()
+		var status runtimeStatus
+		if e != nil || json.Unmarshal(raw, &status) != nil {
+			t.Fatal("fixture CLI failed", op, e)
+		}
+		return status
+	}
+	before := cli("start", nil)
+	defer exec.Command(bin, "daemon", "stop", "--origin", server.URL, "--json").Run()
+	q := runtimeRequest{V: 1, APIURL: server.URL, InstallationID: id, RuntimeID: before.ID, OperationID: newRuntimeUUID(), Generation: &before.Generation, PairID: pair.PairID, GrantGeneration: 1, Capabilities: caps}
+	cli("enroll", &q)
+	unconfirmed, err := readRuntimeRecord(s, digest(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := watchRequest(t, unconfirmed, pair, runtimeUpgradeCapability, "inspect", lifecycleFrame{V: 1, Action: "status"})
+	check := context.WithValue(t.Context(), runtimeBusinessContextKey{}, &runtimeBusinessGate{
+		Key: digest(server.URL), Pair: pair, Capability: runtimeUpgradeCapability, Envelope: inspect,
+	})
+	if err := runtimeBusinessLocalCheck(check, s); err == nil || err.Error() != "runtime_capability_not_authorized" {
+		t.Fatal("unconfirmed upgrade grant was not rejected", err)
+	}
+	cli("confirm-enrollment", &q)
+	if err := runtimeBusinessLocalCheck(check, s); err != nil {
+		t.Fatal(err)
+	}
+	next := func() *websocket.Conn {
+		t.Helper()
+		select {
+		case conn := <-connections:
+			return conn
+		case <-time.After(12 * time.Second):
+			t.Fatal("missing authenticated connection")
+			return nil
+		}
+	}
+	conn := next()
+	load := func() runtimeRecord {
+		t.Helper()
+		r, err := readRuntimeRecord(s, digest(server.URL))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	original := load()
+	exchange := func(op string, frame lifecycleFrame) json.RawMessage {
+		t.Helper()
+		e := watchRequest(t, load(), pair, runtimeUpgradeCapability, op, frame)
+		wire, _ := json.Marshal(e)
+		ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+		defer cancel()
+		if err := conn.Write(ctx, websocket.MessageText, wire); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case out := <-receipts:
+			if out.RequestID != e.RequestID || out.Capability != runtimeUpgradeCapability {
+				t.Fatal("receipt mismatch")
+			}
+			result, _ := businessResultFixture(t, pair, &out)
+			if !result.OK {
+				t.Fatal("rejected", op, result.Error)
+			}
+			return result.Result
+		case <-ctx.Done():
+			t.Fatal("no upgrade receipt", op)
+			return nil
+		}
+	}
+	var host lifecycleHost
+	if json.Unmarshal(exchange("inspect", lifecycleFrame{V: 1, Action: "status"}), &host) != nil || host.Status.InstalledVersion != "v1.0.0" {
+		t.Fatal("missing old installation")
+	}
+	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Installation: id, Runtime: original.ID, Epoch: original.Epoch, Generation: &original.Generation, Expires: time.Now().Unix() + 29, TargetVersion: "v1.2.3", CurrentVersion: "v1.0.0", InstallGeneration: generation, ReleaseID: 74}
+	if !rollback {
+		mismatch := f
+		mismatch.ID = newRuntimeUUID()
+		mismatch.ReleaseID++
+		var rejected lifecycleResult
+		if json.Unmarshal(exchange("send", mismatch), &rejected) != nil || rejected.State != "failed" ||
+			rejected.Error != "runtime_upgrade_release_unavailable" || load().Epoch != original.Epoch {
+			t.Fatal("mismatched release replaced the installation")
+		}
+	}
+	var result lifecycleResult
+	if json.Unmarshal(exchange("send", f), &result) != nil || result.ID != f.ID {
+		t.Fatal("malformed receipt")
+	}
+	want := "v1.2.3"
+	if rollback {
+		want = "v1.0.0"
+		if result.State != "failed" || result.Error != "runtime_upgrade_rolled_back" {
+			t.Fatal("missing rollback", result.State, result.Error)
+		}
+	} else if result.State != "completed" || result.Host == nil || result.Host.Status.RunningVersion != want || result.Host.Status.InstalledVersion != want || result.Host.Generation != generation || result.IntegrationState != "complete" {
+		t.Fatal("missing upgrade", result.State, result.Error, result.IntegrationState)
+	}
+	conn = next()
+	now := load()
+	if now.ID != original.ID || now.Installation != original.Installation || now.Epoch == original.Epoch || now.Generation <= original.Generation ||
+		!now.Grants[pair.PairID].Confirmed || now.Grants[pair.PairID].KeyDigest != original.Grants[pair.PairID].KeyDigest || now.Connector != original.Connector {
+		t.Fatal("scope or enrollment changed")
+	}
+	after := cli("status", nil)
+	if after.InstalledVersion != want || after.RunningVersion != want || !after.RelayConnected {
+		t.Fatal("wrong recovered version")
+	}
+	var recovered lifecycleResult
+	if json.Unmarshal(exchange("status", f), &recovered) != nil || recovered.State != result.State || recovered.ID != f.ID || load().Epoch != now.Epoch {
+		t.Fatal("status replayed or lost the operation")
+	}
+}

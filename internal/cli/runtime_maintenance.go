@@ -15,38 +15,72 @@ import (
 
 const lifecycleJournalKind runtimeJournalKind = ".lifecycle"
 const runtimeLifecycleCapability = "management.lifecycle/v1"
+const runtimeUpgradeCapability = "management.upgrade/v1"
 
 type lifecycleFrame struct {
-	PlanDigest   string `json:"plan_digest,omitempty"`
-	V            int    `json:"v"`
-	Action       string `json:"action"`
-	ID           string `json:"operation_id,omitempty"`
-	Installation string `json:"installation_id,omitempty"`
-	Runtime      string `json:"runtime_id,omitempty"`
-	Epoch        string `json:"run_epoch,omitempty"`
-	Generation   *int64 `json:"stop_generation,omitempty"`
-	Expires      int64  `json:"expires_at,omitempty"`
+	PlanDigest        string `json:"plan_digest,omitempty"`
+	V                 int    `json:"v"`
+	Action            string `json:"action"`
+	ID                string `json:"operation_id,omitempty"`
+	Installation      string `json:"installation_id,omitempty"`
+	Runtime           string `json:"runtime_id,omitempty"`
+	Epoch             string `json:"run_epoch,omitempty"`
+	Generation        *int64 `json:"stop_generation,omitempty"`
+	Expires           int64  `json:"expires_at,omitempty"`
+	TargetVersion     string `json:"target_version,omitempty"`
+	CurrentVersion    string `json:"current_version,omitempty"`
+	InstallGeneration string `json:"install_generation,omitempty"`
+	ReleaseID         int64  `json:"release_id,omitempty"`
 }
 
 func parseLifecycleFrame(op string, raw []byte) (*lifecycleFrame, error) {
+	return parseMaintenanceFrame(runtimeLifecycleCapability, op, raw)
+}
+
+func parseMaintenanceFrame(capability, op string, raw []byte) (*lifecycleFrame, error) {
 	var f lifecycleFrame
-	if len(raw) <= 4096 && decodeQuickResultObject(raw, &f) == nil && f.V == 1 {
-		if op == "inspect" && f.PlanDigest == "" && (f.Action == "status" || f.Action == "uninstall") && f.ID == "" && f.Installation == "" && f.Runtime == "" && f.Epoch == "" && f.Generation == nil && f.Expires == 0 {
-			return &f, nil
-		}
-		if (op == "send" || op == "status") && ((f.Action == "restart" || f.Action == "stop" || f.Action == "disable-supervision") && f.PlanDigest == "" || f.Action == "uninstall" && bodyHashPattern.MatchString(f.PlanDigest)) && runtimeBusinessUUID(f.ID) && opaqueID.MatchString(f.Installation) && runtimeBusinessUUID(f.Runtime) && runtimeBusinessUUID(f.Epoch) && f.Generation != nil && *f.Generation >= 0 && f.Expires > 0 && f.Expires <= 1<<53-1 {
-			return &f, nil
-		}
+	invalid := errors.New("runtime_lifecycle_frame_invalid")
+	if len(raw) > 4096 || decodeQuickResultObject(raw, &f) != nil || f.V != 1 {
+		return nil, invalid
 	}
-	return nil, errors.New("runtime_lifecycle_frame_invalid")
+	upgrade := capability == runtimeUpgradeCapability
+	if !upgrade && capability != runtimeLifecycleCapability {
+		return nil, invalid
+	}
+	if op == "inspect" {
+		if f == (lifecycleFrame{V: 1, Action: "status"}) || !upgrade && f == (lifecycleFrame{V: 1, Action: "uninstall"}) {
+			return &f, nil
+		}
+		return nil, invalid
+	}
+	if op != "send" && op != "status" || !runtimeBusinessUUID(f.ID) || !opaqueID.MatchString(f.Installation) ||
+		!runtimeBusinessUUID(f.Runtime) || !runtimeBusinessUUID(f.Epoch) || f.Generation == nil || *f.Generation < 0 ||
+		*f.Generation > 1<<53-1 || f.Expires <= 0 || f.Expires > 1<<53-1 {
+		return nil, invalid
+	}
+	if upgrade {
+		if f.Action != "upgrade" || f.PlanDigest != "" || f.ReleaseID < 1 || f.ReleaseID > 1<<53-1 ||
+			len(f.TargetVersion) > 128 || len(f.CurrentVersion) > 128 || !releaseVersion.MatchString(f.TargetVersion) ||
+			!releaseVersion.MatchString(f.CurrentVersion) || releaseAtLeast(f.CurrentVersion, f.TargetVersion) ||
+			len(f.InstallGeneration) > 90 || !strings.HasPrefix(f.InstallGeneration, ".mobterm-cli-install.") {
+			return nil, invalid
+		}
+	} else if f.TargetVersion != "" || f.CurrentVersion != "" || f.InstallGeneration != "" || f.ReleaseID != 0 ||
+		!(((f.Action == "restart" || f.Action == "stop" || f.Action == "disable-supervision") && f.PlanDigest == "") ||
+			f.Action == "uninstall" && bodyHashPattern.MatchString(f.PlanDigest)) {
+		return nil, invalid
+	}
+	return &f, nil
 }
 
 type lifecycleResult struct {
-	V      int            `json:"v"`
-	ID     string         `json:"operation_id"`
-	State  string         `json:"state"`
-	Status *runtimeStatus `json:"status,omitempty"`
-	Error  string         `json:"error,omitempty"`
+	V                int            `json:"v"`
+	ID               string         `json:"operation_id"`
+	State            string         `json:"state"`
+	Status           *runtimeStatus `json:"status,omitempty"`
+	Host             *lifecycleHost `json:"host,omitempty"`
+	IntegrationState string         `json:"integration_state,omitempty"`
+	Error            string         `json:"error,omitempty"`
 }
 type lifecycleWork struct {
 	Frame    lifecycleFrame          `json:"frame"`
@@ -74,6 +108,11 @@ func inspectManagedLifecycle(ctx context.Context, s Store, g *runtimeBusinessGat
 	if err != nil {
 		return nil, errors.New("runtime_installation_unverified")
 	}
+	if g.Capability == runtimeUpgradeCapability {
+		if err := eligibleRuntimeUpgrade(ctx, s, g.Key, r, bin, prov); err != nil {
+			return nil, err
+		}
+	}
 	if f.Action == "uninstall" {
 		q := uninstallConfirm{V: 1, Mode: "standard", Operation: newRuntimeUUID(), AllowPartial: true, RetireRoutes: true}
 		p := previewUninstallConfirmation(ctx, s, bin, q)
@@ -93,18 +132,38 @@ func inspectManagedLifecycle(ctx context.Context, s Store, g *runtimeBusinessGat
 		return preview, runtimeBusinessLocalCheck(ctx, s)
 	}
 	seedRuntimeHostWatch(ctx, r)
-	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}
-	status, err := manageRuntime(ctx, s, "status", q, false)
+	host, err := inspectLifecycleStatus(ctx, s, r, bin, prov)
 	if err != nil {
 		return nil, err
 	}
-	return struct {
-		Status             runtimeStatus `json:"status"`
-		Executable         string        `json:"executable"`
-		Platform           string        `json:"platform"`
-		Generation         string        `json:"install_generation"`
-		DisableSupervision bool          `json:"supports_disable_supervision"`
-	}{status, bin, platformOS + "/" + platformArch, prov.Generation, true}, runtimeBusinessLocalCheck(ctx, s)
+	return host, runtimeBusinessLocalCheck(ctx, s)
+}
+
+type runtimeStartedImageKey struct{}
+
+type lifecycleHost struct {
+	Status             runtimeStatus `json:"status"`
+	Executable         string        `json:"executable"`
+	Platform           string        `json:"platform"`
+	Generation         string        `json:"install_generation"`
+	DisableSupervision bool          `json:"supports_disable_supervision"`
+}
+
+// Both requested and unsolicited status reports use the same authenticated IPC
+// observation. Do not combine a replaced file's generation with an old version.
+func inspectLifecycleStatus(ctx context.Context, s Store, r runtimeRecord, bin string, prov installProvenance) (lifecycleHost, error) {
+	if started, ok := ctx.Value(runtimeStartedImageKey{}).(string); ok && !sameImageNode(started, prov.FileID) {
+		return lifecycleHost{}, errors.New("runtime_installation_unverified")
+	}
+	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}
+	status, err := manageRuntime(ctx, s, "status", q, false)
+	if err != nil {
+		return lifecycleHost{}, err
+	}
+	if !sameImageNode(prov.FileID, imageFileID(bin)) {
+		return lifecycleHost{}, errors.New("runtime_installation_unverified")
+	}
+	return lifecycleHost{status, bin, platformOS + "/" + platformArch, prov.Generation, true}, nil
 }
 
 var errMaintenanceDeferred = errors.New("runtime_maintenance_deferred")
@@ -162,10 +221,21 @@ func handleManagedLifecycle(ctx context.Context, s Store, api API, p Pair, op st
 		return inspectLifecycleOperation(ctx, s, c.key, *entry.Receipt)
 	}
 	if entry.Receipt == nil {
+		// Serialize a fresh claim with the durable connector rotation intent.
+		// Existing outcomes remain queryable while adoption is pending.
+		current, readErr := readRuntimeRecord(s, c.key)
+		if readErr != nil || current.PendingRotation != nil {
+			unlock()
+			return nil, errors.New("runtime_rotation_unconfirmed")
+		}
 		e := g.Envelope
 		if f.Installation != e.InstallationID || f.Runtime != e.RuntimeID || f.Epoch != e.RunEpoch || *f.Generation != e.StopGeneration || f.Expires <= time.Now().Unix() || f.Expires > time.Now().Unix()+30 {
 			unlock()
 			return nil, errors.New("runtime_lifecycle_scope_changed")
+		}
+		if g.Capability == runtimeUpgradeCapability && (f.Action != "upgrade" || f.CurrentVersion != version || image.Generation != f.InstallGeneration || !current.Grants[p.PairID].Confirmed) {
+			unlock()
+			return nil, errors.New("runtime_upgrade_unavailable")
 		}
 		work := lifecycleWork{f, e, image.FileID, lifecycleResult{V: 1, ID: f.ID, State: "accepted"}}
 		entry, _, err = c.record(&work, true)
@@ -203,7 +273,7 @@ func inspectLifecycleOperation(ctx context.Context, s Store, key string, work li
 		out.State = "expired"
 		return out, nil
 	}
-	if out.State != "executing" || work.Frame.Action == "uninstall" {
+	if out.State != "executing" || work.Frame.Action == "uninstall" || work.Frame.Action == "upgrade" {
 		return out, nil
 	}
 	r, err := readRuntimeRecord(s, key)
@@ -383,8 +453,16 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 	}
 	work := *entry.Receipt
 	e := work.Envelope
+	upgrade := work.Frame.Action == "upgrade"
+	if upgrade != (e.Capability == runtimeUpgradeCapability) || !upgrade && e.Capability != runtimeLifecycleCapability {
+		return errors.New("runtime_maintenance_invalid")
+	}
 	if work.Frame.Action != "uninstall" {
-		release, err := beginInstallCommand(ctx, s, []string{"daemon", "maintenance-worker"})
+		args := []string{"daemon", "maintenance-worker"}
+		if upgrade {
+			args = []string{"upgrade"}
+		}
+		release, err := beginInstallCommand(ctx, s, args)
 		if err != nil {
 			return err
 		}
@@ -407,7 +485,7 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 	}
 	run, cancel := context.WithDeadline(ctx, time.Unix(min(e.Deadline, work.Frame.Expires), 0))
 	defer cancel()
-	run = context.WithValue(run, runtimeBusinessContextKey{}, &runtimeBusinessGate{Key: key, Envelope: e, Capability: runtimeLifecycleCapability, Pair: p})
+	run = context.WithValue(run, runtimeBusinessContextKey{}, &runtimeBusinessGate{Key: key, Envelope: e, Capability: e.Capability, Pair: p})
 	if err = refreshRuntimeBusinessGrant(run, s, api); err != nil {
 		return err
 	}
@@ -437,7 +515,9 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 	}
 	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation, RuntimeID: r.ID, Generation: work.Frame.Generation, OperationID: work.Frame.ID}
 	res := lifecycleResult{V: 1, ID: work.Frame.ID, State: "completed"}
-	if work.Frame.Action == "uninstall" {
+	if upgrade {
+		res = runManagedUpgrade(ctx, s, api, key, bin, r, p, image, work)
+	} else if work.Frame.Action == "uninstall" {
 		confirm := uninstallConfirm{V: 1, Mode: "standard", Operation: work.Frame.ID, Digest: work.Frame.PlanDigest, Confirm: true, AllowPartial: true, RetireRoutes: true}
 		plan := executeUninstallWithClient(run, s, bin, confirm, api.Client)
 
@@ -498,7 +578,11 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 		return err
 	}
 	encoded, _ := json.Marshal(out)
-	delivery, closeDelivery := context.WithDeadline(persist, time.Unix(e.Deadline, 0))
+	deadline := e.Deadline
+	if upgrade {
+		deadline = e.IssuedAt + 600
+	}
+	delivery, closeDelivery := context.WithDeadline(persist, time.Unix(deadline, 0))
 	defer closeDelivery()
 	for attempt := 0; attempt < 3; attempt++ {
 		_, err = runtimeCredentialRequest(delivery, api.Client, http.MethodPost, r.APIURL+"/runtime/v1/connect/"+r.ID+"/receipts", r.Connector, encoded)

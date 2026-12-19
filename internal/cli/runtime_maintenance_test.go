@@ -100,6 +100,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	pair := Pair{SetupPacket: SetupPacket{V: 1, InstallationID: id, PairID: newRuntimeUUID(), EncryptionKey: base64.StdEncoding.EncodeToString(encryptionKey), SendToken: randomID()}, Status: "active"}
 	streams := make(chan *websocket.Conn, 16)
 	receipts := make(chan runtimeBusinessEnvelope, 16)
+	snapshots := make(chan runtimeBusinessEnvelope, 16)
 	var key string
 	var retirements atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -131,6 +132,9 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 			receipts <- receipt
 			w.Write([]byte("{}"))
 		default:
+			if req.Header.Get(runtimeSnapshotHeader) == "1" {
+				w.Header().Set(runtimeSnapshotHeader, "1")
+			}
 			c, e := websocket.Accept(w, req, nil)
 			if e != nil {
 				return
@@ -143,8 +147,13 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 					return
 				}
 				var out runtimeBusinessEnvelope
-				if json.Unmarshal(raw, &out) == nil && out.Type == "business_receipt" {
-					receipts <- out
+				if json.Unmarshal(raw, &out) == nil {
+					switch out.Type {
+					case "business_receipt":
+						receipts <- out
+					case "runtime_snapshot":
+						snapshots <- out
+					}
 				}
 			}
 		}
@@ -299,6 +308,23 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	for _, action := range append(actions, "stop") {
 		status := cli("status")
 		conn := nextConnection()
+		// A new connector must publish without an inspect request. In particular
+		// the replacement daemon must identify its own run after a restart.
+		select {
+		case snapshot := <-snapshots:
+			reply, _ := businessResultFixture(t, pair, &snapshot)
+			var host lifecycleHost
+			if !reply.OK || snapshot.PairID != pair.PairID || snapshot.RunEpoch != status.Epoch ||
+				snapshot.StopGeneration != status.Generation || snapshot.Deadline-snapshot.IssuedAt != 300 ||
+				json.Unmarshal(reply.Result, &host) != nil || host.Status.Epoch != snapshot.RunEpoch ||
+				host.Status.ID != r.ID || host.Status.RunningVersion != status.RunningVersion ||
+				host.Status.InstalledVersion != status.InstalledVersion || host.Generation != ".mobterm-cli-install.fixture1" ||
+				!sameInstalledPath(host.Executable, bin) || host.Status.ServiceLevel == "" {
+				t.Fatal("incorrect lifecycle snapshot", action)
+			}
+		case <-time.After(12 * time.Second):
+			t.Fatal("missing proactive lifecycle snapshot", action)
+		}
 		now := time.Now().Unix()
 		f := lifecycleFrame{V: 1, Action: action, ID: newRuntimeUUID(), Installation: id, Runtime: r.ID, Epoch: status.Epoch, Generation: &status.Generation, Expires: now + 29}
 		result := exchange(conn, status, "send", f)

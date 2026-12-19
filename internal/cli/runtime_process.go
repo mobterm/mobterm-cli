@@ -342,7 +342,10 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}
 	live := runtimeLive{ID: r.ID, Epoch: epoch, PID: os.Getpid(), Birth: birth, Version: version}
 	wake := make(chan struct{}, 1)
-	connected := runtimeRelayHealth{deliveryWake: wake}
+	connected := runtimeRelayHealth{deliveryWake: wake, snapshotWake: make(chan struct{}, 1)}
+	// A running version describes this file only. An installer must restore a
+	// fresh process before that process can describe a replacement image.
+	ctx = context.WithValue(ctx, runtimeStartedImageKey{}, imageFileID(r.Executable))
 	if ready != nil {
 		if _, err = ready.WriteString("ready\n"); err != nil {
 			return err
@@ -353,6 +356,12 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		notifyRuntimeManager("READY=1")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	rotationDone := make(chan struct{})
+	rotationWake := make(chan struct{}, 1)
+	go func() {
+		defer close(rotationDone)
+		maintainRuntimeConnector(runCtx, s, key, r, &connected, rotationWake)
+	}()
 	journalDone := make(chan struct{})
 	go func() { defer close(journalDone); runRuntimeJournalCleanup(runCtx, s, key) }()
 	quickDone := make(chan struct{})
@@ -382,6 +391,12 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		}
 	}
 	refresh := func(r runtimeRecord, peer *net.UnixConn) error {
+		if r.PendingRotation != nil {
+			select {
+			case rotationWake <- struct{}{}:
+			default:
+			}
+		}
 		wanted := false
 		for _, g := range r.Grants {
 			if g.KeyDigest != "" {
@@ -416,6 +431,14 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			}
 			closeNetwork = nil
 		}
+		if wanted && closeNetwork != nil {
+			// Reuse IPC wakeups and the existing stop/consent check. Neither
+			// disk sampling nor socket writes belong in the IPC loop.
+			select {
+			case connected.snapshotWake <- struct{}{}:
+			default:
+			}
+		}
 		if wanted && closeNetwork == nil {
 			networkCredential, networkGeneration = r.Connector, r.Generation
 			reconnecting := "reconnecting"
@@ -431,7 +454,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		cancel()
 		// This loop is the daemon's process entry. A worker that cannot drain
 		// after cancellation must not keep a stuck service alive indefinitely.
-		if !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
+		if !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 	}()

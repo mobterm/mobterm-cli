@@ -379,32 +379,40 @@ func upgradeWithProgress(ctx context.Context, requested, destination string, pro
 	return release.version, release.install(ctx, destination, target.archive(release.version), prior, progress, report)
 }
 
-func (release *selectedRelease) install(ctx context.Context, destination, name string, prior installProvenance, progress *upgradeProgress, report *runtimeUpdateReport) error {
+func (release *selectedRelease) verifiedPackage(ctx context.Context, name string, progress *upgradeProgress) ([]byte, packageRuntimeFeatures, error) {
+	var features packageRuntimeFeatures
 	progress.begin("Downloading checksums", "Checksums")
 	checks, e := release.assets["checksums.txt"].download(ctx, 16384, progress)
 	if e != nil {
-		return e
+		return nil, features, e
 	}
 	progress.begin("Downloading package", "Package")
 	archive, e := release.assets[name].download(ctx, 64*1024*1024, progress)
 	if e != nil {
-		return e
+		return nil, features, e
 	}
 	progress.begin("Verifying SHA-256", "SHA-256")
 	if e = verifyChecksum(archive, checks, name); e != nil {
-		return e
+		return nil, features, e
 	}
 	progress.begin("Extracting executable", "Extract")
-	var features packageRuntimeFeatures
 	binary, e := extractInstallPackage(archive, release.version, &features)
 	if e != nil {
-		return e
+		return nil, features, e
 	}
 	progress.begin("Checking executable platform", "Platform")
 	if e = verifyExecutable(binary, platformOS, platformArch); e != nil {
-		return e
+		return nil, features, e
 	}
 	if e := ctx.Err(); e != nil {
+		return nil, features, e
+	}
+	return binary, features, nil
+}
+
+func (release *selectedRelease) install(ctx context.Context, destination, name string, prior installProvenance, progress *upgradeProgress, report *runtimeUpdateReport) error {
+	binary, features, e := release.verifiedPackage(ctx, name, progress)
+	if e != nil {
 		return e
 	}
 	progress.begin("Replacing executable", "Replace")

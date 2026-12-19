@@ -82,6 +82,7 @@ func officialRepository(ctx context.Context, locator string, progress *upgradePr
 }
 
 type selectedRelease struct {
+	id      int64
 	version string
 	assets  map[string]releaseAsset
 }
@@ -171,5 +172,5 @@ func parseReleaseAssets(release map[string]any, base, requested string) (*select
 	if _, ok := assets["checksums.txt"]; !ok {
 		return nil, errors.New("release checksum unavailable")
 	}
-	return &selectedRelease{version: tag, assets: assets}, nil
+	return &selectedRelease{id: id, version: tag, assets: assets}, nil
 }
