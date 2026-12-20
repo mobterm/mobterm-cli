@@ -24,7 +24,8 @@ stream. See [Terminal output](cli-reference.md#terminal-output) for interactive 
 `mobterm-cli status --installation-json` returns one JSON line containing `v:1`,
 `installation_id` (32 random bytes encoded base64url without padding), `version`
 and `commit`. The identity is atomically created once, independent of hostname,
-IP or display name.
+IP or display name. The optional [`host_os` display hint](cli-reference.md#local-remote-runtime-management)
+is also available on `--read-only` queries of an existing installation.
 
 `mobterm-cli setup --stdin-frame` reads four big-endian bytes containing a positive
 length at most 16384, followed by exactly that many UTF-8 JSON bytes:

@@ -163,7 +163,7 @@ func TestRuntimeWatchNegotiatedHostWebSocket(t *testing.T) {
 	}
 	reply, _ := businessResultFixture(t, p, &receipt)
 	var inventory runtimeInventory
-	if !reply.OK || json.Unmarshal(reply.Result, &inventory) != nil || inventory.PolicySource != "" {
+	if !reply.OK || json.Unmarshal(reply.Result, &inventory) != nil || inventory.PolicySource != "" || inventory.HostOS != hostOS() {
 		t.Fatal("missing inventory", reply.Error)
 	}
 	r.PolicySource = "explicit"

@@ -320,6 +320,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 			if !reply.OK || snapshot.PairID != pair.PairID || snapshot.RunEpoch != status.Epoch ||
 				snapshot.StopGeneration != status.Generation || snapshot.Deadline-snapshot.IssuedAt != 300 ||
 				json.Unmarshal(reply.Result, &host) != nil || host.Status.Epoch != snapshot.RunEpoch ||
+				status.HostOS != hostOS() || host.Status.HostOS != status.HostOS ||
 				host.Status.ID != r.ID || host.Status.RunningVersion != status.RunningVersion ||
 				host.Status.InstalledVersion != status.InstalledVersion || host.Generation != ".mobterm-cli-install.fixture1" ||
 				!sameInstalledPath(host.Executable, bin) || host.Status.ServiceLevel == "" {

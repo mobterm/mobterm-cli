@@ -205,6 +205,15 @@ The JSON result has `v`, `api_url`, `installation_id`, `runtime_id`,
 `state=stopped` comes from local process evidence. An unverified peer or store
 produces an error. A privileged account receives `state=unsupported` and
 `reason=privileged_user` on status/start/ensure/restart.
+
+Installation and daemon status can include a `host_os` string for choosing
+an icon. A process samples this once. On Linux the CLI reads only the
+distribution `ID` from `/etc/os-release`, using `/usr/lib/os-release` if the
+former is absent. It accepts 1–32 characters from `[a-z0-9._-]` and falls
+back to `linux`. Other builds report their Go OS name (`darwin`, `freebsd`).
+Older builds omit the field. Keep using the one-line `version` platform for
+release selection and verified installation identifiers for authorization.
+
 `doctor --scope storage --offline --json` reports counts of existing scopes,
 manual stops, verified running processes and observed version mismatches.
 

@@ -72,6 +72,7 @@ type runtimeRecord struct {
 }
 
 type runtimeStatus struct {
+	HostOS               string                    `json:"host_os,omitempty"`
 	SystemService        *runtimeSystemServicePlan `json:"system_service,omitempty"`
 	PolicySource         string                    `json:"policy_source,omitempty"`
 	ServiceLevel         string                    `json:"service_level,omitempty"`
@@ -362,7 +363,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		return result, errors.New("installation_changed")
 	}
 	if os.Geteuid() == 0 && op != "stop" && op != "revoke" {
-		return runtimeStatus{V: 1, Installation: id, APIURL: q.APIURL, State: "unsupported", InstalledVersion: version, Reason: "privileged_user"}, nil
+		return runtimeStatus{V: 1, HostOS: hostOS(), Installation: id, APIURL: q.APIURL, State: "unsupported", InstalledVersion: version, Reason: "privileged_user"}, nil
 	}
 	key := digest(q.APIURL)
 	dir := filepath.Dir(runtimeStateFile(s, key))
@@ -750,6 +751,7 @@ func addRuntimeEnrollment(result runtimeStatus, r runtimeRecord, op string, q ru
 
 func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord, live *runtimeLive, unresponsive bool) runtimeStatus {
 	result := runtimeStatus{V: 1, APIURL: r.APIURL, Installation: r.Installation, ID: r.ID, Epoch: r.Epoch, Generation: r.Generation, ManualStop: r.ManualStop, State: "stopped", InstalledVersion: version, CredentialGeneration: r.CredentialGeneration}
+	result.HostOS = hostOS()
 	result.PolicySource = r.PolicySource
 	result.CleanupPending = r.ManualStop && r.RetiredService != ""
 	result.SupervisionMode, result.Health = "detached", "stopped"

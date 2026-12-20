@@ -82,10 +82,15 @@ the relay and host before granting it from a compatible controller.
 
 `management.inventory/v1` accepts `inspect` with `{"v":1}`. The encrypted
 result has `v:1`, `running_version`, `runtime_capabilities`, `service_level`
-and optional `policy_source` and `install_generation`. The host supplies the
-generation only for a tracked official installation whose current executable
-matches its recorded file identity. Inventory alone cannot authorize an
-update, lifecycle change or additional capability.
+and optional `policy_source`, `install_generation` and
+[`host_os`](cli-reference.md#local-remote-runtime-management). The same display
+hint may appear inside the `status` object of lifecycle inspections and
+snapshots. It stays inside the encrypted payload. Version-only
+`runtime.status/v1` replies and snapshots keep their three fields.
+
+The host supplies the generation only for a tracked official installation
+whose current executable matches its recorded file identity. Inventory
+alone cannot authorize an update, lifecycle change or additional capability.
 
 On a connector that negotiated [Runtime change hints](runtime-presence-v1.md#optional-change-hints),
 a fresh successful inventory inspection or lifecycle status inspection
