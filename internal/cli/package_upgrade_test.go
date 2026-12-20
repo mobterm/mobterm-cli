@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -84,49 +85,194 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	http.DefaultTransport = routes.transport(t)
 
-	s, dest := testUninstallInstall(t)
-	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
-	const origin = "https://api.mobterm.app"
 	system := os.Getenv("MOBTERM_TEST_SYSTEMD_INSTALL") == "1"
 	if system {
 		if platformOS != "linux" || os.Geteuid() == 0 {
 			t.Fatal("system service upgrade requires an unprivileged Linux account")
 		}
-		t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, origin) })
+		testLiveSystemUpgrade(t, version, routes[selected.assets[name].url].body)
 	} else if platformOS == "linux" {
 		if _, err := os.Stat("/run/systemd/system"); !os.IsNotExist(err) {
 			t.Fatal("systemd upgrade requires MOBTERM_TEST_SYSTEMD_INSTALL=1 on a disposable host")
 		}
 	}
+	s, dest := testUninstallInstall(t)
+	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	if system {
+		t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, upgradeOrigin) })
+	}
 	if err := upgrade(t.Context(), "", dest); err != nil {
 		t.Fatal(err)
 	}
-	if os.Geteuid() != 0 {
-		policy := "install"
-		if system {
-			policy = "administrator"
-		} else {
-			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				if _, code := installedCLI(ctx, dest, "daemon", "stop", "--origin", origin, "--json"); code != 0 {
-					t.Errorf("stopping upgraded test installation: exit %d", code)
-				}
-			})
-		}
-		raw, code := installedCLI(t.Context(), dest, "daemon", "status", "--origin", origin, "--json")
+	if system {
+		checkSystemUpgrade(t, s, dest, version)
+	} else if os.Geteuid() != 0 {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if _, code := installedCLI(ctx, dest, "daemon", "stop", "--origin", upgradeOrigin, "--json"); code != 0 {
+				t.Errorf("stopping upgraded test installation: exit %d", code)
+			}
+		})
+		raw, code := installedCLI(t.Context(), dest, "daemon", "status", "--origin", upgradeOrigin, "--json")
 		var status runtimeStatus
-		if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" || status.PolicySource != policy || status.RunningVersion != version {
+		if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" || status.PolicySource != "install" || status.RunningVersion != version {
 			t.Fatalf("upgraded runtime: exit %d, state %q, policy %q, version %q", code, status.State, status.PolicySource, status.RunningVersion)
-		}
-		if system && (status.ServiceLevel != "boot" || status.SupervisionBackend != "systemd") {
-			t.Fatalf("upgraded service: level %q, backend %q", status.ServiceLevel, status.SupervisionBackend)
 		}
 	}
 	got, err := exec.CommandContext(t.Context(), dest, "version").CombinedOutput()
 	want := fmt.Sprintf("mobterm-cli %s %s %s/%s", version, commit, platformOS, platformArch)
 	if err != nil || strings.TrimSpace(string(got)) != want {
 		t.Fatalf("upgraded image version: %s, error %v; want %s", got, err, want)
+	}
+}
+
+const upgradeOrigin = "https://api.mobterm.app"
+
+func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
+	t.Helper()
+	old, err := os.ReadFile(os.Getenv("MOBTERM_TEST_SYSTEMD_BASELINE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"go", "installer"} {
+		t.Run("live-systemd/"+mode, func(t *testing.T) {
+			s, dest := testUninstallInstall(t)
+			t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+			previous, err := verifiedUpgradeImage(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = atomicWrite(dest, old, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err = recordUpgradeImage(dest, previous, nativeDigest(old), imageFileID(dest), true); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, upgradeOrigin) })
+			if _, code := installedCLI(t.Context(), dest, "daemon", "adopt-install", "--origin", upgradeOrigin, "--json"); code != 0 {
+				t.Fatalf("starting v0.1.42 system service: exit %d", code)
+			}
+			// Preserve an explicit revocation through a live restart without
+			// enrolling a real Pair or contacting an external relay.
+			const revokedPair = "revoked_pair_fixture_0000001"
+			unlock, err := s.lock(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := readRuntimeRecord(s, digest(upgradeOrigin))
+			if err == nil {
+				record.Grants[revokedPair] = runtimeGrant{Generation: 2}
+				err = saveRuntimeRecord(s, digest(upgradeOrigin), record)
+			}
+			unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := checkSystemUpgrade(t, s, dest, "v0.1.42")
+			if mode == "go" {
+				if err := upgrade(t.Context(), "", dest); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				candidate, err := extractBinary(archive)
+				if err != nil {
+					t.Fatal(err)
+				}
+				upgradeViaInstaller(t, s, dest, version, candidate, before)
+			}
+			after := checkSystemUpgrade(t, s, dest, version)
+			if after.Installation != before.Installation || after.ID != before.ID || after.Epoch == before.Epoch ||
+				after.Connector != before.Connector || after.Grants[revokedPair].Generation != 2 ||
+				after.Grants[revokedPair].Confirmed || *after.Definition != *before.Definition {
+				t.Fatal("upgrade must restart the original service without replacing its definition or identity")
+			}
+		})
+	}
+}
+
+func checkSystemUpgrade(t *testing.T, s Store, dest, version string) runtimeRecord {
+	t.Helper()
+	if _, err := verifiedUpgradeImage(dest); err != nil {
+		t.Fatal(err)
+	}
+	raw, code := installedCLI(t.Context(), dest, "daemon", "status", "--origin", upgradeOrigin, "--json")
+	var status runtimeStatus
+	if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" ||
+		status.InstalledVersion != version || status.RunningVersion != version || status.PolicySource != "administrator" ||
+		status.ServiceLevel != "boot" || status.SupervisionBackend != "systemd" {
+		t.Fatalf("expected %s system service at boot, got exit %d, state %q, level %q, running %q", version, code, status.State, status.ServiceLevel, status.RunningVersion)
+	}
+	r, err := readRuntimeRecord(s, digest(upgradeOrigin))
+	if err != nil || r.Definition == nil || !r.Definition.System || r.Executable != dest || r.ID != status.ID {
+		t.Fatal("missing matching system service record", err)
+	}
+	if _, err = verifyRuntimeDefinition(r.Definition); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// Reproduce the installer's exclusive metadata lock, live FIFO and verified
+// candidate descriptor while a v0.1.42 manager still owns the destination.
+func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate []byte, before runtimeRecord) {
+	t.Helper()
+	t.Setenv("MOBTERM_INSTALL_INDEX", "1")
+	previous, err := verifiedUpgradeImage(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := openInstallDirectory(installMetadataDir(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meta.Close()
+	if err = syscall.Flock(int(meta.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(filepath.Dir(dest), ".mobterm-cli-install.fixture2")
+	if err = atomicWrite(staged, candidate, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Mkfifo(staged+".runtime-guard", 0600); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := os.OpenFile(staged+".runtime-guard", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	hash := nativeDigest(candidate)
+	raw, code := installedCLI(t.Context(), dest, "daemon", "install-update", staged, version, hash)
+	// Both installers recognize only this exact machine response.
+	const denied = `{"error":"runtime_service_administrator_required","ok":false,"v":1}` + "\n"
+	if code != 1 || string(raw) != denied {
+		t.Fatalf("expected v0.1.42 to reject system service replacement, got exit %d", code)
+	}
+	image, err := os.Open(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer image.Close()
+	args := []string{"/proc/self/fd/3", "daemon", "install-system-update", dest, version, hash}
+	// Suppress only this process tree's sudo permissions. The installation
+	// and its live system service must survive denied authorization unchanged.
+	restricted := exec.CommandContext(t.Context(), "/usr/bin/setpriv", append([]string{"--no-new-privs", "--"}, args...)...)
+	restricted.ExtraFiles = []*os.File{image}
+	raw, err = restricted.Output()
+	if err == nil || restricted.ProcessState == nil || restricted.ProcessState.ExitCode() != 1 || string(raw) != denied {
+		t.Fatalf("staged upgrade without sudo: expected explicit denial, got %v", err)
+	}
+	if unchanged := checkSystemUpgrade(t, s, dest, "v0.1.42"); unchanged.Epoch != before.Epoch || unchanged.Generation != before.Generation {
+		t.Fatal("denied upgrade disrupted the active system service")
+	}
+	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
+	cmd.ExtraFiles = []*os.File{image}
+	if err = cmd.Run(); err != nil {
+		t.Fatal("staged system service upgrade:", err)
+	}
+	if err = recordUpgradeImage(dest, previous, hash, imageFileID(dest), true); err != nil {
+		t.Fatal(err)
 	}
 }
 

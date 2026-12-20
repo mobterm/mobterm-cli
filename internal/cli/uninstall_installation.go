@@ -296,7 +296,7 @@ func uninstallAdmissionRequired(args []string) bool {
 	case "job":
 		return len(args) > 1 && (args[1] == "submit" || args[1] == "foreground")
 	case "daemon":
-		return len(args) > 1 && !slices.Contains([]string{"status", "stop", "revoke", "serve", "supervised", "disable-supervision", "install-update"}, args[1])
+		return len(args) > 1 && !slices.Contains([]string{"status", "stop", "revoke", "serve", "supervised", "disable-supervision", "install-update", "install-system-update"}, args[1])
 	case "access":
 		return len(args) > 1 && args[1] == "apply"
 	case "interaction":

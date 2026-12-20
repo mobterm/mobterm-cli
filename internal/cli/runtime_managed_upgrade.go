@@ -69,7 +69,7 @@ func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r
 		return res
 	}
 	claim := managedUpgrade{key: key, api: api, frame: f, gate: runtimeBusinessGate{Key: key, Pair: p, Envelope: work.Envelope, Capability: runtimeUpgradeCapability}}
-	if err = replaceRuntimeBinaryWithClaim(run, s, bin, binary, 0, f.TargetVersion, nil, image, &claim); err != nil {
+	if err = replaceRuntimeBinaryWithClaim(run, s, bin, binary, 0, f.TargetVersion, nil, image, &claim, false); err != nil {
 		res.Error = safeCode(err.Error())
 		return res
 	}

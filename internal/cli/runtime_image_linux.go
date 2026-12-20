@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func runtimeProcessImage(_ context.Context, pid int, executable string) bool {
@@ -23,4 +25,10 @@ func runtimeProcessImage(_ context.Context, pid int, executable string) bool {
 	}
 	image, err := os.Stat(dir + "/exe")
 	return err == nil && os.SameFile(image, parent)
+}
+
+// Swap the two names atomically. A hard link would temporarily invalidate
+// the single-link installation identity, including after a power failure.
+func exchangeSystemImage(candidate, dest string) error {
+	return unix.Renameat2(unix.AT_FDCWD, candidate, unix.AT_FDCWD, dest, unix.RENAME_EXCHANGE)
 }

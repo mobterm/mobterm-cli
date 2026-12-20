@@ -195,6 +195,9 @@ func commandTimeout(args []string) time.Duration {
 	}
 	switch args[0] {
 	case "daemon":
+		if len(args) > 1 && (args[1] == "install-update" || args[1] == "install-system-update") {
+			return 45 * time.Second
+		}
 		if len(args) > 1 && args[1] == "adopt-install" {
 			return 30 * time.Second
 		}

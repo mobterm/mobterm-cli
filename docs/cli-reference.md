@@ -78,7 +78,10 @@ Disk evidence and runtime loading are reported independently.
 
 `mobterm-cli upgrade` selects the latest stable Release. Use `--version vX.Y.Z`
 to request a specific stable tag. See [Upgrade](install.md#upgrade) for the
-installation requirements and service checks.
+installation requirements and service checks. A live Linux system service
+requires [administrator authorization](install.md#system-service-upgrades)
+for replacement. The installer reports `administrator_required` before
+replacement when that authorization or a supporting release is missing.
 
 JSON reports the resolved `version` and whether the binary was replaced
 (`upgraded`). When the installed stable version is current or newer, the

@@ -242,8 +242,8 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 		}
 		return handleManagedLifecycle(scope, s, newAPI(), p, "status", *f)
 	}
-	if op == "install-update" {
-		return runtimeInstallerUpdate(ctx, s, args[1:])
+	if op == "install-update" || op == "install-system-update" {
+		return runtimeInstallerUpdate(ctx, s, args[1:], op == "install-system-update")
 	}
 	switch op {
 	case "prepare-system", "adopt-install", "start", "stop", "restart", "status", "ensure", "enable-supervision", "disable-supervision", "enroll", "confirm-enrollment", "revoke", "rotate-connector":

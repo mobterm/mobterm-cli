@@ -325,10 +325,16 @@ On such failures, stderr includes one machine-readable line:
 MOBTERM_CLI_INSTALL_ERROR_V1 <request-id> <phase> <code>
 ```
 
-The phases are `before_replace`, `unknown` and `after_replace` for runtime setup. The installer switches to
+The phases are `before_replace`, `unknown` and `after_replace` for runtime setup or rollback. The installer switches to
 `unknown` immediately before attempting the atomic replacement. Codes are
 `source_mismatch`, `release_unavailable`, `network`, `rate_limited`, `integrity`,
-`unsupported`, `armv7_vfp`, `target_changed`, `dependency`, `storage`, `runtime_start` and `metadata`.
+`unsupported`, `armv7_vfp`, `target_changed`, `dependency`, `storage`, `administrator_required`,
+`runtime_start` and `metadata`. A complete preflight denial from the verified
+manager with the original image still in place can report `before_replace`
+and `administrator_required` even after entering runtime coordination.
+A verified restoration of the original executable and service reports
+`after_replace runtime_rolled_back`. Recheck runtime status since its epoch
+has changed. An interrupted or unverified recovery remains `unknown`.
 `armv7_vfp` means the installer could not verify ARMv7 floating-point support.
 A caller should only
 use a matching, unique mark from a complete, normally failed invocation of
@@ -364,6 +370,20 @@ path are visible to local users. Pair credentials and the connector remain
 in the private store. Registration checks the unit's owner and digest,
 enabled state and manager PID against the authenticated local process.
 Framed daemon commands cannot request this privileged registration.
+
+For [system service upgrades](install.md#system-service-upgrades), the
+installer may select the verified Linux candidate as coordinator before
+running any update command. It pins its open descriptor and checks the
+candidate digest. The candidate checks its own version, staged executable,
+installed image and trusted manager record. Local upgrades preflight
+noninteractive sudo for the exact stop and start commands before draining
+any runtime. Only the system manager runs those commands with privileges.
+The CLI remains unprivileged. It preserves the root-owned unit, account
+and enablement, then verifies the new process and service registration.
+The Linux filesystem must support atomic name exchange for this path.
+Recovery checks both file identities and digests before restoring an old
+image. Neither the legacy installer command nor a paired grant can request
+privileged service changes.
 
 The CLI resolves user service directory aliases to physical paths before
 publishing a launch agent, systemd unit or enablement link. It verifies the

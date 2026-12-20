@@ -1,0 +1,217 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSystemUpgradeAuthorization(t *testing.T) {
+	token := newRuntimeUUID()
+	d := runtimeServiceDefinition{System: true, Token: token, Path: linuxSystemUnitPath(token)}
+	scopes := []runtimeUpdateScope{{record: runtimeRecord{Definition: &d}}}
+	unit := filepath.Base(d.Path)
+	want := []string{
+		"/usr/bin/systemctl --system show --property=Version",
+		"/usr/bin/sudo -n -v",
+		"/usr/bin/sudo -n -l -- /usr/bin/systemctl --system stop " + unit,
+		"/usr/bin/sudo -n -l -- /usr/bin/systemctl --system start " + unit,
+	}
+	for deny := 0; deny <= len(want); deny++ {
+		var got []string
+		run := func(_ context.Context, input, path string, args ...string) error {
+			if input != "" {
+				t.Fatal("unexpected privileged input")
+			}
+			got = append(got, path+" "+strings.Join(args, " "))
+			if len(got) == deny {
+				return os.ErrPermission
+			}
+			return nil
+		}
+		err := authorizeSystemUpgrade(t.Context(), run, scopes)
+		if deny == 0 {
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("preflight %v: %v", got, err)
+			}
+			for _, action := range []string{"stop", "start"} {
+				if upgradeUnitCommand(t.Context(), run, d, action, false) != nil ||
+					got[len(got)-1] != "/usr/bin/sudo -n -- /usr/bin/systemctl --system "+action+" "+unit {
+					t.Fatalf("unexpected action %v", got)
+				}
+			}
+			continue
+		}
+		expected := errUpgradeAdministrator
+		if deny == 1 {
+			expected = errSystemManagerUnavailable
+		}
+		if err != expected || !slices.Equal(got, want[:deny]) {
+			t.Fatalf("denial %d: %v %v", deny, got, err)
+		}
+	}
+	for _, action := range []string{"disable", "restart", "--help"} {
+		if upgradeUnitCommand(t.Context(), nil, d, action, false) == nil {
+			t.Fatal("unrecognized command")
+		}
+	}
+	d.Path = linuxSystemUnitPath(newRuntimeUUID())
+	if upgradeUnitCommand(t.Context(), nil, d, "stop", false) == nil {
+		t.Fatal("other system unit accepted")
+	}
+}
+
+func TestSystemUpgradeKeepsOperatorIntent(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://system-upgrade.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.PolicySource = "administrator"
+	r.ServiceToken, r.SupervisionRevision = newRuntimeUUID(), newRuntimeUUID()
+	r.Definition = &runtimeServiceDefinition{System: true, Token: r.ServiceToken, Path: linuxSystemUnitPath(r.ServiceToken), Hash: digest("fixture")}
+	scope := runtimeUpdateScope{store: s, key: key, record: r}
+	if !scope.systemIntent(r) {
+		t.Fatal("identical service rejected")
+	}
+	for _, mutate := range []func(*runtimeRecord){
+		func(r *runtimeRecord) { r.ManualStop = true },
+		func(r *runtimeRecord) { r.RetiredService = r.ServiceToken },
+		func(r *runtimeRecord) { r.SystemInstallPending = true },
+		func(r *runtimeRecord) { r.Recovery.CooldownUntil = 42 },
+		func(r *runtimeRecord) { r.Retirement = &runtimeRetirement{} },
+		func(r *runtimeRecord) { r.ServiceToken = newRuntimeUUID() },
+		func(r *runtimeRecord) { r.Installation = randomID() },
+		func(r *runtimeRecord) { r.Executable = "/tmp/example" },
+		func(r *runtimeRecord) { r.PolicySource = "disabled" },
+		func(r *runtimeRecord) { d := *r.Definition; d.Hash = digest("other"); r.Definition = &d },
+	} {
+		changed := r
+		mutate(&changed)
+		if scope.systemIntent(changed) {
+			t.Fatal("changed service admitted")
+		}
+	}
+	if err = eligibleRuntimeUpgrade(t.Context(), s, key, r, "", installProvenance{}); err == nil || err.Error() != errUpgradeAdministrator.Error() {
+		t.Fatal("relay upgrade allowed", err)
+	}
+	if err = saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	if err = restoreRuntimeScopes(t.Context(), []runtimeUpdateScope{scope}, "", nil); !errors.Is(err, errUpgradeIntent) {
+		t.Fatal("unprivileged restore accepted system unit", err)
+	}
+	r.ManualStop = true
+	if err = saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	if err = restoreSystemUnits(t.Context(), []runtimeUpdateScope{scope}, "", nil); !errors.Is(err, errUpgradeIntent) {
+		t.Fatal("explicit stop lost", err)
+	}
+}
+
+func TestSystemUpgradeRollbackImage(t *testing.T) {
+	for _, change := range []string{"none", "old", "new", "same-bytes-new-inode"} {
+		t.Run(change, func(t *testing.T) {
+			_, dest := testUninstallInstall(t)
+			prior, err := verifiedUpgradeImage(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backup := filepath.Join(filepath.Dir(dest), "backup")
+			data := []byte("second image")
+			if platformOS == "linux" {
+				if err = atomicWrite(backup, data, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err = exchangeSystemImage(backup, dest); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err = os.Rename(dest, backup); err != nil {
+					t.Fatal(err)
+				}
+				if err = atomicWrite(dest, data, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := imageFileID(dest)
+			switch change {
+			case "new":
+				err = os.WriteFile(dest, []byte("changed"), 0700)
+			case "old":
+				err = os.WriteFile(backup, []byte("changed"), 0700)
+			case "same-bytes-new-inode":
+				err = atomicWrite(dest, data, 0700)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := imageFileID(dest)
+			err = rollbackSystemImage(dest, backup, id, nativeDigest(data), prior)
+			if change != "none" {
+				if err == nil || imageFileID(dest) != before {
+					t.Fatal("changed image overwritten")
+				}
+				return
+			}
+			current, e := verifiedUpgradeImage(dest)
+			if err != nil || e != nil || prior != current {
+				t.Fatalf("lost original inode or digest: %v %v", err, e)
+			}
+		})
+	}
+}
+
+func TestSystemUpgradeRejectsInvalidRequests(t *testing.T) {
+	for _, args := range [][]string{
+		{"install-system-update", "--stdin-frame", "--json"},
+		{"install-system-update", "/tmp/other", "v0.0.1", digest("fixture")},
+		{"install-system-update", "/tmp/other", "v0.0.1", "invalid"},
+	} {
+		if _, err := runtimeCommand(t.Context(), Store{}, args, strings.NewReader("")); err == nil {
+			t.Fatal("unverified manager accepted")
+		}
+	}
+}
+
+func TestSystemUpgradeManagerPin(t *testing.T) {
+	s, dest := testUninstallInstall(t)
+	hash, err := runtimeBinaryDigest(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, release, err := lockRuntimeRegistry(t.Context(), dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer os.RemoveAll(dir)
+	if verifiedRuntimeManager(dest, hash) {
+		t.Fatal("accepted missing manager marker")
+	}
+	if err = rememberRuntimeBinary(s, dest); err != nil {
+		t.Fatal(err)
+	}
+	if !verifiedRuntimeManager(dest, hash) || verifiedRuntimeManager(dest, digest("other")) {
+		t.Fatal("wrong manager pin")
+	}
+	marker := filepath.Join(dir, "manager")
+	if err = atomicWrite(marker, []byte(hash+"\nextra"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if verifiedRuntimeManager(dest, hash) {
+		t.Fatal("accepted marker with trailing data")
+	}
+	if err = atomicWrite(marker, []byte(hash+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if verifiedRuntimeManager(dest, hash) {
+		t.Fatal("accepted non-private manager marker")
+	}
+}

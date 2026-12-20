@@ -202,8 +202,9 @@ and checks that the user service manager can identify each supervised process
 before draining active processes. After replacing the binary, it starts the
 previously running scopes with fresh epochs before waiting for their relay
 connections. Manually stopped scopes
-stay stopped. The installer uses a recorded digest of the existing absolute
-executable before asking it to coordinate a replacement. A version or
+stay stopped. The installer checks the recorded digest of the existing absolute
+executable before coordinating a replacement. For a running Linux system
+service, see [system service upgrades](#system-service-upgrades). A version or
 transition error requires checking both the installed CLI and each scope's
 running version with `daemon status`. A private kernel-locked registration identifies each live scope. A stale
 registration from a dead process cannot block replacement. Unverifiable live
@@ -258,8 +259,36 @@ When an administrator manages the service, use systemctl to stop, start or
 restart it. To identify the exact unit, run `daemon prepare-system` with
 the same origin and environment for the registered scope and read
 `system_service.path`. Reinstalling the identical release can reuse a live
-system service. Before changing the executable or uninstalling, follow the
-[administrator cleanup steps](#administrator-provisioned-boot-service).
+system service.
+
+#### System service upgrades
+
+A running Linux system service can upgrade in place with administrator
+authorization. Keep the service enabled and use the installation account.
+The current installer can upgrade the system service installed by v0.1.42
+or v0.1.43 when the **target** Linux package declares
+`runtime_system_upgrade: 1`. For this first upgrade, use the current
+[installer](#install-a-release) or an App that includes it. Those older
+CLIs cannot perform this transition with their own `upgrade` command.
+Once updated, `mobterm-cli upgrade` also supports the same service handoff.
+
+The installer and CLI use noninteractive sudo to stop and start only the
+verified units. The root-owned files and boot settings stay in place.
+The CLI checks the new running version and local process identity before
+reporting success. If the new service fails to start, it attempts to restore
+the previous executable and start the original service. A relay outage
+alone does not trigger rollback.
+
+If the App reports that administrator authorization is required, check that
+the target release supports the transition. Run `sudo -v` in an authorized
+interactive terminal and run the current installer in that same terminal,
+using the registered `--runtime-origin` for a custom environment. An SSH
+management channel may have a separate sudo context. No password is read
+by the installer. The `--user-service` option cannot convert or replace a
+running system unit. A paired relay cannot authorize this operation.
+
+For a manually modified unit, an unsupported replacement or uninstall,
+follow the [administrator cleanup steps](#administrator-provisioned-boot-service).
 
 #### User services
 
@@ -322,8 +351,9 @@ For maintenance use `service "$name" stop` and `sysrc -x "${name}_enable"`
 before removing the verified script. After an upgrade, repeat the explicit
 preparation and administrator registration to restore boot startup.
 
-The CLI keeps the root-owned definition under administrator control. Before
-replacing its executable or removing the installation, persist a stop. The
+The CLI keeps the root-owned definition under administrator control. Outside
+the [Linux system service upgrade](#system-service-upgrades) flow, persist
+a stop before replacing its executable or removing the installation. The
 administrator then unloads/disables the service and removes the exact definition.
 Retry the local stop or uninstall to finish pending cleanup. Manual stops fence
 previous definitions even when the administrator is unavailable. A stopped

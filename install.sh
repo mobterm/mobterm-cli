@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install only the verified Release binary. Existing managed runtimes use their recorded local CLI for the transition.
+# Install only the verified Release binary. Coordinate replacement with the verified local manager or an opted-in Linux package.
 # Parse the whole installer before a piped download can make changes.
 {
 set -eu
@@ -393,7 +393,7 @@ read_metadata() {
                     white(); take(":")
                     child=""
                     if (scope=="root" && (key=="id" || (mode=="repository" && key=="full_name") || (mode=="release" && key ~ /^(tag_name|draft|prerelease|url|assets)$/))) child="root." key
-                    if (scope=="root" && mode=="build" && key ~ /^(schema|os|arch|version|goarch|goarm|install_index|runtime_install)$/) child="root." key
+                    if (scope=="root" && mode=="build" && key ~ /^(schema|os|arch|version|goarch|goarm|install_index|runtime_install|runtime_system_upgrade)$/) child="root." key
                     if (scope=="root" && mode=="rate_limit" && key=="message") child="root.message"
                     if (scope=="asset" && key ~ /^(id|name|url|digest)$/) child="asset." key
                     value(depth+1,child)
@@ -442,7 +442,9 @@ read_metadata() {
             if (("root.goarm" in kind) && (parts[2]!="armv7" || required("root.goarm","string")!="7")) bad()
             tracked=(("root.install_index" in kind) && required("root.install_index","number")=="1")
             start=(("root.runtime_install" in kind) && required("root.runtime_install","number")=="1")
-            print tracked, start
+            bridge=(("root.runtime_system_upgrade" in kind) && required("root.runtime_system_upgrade","number")=="1")
+            if (bridge && (parts[1]!="linux" || !tracked || !start)) bad()
+            print tracked, start, bridge
             exit
         }
         if (mode=="rate_limit") {
@@ -634,10 +636,11 @@ fi
 # Parse feature flags only from the top level of verified package metadata.
 tracked=0
 runtime_install=0
+runtime_system_upgrade=0
 if awk '$0=="build-info.json" {found=1} END {exit !found}' "$work/names"; then
     (ulimit -f 8 && exec tar -xOzf "$work/$asset" build-info.json) > "$work/build-info" || fail 'Cannot read package build information.'
     read_metadata build "$work/build-info" > "$work/features" || fail 'Invalid or mismatched package build information.'
-    IFS=' ' read -r tracked runtime_install < "$work/features" || fail 'Cannot read package features.'
+    IFS=' ' read -r tracked runtime_install runtime_system_upgrade < "$work/features" || fail 'Cannot read package features.'
 fi
 code=storage
 # BEGIN freebsd executable ACL check
@@ -909,8 +912,43 @@ coordinate_runtime() {
             IFS= read -r recorded_hash < "$marker" || fail 'Cannot read recorded runtime manager identity.'
             if [ "$recorded_hash" = "$current_hash" ]; then
                 check_confirmed_install_state
-                MOBTERM_INSTALL_INDEX=$tracked "$destination" daemon install-update "$staged" "$version" "$image_hash" 7<&- 8>&- >/dev/null ||
+                # Select exactly one coordinator before invoking either. Legacy
+                # managers cannot hand off a live systemd system service.
+                manager=$destination
+                operation=install-update
+                image=$staged
+                if [ "$runtime_system_upgrade" = 1 ] && [ "$user_service" = 0 ]; then
+                    regular_file "$staged" || fail 'Staged executable changed.'
+                    # Linux resolves /proc/self/exe back to the staging name.
+                    # Execute the same descriptor whose bytes we checked.
+                    exec 5< "$staged"
+                    manager=/proc/self/fd/5
+                    pinned_hash=$(sha256 "$manager") || fail 'Cannot verify staged manager.'
+                    [ "${pinned_hash%% *}" = "$image_hash" ] || fail 'Staged executable changed.'
+                    operation=install-system-update
+                    image=$destination
+                fi
+                MOBTERM_INSTALL_INDEX=$tracked "$manager" daemon "$operation" "$image" "$version" "$image_hash" 7<&- 8>&- > "$work/runtime-result" || {
+                    status=$?
+                    # A signal, partial reply or changed installation leaves
+                    # the outcome unknown. Check the complete machine response
+                    # against the original image while holding the install lock.
+                    if [ "$status" = 1 ] && [ "$interrupted" = 0 ] &&
+                        (check_confirmed_install_state) 2>/dev/null && [ "$(installed_file_id "$destination")" = "$existing_file_id" ]; then
+                        if printf '%s\n' '{"error":"runtime_service_administrator_required","ok":false,"v":1}' | cmp -s - "$work/runtime-result"; then
+                            phase=before_replace
+                            code=administrator_required
+                            fail 'A system service requires an administrator. Use a release with system service upgrade support and authorized noninteractive sudo, or ask the administrator to update it.'
+                        fi
+                        if [ "$operation" = install-system-update ] &&
+                            printf '%s\n' '{"error":"runtime_upgrade_rolled_back","ok":false,"v":1}' | cmp -s - "$work/runtime-result"; then
+                            phase=after_replace
+                            code=runtime_rolled_back
+                            fail 'Upgrade failed. The previous CLI was restored. Check daemon status for the new runtime session.'
+                        fi
+                    fi
                     fail 'Runtime transition unconfirmed. Use daemon status to check installed/running versions and relay connectivity.'
+                }
                 coordinated=1
             fi
         fi

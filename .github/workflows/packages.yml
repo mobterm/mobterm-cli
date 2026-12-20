@@ -122,7 +122,15 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           workload: upgrader
-      - name: Exercise the Go upgrader with the downloaded release
+      - name: Check out the first Linux system-service release for live upgrades
+        if: matrix.runner == 'ubuntu-24.04'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mobterm/mobterm-cli
+          ref: c3cf7ee60384b9402c9fd1b38540c18decfdf89a # v0.1.42
+          path: previous-release
+          persist-credentials: false
+      - name: Exercise the Go upgrader and live systemd installer with the downloaded release
         if: matrix.runner == 'ubuntu-24.04'
         env:
           MOBTERM_TEST_SYSTEMD_INSTALL: '1'
@@ -130,6 +138,10 @@ jobs:
           export MOBTERM_TEST_DIST="$PWD/dist" MOBTERM_TEST_VERSION="$PACKAGE_VERSION"
           MOBTERM_TEST_COMMIT=$(git rev-parse HEAD)
           export MOBTERM_TEST_COMMIT
+          export MOBTERM_TEST_SYSTEMD_BASELINE="$RUNNER_TEMP/mobterm-cli-v0.1.42"
+          CGO_ENABLED=0 go build -C previous-release -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.version=v0.1.42 -X main.commit=$(git -C previous-release rev-parse HEAD)" \
+            -o "$MOBTERM_TEST_SYSTEMD_BASELINE" .
           go test -count=1 -v -run '^TestUpgradeDistribution(Package|Images)$' ./internal/cli
 
   guest:

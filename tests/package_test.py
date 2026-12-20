@@ -25,9 +25,11 @@ class DistributionTests(unittest.TestCase):
             self.archive(target["os"], target["arch"])
         self.checksums()
 
-    def archive(self, system, arch, *, commit=COMMIT, mode=0o755, readme=None, runtime_install=1, goarm="7"):
+    def archive(self, system, arch, *, commit=COMMIT, mode=0o755, readme=None, runtime_install=1, runtime_system_upgrade=1, goarm="7"):
         path = self.dist / f"mobterm-cli_{VERSION}_{system}_{arch}.tar.gz"
         metadata = dict(version=VERSION, commit=commit, os=system, arch=arch, install_index=1, runtime_install=runtime_install)
+        if system == "linux":
+            metadata["runtime_system_upgrade"] = runtime_system_upgrade
         with tarfile.open(path, "w:gz") as archive:
             image = f"build\tGOOS={system}\nbuild\tCGO_ENABLED=0\n"
             if arch == "armv7":
@@ -86,7 +88,9 @@ class DistributionTests(unittest.TestCase):
 
     def test_inconsistent_package_despite_valid_digest(self):
         for changes, error in [({"commit": "2" * 40}, "incorrect build-info"),
-                               ({"runtime_install": 0}, "incorrect build-info"), ({"mode": 0o644}, "permissions"), ({"readme": b"stale"}, "README.md differs")]:
+                               ({"runtime_install": 0}, "incorrect build-info"),
+                               ({"runtime_system_upgrade": 0}, "incorrect build-info"),
+                               ({"mode": 0o644}, "permissions"), ({"readme": b"stale"}, "README.md differs")]:
             with self.subTest(changes=changes):
                 self.archive("linux", "amd64", **changes)
                 self.checksums()

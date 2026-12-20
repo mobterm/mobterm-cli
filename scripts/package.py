@@ -78,6 +78,8 @@ def sync_targets(write=False):
 def build_info(version, commit, target):
     info = dict(version=version, commit=commit, os=target["os"], arch=target["arch"],
                 install_index=1, runtime_install=1)
+    if target["os"] == "linux":
+        info["runtime_system_upgrade"] = 1
     if "goarm" in target:
         info.update(goarch=target["goarch"], goarm=target["goarm"])
     return info

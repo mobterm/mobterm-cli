@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -305,6 +306,9 @@ func writeHumanError(w io.Writer, c terminalCaps, args []string, progress *upgra
 	if progress != nil {
 		action = progress.currentStage()
 		hint = "Check the requested release and run mobterm-cli version to inspect the installed executable."
+	}
+	if args[0] == "upgrade" && errors.Is(err, errUpgradeAdministrator) {
+		hint = "A running system service requires administrator authorization. Run sudo -v in this terminal and retry the upgrade, or ask an administrator."
 	}
 	fmt.Fprintln(w, c.style("error", wrapCells("Error: "+action+": "+terminalText(commandErrorText(err)), c.Width)))
 	fmt.Fprintln(w, c.style("hint", wrapCells("hint: "+hint, c.Width)))

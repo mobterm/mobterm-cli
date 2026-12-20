@@ -364,12 +364,53 @@ other::r-x}"
     def test_package_metadata_before_replacement(self):
         self.old_binary()
         for info in (b'{"os":"freebsd"}', b'{"arch":"armv7"}', b'{"schema":2}', b'{"version":"v2.3.4"}',
-                     b'{"runtime_install":0,"runtime_install":1}'):
+                     b'{"runtime_install":0,"runtime_install":1}',
+                     b'{"runtime_system_upgrade":1}',
+                     b'{"runtime_system_upgrade":1,"runtime_system_upgrade":0}',
+                     b'{"runtime_system_upgrade":"1"}'):
             self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD), ("build-info.json", tarfile.REGTYPE, info)])
             self.assert_marker("before_replace", "integrity")
         self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
-                           ("build-info.json", tarfile.REGTYPE, b'{"other":{"runtime_install": 1}}')])
+                           ("build-info.json", tarfile.REGTYPE, b'{"other":{"runtime_install":1,"runtime_system_upgrade":1}}')])
         self.run_install("--version", VERSION)
+
+    def test_system_upgrade_requires_exact_manager_refusal(self):
+        # Exercise the legacy protocol without accessing any real daemon.
+        self.old_binary()
+        self.destination.write_text("""#!/bin/sh
+[ "$1 $2" = "daemon install-update" ] || exit 2
+printf '%s\\n' "$REPLY"
+exit 1
+""")
+        image = self.destination.stat()
+        identity = f"{image.st_dev}:{image.st_ino}:{image.st_size}:{int(image.st_mtime)}"
+        digest = hashlib.sha256(self.destination.read_bytes()).hexdigest()
+        record = self.destination.parent / ".mobterm-install-v1/image"
+        record.write_text(f"{digest} .mobterm-cli-install.fixture {identity}\n")
+        registry = tempfile.TemporaryDirectory(dir=Path("/tmp").resolve())
+        self.addCleanup(registry.cleanup)
+        scope = Path(registry.name) / hashlib.sha256(os.fsencode(self.destination)).hexdigest()
+        scope.mkdir(mode=0o700)
+        (scope / "manager").write_text(digest + "\n")
+        (scope / "manager").chmod(0o600)
+        source = self.installer.read_text().replace("registry=/tmp/mobterm-runtime-$runtime_uid",
+                                                    'registry="$TEST_REGISTRY"')
+        self.installer = self.root / "installer.sh"
+        self.installer.write_text(source)
+        self.env["TEST_REGISTRY"] = registry.name
+        denial = '{"error":"runtime_service_administrator_required","ok":false,"v":1}'
+        for reply in (denial, denial + "\nextra", denial.replace("administrator_required", "unverified")):
+            with self.subTest(reply=reply):
+                self.env["REPLY"] = reply
+                result = self.run_install("--request-id", REQUEST_ID, success=False)
+                self.assertEqual(b"before_replace administrator_required" in result.stderr, reply == denial)
+        # Explicit user-service mode must never hand off to a system coordinator.
+        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
+                           ("build-info.json", tarfile.REGTYPE,
+                            b'{"install_index":1,"runtime_install":1,"runtime_system_upgrade":1}')])
+        self.env["REPLY"] = denial
+        result = self.run_install("--user-service", "--request-id", REQUEST_ID, success=False)
+        self.assertIn(b"before_replace administrator_required", result.stderr)
 
     def test_bsd_sha256_fallback(self):
         for name in ("sha256sum", "shasum"):
@@ -1183,6 +1224,7 @@ if kind.endswith(".tar.gz"):
                 if member.name == "build-info.json":
                     info = json.loads(data)
                     del info["runtime_install"]
+                    info.pop("runtime_system_upgrade", None)
                     data = json.dumps(info, sort_keys=True).encode()
                     member.size = len(data)
                 target.addfile(member, io.BytesIO(data))
@@ -1554,6 +1596,8 @@ if kind.endswith(".tar.gz"):
                     binary = archive.extractfile("mobterm-cli").read()
                     metadata = json.load(archive.extractfile("build-info.json"))
                     expected = dict(version=DIST_VERSION, commit=COMMIT, os=system, arch=arch, install_index=1, runtime_install=1)
+                    if system == "linux":
+                        expected["runtime_system_upgrade"] = 1
                     if arch == "armv7":
                         expected.update(goarch="arm", goarm="7")
                     self.assertEqual(metadata, expected)

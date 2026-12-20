@@ -28,9 +28,8 @@ func runtimeBinaryDigest(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// The installer only uses an existing absolute executable if a trusted start
-// recorded this exact image. Neither a PATH lookup nor the downloaded staging
-// name is used as an existing lifecycle manager.
+// The installer binds a manager to the executable recorded at trusted
+// startup. A verified Linux candidate also checks this pin before takeover.
 func rememberRuntimeBinary(s Store, path string) error {
 	hash, err := runtimeBinaryDigest(path)
 	if err != nil {
@@ -43,13 +42,26 @@ func rememberRuntimeBinary(s Store, path string) error {
 	return atomicWrite(filepath.Join(dir, "manager"), []byte(hash+"\n"), 0600)
 }
 
-func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, error) {
+func runtimeInstallerUpdate(ctx context.Context, s Store, args []string, candidate bool) (any, error) {
 	if len(args) != 3 || !releaseVersion.MatchString(args[1]) || !bodyHashPattern.MatchString(args[2]) {
 		return nil, errors.New("runtime_install_arguments")
 	}
 	dest, err := runningInstallImage()
 	if err != nil {
 		return nil, err
+	}
+	other := args[0]
+	if candidate {
+		// The existing manager may predate system service upgrades. In this
+		// mode the installer invokes the verified release itself. Neither
+		// the target nor the proposed replacement may be an arbitrary file.
+		if platformOS != "linux" || version != args[1] {
+			return nil, errors.New("runtime_install_arguments")
+		}
+		dest, other = other, dest
+		if !safeUninstallPath(dest) {
+			return nil, errors.New("runtime_install_destination")
+		}
 	}
 	if !officialInstallPath(dest) {
 		return nil, errors.New("runtime_install_destination")
@@ -59,9 +71,9 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, e
 		return nil, err
 	}
 	parent := filepath.Dir(dest)
-	stagedParent, err := filepath.EvalSymlinks(filepath.Dir(args[0]))
-	staged := filepath.Join(stagedParent, filepath.Base(args[0]))
-	if err != nil || !filepath.IsAbs(args[0]) || stagedParent != parent || !strings.HasPrefix(filepath.Base(staged), ".mobterm-cli-install.") {
+	stagedParent, err := filepath.EvalSymlinks(filepath.Dir(other))
+	staged := filepath.Join(stagedParent, filepath.Base(other))
+	if err != nil || !filepath.IsAbs(other) || stagedParent != parent || !strings.HasPrefix(filepath.Base(staged), ".mobterm-cli-install.") {
 		return nil, errors.New("runtime_install_staged_path")
 	}
 	data, _, err := secureReadWithMode(staged, 64<<20)
@@ -69,14 +81,22 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string) (any, e
 	if err != nil || hex.EncodeToString(sum[:]) != args[2] || verifyExecutable(data, platformOS, platformArch) != nil {
 		return nil, errors.New("runtime_install_unverified")
 	}
+	if candidate {
+		if !runtimeProcessImage(ctx, os.Getpid(), staged) || !verifiedRuntimeManager(dest, prior.Hash) {
+			return nil, errors.New("runtime_install_unverified")
+		}
+	}
 	var report runtimeUpdateReport
-	err = replaceRuntimeBinary(ctx, s, dest, data, 0755, args[1], &report, prior)
+	err = replaceRuntimeBinaryWithClaim(ctx, s, dest, data, 0755, args[1], &report, prior, nil, candidate)
 	if err != nil {
 		// The installer stops on error. A failed restore after a successful
 		// swap must still leave the verified installation recoverable.
 		if report.installedFileID != "" {
 			indexed := os.Getenv("MOBTERM_INSTALL_INDEX") == "1"
 			err = errors.Join(err, recordUpgradeImage(dest, prior, args[2], report.installedFileID, indexed))
+		}
+		if err != errUpgradeAdministrator && err.Error() == errUpgradeAdministrator.Error() {
+			return nil, errors.New("runtime_transition_unconfirmed")
 		}
 		return nil, err
 	}
@@ -138,10 +158,10 @@ func runtimeUpgradeServiceReady(ctx context.Context, scope runtimeUpdateScope) b
 }
 
 func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance) error {
-	return replaceRuntimeBinaryWithClaim(ctx, s, dest, data, mode, target, report, prior, nil)
+	return replaceRuntimeBinaryWithClaim(ctx, s, dest, data, mode, target, report, prior, nil, prior.liveID != "")
 }
 
-func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance, claim *managedUpgrade) error {
+func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance, claim *managedUpgrade, allowSystem bool) error {
 	dir, release, err := lockRuntimeRegistry(ctx, dest)
 	if err != nil {
 		return err
@@ -183,6 +203,8 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 			return errors.New("runtime_inventory_changed")
 		}
 	}
+	var system []runtimeUpdateScope
+	var candidate string
 	if len(running) > 0 {
 		// Old target versions can still be installed after an explicit stop.
 		// Probe only the verified release image, before disturbing a live scope.
@@ -191,7 +213,7 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 			return err
 		}
 		defer os.RemoveAll(staging)
-		candidate := filepath.Join(staging, "mobterm-cli")
+		candidate = filepath.Join(staging, "mobterm-cli")
 		if err := atomicWrite(candidate, data, 0700); err != nil {
 			return err
 		}
@@ -224,7 +246,13 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 						}
 						return nil
 					}
-					return errors.New("runtime_service_administrator_required")
+					if !allowSystem || claim != nil || platformOS != "linux" || os.Geteuid() == 0 {
+						return errUpgradeAdministrator
+					}
+					if !scope.systemIntent(scope.record) || scope.record.Executable != dest || checkUninstallFence(scope.store) != nil {
+						return errors.New("runtime_intent_changed")
+					}
+					system = append(system, scope)
 				}
 				if !slices.Contains(caps.PersistentProtocols, 1) {
 					return errors.New("runtime_target_incompatible_stop_first")
@@ -251,6 +279,17 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 		}
 		return claim.swap(ctx, s, dest, prior, running[0], data)
 	}
+	if len(system) != 0 {
+		current, e := verifiedUpgradeImage(dest)
+		expected := prior
+		expected.liveID, expected.liveHash = "", ""
+		if e != nil || current != expected || !verifiedRuntimeManager(dest, current.Hash) {
+			return errors.New("install_image_changed")
+		}
+		if err := authorizeSystemUpgrade(ctx, runSystemInstallCommand, system); err != nil {
+			return err
+		}
+	}
 	var drained []runtimeUpdateScope
 	restore := func(expected string) error {
 		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -258,6 +297,9 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 		return restoreRuntimeScopes(recoverCtx, drained, expected, report)
 	}
 	for _, scope := range running {
+		if scope.systemUnit() {
+			continue
+		}
 		var unlock func()
 		unlock, err = scope.store.lock(ctx)
 		if err != nil {
@@ -304,6 +346,13 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 			err = errors.New("install_image_changed")
 		}
 	}
+	if err == nil && len(system) != 0 {
+		if report == nil {
+			report = &runtimeUpdateReport{}
+		}
+		err = swapSystemUnits(ctx, s, system, dest, candidate, nativeDigest(data), mode, target, report, prior)
+		return errors.Join(err, restore(report.InstalledVersion))
+	}
 	if err == nil {
 		err = atomicWrite(dest, data, mode)
 	}
@@ -325,9 +374,13 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 	return errors.Join(err, restore(target))
 }
 
-// Restart every local scope before spending the shared recovery budget on
-// relay connectivity. A previously connected scope can stay offline indefinitely.
 func restoreRuntimeScopes(ctx context.Context, drained []runtimeUpdateScope, expected string, report *runtimeUpdateReport) error {
+	return resumeDrainedScopes(ctx, drained, expected, report, false)
+}
+
+// Restart every local scope before spending the shared recovery budget on
+// relay connectivity. Only an authorized system transition may run sudo.
+func resumeDrainedScopes(ctx context.Context, drained []runtimeUpdateScope, expected string, report *runtimeUpdateReport, system bool) error {
 	type restoredScope struct {
 		runtimeUpdateScope
 		live        *runtimeLive
@@ -340,15 +393,30 @@ func restoreRuntimeScopes(ctx context.Context, drained []runtimeUpdateScope, exp
 	for _, scope := range drained {
 		snapshot := &scope.record
 		current, readErr := readRuntimeRecord(scope.store, scope.key)
-		if readErr != nil || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch || current.RetiredService != "" || checkUninstallFence(scope.store) != nil {
-			failures = append(failures, errors.New("runtime_intent_changed"))
+		if system {
+			// A failed launch may already have admitted a new epoch.
+			// Re-read the same service before starting its previous image.
+			if !scope.systemIntent(current) {
+				failures = append(failures, errUpgradeIntent)
+				continue
+			}
+			scope.record = current
+		}
+		if readErr != nil || scope.systemUnit() != system || current.ManualStop || current.ID != snapshot.ID || current.Epoch != snapshot.Epoch || current.RetiredService != "" || checkUninstallFence(scope.store) != nil {
+			failures = append(failures, errUpgradeIntent)
 			continue
 		}
 		if expected != "" {
 			scope.version = expected
 		}
 		// A supervised start updates the snapshot with its admitted epoch.
-		live, err := startDesiredRuntime(ctx, scope.store, scope.key, snapshot)
+		var live *runtimeLive
+		var err error
+		if system {
+			live, err = scope.startSystemUnit(ctx)
+		} else {
+			live, err = startDesiredRuntime(ctx, scope.store, scope.key, snapshot)
+		}
 		verifyRelay := err == nil && live != nil && live.Version == scope.version && scope.relayConnected && !live.RelayConnected
 		if verifyRelay {
 			pending = append(pending, len(restored))
@@ -372,7 +440,7 @@ func restoreRuntimeScopes(ctx context.Context, drained []runtimeUpdateScope, exp
 	for _, scope := range restored {
 		live := scope.live
 		if scope.verifyRelay && (live == nil || !live.RelayConnected) {
-			failures = append(failures, errors.New("runtime_relay_unconfirmed"))
+			failures = append(failures, errUpgradeRelay)
 		}
 		if report != nil {
 			check := runtimeVersionCheck{ID: scope.record.ID, Relay: "unconfirmed"}
@@ -388,7 +456,7 @@ func restoreRuntimeScopes(ctx context.Context, drained []runtimeUpdateScope, exp
 			report.Scopes = append(report.Scopes, check)
 		}
 		if scope.err != nil || live == nil || live.Version != scope.version {
-			failures = append(failures, errors.New("runtime_running_version_unconfirmed"))
+			failures = append(failures, errUpgradeLocal)
 		}
 	}
 	return errors.Join(failures...)
