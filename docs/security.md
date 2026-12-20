@@ -361,9 +361,13 @@ An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
-On Linux with systemd, local installation uses noninteractive sudo to
-publish a root-owned unit, reload the system manager and enable the exact
-service. A fixed shell script receives the unit through stdin, stages it in
+On Linux with systemd, local installation checks noninteractive sudo and
+the [permissions for each command](https://man7.org/linux/man-pages/man8/sudo.8.html)
+before switching to system management. If these checks fail, a new
+installation uses user-level startup. An existing or pending system
+registration stays under administrator control. Authorized registration
+uses sudo to publish a root-owned unit, reload the system manager and
+enable the exact service. A fixed shell script receives the unit through stdin, stages it in
 the system unit directory and refuses to replace any existing path. The
 unit specifies the non-root installation UID. Its environment and executable
 path are visible to local users. Pair credentials and the connector remain

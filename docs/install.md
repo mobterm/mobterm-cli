@@ -38,11 +38,13 @@ The [installer](../install.sh) uses POSIX sh, curl, tar, a SHA-256 utility
 BusyBox images check the available applets and install missing utilities
 or use the manual archive. The installer needs no Go toolchain or jq.
 
-On Linux hosts running systemd, the default installation registers a system
-service for startup before login. Run `sudo -v` in the installation terminal
-first if sudo requires authentication. Run the installer as the ordinary
-account that will run the daemon. For user-level registration without sudo,
-download the script and run `sh install.sh --user-service`.
+Run the installer as the ordinary account that will run the daemon.
+The installer starts the daemon and registers it for automatic startup
+where supported. On Linux with systemd it prefers a system service for
+startup before login. If your administrator permits this and sudo requires
+authentication, run `sudo -v` in the installation terminal first. Without
+this authorization a new installation tries a user service. To skip the
+sudo check, download the script and run `sh install.sh --user-service`.
 
 To install the latest published stable release:
 
@@ -72,11 +74,17 @@ replace `vX.Y.Z` with an existing stable tag from [Releases](https://github.com/
 sh install.sh --version vX.Y.Z
 ```
 
-Read back the installed version and platform from the destination:
+Read back the installed version, platform and daemon status from the destination.
+Use the same origin as the installation if you changed it.
 
 ```sh
 "$HOME/.local/bin/mobterm-cli" version
+"$HOME/.local/bin/mobterm-cli" daemon status --origin https://api.mobterm.app --json
 ```
+
+Check for `state=running` and read [`service_level`](#session-recovery) to
+see when the daemon starts. A manual stop persists across reinstallations.
+The unpaired daemon needs no network connection.
 
 The script from `main` selects a published release and installs its binary
 with mode 0755. The installed binary's own upgrade behavior depends on that
@@ -141,6 +149,10 @@ run `sha256sum --check --ignore-missing checksums.txt` on Linux or
 chosen archive reports `OK`. On FreeBSD compare `sha256 -q ARCHIVE` with the
 single line for that exact filename in `checksums.txt`. Verify before extracting. Install its `mobterm-cli`
 executable with mode 0755 in a user-owned directory and read back its version.
+Copying a binary does not register a service. For manual builds or archives,
+run `mobterm-cli daemon start --origin https://api.mobterm.app --json` as the
+same user to start the local daemon. Use the verified installer for managed
+automatic startup.
 
 ## Build from source
 
@@ -225,28 +237,34 @@ recorded supervision opt-outs, maintenance fences and revoked grants survive ado
 
 | Host state | Registration and observed level |
 | --- | --- |
-| Linux running systemd | A root-owned unit under `/etc/systemd/system/` starts at `multi-user.target` as the installation UID. Successful registration reports `boot`. |
-| Linux with `--user-service` and a user manager | A user unit under the account's systemd configuration starts at `default.target`. Existing linger permits `boot`. Otherwise the level is `login`. |
+| Linux running systemd with permission to register a system service | A root-owned unit under `/etc/systemd/system/` starts at `multi-user.target` as the installation UID. Successful registration reports `boot`. |
+| Linux with a user manager when system registration is unavailable or `--user-service` was requested | A user unit under the account's systemd configuration starts at `default.target`. Existing [linger](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) permits `boot`. Otherwise the level is `login`. |
 | macOS GUI domain available | A persistent plist under the account’s Library/LaunchAgents. It starts at login and reports `login`. |
 | FreeBSD | Detached by default. An administrator can register an rc.d service for a fixed account. |
-| Linux without systemd, or user mode without a user manager | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
+| Linux without an available system or user manager | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
 | User service mode with an unwritable service directory or enable link | The installer starts a detached process. The directory permissions stay unchanged. |
-| Effective UID zero | Runtime returns `unsupported`. Use the nonprivileged installation account. |
+| Effective UID zero | The daemon cannot run as root. Status reports `unsupported`, and Linux system registration rejects the installer. Use the nonprivileged installation account. |
 
 #### Linux system service
 
-When `/run/systemd/system` exists, the CLI checks the system manager and
-noninteractive sudo access before stopping an eligible user service or
-detached process. The installer retains explicit stops and supervision choices.
+When `/run/systemd/system` exists, the CLI checks the system manager, sudo
+credentials and permission to publish, reload and enable the exact unit
+before stopping an eligible user service or detached process. The installer
+retains explicit stops and supervision choices.
 It uses `sudo -n` to publish a new unit, reload systemd and run
 `systemctl --system enable --now`. The daemon runs with `User=<installation UID>`.
 Its executable, home and private configuration must be accessible at boot.
 The installer leaves linger unchanged.
 
-If sudo is unavailable or denied, installation exits with an error. The CLI
-binary remains installed. The installer never prompts for a password over SSH
-or silently switches to a user service. To finish setup, use the same account,
-configuration directory and origin in an authorized terminal.
+If the system manager or noninteractive sudo is unavailable during those
+checks, the installer uses the [user service](#user-services) path. It never
+prompts for a password over SSH. Once a system service is registered or its
+installation has begun, errors require checking `daemon status`. The CLI
+binary stays installed and the installer never starts a competing daemon.
+
+To promote an automatically selected user service to a system service or
+finish a pending registration, use the same account, configuration directory
+and origin in an authorized terminal. Promotion restarts the daemon.
 
 ```sh
 sudo -v

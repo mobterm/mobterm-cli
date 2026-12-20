@@ -219,14 +219,14 @@ func TestRuntimeAdministratorSelectionRemainsUnprivileged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareSystemRuntime(t.Context(), s, key, r, bin); err == nil {
+	if _, err := prepareSystemRuntime(t.Context(), s, key, r, bin, newRuntimeUUID()); err == nil {
 		t.Fatal("changed policy without explicit stop")
 	}
 	r.ManualStop = true
 	if err := saveRuntimeRecord(s, key, r); err != nil {
 		t.Fatal(err)
 	}
-	status, err := prepareSystemRuntime(t.Context(), s, key, r, bin)
+	status, err := prepareSystemRuntime(t.Context(), s, key, r, bin, newRuntimeUUID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestRuntimeAdministratorSelectionRemainsUnprivileged(t *testing.T) {
 	if _, err = admitSupervisedRuntime(t.Context(), s, key, current.ServiceToken); !errors.Is(err, errServiceInactive) {
 		t.Fatal("missing administrator-approved file admitted")
 	}
-	repeat, err := prepareSystemRuntime(t.Context(), s, key, current, bin)
+	repeat, err := prepareSystemRuntime(t.Context(), s, key, current, bin, newRuntimeUUID())
 	if err != nil || repeat.Generation != status.Generation || repeat.SystemService.Hash != plan.Hash {
 		t.Fatal("replaced pending service", err)
 	}
@@ -298,6 +298,10 @@ func TestInstallRetryRespectsExplicitPolicyAndPromotesDetached(t *testing.T) {
 	check(false, "launchd", "", false)
 	r.Recovery.CooldownUntil = 0
 	r.PolicySource = "disabled"
+	check(false, "launchd", "", false)
+	r.PolicySource = ""
+	check(false, "launchd", "service_disabled", false)
+	r.ManualStop = true
 	check(false, "launchd", "", false)
 }
 

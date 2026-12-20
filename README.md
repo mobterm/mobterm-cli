@@ -7,10 +7,12 @@ the CLI can verify the original terminal, you can jump back to it from your phon
 - **Follow an Agent session.** Receive notifications from Codex, Claude Code,
   OpenCode or Pi. The App sets up replies for supported sessions automatically.
   Native approvals and questions still require their own grants.
-- **Run a Quick Command.** Start an eligible command over SSH and disconnect
-  while it runs. The App can notify you on completion and retrieve its result.
-- **Find a workspace.** Browse tmux and Herdr directories through an authorized
-  Runtime or trusted SSH. Attach using the original terminal connection.
+- **Run a Quick Command.** Foreground commands use plain SSH. With the MobTerm
+  daemon running on the host, submit a background job, disconnect and check
+  its result later. Completion notifications are optional.
+- **Find a workspace.** A running daemon lets the App browse tmux and Herdr
+  directories over trusted SSH or an authorized relay. Attach using the
+  original terminal connection.
 
 This source tree targets **Linux** (amd64, arm64, ARMv7 with VFPv3),
 **macOS** (amd64, arm64) and **FreeBSD** (amd64, arm64). Check that your chosen release includes the
@@ -18,8 +20,10 @@ host archive, then check [host requirements](docs/install.md#host-requirements)
 and [Agent availability](docs/compatibility.md#host-availability).
 Windows is unsupported. This repository
 contains the MIT-licensed Go CLI and its public protocols. The MobTerm App
-and notification service are separate components. Ordinary SSH workflows need no resident daemon.
-Packages with install-time service support start the [Remote Runtime](docs/usage.md#optional-remote-runtime) locally.
+and notification service are separate components. Ordinary SSH and Mosh
+work without the CLI. The installer starts the [MobTerm daemon](docs/usage.md#optional-remote-runtime)
+and registers it for automatic startup where the host permits. A new daemon
+stays local until paired.
 The App enrolls each Pair for the relay over trusted SSH. Its outbound
 connection can also carry previously authorized management operations,
 Agent interactions and existing job recovery. Starting a Quick Command,
@@ -36,11 +40,16 @@ SSH and that runs the Agent. Install the latest stable release and check it:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mobterm/mobterm-cli/main/install.sh | sh
 "$HOME/.local/bin/mobterm-cli" version
+"$HOME/.local/bin/mobterm-cli" daemon status --origin https://api.mobterm.app --json
 ```
 
-On Linux with systemd, run `sudo -v` before installing to authorize boot
-registration. Keep the installer and daemon under your own account.
-Use `sh install.sh --user-service` for user-level startup without sudo.
+Check for `state=running`. The `service_level` field tells you whether the daemon
+will start at boot (`boot`), at login (`login`) or needs a manual start after
+reboot (`manual`). Keep the installer and daemon under your own account.
+On Linux with systemd, the installer prefers a system service if already
+authorized. Otherwise it tries a user service. Use `sh install.sh --user-service`
+to skip the sudo check. See [startup options](docs/install.md#session-recovery)
+for permissions, platform limits and upgrading an existing installation.
 macOS release binaries are unsigned and
 not notarized. For script inspection, checksums, a specific release or SSH
 PATH setup, see the [installation guide](docs/install.md).
@@ -49,9 +58,9 @@ PATH setup, see the [installation guide](docs/install.md).
 
 ## Getting started
 
-1. In the MobTerm App, open **Agent Notifications** for the saved connection
-   and pair the installation. The App passes the secret over host-verified
-   SSH. Keep it out of shell commands and logs.
+1. With the daemon running, open **Agent Notifications** in the MobTerm App
+   for the saved connection and pair the installation. The App passes the
+   secret over host-verified SSH. Keep it out of shell commands and logs.
 2. Allow notifications on the phone, enable delivery for the server and
    choose the Agent events you want. New event preferences start off.
 3. Configure the Agent integration, restart or reload the Agent and complete

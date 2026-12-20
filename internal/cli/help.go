@@ -48,7 +48,7 @@ var helpGroups = []helpGroup{
 		{name: "daemon", summary: "Manage the per-installation runtime.", children: []helpTopic{
 			{name: "status", summary: "Read the current local process and stop intent.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "start", summary: "Explicitly start the current user's runtime.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
-			{name: "adopt-install", summary: "Apply the installation policy. Linux systemd defaults to a system service.", usage: "--origin HTTPS_ORIGIN --json [--user-service]"},
+			{name: "adopt-install", summary: "Start the daemon and register automatic startup where permitted.", usage: "--origin HTTPS_ORIGIN --json [--user-service]"},
 			{name: "prepare-system", summary: "Prepare a fixed-account definition for an administrator after an explicit stop.", usage: "--origin HTTPS_ORIGIN --json"},
 			{name: "enable-supervision", summary: "Enable local service recovery for this scope.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
 			{name: "disable-supervision", summary: "Return to on-demand startup.", usage: "--origin HTTPS_ORIGIN --json\n--stdin-frame --json"},
@@ -167,6 +167,7 @@ var helpOptions = []helpRow{
 	{"--purge", "Also remove verified private data after explicit confirmation."},
 	{"--resume OPERATION_ID", "Recheck an interrupted uninstall using its original operation ID."},
 	{"--origin HTTPS_ORIGIN", "Select the Runtime for this exact HTTPS API origin."},
+	{"--user-service", "Skip system registration and its sudo checks on Linux."},
 	{"--with-integrations", "Verify the installed CLI, then update existing owned integrations."},
 	{"--read-only", "Use existing state without initializing it."},
 	{"--stdin-frame", "Read the request as a length-prefixed frame from standard input."},

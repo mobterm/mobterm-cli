@@ -2,8 +2,12 @@
 
 An explicit user activation opens one authenticated SSH control session. The
 App freezes the command, original target and optional jump, owner, name, job ID,
-command ID and any eligible completion notification destination. Background jobs
-use the verified installation on that SSH connection. Completion pushes are optional.
+command ID and any eligible completion notification destination. Before a new
+background submission, the current App checks the CLI and verifies the
+[running daemon](cli-reference.md#local-remote-runtime-management) against the
+same installation and API origin on this SSH connection. A missing CLI or
+stopped daemon prevents submission. The App never switches the request to
+foreground execution. Completion pushes are optional.
 
 ## Preparation and submission
 
@@ -25,9 +29,11 @@ line is a JSON object with `v=1`, `state=prepared`, `installation_id`,
 opaque `challenge` bound to that invocation. A CLI supporting submission-time
 completion policy binding adds `quick_command_policy_binding: true`. Protocol 2 advertises
 `quick_command_submit_protocols: [1,2]` in capabilities and the preparation.
-Verify the prepared installation against the discovery ID when present, and
-against the original Pair for a notification target. On fresh installations
-read-only discovery can omit the ID; preparation initializes it on this SSH session. The App must persist its complete run binding and
+Verify the prepared installation against the discovery ID and against the
+original Pair for a notification target. The current App requires the ID
+before preparation. For older clients, preparation can still initialize a
+new installation when read-only discovery omitted its ID.
+The App must persist its complete run binding and
 device-only 32-byte result key **before** sending the following request on the
 same stdin. The control request has a 20-second deadline independent of the
 user's runtime budget.
@@ -144,7 +150,8 @@ response can still show running. Only a persisted terminal result
 confirms termination. Normal App waiting uses completion events and the
 existing HTTP inbox. For explicit recovery, an enrolled client can use
 [`quick.result/v1`](runtime-business-v1.md#existing-quickcommand-jobs) to check
-status, cancel or read the original output. Trusted SSH remains available.
+status, cancel or read the original output. Trusted SSH remains available
+for these operations on an existing job even when the daemon stops.
 After a possible cancellation, query the same job before taking further action.
 
 Encrypted receipts expire after seven days and are limited to 500 records and
@@ -156,7 +163,9 @@ read-only operations never extend retention.
 
 ## Foreground
 
-The native backend also advertises `quick_command_foreground_protocols: [1]`.
+The current App runs foreground commands and reads their output directly
+over SSH without requiring a CLI or daemon. The native backend continues to
+advertise `quick_command_foreground_protocols: [1]` for compatible clients.
 `job foreground --stdin-frame` takes only `v=1` and `command_b64`, using the
 same dedicated bounded request and account shell. Its stdout carries one
 JSON object per line, each with `v=1` and a `state` field. The first event is

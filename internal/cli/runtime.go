@@ -412,7 +412,13 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		}
 	}
 	if op == "adopt-system" {
-		return adoptSystemRuntime(ctx, s, key, r, binary, runSystemInstallCommand)
+		status, err := adoptSystemRuntime(ctx, s, key, r, binary, runSystemInstallCommand)
+		if err != errAdoptUserService {
+			return status, err
+		}
+		// Only a preflight can select the normal user installation path.
+		// Keep both lifecycle locks through selection and activation.
+		op = "adopt-install"
 	}
 	if op == "disable-supervision" && (r.PolicySource == "administrator" || r.Definition != nil && r.Definition.System) {
 		return result, errors.New("runtime_service_administrator_required")
@@ -423,7 +429,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		}
 	}
 	if op == "prepare-system" {
-		return prepareSystemRuntime(ctx, s, key, r, binary)
+		return prepareSystemRuntime(ctx, s, key, r, binary, newRuntimeUUID())
 	}
 	if r.Definition != nil && r.Definition.System && (op == "restart" || op == "start" || op == "enable-supervision") {
 		return result, errors.New("runtime_service_administrator_required")

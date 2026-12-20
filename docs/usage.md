@@ -3,9 +3,11 @@
 ## Pair a saved connection
 
 [Install the CLI](install.md) on the remote host under the same account that
-runs your Agent. In the MobTerm App, open **Agent Notifications** or
-**Manage MobTerm CLI** for the saved connection. Both use the compatible
-service and trusted SSH for pairing.
+runs your Agent. Open **Manage MobTerm CLI** for the saved connection and
+check that the daemon is running. You can start a user-managed daemon there.
+For a stopped system service, contact its administrator. Pair from that page
+or **Agent Notifications**. Pairing requires the local daemon and trusted
+SSH. The daemon can connect to the relay after enrollment.
 
 - **Relay.** You can pair before granting notification permission or
   receiving an APNs token. The current App uses the verified SSH connection
@@ -138,8 +140,14 @@ increase unread counts. Abnormal-end reminders are opt-in.
 
 ## Quick Commands and workspaces
 
-Start both foreground and background Quick Commands over trusted SSH. Foreground
-output uses that connection. Background submission protocol 2 works without
+Foreground Quick Commands run directly over SSH and stream their output on
+that connection. They work without the CLI or daemon.
+
+To submit a new background command, the App verifies the running MobTerm
+daemon for this installation and API origin over trusted SSH. If the CLI
+is missing or the daemon is stopped, the command stays unsubmitted. Open
+**Manage MobTerm CLI** to install the CLI or start the daemon, then explicitly
+run the command. Background submission protocol 2 works without
 notification setup. Older protocol 1 requires an eligible Pair. A completion
 push is optional. With the original job identity, result key and an explicit
 `quick.result/v1` grant, a compatible client can check status, stop the job or
@@ -150,8 +158,10 @@ After a transient notification failure, use `mobterm-cli outbox flush --json`
 or let an already running Remote Runtime handle recovery in the original
 scope. See [job submission and recovery](quick-command-job-v1.md).
 
-The App can list tmux sessions and Herdr workspaces through an authorized
-Runtime or trusted SSH. Attaching still uses the direct terminal connection.
+Browsing tmux sessions and Herdr workspaces also requires the local daemon.
+The App can read the directory over trusted SSH without pairing or through
+an authorized relay. Attaching still uses the direct terminal connection.
+Ordinary SSH and Mosh shells remain available if the daemon is stopped.
 [Workspace discovery](workspace-discovery.md) reads the available structure
 without attaching a client or creating a session.
 
@@ -283,9 +293,10 @@ uses the selected binary without automatically upgrading it.
 
 ## Background commands over SSH
 
-A compatible client can run and manage background commands through the verified
-SSH installation, including when notifications are off. Keep the original job
-to check its status, read its output or stop it. Completion push uses the Pair
+The App checks the daemon before submitting a new job. An accepted job has
+its own worker and can continue if the daemon stops. Keep the original job
+to check its status, read its output or stop it over trusted SSH even while
+the daemon is unavailable. Completion push uses the Pair
 and notification permission available at submission. See [background jobs](quick-command-job-v1.md).
 
 <a name="optional-remote-runtime"></a>
@@ -298,9 +309,10 @@ until enrollment. Multiple saved connections to the same scope share a process.
 Read `daemon status` for its running version, service level and relay health.
 The [installation guide](install.md#session-recovery) describes login and boot
 registration and the fallback when a user service manager is unavailable.
-On Linux with systemd, installation defaults to a system service under the
-installation account. Use systemctl for that service's lifecycle. The CLI's
-user service controls below apply to user-managed processes.
+On Linux with systemd, installation prefers a system service under the
+installation account when authorized. Use systemctl for that service's
+lifecycle. A new installation without this permission selects user-level
+startup. The CLI's user service controls below apply to user-managed processes.
 FreeBSD starts the account's process in manual mode. An administrator can
 [register rc.d](install.md#administrator-provisioned-boot-service) for boot.
 A detached process can be lost when the host ends a session or container.
@@ -332,9 +344,10 @@ After a crash loop, wait for the reported cooldown to expire, refresh status
 and explicitly start. A manual stop during recovery keeps automatic recovery disabled.
 If stop reports a service cleanup error, check local status for the process
 state and retry stop once the session service can be verified.
-Without a session manager, use an explicit start or an authorized `daemon ensure`.
-During enrollment the App can ensure that an eligible standalone service
-is running. Reconnecting never clears a manual stop.
+Without a session manager, start an exited daemon explicitly. During pairing
+and reconnection the App checks the daemon and leaves startup to the installer
+or your explicit action. Local scripts and older clients can still call
+`daemon ensure`.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 
 ### What the management grant covers
@@ -348,11 +361,13 @@ actions depend on the installed version, current grants and account permissions.
 
 | Task | Connection |
 | --- | --- |
-| Inspect status, manage integrations, run Doctor, browse workspaces or recover existing jobs | Authorized Runtime, with trusted SSH available for recovery |
+| Inspect status, manage integrations, run Doctor or recover existing jobs | Authorized Runtime, with trusted SSH available for recovery |
+| Browse the workspace directory | Running daemon, via trusted SSH or an authorized relay |
 | Confirm a restart, stop, disable user service recovery or preview and confirm standard removal | Authorized Runtime on an eligible running installation |
 | Update an eligible official CLI to a newer stable release | Authorized Runtime with a separate upgrade grant |
 | Install the CLI, recover an incompatible update path, start a stopped service, enable supervision or expand access | Trusted SSH or local host administration |
-| Start a new Quick Command or open an interactive terminal | SSH for command submission, direct SSH or Mosh for the terminal |
+| Submit a new background Quick Command | Trusted SSH with a running daemon on the host |
+| Run a foreground Quick Command or open an ordinary terminal | SSH for foreground commands, direct SSH or Mosh for the terminal |
 
 With the default status grant, compatible daemons can publish their
 running version to a paired App. With a confirmed lifecycle grant, the

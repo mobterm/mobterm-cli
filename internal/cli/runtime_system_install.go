@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The installer runs as the target account. Never execute the user-writable
@@ -18,6 +19,7 @@ var (
 	errSystemInstallPermission  = errors.New("runtime_system_install_permission")
 	errSystemManagerUnavailable = errors.New("runtime_system_manager_unavailable")
 	errSystemEnableFailed       = errors.New("runtime_system_enable_unconfirmed")
+	errAdoptUserService         = errors.New("select user service before system registration")
 )
 
 const systemInstallPermissionHint = "Linux system service registration requires administrator privileges (sudo -n). Run sudo -v in this terminal, then retry mobterm-cli daemon adopt-install with the same --origin and --json, or ask an administrator."
@@ -71,12 +73,36 @@ func checkSystemInstall(ctx context.Context, run systemInstallCommand) error {
 	return nil
 }
 
+// Keep the commands checked by sudo -l identical to those used to install.
+// A valid sudo timestamp by itself does not authorize any particular command.
+func systemInstallCommands(path string) (publish, reload, enable []string) {
+	return []string{"/bin/sh", "-c", publishSystemUnit, "mobterm-install", path},
+		[]string{"/usr/bin/systemctl", "--system", "daemon-reload"},
+		[]string{"/usr/bin/systemctl", "--system", "enable", "--now", filepath.Base(path)}
+}
+
+func authorizeSystemInstall(ctx context.Context, run systemInstallCommand, token string) error {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := checkSystemInstall(probe, run); err != nil {
+		return err
+	}
+	publish, reload, enable := systemInstallCommands(linuxSystemUnitPath(token))
+	for _, command := range [][]string{publish, reload, enable} {
+		if run(probe, "", "/usr/bin/sudo", append([]string{"-n", "-l", "--"}, command...)...) != nil {
+			return errSystemInstallPermission
+		}
+	}
+	return nil
+}
+
 func enableSystemUnit(ctx context.Context, run systemInstallCommand, d runtimeServiceDefinition) error {
 	if !d.System || !opaqueID.MatchString(d.Token) || d.Path != linuxSystemUnitPath(d.Token) {
 		return errors.New("runtime_service_definition_changed")
 	}
-	if run(ctx, "", "/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl", "--system", "daemon-reload") != nil ||
-		run(ctx, "", "/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl", "--system", "enable", "--now", filepath.Base(d.Path)) != nil {
+	_, reload, enable := systemInstallCommands(d.Path)
+	if run(ctx, "", "/usr/bin/sudo", append([]string{"-n", "--"}, reload...)...) != nil ||
+		run(ctx, "", "/usr/bin/sudo", append([]string{"-n", "--"}, enable...)...) != nil {
 		return errSystemEnableFailed
 	}
 	return nil
@@ -116,12 +142,22 @@ func adoptSystemRuntime(ctx context.Context, s Store, key string, r runtimeRecor
 			return status(), nil
 		}
 	}
-	if err = checkSystemInstall(ctx, run); err != nil {
-		return empty, err
-	}
+	token := r.ServiceToken
 	if !r.SystemInstallPending {
+		token = newRuntimeUUID()
+		// No system intent or command has been submitted yet. Once a plan
+		// exists, even a permission error can follow a successful publication.
+		if err = authorizeSystemInstall(ctx, run, token); err != nil {
+			if ctx.Err() != nil {
+				return empty, ctx.Err()
+			}
+			if r.PolicySource == "administrator" {
+				return empty, err
+			}
+			return empty, errAdoptUserService
+		}
 		// Validate the unit inputs before changing an existing process.
-		candidate := runtimeRecord{PolicySource: "administrator", Executable: bin, ServiceToken: newRuntimeUUID()}
+		candidate := runtimeRecord{PolicySource: "administrator", Executable: bin, ServiceToken: token}
 		if unit, e := serviceUnit(s, key, candidate); e != nil || len(unit) > 64<<10 {
 			return empty, errors.New("runtime_service_path_invalid")
 		}
@@ -133,8 +169,10 @@ func adoptSystemRuntime(ctx context.Context, s Store, key string, r runtimeRecor
 		}
 		live = nil
 		r.SystemInstallPending = true
+	} else if err = checkSystemInstall(ctx, run); err != nil {
+		return empty, err
 	}
-	planned, err := prepareSystemRuntime(ctx, s, key, r, bin)
+	planned, err := prepareSystemRuntime(ctx, s, key, r, bin, token)
 	if err != nil {
 		return empty, err
 	}
@@ -144,12 +182,13 @@ func adoptSystemRuntime(ctx context.Context, s Store, key string, r runtimeRecor
 	}
 	d := r.Definition
 	if d == nil || !d.System || r.PolicySource != "administrator" || r.Executable != bin ||
-		d.Path != plan.Path || d.Path != linuxSystemUnitPath(r.ServiceToken) || d.Hash != plan.Hash || !r.SystemInstallPending ||
+		r.ServiceToken != token || d.Path != plan.Path || d.Path != linuxSystemUnitPath(token) || d.Hash != plan.Hash || !r.SystemInstallPending ||
 		plan.UID == 0 || plan.UID != os.Geteuid() || !strings.Contains(plan.Definition, "\nUser="+strconv.Itoa(plan.UID)+"\n") {
 		return empty, errors.New("runtime_intent_changed")
 	}
 	if _, err = os.Lstat(plan.Path); errors.Is(err, os.ErrNotExist) {
-		if run(ctx, plan.Definition, "/usr/bin/sudo", "-n", "--", "/bin/sh", "-c", publishSystemUnit, "mobterm-install", plan.Path) != nil {
+		publish, _, _ := systemInstallCommands(plan.Path)
+		if run(ctx, plan.Definition, "/usr/bin/sudo", append([]string{"-n", "--"}, publish...)...) != nil {
 			return empty, errSystemInstallPermission
 		}
 	}

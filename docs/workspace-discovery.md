@@ -2,7 +2,8 @@
 
 An enrolled Pair with [`workspace.directory/v1`](runtime-business-v1.md#workspace-directory)
 can read the initial directory before opening SSH. The following commands
-describe SSH discovery. Selecting a directory entry still requires a trusted
+describe SSH discovery. The current App requires a running MobTerm daemon
+to browse the directory. Selecting an entry still requires a trusted
 connection to attach to the workspace.
 
 ## Capability and directory queries
@@ -11,9 +12,15 @@ connection to attach to the workspace.
 `server_time`, `operations`, `execution_backends`, numeric `limits`, and the
 existing `installation_id` when initialized. The probe reads local state without
 creating a directory, lock or identity. Invalid private state fails the probe.
-The independent `quick_command_result_protocols` field advertises [existing result receipt reads](quick-command-result-v1.md). The execution backend list includes `quick_command_native_v1` when the UID's configured shell is supported. See [native jobs](quick-command-job-v1.md). Unrecognized
-commands on older CLIs fail before user command submission. The client may use
-its previous SSH discovery path on a trusted connection.
+The independent `quick_command_result_protocols` field advertises [existing result receipt reads](quick-command-result-v1.md). The execution backend list includes `quick_command_native_v1` when the UID's configured shell is supported. See [native jobs](quick-command-job-v1.md).
+
+For SSH discovery the App checks this installation's daemon status for the
+selected API origin. A local daemon can serve this workflow without a Pair
+or an active relay. A missing CLI and a stopped daemon both leave ordinary
+SSH and Mosh shells available. Open **Manage MobTerm CLI** to install the CLI
+or start the daemon. If the CLI lacks the requested operation, update the
+installation. The App does not reconstruct the directory with direct shell
+commands. Existing workspace bindings still use their native checks.
 
 `discovery OP --stdin-frame` reads a four-byte big-endian JSON length (1–16384),
 then one UTF-8 JSON object and EOF. The request carries `v:1` and the absolute

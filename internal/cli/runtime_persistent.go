@@ -422,13 +422,13 @@ func setRuntimeServiceLevel(ctx context.Context, s Store, key string, r runtimeR
 // manager becomes available, or resume a failed first launch. A manager that
 // already owns the job keeps its crash budget and sole recovery responsibility.
 func shouldAdoptInstalledService(ctx context.Context, s Store, key string, r runtimeRecord, status runtimeStatus, live bool) (bool, error) {
-	if r.Retirement != nil {
+	if r.Retirement != nil || r.ManualStop || r.Recovery.CooldownUntil != 0 || status.ServiceReason == "service_disabled" {
 		return false, nil
 	}
 	if r.PolicySource == "" {
 		return true, nil
 	}
-	if r.PolicySource != "install" || r.ManualStop || r.Recovery.CooldownUntil != 0 || status.ServiceReason == "service_disabled" {
+	if r.PolicySource != "install" {
 		return false, nil
 	}
 	if r.ServiceToken == "" {

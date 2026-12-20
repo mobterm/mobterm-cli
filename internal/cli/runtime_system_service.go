@@ -43,7 +43,7 @@ func systemServiceUser() (string, error) {
 // Prepare a fixed-account, foreground service for a system administrator. Only
 // the account-owned intent is written here. The root-owned file and manager
 // domain are outside this process's lifecycle authority.
-func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRecord, bin string) (runtimeStatus, error) {
+func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRecord, bin, token string) (runtimeStatus, error) {
 	var status runtimeStatus
 	replay := r.Definition != nil && r.Definition.System && r.Definition.Token == r.ServiceToken
 	if replay && (r.PolicySource != "administrator" || r.Executable != bin) {
@@ -52,7 +52,7 @@ func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRec
 	if !replay && (!r.ManualStop || r.Definition != nil || r.RetiredService != "" || r.ServiceToken != "") {
 		return status, errors.New("runtime_stop_first")
 	}
-	if r.Retirement != nil || os.Geteuid() == 0 {
+	if r.Retirement != nil || os.Geteuid() == 0 || !replay && !opaqueID.MatchString(token) {
 		return status, errors.New("runtime_service_admission_denied")
 	}
 	live, err := observeRuntime(s, key, r)
@@ -64,7 +64,7 @@ func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRec
 		r.Executable = bin
 		r.ManualStop = false
 		r.SupervisionRevision = newRuntimeUUID()
-		r.ServiceToken = newRuntimeUUID()
+		r.ServiceToken = token
 		r.Recovery = runtimeRecovery{}
 		r.Generation++
 		r.LastOperation = ""

@@ -1453,17 +1453,29 @@ if kind.endswith(".tar.gz"):
         modes = {d: stat.S_IMODE(d.stat().st_mode)
                  for d in (service_dir, service_dir.parent) if d.exists()}
         origin = "https://managed.invalid"
-        install = [shutil.which("sh"), ROOT / "install.sh", "--user-service", "--version", DIST_VERSION, "--runtime-origin", origin]
+        installer = [shutil.which("sh"), ROOT / "install.sh"]
+        options = ["--version", DIST_VERSION, "--runtime-origin", origin]
+        install = [*installer, "--user-service", *options]
+        # Exercise the default even on a CI runner with passwordless sudo.
+        # Never let this account-scoped fixture create a system service.
+        automatic = [*installer, *options]
+        if system == "linux":
+            setpriv = shutil.which("setpriv")
+            automatic = [setpriv, "--no-new-privs", "--", *automatic] if setpriv else install
+
         def daemon(op):
             result = subprocess.run([self.destination, "daemon", op, "--origin", origin, "--json"],
                                     env=self.env, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return json.loads(result.stdout)
         self.addCleanup(lambda: daemon("stop") if self.destination.exists() else None)
-        first = subprocess.run(install, env=self.env, capture_output=True, timeout=30)
+        first = subprocess.run(automatic, env=self.env, capture_output=True, timeout=30)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         status = daemon("status")
         self.assertEqual((status["policy_source"], status["state"], status["running_version"]), ("install", "running", DIST_VERSION))
+        receipt = json.loads(next(line for line in first.stdout.splitlines() if line.startswith(b"{")))
+        for field in ("state", "service_level", "run_epoch"):
+            self.assertEqual(receipt[field], status[field], field)
         self.assertFalse(status.get("relay_connected"))
         record_path = store / "runtime-v1" / (hashlib.sha256(origin.encode()).hexdigest() + ".json")
         record = json.loads(record_path.read_bytes())
@@ -1517,7 +1529,7 @@ if kind.endswith(".tar.gz"):
                 self.assertFalse((service_dir / "default.target.wants" / path.name).is_symlink())
         for directory, mode in modes.items():
             self.assertEqual(stat.S_IMODE(directory.stat().st_mode), mode)
-        again = subprocess.run(install, env=self.env, capture_output=True, timeout=30)
+        again = subprocess.run(automatic, env=self.env, capture_output=True, timeout=30)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         ensured = daemon("ensure")
         self.assertEqual((ensured["state"], ensured["manual_stop"]), ("stopped", True))

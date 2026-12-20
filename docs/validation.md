@@ -196,6 +196,11 @@ exclude jobs completed before the current attempt.
 
 A stable tag in the official repository runs [release validation](../.github/workflows/release.yml) at its verified commit. The [package workflow](../.github/workflows/packages.yml) builds all archives once. Every installer and guest job downloads that artifact ID, verifies its checksum manifest, metadata and contents, then installs and runs its target binary. Ubuntu 24.04 amd64 and the guests also feed their package to the Go upgrader and execute the installed image. After the full checks and public scan succeed, the publication job verifies that same artifact and tag identity again and refuses to replace an existing release. Manual dispatch of the release workflow exercises the same release validation with a rehearsal version. Publication requires a stable tag push. Public downloads and end-user Gatekeeper behavior require separate evidence.
 
+On Linux with `setpriv`, the offline installer suite uses
+`setpriv --no-new-privs` to check default startup without sudo and
+preservation of an explicit stop across reinstall. It checks the observed
+service level, the unpaired daemon and a user-level upgrade.
+
 The Ubuntu 24.04 amd64 upgrader step sets `MOBTERM_TEST_SYSTEMD_INSTALL=1`
 on a disposable runner with passwordless sudo. It sets
 `MOBTERM_TEST_SYSTEMD_BASELINE` to a CLI built from the pinned v0.1.42
