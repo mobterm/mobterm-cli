@@ -8,6 +8,24 @@ Each Agent has one minimum stable release for its complete Mobterm integration.
 The [native interaction guide](native-interactions.md) lists the actions implemented
 for each Agent and their runtime conditions.
 
+## Integration registry
+
+The [Agent registry](../internal/cli/agent_adapters.go) defines launcher names,
+version formats, notification sources and managed components in display order.
+Discovery, Doctor, Runtime change detection and upgrade reconciliation share
+these definitions. Adding an entry cannot grant an action. The host must still
+support its wire contract, verify the original session and have local consent.
+
+Upgrade reconciliation compares the managed asset hashes even when the
+record format stays the same. Updating a verified template preserves its
+host credential. Edited assets require review. A `restart_required` receipt
+means the updated files are on disk and the running Agent must reload them.
+
+This separation draws on [Orca's managed hook registry](https://github.com/stablyai/orca/blob/main/src/main/agent-hooks/installation/managed-agent-hook-registry.ts),
+[Paseo's terminal providers](https://github.com/getpaseo/paseo/blob/main/packages/server/src/terminal/agent-hooks/provider-registry.ts)
+and T3 Code's [provider compatibility checks](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/providerCompatibility.ts)
+and [launcher path updates](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/ProviderHostPathWatcher.ts).
+
 ## Host availability
 
 A [supported CLI target](install.md#host-requirements) can run local commands,
@@ -39,10 +57,10 @@ action unavailable.
 
 | Agent | Full integration minimum | Fixed reference |
 | --- | --- | --- |
-| Codex | 0.171.0 | 0.171.0 |
-| Claude Code | 2.1.326 | 2.1.330 |
-| OpenCode V2 | 2.0.6 | 2.3.2 |
-| Pi coding-agent | 1.5.1 | 1.6.0 |
+| Codex | 0.171.0 | [0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) |
+| Claude Code | 2.1.326 | [2.1.353](https://github.com/anthropics/claude-code/releases/tag/v2.1.353) |
+| OpenCode V2 | 2.0.6 | [2.6.6](https://github.com/anomalyco/opencode/releases/tag/v2.6.6) |
+| Pi coding-agent | 1.5.1 | [1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) |
 
 OpenCode checks both the TUI version and the running server’s version. If a
 server check times out, later activity in the same session can retry. Replacing
@@ -77,18 +95,18 @@ an upper bound.
   This protects a submitted follow-up against concurrent context switches inside
   the native host. The optional extension-owned tool gate requires separate consent.
 
-The November source references are the [Codex hook runtime](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/core/src/hook_runtime.rs),
-[Claude Code public Mod types](https://github.com/anthropics/claude-code/blob/e791a1c41eee7504672a109fd6eb66b11566b8a1/mods/types/claude-code.d.ts),
-[OpenCode V2 permission implementation](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/core/src/permission.ts)
-and [Pi extension API](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/extensions/types.ts).
+The reference contracts are the [Codex notification hook](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/legacy_notify.rs),
+[Claude Code Mod types](https://github.com/anthropics/claude-code/blob/v2.1.353/mods/types/claude-code.d.ts#L17579-L17661),
+[OpenCode V2 permission implementation](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/core/src/permission.ts#L405-L424)
+and [Pi extension API](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/extensions/types.ts#L1813-L1822).
 Claude's public types describe the Mod contract. Its engine is distributed as a binary.
 OpenCode publishes separate V1 and V2 lines. Pi's event-only extension uses
 `agent_settled`, `session_shutdown` and the void-returning `sendUserMessage`.
 The read-only render result does not affect this extension.
 
 The pinned test samples live in `testdata/compatibility-samples.json`. Go tests
-check minimum/current against the production descriptor in [internal/cli/compatibility.go](../internal/cli/compatibility.go) and
-this document; CI reads that manifest. Change these together when intentionally
+check minimum/current against the [production registry](../internal/cli/agent_adapters.go)
+and this document. CI reads that manifest. Change these together when intentionally
 changing the minimum or recording a new validation reference. No CLI release is
 needed merely to unlock a higher stable Agent version using the same contract.
 
@@ -118,6 +136,14 @@ local cleanup; hook removal and installation-identity lookup retain ten seconds.
 Status probes the four independent Agents concurrently to retain time for pair
 readback within the full status command's 125-second context; deadline failures are reported
 as `probe_timeout` without exposing command output.
+
+The [OpenCode V2 package](https://registry.npmjs.org/@opencode/cli/2.6.6)
+also supplies `opencode2`. Selection uses this alias only when `opencode` is
+absent. A broken launcher or unsupported version remains visible. Runtime
+watches use the same launcher selection and track changes to an explicitly
+selected Pi package via `PI_PACKAGE_DIR/package.json` metadata. Watching does
+not launch an Agent or read the package contents.
+
 `status --agents-json` uses the same runtime selection and isolated probes without
 initializing installation identity, reading pairs/outbox or calling the notification
 API. Each Agent reports `probe_status: ok | not_found | failed | timeout | cancelled`;

@@ -28,7 +28,7 @@ func TestDoctorOfflineNoInitializationAndProtocol(t *testing.T) {
 	if _, err := os.Lstat(s.Dir); !os.IsNotExist(err) {
 		t.Fatal("initialized store", err)
 	}
-	for _, agent := range reconcileAgents {
+	for _, agent := range agentAdapters {
 		if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), agent.name+".probes")); !os.IsNotExist(err) {
 			t.Fatal("offline ran Agent", err)
 		}

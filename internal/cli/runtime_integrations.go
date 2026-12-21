@@ -67,7 +67,11 @@ func integrationPlan(s Store, exe, agent, action string) (string, error) {
 
 func integrationPaths(s Store, exe, agent string) ([]string, error) {
 	var paths []string
-	if agent == "codex" || agent == "claude" {
+	spec, ok := agentCompatibilities[agent]
+	if !ok {
+		return nil, errors.New("runtime_integration_invalid")
+	}
+	if spec.hasHooks() {
 		path, err := configPath(agent)
 		if err != nil {
 			return nil, err
@@ -77,7 +81,7 @@ func integrationPaths(s Store, exe, agent string) ([]string, error) {
 			paths = append(paths, filepath.Join(filepath.Dir(path), "hooks.json"))
 		}
 	}
-	if agent != "codex" {
+	if spec.hasAdapter() {
 		path, err := nativeConfigPath(agent)
 		if err != nil {
 			return nil, err

@@ -96,6 +96,17 @@ func reviewNotice(t *testing.T, notices chan RunPayload, results ...chan error) 
 		return RunPayload{}
 	}
 }
+
+func reviewDecisionFrame(pair Pair, r InteractionRecord, action, response string) InteractionFrame {
+	f := interactionTestFrame(pair, r)
+	f.Action = action
+	f.ResponseJSON = response
+	f.ResponseDigest = digest(response)
+	key, _ := decode64(pair.EncryptionKey, 32)
+	f.Proof, _ = interactionMAC(key, f)
+	return f
+}
+
 func reviewDecision(t *testing.T, s Store, api API, pair Pair, notice RunPayload, action, response string) {
 	t.Helper()
 	if notice.Interaction == nil {
@@ -105,12 +116,7 @@ func reviewDecision(t *testing.T, s Store, api API, pair Pair, notice RunPayload
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := interactionTestFrame(pair, r)
-	f.Action = action
-	f.ResponseJSON = response
-	f.ResponseDigest = digest(response)
-	key, _ := decode64(pair.EncryptionKey, 32)
-	f.Proof, _ = interactionMAC(key, f)
+	f := reviewDecisionFrame(pair, r, action, response)
 	if _, err = interactionCommand(context.Background(), s, api, "respond", bytes.NewReader(interactionFrameBytes(f))); err != nil {
 		t.Fatal(err)
 	}

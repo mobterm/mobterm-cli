@@ -120,7 +120,7 @@ type doctorComponent struct{ agent, kind string }
 func (c doctorComponent) scope() string { return c.agent + "." + c.kind }
 func componentFor(scope string) (doctorComponent, bool) {
 	agent, kind, ok := strings.Cut(scope, ".")
-	for _, spec := range reconcileAgents {
+	for _, spec := range agentAdapters {
 		if ok && agent == spec.name && slices.Contains(spec.components, kind) {
 			return doctorComponent{agent, kind}, true
 		}
@@ -267,7 +267,7 @@ func (c doctorComponent) inspect(ctx context.Context, s Store, exe string, p age
 
 func doctorAgentChecks(s Store, exe string, o doctorOptions) []doctor.Check {
 	var checks []doctor.Check
-	for _, spec := range reconcileAgents {
+	for _, spec := range agentAdapters {
 		if o.Agent != "" && o.Agent != spec.name {
 			continue
 		}
@@ -276,11 +276,18 @@ func doctorAgentChecks(s Store, exe string, o doctorOptions) []doctor.Check {
 		// it to dependent component checks after a successful discovery.
 		var probe agentProbe
 		checks = append(checks, doctor.Check{ID: "agent.discovery", Scope: agent, Timeout: agentProbeTimeout + time.Second, Run: func(ctx context.Context) doctor.Result {
-			_, err := exec.LookPath(agent)
-			if err != nil {
+			path, err := absoluteProbePath(os.Getenv("PATH"))
+			if err == nil {
+				_, err = agentEntry(agent, path)
+			}
+			if errors.Is(err, exec.ErrNotFound) {
 				probe = agentProbe{status: probeNotFound}
 				return doctor.Result{Status: "skipped", Reason: "missing_agent", Evidence: "exec_path",
 					Details: missingToolDetails(agent, platformOS, platformArch)}
+			}
+			if err != nil {
+				probe = agentProbe{status: probeFailed, reason: "probe_failed"}
+				return doctor.Result{Status: "warn", Reason: probe.reason, Evidence: "exec_path"}
 			}
 			r := doctor.Result{Status: "pass", Reason: "agent_found", Evidence: "exec_path"}
 			needsVersion := o.Deep

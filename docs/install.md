@@ -40,11 +40,12 @@ or use the manual archive. The installer needs no Go toolchain or jq.
 
 Run the installer as the ordinary account that will run the daemon.
 The installer starts the daemon and registers it for automatic startup
-where supported. On Linux with systemd it prefers a system service for
-startup before login. If your administrator permits this and sudo requires
-authentication, run `sudo -v` in the installation terminal first. Without
-this authorization a new installation tries a user service. To skip the
-sudo check, download the script and run `sh install.sh --user-service`.
+where supported. Linux with systemd first checks if the account can already
+run a persistent user service at boot with linger. Otherwise it checks for
+permission to install a system service. If your administrator permits this
+and sudo requires authentication, run `sudo -v` in the installation terminal
+first. Without this authorization a new installation tries user startup.
+To skip the sudo check, run `sh install.sh --user-service`.
 
 To install the latest published stable release:
 
@@ -237,8 +238,9 @@ recorded supervision opt-outs, maintenance fences and revoked grants survive ado
 
 | Host state | Registration and observed level |
 | --- | --- |
-| Linux running systemd with permission to register a system service | A root-owned unit under `/etc/systemd/system/` starts at `multi-user.target` as the installation UID. Successful registration reports `boot`. |
-| Linux with a user manager when system registration is unavailable or `--user-service` was requested | A user unit under the account's systemd configuration starts at `default.target`. Existing [linger](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) permits `boot`. Otherwise the level is `login`. |
+| Linux with a reachable systemd user manager, [linger](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) and a verified persistent unit directory | Prefer the account's user service at `default.target` without checking sudo. Status reports `boot`. |
+| Other Linux systemd hosts with permission to register a system service | A root-owned unit under `/etc/systemd/system/` starts at `multi-user.target` as the installation UID. Successful registration reports `boot`. |
+| Linux with a user manager when system registration is unavailable or `--user-service` was requested | A persistent user unit starts at `default.target`. Linger permits `boot`. Otherwise the level is `login`. A unit or enable link in a runtime directory only provides `session`. |
 | macOS GUI domain available | A persistent plist under the account’s Library/LaunchAgents. It starts at login and reports `login`. |
 | FreeBSD | Detached by default. An administrator can register an rc.d service for a fixed account. |
 | Linux without an available system or user manager | Start a detached process for the current scope. Status reports `manual` and the manager limitation. |
@@ -247,13 +249,17 @@ recorded supervision opt-outs, maintenance fences and revoked grants survive ado
 
 #### Linux system service
 
-When `/run/systemd/system` exists, the CLI checks the system manager, sudo
+An existing or pending administrator registration stays with the system
+manager. For a new registration, if user boot startup cannot be verified
+and `/run/systemd/system` exists, the CLI checks the system manager, sudo
 credentials and permission to publish, reload and enable the exact unit
 before stopping an eligible user service or detached process. The installer
 retains explicit stops and supervision choices.
 It uses `sudo -n` to publish a new unit, reload systemd and run
 `systemctl --system enable --now`. The daemon runs with `User=<installation UID>`.
-Its executable, home and private configuration must be accessible at boot.
+New units start after scheduled remote filesystem mounts and the network
+target. A working relay is optional at startup. The executable, home and
+private configuration must be accessible at boot.
 The installer leaves linger unchanged.
 
 If the system manager or noninteractive sudo is unavailable during those
@@ -262,7 +268,7 @@ prompts for a password over SSH. Once a system service is registered or its
 installation has begun, errors require checking `daemon status`. The CLI
 binary stays installed and the installer never starts a competing daemon.
 
-To promote an automatically selected user service to a system service or
+To promote an automatically selected login-only service to a system service or
 finish a pending registration, use the same account, configuration directory
 and origin in an authorized terminal. Promotion restarts the daemon.
 
@@ -272,7 +278,9 @@ sudo -v
 "$HOME/.local/bin/mobterm-cli" daemon status --origin https://api.mobterm.app --json
 ```
 
-Check for `state=running`, `policy_source=administrator` and `service_level=boot`.
+Check for `state=running` and `service_level=boot`. A system service reports
+`policy_source=administrator`. An automatically selected user service with
+linger reports `policy_source=install`.
 When an administrator manages the service, use systemctl to stop, start or
 restart it. To identify the exact unit, run `daemon prepare-system` with
 the same origin and environment for the registered scope and read
@@ -310,6 +318,24 @@ follow the [administrator cleanup steps](#administrator-provisioned-boot-service
 
 #### User services
 
+On Linux the CLI checks the user manager's [unit search path](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+with `busctl`. It checks `$XDG_CONFIG_HOME/systemd/user` and
+`~/.config/systemd/user`. A manager with a different configuration under
+the account's home can identify it through matching `systemd/user.control`
+and `systemd/user` entries. The CLI records the selected configuration
+directory and verifies its physical destination on later SSH logins.
+A host without the structured query keeps the original XDG lookup
+for user registration. If SSH omitted `XDG_RUNTIME_DIR`, manager commands
+can use a verified private `/run/user/<uid>` for this account. The CLI
+never creates that directory.
+
+Check `loginctl show-user "$(id -u)" --property=Linger --value` if a
+persistent user service reports `login`. When the account owner and host
+administrator want the whole user manager to stay up after logout, an
+authorized operator can run `loginctl enable-linger "$(id -u)"` as that
+account. This applies to all its user services. Recheck `daemon status`
+afterward. An already enabled persistent unit needs no reinstall.
+
 User service directories and their parents may be group-writable, including
 mode 0775. The CLI checks the account's access to the service directories
 and verifies its own definition and enable link. It leaves existing directory
@@ -322,9 +348,11 @@ requires a usable manager and service directory. A failed registration or a
 manager timeout after submission requires a status check before another start.
 
 User service registration leaves linger and system configuration unchanged.
-The service starts with a restricted environment and revalidates the installation,
-scope, current service and stop intent on each launch. The installed definition
-and its private digest survive temporary runtime directory cleanup. Stop and
+The service starts with a restricted environment. To preserve a custom Pi
+package across restarts, use a clean absolute `PI_PACKAGE_DIR` at registration.
+The Runtime revalidates the installation, scope, current service and stop
+intent on each launch. A persistent definition and its private digest
+survive temporary runtime directory cleanup. Stop and
 uninstall verify the manager's exact definition before removing user-owned assets.
 If a definition has changed, inspect the local changes before retrying cleanup.
 

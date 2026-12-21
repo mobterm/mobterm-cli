@@ -22,11 +22,14 @@ NATIVE_SHA256 = {
     ('0.163.0', 'arm64'): '8813367285524ac798dd96d1b071aea30d58708c7226fd236cd275cf1cfdee31',
     ('0.171.0', 'x64'): '0cc2c99ee61041ecde0c848f85861ea9cb6e45c5c136fd66383a7eb2198e307c',
     ('0.171.0', 'arm64'): 'fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42',
+    ('0.179.0', 'x64'): '0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b',
+    ('0.179.0', 'arm64'): 'dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf',
 }
 LAUNCHER_SHA256 = {
     '0.162.1': '61b0194f3bb6534439c8d26a3ed57d0805f84b884588b761795323eeb92fcf70',
     '0.163.0': '61b0194f3bb6534439c8d26a3ed57d0805f84b884588b761795323eeb92fcf70',
     '0.171.0': '0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073',
+    '0.179.0': 'f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004',
 }
 SIGNING_REQUIREMENT = ('anchor apple generic and identifier "codex" and '
                        'certificate leaf[subject.OU] = "2DC432GLL2" and notarized')

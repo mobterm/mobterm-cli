@@ -1,62 +1,42 @@
 package cli
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // agentDiagnostics only probes isolated runtimes and reads owned hook configuration.
 // It must never initialize installation identity or access pairs, outbox or API.
 func agentDiagnostics(ctx context.Context, s Store) map[string]any {
-	result := map[string]any{"support_policy": agentSupportPolicy}
-	result["capabilities"] = map[string]any{"codex": map[string]any{"turn_completed": "agent-turn-complete", "needs_input": false, "reason": "PermissionRequest is pre-decision; no verified external human-wait event"}, "claude": map[string]any{"turn_completed": "native idle_prompt after user prompt; delayed by Claude", "needs_input": []string{"permission_prompt", "elicitation_dialog"}}, "herdr": map[string]any{"minimum_version": herdrMinimumVersion.String(), "source": "native Agent hooks only"}, "tmux": map[string]any{"minimum_version": tmuxMinimumVersion}}
-	type probeResult struct {
-		agent string
-		probe agentProbe
+	var probes [len(agentAdapters)]agentProbe
+	var pending sync.WaitGroup
+	for i, spec := range agentAdapters {
+		pending.Go(func() { probes[i] = probeAgent(ctx, spec.name) })
 	}
-	capabilities := result["capabilities"].(map[string]any)
-	capabilities["target"] = map[string]any{"resolve": true, "tmux_occupant": "tmux-proc-v1"}
-	capabilities["opencode"] = map[string]any{"turn_completed": "session.execution.succeeded: visible root only", "needs_input": []string{"permission.asked", "form.created"}, "managed_hooks": true, "adapter_revision": 2}
-	capabilities["pi"] = map[string]any{"turn_completed": "agent_settled: aborted=false in TUI", "needs_input": []string{"ui_prompt_start"}, "reason": "UI prompt observation only; no generic approval reply", "managed_hooks": true, "adapter_revision": 2}
-	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
-		c := capabilities[agent].(map[string]any)
-		c["run_state"] = "requires_v2_and_loaded_adapter"
-		c["mobile_approval"] = "default_off"
-		if agent == "pi" {
-			c["mobile_approval"] = "unsupported"
-		}
-		c["state_validation_reference"] = agentCompatibilities[agent].reference
-		if agent == "codex" {
-			c["native_trust"] = "review_required"
-		}
+	pending.Wait()
+	capabilities := map[string]any{
+		"herdr":  map[string]any{"minimum_version": herdrMinimumVersion.String(), "source": "native Agent hooks only"},
+		"tmux":   map[string]any{"minimum_version": tmuxMinimumVersion},
+		"target": map[string]any{"resolve": true, "tmux_occupant": "tmux-proc-v1"},
 	}
-	probes := make(chan probeResult, 4)
-	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
-		go func(agent string) { probes <- probeResult{agent, probeAgent(ctx, agent)} }(agent)
-	}
-	for range 4 {
-		completed := <-probes
-		agent, probe := completed.agent, completed.probe
-		capability := result["capabilities"].(map[string]any)[agent].(map[string]any)
-		policy := agentCompatibilities[agent]
-		capability["version"] = policy.reference
-		capability["version_role"] = "validation_reference"
-		capability["validation_reference"] = policy.reference
-		capability["minimum_version"] = policy.minimum.String()
-		capability["supported_range"] = ">=" + policy.minimum.String()
-		capability["probe_status"] = probe.status
-		capability["installed"] = probe.installed
-		capability["actual_version"] = probe.actual
-		capability["supported"] = probe.reason == ""
-		if probe.reason != "" {
-			capability["version_rejection"] = probe.reason
-		}
+	for i, spec := range agentAdapters {
+		capabilities[spec.name] = spec.capabilities(probes[i])
 	}
 	health := hookHealth(s, capabilities)
-	installed := map[string]bool{"codex": health["codex"].notifyInstalled, "claude": health["claude"].notifyInstalled}
-	for _, agent := range []string{"opencode", "pi"} {
-		installed[agent] = nativeHooksInstalled(s, agent)
+	installed := make(map[string]bool, len(agentAdapters))
+	for _, spec := range agentAdapters {
+		if spec.hasHooks() {
+			installed[spec.name] = health[spec.name].notifyInstalled
+		} else {
+			installed[spec.name] = nativeHooksInstalled(s, spec.name)
+		}
 	}
-	result["hooks"] = installed
-	result["health"] = health
-	return result
+	return map[string]any{
+		"support_policy": agentSupportPolicy,
+		"capabilities":   capabilities,
+		"hooks":          installed,
+		"health":         health,
+	}
 }
 
 func discoverAgents(ctx context.Context, s Store) (map[string]any, error) {

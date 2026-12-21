@@ -88,11 +88,12 @@ func (s Store) lockHookStore(ctx context.Context, agent, component string, finis
 // Recover only the journaled component. In particular, completing classic Claude
 // hooks must not start a new Mod installation when the running Agent is too old.
 func finishPendingHooks(ctx context.Context, s Store, agent, executable string) error {
-	if _, ok := agentCompatibilities[agent]; !ok {
+	spec, ok := agentCompatibilities[agent]
+	if !ok {
 		return errors.New("unknown agent")
 	}
 	finished := false
-	if agent == "codex" || agent == "claude" {
+	if spec.hasHooks() {
 		tx, err := readHookTransaction(s, agent)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -104,7 +105,7 @@ func finishPendingHooks(ctx context.Context, s Store, agent, executable string) 
 			finished = true
 		}
 	}
-	if agent != "codex" {
+	if spec.hasAdapter() {
 		var record nativeHookRecord
 		err := s.readJSON(nativeRecordName(agent), &record)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -136,10 +137,11 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 	if finishOnly && err == nil {
 		receipt["recovered"] = true
 	}
-	if !finishOnly && err == nil && action == "install" && (agent == "opencode" || agent == "pi") {
+	spec := agentCompatibilities[agent]
+	if !finishOnly && err == nil && action == "install" && spec.hasAdapter() && !spec.hasHooks() {
 		receipt["activation"] = "restart_required"
 	}
-	if !finishOnly && err == nil && action == "install" && agent == "codex" {
+	if !finishOnly && err == nil && action == "install" && spec.nativeReview {
 		var record HookRecord
 		if s.readJSON("hooks-codex.json", &record) == nil && (record.CodexNative != "" || record.CodexJSON != "") {
 			receipt["activation"] = "native_review_required"
@@ -149,21 +151,25 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 }
 
 func changeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
-	if agent == "claude" {
-		if err := changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion); err != nil {
-			return err
-		}
-		return changeNativeHooks(ctx, s, agent, action, path, executable, false)
-	}
-	if agent == "opencode" || agent == "pi" {
-		return changeNativeHooks(ctx, s, agent, action, path, executable, checkVersion)
+	spec, ok := agentCompatibilities[agent]
+	if !ok {
+		return errors.New("agent must be codex, claude, opencode or pi")
 	}
 	if agent == "codex" && action == "uninstall" {
 		// An explicit hooks uninstall removes the verified historical wrapper.
 		// Whole-installation cleanup passes its pinned binary directly.
 		executable = ""
 	}
-	return changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion)
+	if spec.hasHooks() {
+		if err := changeClassicHooks(ctx, s, agent, action, path, executable, checkVersion); err != nil {
+			return err
+		}
+		checkVersion = false // Claude's Mod shares the classic hook probe.
+	}
+	if spec.hasAdapter() {
+		return changeNativeHooks(ctx, s, agent, action, path, executable, checkVersion)
+	}
+	return nil
 }
 
 // An explicit install can follow a moved configuration. Do not transfer

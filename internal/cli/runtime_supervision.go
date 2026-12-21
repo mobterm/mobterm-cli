@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -36,6 +37,7 @@ type runtimeRecovery struct {
 	Count          int   `json:"count,omitempty"`
 	LastRecoveryAt int64 `json:"last_recovery_at,omitempty"`
 	CooldownUntil  int64 `json:"cooldown_until,omitempty"`
+	CleanExit      bool  `json:"clean_exit,omitempty"`
 }
 
 func validRuntimeSupervision(r runtimeRecord) bool {
@@ -70,7 +72,9 @@ func (r *runtimeRecovery) accept(now int64) bool {
 	if r.CooldownUntil != 0 {
 		return false
 	}
-	if r.StartedAt != 0 {
+	if r.CleanExit {
+		r.Count, r.CleanExit = 0, false
+	} else if r.StartedAt != 0 {
 		if now-r.StartedAt >= 60 {
 			r.Count = 0
 		}
@@ -83,6 +87,26 @@ func (r *runtimeRecovery) accept(now int64) bool {
 	}
 	r.StartedAt = now
 	return true
+}
+
+// A manager can shut the worker down on logout or reboot. Keep StartedAt
+// intact because the next admission must still take the recovery locks.
+// If the store is busy, exit within the manager deadline and conservatively
+// charge a recovery. Never overwrite a later stop, grant or installation.
+func recordRuntimeShutdown(s Store, key, token, epoch string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	r, err := readRuntimeRecord(s, key)
+	if err != nil || r.ServiceToken != token || r.Epoch != epoch || r.ManualStop || r.Recovery.CooldownUntil != 0 || checkUninstallFence(s) != nil {
+		return
+	}
+	r.Recovery.CleanExit = true
+	_ = saveRuntimeRecord(s, key, r)
 }
 
 type runtimeSessionRegistration struct {
@@ -243,7 +267,34 @@ func sessionDomain() string { return "gui/" + strconv.Itoa(os.Geteuid()) }
 func runtimeManagerCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 100 * time.Millisecond
+	if platformOS == "linux" && len(args) > 0 && args[0] == "--user" {
+		userManagerRuntimeDir(cmd, "/run/user/"+strconv.Itoa(os.Geteuid()))
+	}
 	return cmd
+}
+
+// Keep preflight and activation on the same manager and search path. No
+// probe survives this one lifecycle operation or changes the process env.
+type runtimeUserManager struct {
+	backend   func() string
+	unitPaths func() []string
+	linger    func() (bool, error)
+	// A verified replacement can reuse an explicitly selected XDG
+	// location even if a later SSH login no longer exports it.
+	configHome string
+}
+
+func newRuntimeUserManager(ctx context.Context) runtimeUserManager {
+	return runtimeUserManager{
+		backend: sync.OnceValue(func() string { return runtimeSupervisionBackend(ctx) }),
+		unitPaths: sync.OnceValue(func() []string {
+			if platformOS == "linux" {
+				return systemdUnitPaths(ctx)
+			}
+			return nil
+		}),
+		linger: func() (bool, error) { return systemdUserLinger(ctx) },
+	}
 }
 
 func runtimeSupervisionBackend(ctx context.Context) string {
@@ -284,6 +335,10 @@ func serviceXMLText(s string) (string, error) {
 }
 
 func servicePlist(s Store, key string, r runtimeRecord) ([]byte, error) {
+	return serviceBytes(s, key, r, launchdPlist)
+}
+
+func launchdPlist(key string, r runtimeRecord, environment []string, _ bool) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>`)
 	b.WriteString(runtimeServiceLabel(r.ServiceToken))
@@ -311,7 +366,7 @@ func servicePlist(s Store, key string, r runtimeRecord) ([]byte, error) {
 		b.WriteString("<string>" + v + "</string>")
 	}
 	b.WriteString(`</array><key>EnvironmentVariables</key><dict>`)
-	for _, env := range runtimeEnvironment(s) {
+	for _, env := range environment {
 		name, value, _ := strings.Cut(env, "=")
 		v, err := serviceXMLText(value)
 		if err != nil {
@@ -323,17 +378,17 @@ func servicePlist(s Store, key string, r runtimeRecord) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-func startDesiredRuntime(ctx context.Context, s Store, key string, r *runtimeRecord) (*runtimeLive, error) {
+func (manager runtimeUserManager) startDesiredRuntime(ctx context.Context, s Store, key string, r *runtimeRecord) (*runtimeLive, error) {
 	if r.ServiceToken == "" {
 		return startRuntimeProcess(ctx, s, key, *r)
 	}
 	definitionHash := ""
 	label := runtimeServiceLabel(r.ServiceToken)
 	var cmd *exec.Cmd
-	backend := runtimeSupervisionBackend(ctx)
+	backend := manager.backend()
 	persistent := r.PolicySource != "" && officialInstallPath(r.Executable) && backend != "unavailable"
 	if persistent {
-		if err := installRuntimeDefinition(ctx, s, key, r); err != nil {
+		if err := manager.installRuntimeDefinition(ctx, s, key, r); err != nil {
 			return nil, err
 		}
 		definitionHash = r.Definition.Hash

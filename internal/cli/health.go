@@ -77,7 +77,8 @@ func executableAvailable(path string) bool {
 }
 func hookHealth(s Store, capabilities map[string]any) map[string]agentHealth {
 	result := map[string]agentHealth{}
-	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
+	for _, spec := range agentAdapters {
+		agent := spec.name
 		h := inspectHook(s, agent)
 		// Classic Claude hooks and the reply Mod can outlive each other.
 		// Keep both ownership records visible for repair or cleanup.

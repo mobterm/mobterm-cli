@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -75,6 +76,19 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 		t.Skip("requires non-root installation account")
 	}
 	s, bin := testUninstallInstall(t)
+	if platformOS == "linux" {
+		// The real user manager searches its own HOME, not our temporary
+		// HOME. Keep this fixture in the account's volatile unit path.
+		dir := os.Getenv("XDG_RUNTIME_DIR")
+		if dir == "" {
+			dir = "/run/user/" + strconv.Itoa(os.Geteuid())
+		}
+		if doctorDirectory(dir) == nil {
+			t.Setenv("XDG_CONFIG_HOME", dir)
+		} else {
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config"))
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

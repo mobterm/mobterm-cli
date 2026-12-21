@@ -139,7 +139,7 @@ function replyOpportunity(mailbox, agent, source, valid, preflight, submit, resu
           Math.min(deadline, Date.now() + 5000), controller.signal);
         if (auth?.allowed === true && current() && Date.now() < deadline) {
           attempted = true;
-          const evidence = await submit(decision, tuple);
+          const evidence = await submit(decision, tuple, deadline);
           await replyReceipt(tuple, evidence);
           return;
         }

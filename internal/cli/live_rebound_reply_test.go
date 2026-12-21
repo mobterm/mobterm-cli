@@ -27,6 +27,29 @@ func runReboundFixtureCLI(certPath string) int {
 		return 1
 	}
 	x509.SetFallbackRoots(roots)
+	// In the ordered case both server-side permissions already exist.
+	// Let the first helper deliver its reminder before registering the
+	// second one, so that neither loses eligibility before delivery.
+	if os.Getenv("MOBTERM_TEST_ORDER_PERMISSIONS") == "1" &&
+		slices.Equal(os.Args[1:], []string{"interaction", "wait", "--source", "opencode"}) {
+		gate := filepath.Join(filepath.Dir(certPath), "first-request")
+		if err := os.Mkdir(gate, 0700); err != nil {
+			if !os.IsExist(err) {
+				return 1
+			}
+			// Leave room for one expired outbox lease and its recovery.
+			until := time.Now().Add(100 * time.Second)
+			for {
+				if _, err := os.Stat(filepath.Join(gate, "delivered")); err == nil {
+					break
+				}
+				if time.Now().After(until) {
+					return 1
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	}
 	return run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 }
 
@@ -53,35 +76,41 @@ func serveClaudeFixtureCompletion(w http.ResponseWriter, model string, stream bo
 }
 
 func TestLivePiReboundReply(t *testing.T) {
-	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), false, false)
+	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), "rebound")
 }
 
 func TestLivePiShellReply(t *testing.T) {
-	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), false, true)
+	testLiveAgentHost(t, "pi", os.Getenv("PI_BINARY"), "shell")
 }
 
 func TestLiveClaudeReboundReply(t *testing.T) {
-	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), false, false)
+	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), "rebound")
 }
 
 func TestLiveClaudeShellReply(t *testing.T) {
-	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), false, true)
+	testLiveAgentHost(t, "claude", os.Getenv("CLAUDE_BINARY"), "shell")
 }
 
 func TestLiveOpenCodeReboundReply(t *testing.T) {
-	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), false, false)
+	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), "rebound")
 }
 
 func TestLiveOpenCodeShellReply(t *testing.T) {
-	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), false, true)
+	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), "shell")
 }
 
 func TestLiveOpenCodePermissionScope(t *testing.T) {
-	testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), true, false)
+	for _, mode := range []string{"ordered", "concurrent"} {
+		t.Run(mode, func(t *testing.T) {
+			testLiveAgentHost(t, "opencode", os.Getenv("OPENCODE_BINARY"), mode)
+		})
+	}
 }
 
-func testLiveAgentHost(t *testing.T, agent, binary string, permissionCase, shell bool) {
+func testLiveAgentHost(t *testing.T, agent, binary, mode string) {
 	t.Helper()
+	permissionCase := mode == "ordered" || mode == "concurrent"
+	shell := mode == "shell"
 	if binary == "" {
 		t.Skipf("set %s_BINARY for the interactive reply test", strings.ToUpper(agent))
 	}
@@ -264,6 +293,9 @@ data: [DONE]
 		// Race-instrumented helpers must still exit within the native protocol deadlines.
 		"GORACE=atexit_sleep_ms=0",
 	}
+	if mode == "ordered" {
+		env = append(env, "MOBTERM_TEST_ORDER_PERMISSIONS=1")
+	}
 	if agent == "claude" {
 		env = append(env, "CLAUDE_CONFIG_DIR="+config, "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ANTHROPIC_API_KEY=offline-fixture", "ANTHROPIC_BASE_URL="+model.URL)
 	}
@@ -337,7 +369,13 @@ data: [DONE]
 		}
 	}
 	if permissionCase {
-		verifyLivePermissionScope(t, ctx, s, api, p, events, flushDue)
+		// Standalone TUI and server share the selected official binary.
+		banner := command(binary, "--version")
+		policy := agentCompatibilities["opencode"]
+		if policy.evaluate(banner) != "" {
+			t.Fatal("unsupported OpenCode test version")
+		}
+		verifyLivePermissionScope(t, ctx, s, api, p, events, flushDue, strings.TrimPrefix(banner, policy.prefix), mode == "ordered")
 		return
 	}
 	var envelope Envelope
@@ -490,19 +528,20 @@ data: [DONE]
 `)
 }
 
-func verifyLivePermissionScope(t *testing.T, ctx context.Context, s Store, api API, p Pair, events <-chan Envelope, flushDue func(string)) {
+func verifyLivePermissionScope(t *testing.T, ctx context.Context, s Store, api API, p Pair, events <-chan Envelope, flushDue func(string), serverVersion string, ordered bool) {
 	t.Helper()
-	// Observe both reminders at the test relay. Read the newest revision since
-	// the two network senders may finish in a different order.
-	notices := map[string]bool{}
+	// Only the latest native request can start a decision. Concurrent asks
+	// can supersede the first reminder before delivery. Require the current
+	// relay notification and both independently registered native waiters.
 	recoverDelivery := time.NewTicker(5 * time.Second)
 	defer recoverDelivery.Stop()
-	var latest Envelope
-	var requestID string
-	for len(notices) < 2 {
+	notices := make(map[string]string)
+	var requestID, staleID string
+	var nativeIDs []string
+	for requestID == "" {
 		select {
 		case e := <-events:
-			if e.Kind != "needs_input" || notices[e.EventID] {
+			if e.Kind != "needs_input" {
 				continue
 			}
 			plain := summaryPlaintext(t, p, e)
@@ -511,14 +550,42 @@ func verifyLivePermissionScope(t *testing.T, ctx context.Context, s Store, api A
 			if id == "" {
 				t.Fatal("native reminder lacks interaction")
 			}
-			notices[e.EventID] = true
-			if e.Revision > latest.Revision {
-				latest, requestID = e, id
+			notices[id] = e.EventID
+			if ordered && len(notices) == 1 {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(s.Dir), "first-request", "delivered"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			db, err := loadRuns(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, run := range db.Runs {
+				if run.Agent != "opencode" || run.Streams[p.PairID] != e.StreamID || len(run.Requests) != 2 {
+					continue
+				}
+				head := db.ReplyHeads[replyScope(p.InstallationID, run.LogicalSession)]
+				if head.Request != id {
+					continue
+				}
+				for nativeID, pending := range run.Requests {
+					if pending.State != "waiting_approval" || pending.Interaction == nil {
+						t.Fatal("missing native approval waiter")
+					}
+					if pending.Interaction.RequestID != id {
+						staleID = pending.Interaction.RequestID
+					}
+					nativeIDs = append(nativeIDs, nativeID)
+				}
+				slices.Sort(nativeIDs)
+				requestID = id
+				break
 			}
 		case <-recoverDelivery.C:
 			flushDue("needs_input")
 		case <-ctx.Done():
-			t.Fatal("two native permission reminders did not arrive")
+			t.Fatal("missing current permission notification or one of the two native waiters")
 		}
 	}
 	r, err := interactionRead(s, requestID)
@@ -532,10 +599,36 @@ func verifyLivePermissionScope(t *testing.T, ctx context.Context, s Store, api A
 	}
 	raw, _ := inspected.(map[string]any)["request_json"].(string)
 	var spec InteractionSpec
-	if interactionJSON([]byte(raw), &spec) != nil || !spec.openCodeDenyValid() || spec.DenyScope.Kind != "message" || spec.DenyScope.ServerVersion != "2.3.2" || len(spec.DenyScope.PendingIDs) != 2 || digest(raw) != r.Digest {
-		t.Fatal("latest permission did not prove both tools from the same server/message")
+	expectedScope := "message"
+	if openCodeScopeVersion(serverVersion) == "session" {
+		expectedScope = "session"
 	}
-	reviewDecision(t, s, api, p, RunPayload{Interaction: &InteractionHint{RequestID: requestID}}, "deny", "{}")
+	if interactionJSON([]byte(raw), &spec) != nil || !spec.openCodeDenyValid() || spec.DenyScope.Kind != expectedScope ||
+		spec.DenyScope.ServerVersion != serverVersion || !slices.Equal(spec.DenyScope.PendingIDs, nativeIDs) || digest(raw) != r.Digest {
+		t.Fatal("latest permission did not prove the original server and both pending tools")
+	}
+	stale, err := interactionRead(s, staleID)
+	var earlier InteractionSpec
+	if err != nil || interactionJSON([]byte(stale.RequestJSON), &earlier) != nil || !earlier.openCodeDenyValid() ||
+		earlier.NativeID == spec.NativeID || !slices.Contains(nativeIDs, earlier.NativeID) ||
+		earlier.Locator != spec.Locator || earlier.RunID != spec.RunID || earlier.SessionID != spec.SessionID ||
+		earlier.DenyScope.ServerPID != spec.DenyScope.ServerPID || earlier.DenyScope.ServerVersion != serverVersion ||
+		earlier.DenyScope.RouteID != spec.DenyScope.RouteID || earlier.DenyScope.MessageID != spec.DenyScope.MessageID {
+		t.Fatal("parallel waiter did not belong to the original server and message")
+	}
+	if ordered && (len(notices) != 2 || notices[staleID] == "" || notices[staleID] == notices[requestID]) {
+		t.Fatal("ordered reminders did not identify both native requests")
+	}
+	respond := func(frame InteractionFrame) (any, error) {
+		return interactionCommand(ctx, s, api, "respond", bytes.NewReader(interactionFrameBytes(frame)))
+	}
+	if _, err := respond(reviewDecisionFrame(p, stale, "deny", "{}")); err == nil || err.Error() != "interaction_source_changed" {
+		t.Fatalf("older request was not rejected as stale %v", err)
+	}
+	decision := reviewDecisionFrame(p, r, "deny", "{}")
+	if _, err := respond(decision); err != nil {
+		t.Fatal(err)
+	}
 	// The waiter exits after handing the dispatch to the TUI. Status can report
 	// an indeterminate outcome until the separate receipt writer finishes.
 	for ctx.Err() == nil {
@@ -553,6 +646,14 @@ func verifyLivePermissionScope(t *testing.T, ctx context.Context, s Store, api A
 		}
 		if state := status.(map[string]any)["state"]; state != "response_written" {
 			t.Fatalf("unexpected deny receipt %v", state)
+		}
+		repeated, err := respond(decision)
+		receipt, _ := repeated.(map[string]any)
+		if err != nil || receipt["state"] != "response_written" || receipt["decision_id"] != decision.DecisionID {
+			t.Fatal("repeated decision did not return the original receipt")
+		}
+		if _, err := respond(reviewDecisionFrame(p, r, "deny", "{}")); err == nil || err.Error() != "interaction_conflict" {
+			t.Fatalf("a second decision was not rejected %v", err)
 		}
 		return
 	}

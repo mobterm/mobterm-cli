@@ -176,9 +176,12 @@ mobterm-cli daemon stop --origin https://api.example.invalid --json
 
 Installed builds advertising `runtime_persistent_service_protocols:[1]` accept the
 local installer’s `daemon adopt-install --origin HTTPS_ORIGIN --json`.
-On Linux with systemd, this command prefers system registration. If the
-system manager or noninteractive sudo check fails before registration,
-it tries user-level startup. Pass `--user-service` to skip the sudo check.
+On Linux with systemd, this command first checks for a reachable user
+manager with linger and a persistent service directory. If boot startup
+through the account cannot be verified, the command tries system
+registration. If the system manager or noninteractive sudo check fails
+before registration, it tries user-level startup. Pass `--user-service`
+to skip the sudo check.
 An existing or pending system registration needs administrator support.
 For `runtime_system_install_permission` check the original service before
 retrying with authorization.
@@ -194,12 +197,15 @@ service protocol as installation status so live updates can check it before stop
 These two operations require local arguments. They accept no stdin frame.
 
 On status and successful lifecycle actions (start, stop, restart, ensure,
-supervision changes and install adoption), `service_level` reports `boot`, `login`, `session` (legacy service)
+supervision changes and install adoption), `service_level` reports `boot`, `login`, `session` (volatile or legacy service)
 or `manual`. Optional `policy_source` records install, explicit enable, disable
 or administrator selection (`install`, `explicit`, `disabled`, `administrator`).
 An older record may omit the source. `service_reason` reports an unavailable manager or registration directory,
 unconfirmed linger, disabled service or pending administrator registration where
-applicable. Older clients can continue decoding `supervision_mode`.
+applicable. On Linux `linger_disabled` and `linger_unconfirmed` distinguish
+login-only startup from an inconclusive check. `volatile_service_path`
+indicates a unit or enablement link in a runtime directory. Older clients
+can continue decoding `supervision_mode`.
 
 After a paired service stop or restart, trusted SSH can read the saved operation
 using `daemon maintenance-status --stdin-frame --json`. Supply the same Pair ID
@@ -277,6 +283,10 @@ lifecycle locks between attempts, backs off from 250 ms to five seconds and
 rechecks the current service identity and stop intent. These waits do not consume
 a crash recovery or admit business work.
 
+An orderly manager shutdown that finishes draining and recording its exit
+does not consume a crash recovery at the next login or boot. A late exit
+from an older run cannot clear another run's budget. A crash or an
+unconfirmed shutdown still counts toward the recovery limit.
 Session recovery waits at least five seconds between automatic starts. After
 three consecutive recoveries without a minute of stable operation, the next
 attempt records a five-minute cooldown and exits successfully. Explicit start

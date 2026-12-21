@@ -19,6 +19,12 @@ function invalidate() {
   if (old) void old.return().catch(() => {});
 }
 
+// Older Mods have no state field. Newer engines distinguish an idle prompt
+// from a dialog or active turn and can attach this terminal to another host.
+// Re-read this information for each operation, including after authorization.
+const localSession = info => info.isWorkspaceRemote === undefined || info.isWorkspaceRemote === false;
+const idleSession = info => localSession(info) && (info.state === undefined || info.state?.status === "idle");
+
 // The Mod process API accepts UTF-8 input. The receipt tuple is ASCII;
 // add legal JSON whitespace so its four length octets are also UTF-8.
 function frame(tuple) {
@@ -54,7 +60,7 @@ async function deliver($, candidate, decision) {
     const surfaces = await $.session.surfaces();
     const now = await $.clock.now();
     const entryCurrent = !candidate.rebound || await assistantEntry($) === candidate.entry;
-    if (entryCurrent && generation === candidate.generation && turn === candidate && interactive &&
+    if (entryCurrent && idleSession(info) && generation === candidate.generation && turn === candidate && interactive &&
         session === candidate.session && info.promptId === candidate.prompt && info.transcriptPath === candidate.storage &&
         Array.isArray(surfaces) && surfaces.includes("terminal") && now < candidate.expires * 1000 &&
         auth.exitCode === 0 && !auth.isStdoutTruncated && JSON.parse(auth.stdout).allowed === true) {
@@ -112,7 +118,7 @@ async function checkWake($) {
     const surfaces = await $.session.surfaces();
     const now = await $.clock.now();
     const entryCurrent = !candidate.rebound || await assistantEntry($) === candidate.entry;
-    if (!entryCurrent || turn !== candidate || session !== candidate.session || prompt !== candidate.prompt || info.transcriptPath !== candidate.storage ||
+    if (!entryCurrent || !idleSession(info) || turn !== candidate || session !== candidate.session || prompt !== candidate.prompt || info.transcriptPath !== candidate.storage ||
         !Array.isArray(surfaces) || !surfaces.includes("terminal")) return;
     candidate.expires = Math.floor(now / 1000) + 60;
     await waitForDecision($, candidate, candidate.registration);
@@ -134,12 +140,15 @@ async function checkNavigation($) {
   navigationNonce = request.nonce;
   const activation = generation, session = await $.session.id();
   if (!session || session !== env.CLAUDE_CODE_SESSION_ID || !(await $.session.surfaces()).includes("terminal")) return;
-  const storage = (await $.session.info()).transcriptPath;
+  const initial = await $.session.info();
+  if (!localSession(initial)) return;
+  const storage = initial.transcriptPath;
   const options = {env:{...env,MOBTERM_CONFIG_DIR:store}, timeoutMs:3000,
     stdin:frame({v:1,agent:"claude",nonce:request.nonce,session_id:session,storage})};
   const result = await $.process.run([executable,"reply","navigation-observe","--stdin-frame"],options);
+  const current = await $.session.info();
   if (result.exitCode === 0 && !result.isStdoutTruncated && JSON.parse(result.stdout).ok &&
-      interactive && generation === activation && await $.session.id() === session && (await $.session.info()).transcriptPath === storage &&
+      interactive && generation === activation && await $.session.id() === session && localSession(current) && current.transcriptPath === storage &&
       (await $.session.surfaces()).includes("terminal") && generation === activation) {
     await $.process.run([executable,"reply","navigation-confirm","--stdin-frame"],options);
   }
@@ -170,7 +179,7 @@ async function registerHost($) {
   try {
     const captured = generation, session = await $.session.id(), info = await $.session.info();
     const storage = info.transcriptPath;
-    if (!session || session === endedSession || !storage || !await $.fs.exists(storage)) return;
+    if (!localSession(info) || !session || session === endedSession || !storage || !await $.fs.exists(storage)) return;
     const env = {...await $.process.hookEnv(),MOBTERM_CONFIG_DIR:store};
     if (env.CLAUDE_CODE_SESSION_ID !== session || !(await $.session.surfaces()).includes("terminal")) return;
     const entry = canRestore ? await assistantEntry($) : undefined;
@@ -229,7 +238,7 @@ export function register(on) {
         const version = await replyHostVersion($);
         const env = await $.process.hookEnv();
         const surfaces = await $.session.surfaces();
-        if (version && generation === captured && info.promptId && e.turnId && session && session !== endedSession &&
+        if (version && localSession(info) && generation === captured && info.promptId && e.turnId && session && session !== endedSession &&
             Array.isArray(surfaces) && surfaces.includes("terminal") &&
             env.CLAUDE_CODE_SESSION_ID === session) {
           turn = {generation:captured, instance, session, version, prompt:info.promptId, storage:info.transcriptPath, native:e.turnId,
@@ -249,7 +258,8 @@ export function register(on) {
         const session = await $.session.id();
         const now = await $.clock.now();
         const entry = await assistantEntry($);
-        if (turn === candidate && session === candidate.session && info.promptId === candidate.prompt) {
+        if (turn === candidate && session === candidate.session && localSession(info) && info.promptId === candidate.prompt &&
+            info.transcriptPath === candidate.storage) {
           candidate.entry = entry;
           candidate.expires = Math.floor(now / 1000) + 15;
           void waitForDecision($, candidate).catch(() => {});

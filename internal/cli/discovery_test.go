@@ -190,6 +190,105 @@ func TestAgentDiscoveryMixedResults(t *testing.T) {
 	}
 }
 
+func TestAgentDiscoveryOpenCodeAlternateCommand(t *testing.T) {
+	s, bin := discoveryEnvironment(t)
+	primary, alternate := filepath.Join(bin, "opencode"), filepath.Join(bin, "opencode2")
+	if err := os.Rename(primary, alternate); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	watchAgentDigest(s, "opencode")
+	doctor := doctorAgentChecks(s, exe, doctorOptions{Agent: "opencode", Offline: true})
+	if result := doctor[0].Run(ctx); result.Status != "pass" {
+		t.Fatal("offline discovery missed the V2 command", result)
+	}
+	marker := filepath.Join(os.Getenv("HOME"), "opencode.probes")
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Runtime watcher or offline Doctor executed the launcher")
+	}
+	if err := changeHooks(ctx, s, "opencode", "install", "", exe, true); err != nil {
+		t.Fatal(err)
+	}
+	report := runReconcileTest(t, true, 0)
+	if a := report.Agents[2]; a.Agent != "opencode" || a.Status != "current" ||
+		a.ActualVersion != agentOutput(a.Agent, agentCompatibilities[a.Agent].reference) {
+		t.Fatal("upgrade missed V2 installation", a)
+	}
+	snapshot, err := discoverAgents(ctx, s)
+	if err != nil || snapshot["health"].(map[string]agentHealth)["opencode"].State != "complete" {
+		t.Fatal("discovery mismatch", err)
+	}
+	before := watchAgentDigest(s, "opencode")
+	previous, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alternate, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if watchAgentDigest(s, "opencode") == before {
+		t.Fatal("Runtime missed an updated V2 launcher")
+	}
+	// An unusable primary must remain visible even with a supported alias.
+	if err := os.WriteFile(alternate, []byte("#!/bin/sh\nprintf probe >> "+shellQuote(marker)+"\necho 'opencode v2.6.6'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(primary, []byte("#!/bin/sh\necho 'opencode v1.0.0'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := probeAgent(ctx, "opencode"); got.status != probeFailed || doctor[0].Run(ctx).Reason != "probe_failed" {
+		t.Fatal("non-executable primary was hidden", got)
+	}
+	if err := os.Chmod(primary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := probeAgent(ctx, "opencode"); got.reason != "below_minimum" {
+		t.Fatal("incompatible primary was hidden", got)
+	}
+	if err := os.Remove(primary); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", primary); err != nil {
+		t.Fatal(err)
+	}
+	if got := probeAgent(ctx, "opencode"); got.status != probeFailed {
+		t.Fatal("dangling primary symlink was hidden", got)
+	}
+	if now, err := os.ReadFile(marker); err != nil || !bytes.Equal(now, previous) {
+		t.Fatal("unexpected alternate probe", err)
+	}
+	if err := os.Remove(alternate); err != nil {
+		t.Fatal(err)
+	}
+	broken := watchAgentDigest(s, "opencode")
+	if err := os.Remove(primary); err != nil {
+		t.Fatal(err)
+	}
+	if watchAgentDigest(s, "opencode") == broken || probeAgent(ctx, "opencode").status != probeNotFound {
+		t.Fatal("Runtime missed the transition from a broken launcher to an absent one")
+	}
+}
+
+func TestAgentWatchPiPackageSelection(t *testing.T) {
+	s, _ := discoveryEnvironment(t)
+	pkg := t.TempDir()
+	t.Setenv("PI_PACKAGE_DIR", pkg)
+	before, other := watchAgentDigest(s, "pi"), watchAgentDigest(s, "codex")
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"version":"1.10.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if watchAgentDigest(s, "pi") == before || watchAgentDigest(s, "codex") != other {
+		t.Fatal("package metadata did not invalidate only Pi")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), "pi.probes")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Runtime probed Pi in the background")
+	}
+}
+
 func TestAgentProbeTypedFailures(t *testing.T) {
 	for _, kind := range []string{"missing", "permission", "node", "execution", "pi_package", "timeout", "cancelled", "unknown_output", "prerelease"} {
 		t.Run(kind, func(t *testing.T) {

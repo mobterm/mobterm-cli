@@ -109,6 +109,7 @@ type runtimeUpdateScope struct {
 	key            string
 	record         runtimeRecord
 	version        string
+	configHome     string
 }
 
 // Serialize the inventory, drain, atomic replacement and restoration with
@@ -231,7 +232,8 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 		if code != 0 || json.Unmarshal(wire, &caps) != nil || caps.Version != target || !slices.Contains(caps.Protocols, 1) {
 			return errors.New("runtime_target_incompatible_stop_first")
 		}
-		for _, scope := range running {
+		manager := newRuntimeUserManager(ctx)
+		for i, scope := range running {
 			if d := scope.record.Definition; d != nil {
 				if d.System {
 					// Reinstalling the same verified image needs no replacement
@@ -259,6 +261,17 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 				}
 				if enabled, err := serviceEnabled(ctx, d); err != nil || !enabled {
 					return errors.New("runtime_service_disabled_or_unverified_stop_first")
+				}
+				if !d.System && platformOS == "linux" {
+					// Do not drain a working service when this SSH environment
+					// cannot re-register it in the user's manager.
+					if claim == nil {
+						running[i].configHome = d.ConfigHome
+					}
+					manager.configHome = running[i].configHome
+					if !manager.canRegister() {
+						return errors.New("runtime_service_disabled_or_unverified_stop_first")
+					}
 				}
 			}
 			if scope.record.SupervisionRevision != "" && !slices.Contains(caps.SupervisionProtocols, 1) {
@@ -415,7 +428,9 @@ func resumeDrainedScopes(ctx context.Context, drained []runtimeUpdateScope, expe
 		if system {
 			live, err = scope.startSystemUnit(ctx)
 		} else {
-			live, err = startDesiredRuntime(ctx, scope.store, scope.key, snapshot)
+			manager := newRuntimeUserManager(ctx)
+			manager.configHome = scope.configHome
+			live, err = manager.startDesiredRuntime(ctx, scope.store, scope.key, snapshot)
 		}
 		verifyRelay := err == nil && live != nil && live.Version == scope.version && scope.relayConnected && !live.RelayConnected
 		if verifyRelay {

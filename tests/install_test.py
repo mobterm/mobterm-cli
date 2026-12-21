@@ -1482,7 +1482,10 @@ if kind.endswith(".tar.gz"):
         self.assertEqual(record["grants"], {})
         definition = record.get("service_definition")
         if status["supervision_backend"] != "unavailable":
-            self.assertIn(status["service_level"], ("boot", "login"))
+            if system == "linux" and config != self.home / ".config":
+                self.assertEqual((status["service_level"], status["service_reason"]), ("session", "volatile_service_path"))
+            else:
+                self.assertIn(status["service_level"], ("boot", "login"))
             path = Path(definition["path"])
             self.assertEqual(path.parent.resolve(), service_dir.resolve())
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), definition["sha256"])

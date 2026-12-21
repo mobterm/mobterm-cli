@@ -348,9 +348,12 @@ A supported [installation](install.md) or trusted local start can launch
 one same-account, unprivileged process for each installation, private
 configuration identity and HTTPS origin. Starting it grants no Pair access. The
 process takes a lifetime file lock, detaches from the SSH session and serves
-only its status on a private Unix socket. Both ends verify the peer UID; the
+only its status on a private Unix socket. Both ends verify the peer UID. The
 caller matches the socket peer PID, process birth identity, runtime ID and
-epoch. Stop persists the intent before waking the server and waits for its
+epoch. If the kernel reports a disconnect while reading peer credentials,
+the caller discards that socket and its data and tries one fresh connection.
+The new connection requires all the same checks. Stop persists the intent
+before waking the server and waits for its
 lifetime lock to be released. Optional crash recovery binds the OS job to a
 private single-use service identity for this scope; each admitted incarnation
 revalidates durable intent and obtains a fresh epoch. An explicit manager stop
@@ -361,7 +364,15 @@ An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
-On Linux with systemd, local installation checks noninteractive sudo and
+On Linux with systemd, local installation first checks for user boot
+startup under the existing linger policy. A positive check requires a
+reachable user manager and a persistent unit path in its search list.
+The CLI never changes linger. Search results can only select the account's
+XDG directory, the default configuration directory or a persistent
+configuration under its home with both regular and control paths in the
+manager search list. Existing services can reuse their verified XDG
+directory across SSH sessions. When system registration is needed, local
+installation checks noninteractive sudo and
 the [permissions for each command](https://man7.org/linux/man-pages/man8/sudo.8.html)
 before switching to system management. If these checks fail, a new
 installation uses user-level startup. An existing or pending system

@@ -39,11 +39,24 @@ func compatibilitySamples(t *testing.T) map[string]map[string]string {
 
 func TestCompatibilitySamplesMatchPolicy(t *testing.T) {
 	samples := compatibilitySamples(t)
+	if len(agentAdapters) != len(agentCompatibilities) || len(agentAdapters) != len(minimums) ||
+		len(agentAdapters) != len(samples["minimum"]) || len(agentAdapters) != len(samples["current"]) {
+		t.Fatal("adapter identities, minimums and validation samples must agree")
+	}
 	doc, err := os.ReadFile("../../docs/compatibility.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for agent, policy := range agentCompatibilities {
+		if policy.name != agent || len(policy.components) == 0 || policy.minimum != minimums[agent] ||
+			policy.minimum == (stableVersion{}) || policy.completion == "" || policy.mobileApproval == "" {
+			t.Fatalf("incomplete adapter %s", agent)
+		}
+		for _, component := range policy.components {
+			if component != "hooks" && component != "adapter" {
+				t.Fatalf("unknown component %s/%s", agent, component)
+			}
+		}
 		if samples["minimum"][agent] != policy.minimum.String() || samples["current"][agent] != policy.reference {
 			t.Fatal("update policy, testdata/compatibility-samples.json and compatibility documentation together")
 		}

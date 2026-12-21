@@ -97,6 +97,14 @@ retry sequence without changing the machine's network settings.
 and holds the configuration lock throughout a status query. The existing
 scope must report unresponsive IPC while that lock is still held.
 
+Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntime(Systemd|SupervisedManagerShutdown|SupervisionPersistent|ServicePiPackage|SystemInstall|AdministratorSelection)' -count=1`
+to check SSH user manager discovery, user boot selection, service paths,
+orderly shutdown versus crashes and administrator plan replay. These tests
+use temporary account state and synthetic registration checks. The persisted
+systemd route test requires Linux. A separate installer fixture uses the
+Linux user's runtime directory for a session-only service so the test can
+exercise a real manager without changing persistent account settings.
+
 ## Managed upgrade and rollback
 
 The following offline test runs a temporary installation under a non-root
@@ -326,7 +334,7 @@ turn completes, first with no grant and then with explicit follow-up consent.
 Verify a repeated decision returns the existing native receipt.
 
 For the real Codex TUI and shared daemon, supply the verified standalone
-Codex 0.171.0 or 0.178.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
+Codex 0.171.0, 0.178.0 or 0.179.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
 uses an isolated home, local synthetic services and its own terminal server.
 The shell case uses tmux to drive two test PTYs. It removes both tmux
 environment variables before starting each shell and checks that the
@@ -345,8 +353,11 @@ python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$C
 For Herdr, replace `tmux` with `herdr` and pass `--herdr "$HERDR_BINARY"`.
 For native replies, run [the Claude test](../scripts/test-claude-native-reply.py)
 or [the Pi/OpenCode test](../scripts/test-plugin-native-reply.py) using the
-invocation in each script and a supported native executable. The
-[hook measurement tool](../scripts/measure-codex-hooks.py) documents its
+invocation in each script and a supported native executable. Run each test
+with and without `--resume` to cover a restored native session and a live
+turn. The synthetic provider verifies the resulting conversation. Pi's
+uncorrelated submission still has a `delivery_unknown` receipt.
+The [hook measurement tool](../scripts/measure-codex-hooks.py) documents its
 fixture and real-tmux scenarios in `--help`.
 
 To check ordinary replies without a terminal locator, set `CLAUDE_BINARY`,
@@ -356,6 +367,14 @@ An unset binary skips its case. Each case uses an isolated tmux PTY with the
 multiplexer variables removed, a local model and a test relay. The checks
 cover notification, unavailable navigation, reply inspection, submission,
 native message history and status after exit.
+
+Run `go test ./internal/cli -run '^TestLiveOpenCodePermissionScope$' -count=1 -v`
+with `OPENCODE_BINARY` set to the standalone executable. Both cases start two
+read requests in one assistant message. The ordered case waits for the first
+reminder before registering the second and requires both relay events. In the
+concurrent case the newer request can supersede the first before delivery.
+Both cases require a current reminder, two matching native waiters, rejection
+of a stale decision and the original receipt for a repeated decision.
 
 Report the revision, OS/architecture, Agent and terminal versions, commands,
 and observed results. Separate fixture checks and real host loading from API

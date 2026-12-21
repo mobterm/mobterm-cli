@@ -48,13 +48,6 @@ var minimums = func() map[string]stableVersion {
 	return policy
 }()
 
-var agentCompatibilities = map[string]agentCompatibility{
-	"codex":    {minimums["codex"], "0.171.0", "codex-cli ", ""},
-	"claude":   {minimums["claude"], "2.1.330", "", " (Claude Code)"},
-	"opencode": {minimums["opencode"], "2.3.2", "opencode v", ""},
-	"pi":       {minimums["pi"], "1.6.0", "", ""},
-}
-
 // Match a whole official version token. An optional v and SemVer build metadata
 // are accepted. A prerelease of the minimum sorts below that release.
 var agentVersionToken = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)

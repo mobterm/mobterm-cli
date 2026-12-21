@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -39,6 +40,59 @@ func runtimeFixture(t *testing.T, origin string) (Store, runtimeRequest, runtime
 	q.RuntimeID = v.ID
 	return s, q, v
 }
+func TestRuntimePeerDisconnectBeforeIdentification(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://fixture.invalid")
+	r, err := readRuntimeRecord(s, digest(q.APIURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := runtimeSocket(r)
+	if err := ensureDir(filepath.Dir(path), true); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(filepath.Dir(path))
+	for _, tc := range []struct {
+		name          string
+		first, second error
+		uid, attempts int
+		verified      bool
+	}{
+		{"closed", syscall.ENOTCONN, nil, os.Geteuid(), 2, true},
+		{"still-closed", syscall.ENOTCONN, syscall.ENOTCONN, os.Geteuid(), 2, false},
+		{"replacement-owner", syscall.ENOTCONN, nil, os.Geteuid() + 1, 2, false},
+		{"foreign-owner", nil, nil, os.Geteuid() + 1, 1, false},
+		{"unavailable", syscall.EACCES, nil, os.Geteuid(), 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			attempts := 0
+			var previous *net.UnixConn
+			c, pid, err := dialRuntimePeer(path, func(conn *net.UnixConn) (int, int, error) {
+				attempts++
+				if attempts == 1 {
+					previous = conn
+					return os.Getpid(), tc.uid, tc.first
+				}
+				if conn == previous || previous.SetDeadline(time.Now()) == nil {
+					t.Fatal("first peer was not discarded")
+				}
+				return os.Getpid(), tc.uid, tc.second
+			})
+			if c != nil {
+				c.Close()
+			}
+			if attempts != tc.attempts || (err == nil) != tc.verified || (c != nil) != tc.verified ||
+				tc.verified && pid != os.Getpid() || !tc.verified && err.Error() != "runtime_peer_unverified" {
+				t.Fatalf("attempts=%d pid=%d err=%v", attempts, pid, err)
+			}
+		})
+	}
+}
+
 func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
 	s, q, initial := runtimeFixture(t, "https://fixture.invalid")
 	key := digest(q.APIURL)

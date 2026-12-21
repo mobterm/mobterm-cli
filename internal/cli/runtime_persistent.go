@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +17,7 @@ import (
 
 type runtimeServiceDefinition struct {
 	System     bool   `json:"system,omitempty"`
+	ConfigHome string `json:"config_home,omitempty"`
 	Token      string `json:"token"`
 	Path       string `json:"path"`
 	Hash       string `json:"sha256"`
@@ -52,7 +52,7 @@ func runtimeServiceSlot(path string) (string, error) {
 	return physical, nil
 }
 
-func runtimeDefinitionPath(token string) (string, error) {
+func (d runtimeServiceDefinition) userPath() (string, error) {
 	if platformOS == "freebsd" {
 		return "", errors.New("runtime_supervision_unavailable")
 	}
@@ -60,15 +60,52 @@ func runtimeDefinitionPath(token string) (string, error) {
 	if err != nil || !filepath.IsAbs(home) {
 		return "", errors.New("runtime_service_path_invalid")
 	}
-	label := runtimeServiceLabel(token)
+	label := runtimeServiceLabel(d.Token)
 	if platformOS == "darwin" {
 		return runtimeServiceSlot(filepath.Join(home, "Library", "LaunchAgents", label+".plist"))
 	}
-	config, err := os.UserConfigDir()
-	if err != nil || !filepath.IsAbs(config) {
+	config := d.ConfigHome
+	if config == "" {
+		// Older records derived the unit path from the caller's environment.
+		config, err = os.UserConfigDir()
+		// The standard path is independently derivable when a later SSH
+		// shell supplies a different XDG_CONFIG_HOME. Never guess a previous
+		// custom destination or follow a retargeted alias.
+		standard := filepath.Join(home, ".config", "systemd", "user", label+".service")
+		if d.Path != "" && d.Path == standard {
+			return runtimeServiceSlot(standard)
+		}
+	}
+	if err != nil || !filepath.IsAbs(config) || d.ConfigHome != "" && !safeUninstallPath(config) {
 		return "", errors.New("runtime_service_path_invalid")
 	}
 	return runtimeServiceSlot(filepath.Join(config, "systemd", "user", label+".service"))
+}
+
+// The selected route is recorded with the definition so verification at
+// boot, upgrade and removal never needs a running bus or a new path lookup.
+func (manager runtimeUserManager) userDefinition(token string) (runtimeServiceDefinition, error) {
+	d := runtimeServiceDefinition{Token: token}
+	if platformOS == "linux" {
+		home, err := os.UserHomeDir()
+		if err != nil || !filepath.IsAbs(home) {
+			return d, errors.New("runtime_service_path_invalid")
+		}
+		config := manager.configHome
+		if config == "" {
+			config, err = os.UserConfigDir()
+		}
+		if err != nil || !filepath.IsAbs(config) {
+			return d, errors.New("runtime_service_path_invalid")
+		}
+		d.ConfigHome, err = systemdConfigHome(home, config, manager.unitPaths())
+		if err != nil {
+			return d, err
+		}
+	}
+	path, err := d.userPath()
+	d.Path = path
+	return d, err
 }
 
 // Quote one unit-file word, including systemd's specifier and argument expansion.
@@ -85,12 +122,22 @@ func unitWord(word string, command bool) (string, error) {
 }
 
 func serviceUnit(s Store, key string, r runtimeRecord) ([]byte, error) {
+	return serviceBytes(s, key, r, systemdUnit)
+}
+
+func systemdUnit(key string, r runtimeRecord, env []string, legacy bool) ([]byte, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Unit]\nDescription=%s\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n[Service]\nType=notify\nWatchdogSec=30s\nTimeoutStopSec=3s\nKillMode=process\nRestart=on-failure\nRestartSec=5s\nOOMPolicy=continue\nStandardOutput=null\nStandardError=null\n", runtimeServiceLabel(r.ServiceToken))
+	fmt.Fprintf(&b, "[Unit]\nDescription=%s\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n", runtimeServiceLabel(r.ServiceToken))
+	if r.PolicySource == "administrator" && !legacy {
+		// Wait for scheduled remote mounts without pulling in extra mounts
+		// or blocking local readiness on a reachable relay.
+		b.WriteString("After=remote-fs.target network.target\n")
+	}
+	b.WriteString("[Service]\nType=notify\nWatchdogSec=30s\nTimeoutStopSec=3s\nKillMode=process\nRestart=on-failure\nRestartSec=5s\nOOMPolicy=continue\nStandardOutput=null\nStandardError=null\n")
 	if r.PolicySource == "administrator" {
 		fmt.Fprintf(&b, "User=%d\n", os.Geteuid())
 	}
-	for _, v := range runtimeEnvironment(s) {
+	for _, v := range env {
 		word, err := unitWord(v, false)
 		if err != nil {
 			return nil, err
@@ -168,21 +215,22 @@ func prepareRuntimeDirectories(path string) error {
 // A reachable manager alone does not guarantee that a private login service can
 // be registered. Decide before persisting a token, stopping a running fallback
 // or publishing a unit. Never launch a second process after a manager timeout.
-func canRegisterRuntimeService(backend string) bool {
-	if backend == "unavailable" {
+func (manager runtimeUserManager) canRegister() bool {
+	if manager.backend() == "unavailable" {
 		return false
 	}
-	path, err := runtimeDefinitionPath("")
-	return err == nil && prepareRuntimeDirectories(path) == nil
+	d, err := manager.userDefinition("")
+	return err == nil && prepareRuntimeDirectories(d.Path) == nil
 }
 
 // Publish the private ownership record first. A crash may leave an absent
 // definition, which stop can retire, but never an unsourced login service.
-func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runtimeRecord) error {
-	path, err := runtimeDefinitionPath(r.ServiceToken)
+func (manager runtimeUserManager) installRuntimeDefinition(ctx context.Context, s Store, key string, r *runtimeRecord) error {
+	d, err := manager.userDefinition(r.ServiceToken)
 	if err != nil {
 		return err
 	}
+	path := d.Path
 	if err := prepareRuntimeDirectories(path); err != nil {
 		return errors.New("runtime_supervision_unavailable")
 	}
@@ -195,7 +243,7 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	if err != nil {
 		return err
 	}
-	d := runtimeServiceDefinition{Token: r.ServiceToken, Path: path, Hash: digest(string(data))}
+	d.Hash = digest(string(data))
 	if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
 		return errors.New("runtime_service_definition_conflict")
 	}
@@ -231,7 +279,7 @@ func installRuntimeDefinition(ctx context.Context, s Store, key string, r *runti
 	*r = current
 	// The manager watches this directory. Publish the complete file atomically
 	// into an empty slot so an existing user definition can never be replaced.
-	if current, e := runtimeDefinitionPath(d.Token); e != nil || current != path || nativeRealParents(path) != nil {
+	if current, e := d.userPath(); e != nil || current != path || nativeRealParents(path) != nil {
 		return errors.New("runtime_service_definition_changed")
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".mobterm-service-*")
@@ -275,7 +323,7 @@ func verifyRuntimeDefinition(d *runtimeServiceDefinition) (string, error) {
 	if !filepath.IsAbs(d.Path) || !opaqueID.MatchString(d.Token) || !bodyHashPattern.MatchString(d.Hash) {
 		return "", errors.New("runtime_service_definition_changed")
 	}
-	expected, err := runtimeDefinitionPath(d.Token)
+	expected, err := d.userPath()
 	if d.System {
 		expected = runtimeSystemPath(d.Token)
 		if d.Path != expected {
@@ -404,13 +452,16 @@ func setRuntimeServiceLevel(ctx context.Context, s Store, key string, r runtimeR
 		}
 		status.ServiceLevel = "login"
 		if platformOS == "linux" {
-			c, cancel := context.WithTimeout(ctx, time.Second)
-			defer cancel()
-			out, err := runtimeManagerCommand(c, "/usr/bin/loginctl", "show-user", strconv.Itoa(os.Geteuid()), "--property=Linger", "--value").Output()
-			if err == nil && strings.TrimSpace(string(out)) == "yes" {
+			if volatileUnitPath(d.Path) || volatileUnitPath(d.enableLink()) {
+				status.ServiceLevel, status.ServiceReason = "session", "volatile_service_path"
+				return
+			}
+			if linger, err := systemdUserLinger(ctx); err == nil && linger {
 				status.ServiceLevel = "boot"
 			} else if err != nil {
 				status.ServiceReason = "linger_unconfirmed"
+			} else {
+				status.ServiceReason = "linger_disabled"
 			}
 		}
 	} else if state, err := inspectRuntimeService(ctx, s, key, r.ServiceToken); err == nil && state.exists {

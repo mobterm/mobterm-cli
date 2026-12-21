@@ -37,15 +37,28 @@ the same native turn at completion, and calls `$.prompt.submit({text,asUser:true
 After `/clear` or an in-process resume, the Mod cancels the old opportunity.
 The next root turn in a different session can open its own opportunity after
 the Mod verifies the terminal surface and matches the session to its hook environment.
+When [Claude provides workspace and state information](https://github.com/anthropics/claude-code/blob/v2.1.353/mods/types/claude-code.d.ts#L17579-L17661),
+the Mod excludes remote workspaces and requires an idle prompt for submission.
+It checks these fields again after authorization.
 Classic Question and Elicitation check the executable image of the running Claude ancestor. A PATH upgrade alone cannot enable its native schema. A drop is a native rejection. The Mod never repeats a dropped submission.
 
 OpenCode specifies a stable input ID and `delivery:"queue"` on the original
 host's `session.prompt`. Its matching admission result and
-`session.inbox.delivered` event carry distinct receipt states. Pi uses
+`session.inbox.delivered` event carry distinct receipt states.
+[OpenCode 2.6.6](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/client/src/solid/data.ts#L2325-L2393)
+can omit empty permission or form lists from the TUI cache. For such sessions,
+including children, the plugin verifies both lists on the original server
+before offering a reply, at preflight and again after authorization. Each
+check queries at most four sessions concurrently with a shared 2.5-second
+deadline. Pending requests, unreadable results or a changed session family
+prevent submission.
+
+Pi uses
 `pi.sendUserMessage(text,{expandPromptTemplates:false})`; the API has no
 caller-supplied correlation ID, so returning from it leaves delivery unknown.
 Pi marks the current run ineligible as soon as it observes new input, even
-before a reply helper exists.
+before a reply helper exists. It rechecks the session file and completed
+assistant entry on the current branch after authorization.
 That run can still emit its completion notification. The next real `agent_start`
 begins a new run with its own eligibility.
 All three paths invalidate their captured source on input, native requests
@@ -199,6 +212,18 @@ Deferred value. Equal actual answers prove the value, not which device won.
   session-shutdown contract.
 
 ## Local verification scope
+
+The [fixed samples](compatibility.md#notification-version-policy-and-fixed-samples)
+were exercised on Darwin x86_64 in disposable homes with a loopback model.
+Codex 0.179.0 ran its shared daemon with two terminal sessions, a verified
+thread append, queue limits, a cold resume and an interrupted append.
+Claude Code 2.1.353, OpenCode 2.6.6 and Pi 1.10.0 processed follow-ups in
+both original and restored native sessions. The checks observed the exact
+messages in the synthetic conversation. Pi still reported unknown delivery.
+OpenCode 2.0.6, 2.3.2 and 2.6.6 passed the [parallel permission checks](validation.md#agent-compatibility)
+for both ordered and concurrent registration, including a stale decision
+and a repeated decision with the original receipt.
+These runs used no hosted model account, production relay, APNs or phone.
 
 The controlled Node harness exercises form false/zero/custom/multiselect values,
 precise question consumer receipts, lifecycle cancellation, Pi disabled/enabled

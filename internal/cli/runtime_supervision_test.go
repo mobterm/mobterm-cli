@@ -514,3 +514,93 @@ func TestRuntimeSupervisionWaitsThroughStoreContention(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeSupervisedManagerShutdown(t *testing.T) {
+	s, _, key, r := supervisedFixture(t)
+	// Model a manager shutdown just before the next crash would trip the
+	// budget. Launch only the fixture's service entry, never a host job.
+	r.Recovery = runtimeRecovery{StartedAt: time.Now().Unix(), Count: 2}
+	if err := saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.Executable, "daemon", "supervised", key, r.ServiceToken)
+	cmd.Env = runtimeEnvironment(s)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	started, err := waitForRuntimeService(ctx, s, key, &r)
+	if err != nil || started.PID != cmd.Process.Pid || r.Recovery.Count != 3 {
+		t.Fatal("started service", err)
+	}
+	if err = cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := readRuntimeRecord(s, key)
+	if err != nil || !after.Recovery.CleanExit || after.Recovery.StartedAt == 0 || after.Generation != r.Generation {
+		t.Fatal("shutdown lost the durable recovery fence", err)
+	}
+	next, err := admitSupervisedRuntime(ctx, s, key, r.ServiceToken)
+	if err != nil || next.Recovery.CleanExit || next.Recovery.Count != 0 || next.Generation != r.Generation+1 || next.Epoch == started.Epoch {
+		t.Fatal("normal restart consumed crash budget", err)
+	}
+	// A late shutdown marker for another epoch cannot mask a crash.
+	recordRuntimeShutdown(s, key, r.ServiceToken, started.Epoch)
+	crashed, err := admitSupervisedRuntime(ctx, s, key, r.ServiceToken)
+	if err != nil || crashed.Recovery.Count != 1 {
+		t.Fatal("a stale shutdown masked a crash", err)
+	}
+	crashed.ManualStop = true
+	if err = saveRuntimeRecord(s, key, crashed); err != nil {
+		t.Fatal(err)
+	}
+	recordRuntimeShutdown(s, key, r.ServiceToken, crashed.Epoch)
+	if _, err = admitSupervisedRuntime(ctx, s, key, r.ServiceToken); !errors.Is(err, errServiceInactive) {
+		t.Fatal("shutdown reset manual stop", err)
+	}
+}
+
+func TestRuntimeServicePiPackage(t *testing.T) {
+	s, _, key, r := supervisedFixture(t)
+	for _, path := range []string{".", "relative", "/tmp/package\nname", "/tmp/../bad", "/"} {
+		t.Setenv("PI_PACKAGE_DIR", path)
+		for _, entry := range runtimeEnvironment(s) {
+			if strings.HasPrefix(entry, "PI_PACKAGE_DIR=") {
+				t.Fatal("accepted an unsafe daemon root")
+			}
+		}
+	}
+	r.PolicySource = "administrator"
+	for _, render := range []func(Store, string, runtimeRecord) ([]byte, error){serviceUnit, servicePlist, serviceRC} {
+		r.Definition = nil
+		t.Setenv("PI_PACKAGE_DIR", "")
+		prev, err := render(s, key, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy := strings.Replace(string(prev), "After=remote-fs.target network.target\n", "", 1)
+		pkg := filepath.Join(t.TempDir(), "pi package")
+		t.Setenv("PI_PACKAGE_DIR", pkg)
+		current, err := render(s, key, r)
+		if err != nil || !strings.Contains(string(current), "PI_PACKAGE_DIR") || !strings.Contains(string(current), pkg) {
+			t.Fatal("lost Pi package selection", err)
+		}
+		for _, want := range []string{legacy, string(current)} {
+			r.Definition = &runtimeServiceDefinition{System: true, Hash: digest(want)}
+			got, err := render(s, key, r)
+			if err != nil || string(got) != want {
+				t.Fatal("changed a previously generated administrator plan", err)
+			}
+		}
+	}
+}

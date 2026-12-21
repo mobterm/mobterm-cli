@@ -76,7 +76,8 @@ func (r humanResult) status(result map[string]any) {
 	if health, ok := result["health"].(map[string]agentHealth); ok {
 		fmt.Fprintln(r.out)
 		r.line("title", "Agent integrations")
-		for _, name := range []string{"codex", "claude", "opencode", "pi"} {
+		for _, spec := range agentAdapters {
+			name := spec.name
 			if h, found := health[name]; found {
 				role := ""
 				config := strings.ReplaceAll(h.ConfigurationState, "_", " ")

@@ -81,38 +81,48 @@ func assertNativeFilesUntouched(t *testing.T, before map[string]os.FileInfo) {
 
 func TestReconcileNativeOwnedOldAssetsAndIdempotence(t *testing.T) {
 	for _, agent := range []string{"opencode", "pi", "claude"} {
-		t.Run(agent, func(t *testing.T) {
-			f := newNativeMigrationFixture(t, agent)
-			f.record.Revision--
-			f.record.HostToken = ""
-			for path := range f.record.Files {
-				old := []byte("old owned adapter\n")
-				if err := os.WriteFile(path, old, 0600); err != nil {
-					t.Fatal(err)
+		for _, update := range []string{"revision", "template"} {
+			t.Run(agent+"/"+update, func(t *testing.T) {
+				f := newNativeMigrationFixture(t, agent)
+				// New native API support can change only the template. A CLI
+				// upgrade must still refresh it and preserve the host credential.
+				if update == "revision" {
+					f.record.Revision--
+					f.record.HostToken = ""
 				}
-				f.record.Files[path] = nativeOwnedFile{SHA: nativeDigest(old)}
-			}
-			f.saveRecord(t)
-			old := f.snapshot(t)
-			if result := f.run(true); result.Status != "available" {
-				t.Fatal(result)
-			}
-			assertNativeFilesUntouched(t, old)
-			if result := f.run(false); result.Status != "updated" || result.Activation != "restart_required" {
-				t.Fatal(result)
-			}
-			if f.agent == "opencode" {
-				assertNativeFilesUntouched(t, map[string]os.FileInfo{f.path: old[f.path]})
-			}
-			if err := f.s.readJSON(nativeRecordName(agent), &f.record); err != nil || !opaqueID.MatchString(f.record.HostToken) || f.record.Pending != "" {
-				t.Fatal("incomplete native migration", err)
-			}
-			current := f.snapshot(t)
-			if result := f.run(false); result.Status != "current" {
-				t.Fatal(result)
-			}
-			assertNativeFilesUntouched(t, current)
-		})
+				credential := f.record.HostToken
+				for path := range f.record.Files {
+					old := []byte("old owned adapter\n")
+					if err := os.WriteFile(path, old, 0600); err != nil {
+						t.Fatal(err)
+					}
+					f.record.Files[path] = nativeOwnedFile{SHA: nativeDigest(old)}
+				}
+				f.saveRecord(t)
+				old := f.snapshot(t)
+				if result := f.run(true); result.Status != "available" {
+					t.Fatal(result)
+				}
+				assertNativeFilesUntouched(t, old)
+				if result := f.run(false); result.Status != "updated" || result.Activation != "restart_required" {
+					t.Fatal(result)
+				}
+				if f.agent == "opencode" {
+					assertNativeFilesUntouched(t, map[string]os.FileInfo{f.path: old[f.path]})
+				}
+				if err := f.s.readJSON(nativeRecordName(agent), &f.record); err != nil || !opaqueID.MatchString(f.record.HostToken) || f.record.Pending != "" {
+					t.Fatal("incomplete native migration", err)
+				}
+				if credential != "" && credential != f.record.HostToken {
+					t.Fatal("template update replaced the host credential")
+				}
+				current := f.snapshot(t)
+				if result := f.run(false); result.Status != "current" {
+					t.Fatal(result)
+				}
+				assertNativeFilesUntouched(t, current)
+			})
+		}
 	}
 }
 

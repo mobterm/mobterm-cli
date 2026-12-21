@@ -43,16 +43,6 @@ type reconcileReceipt struct {
 	Agents         []reconcileAgent `json:"agents"`
 }
 
-var reconcileAgents = []struct {
-	name       string
-	components []string
-}{
-	{"codex", []string{"hooks"}},
-	{"claude", []string{"hooks", "adapter"}},
-	{"opencode", []string{"adapter"}},
-	{"pi", []string{"adapter"}},
-}
-
 // SSH clients bind the receipt to the absolute spelling they executed. Keep
 // that spelling for system aliases only after checking file identity. Owned
 // configuration still uses os.Executable, as it did at the original install.
@@ -120,9 +110,9 @@ func reconcile(ctx context.Context, s Store, executable string, check bool) reco
 	if check {
 		result.Operation = "check"
 	}
-	probes := make([]agentProbe, len(reconcileAgents))
+	probes := make([]agentProbe, len(agentAdapters))
 	var pending sync.WaitGroup
-	for i, spec := range reconcileAgents {
+	for i, spec := range agentAdapters {
 		agent := reconcileAgent{Agent: spec.name}
 		needsProbe := false
 		for _, component := range spec.components {

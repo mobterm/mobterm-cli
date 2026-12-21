@@ -408,12 +408,16 @@ export default function mobtermJumpTo(pi) {
       () => alive && ctx.mode === "tui" && epoch === current.epoch && session(ctx) === current.session, event.aborted ? undefined : current.body);
     if (!event.aborted && typeof pi.sendUserMessage === "function"
         && typeof ctx.isIdle === "function" && typeof ctx.hasPendingMessages === "function") {
+      // A restored or moved session can keep its logical ID. Do not carry
+      // a pending reply across a storage or native branch change.
+      const turn = completedEntry(ctx);
       const valid = () => alive && round === current && current.epoch === epoch && ctx.mode === "tui"
         && !current.replyInvalidated && session(ctx) === current.session && !pendingGates.size && !openPrompts.size
+        && ctx.sessionManager.getSessionFile?.() === storage && completedEntry(ctx) === turn
         && ctx.isIdle() === true && ctx.hasPendingMessages() === false;
       if (valid()) {
         invalidateReply();
-        stopReply = replyOpportunity(mailbox, "pi", {...source, storage:ctx.sessionManager.getSessionFile?.(), turn:completedEntry(ctx)}, valid, () => true, submitReply);
+        stopReply = replyOpportunity(mailbox, "pi", {...source, storage, turn}, valid, () => true, submitReply);
       }
     }
     current.body = undefined;

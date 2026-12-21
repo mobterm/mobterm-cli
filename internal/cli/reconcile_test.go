@@ -60,7 +60,7 @@ func TestReconcileIndependentProbeFailures(t *testing.T) {
 	if err := ensureDir(s.Dir, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range reconcileAgents {
+	for _, spec := range agentAdapters {
 		name := nativeRecordName(spec.name)
 		if spec.name == "codex" || spec.name == "claude" {
 			name = "hooks-" + spec.name + ".json"

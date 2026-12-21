@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -411,6 +410,10 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 			return result, errors.New("runtime_installation_unverified")
 		}
 	}
+	userManager := newRuntimeUserManager(ctx)
+	if op == "adopt-system" && userManager.preferBootService(ctx, r) {
+		op = "adopt-install"
+	}
 	if op == "adopt-system" {
 		status, err := adoptSystemRuntime(ctx, s, key, r, binary, runSystemInstallCommand)
 		if err != errAdoptUserService {
@@ -448,7 +451,6 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 	// Keep action receipts and idempotent responses consistent with status.
 	// Reuse the manager probe for policy decisions, but inspect registration
 	// against the final record after starting or retiring a service.
-	probeBackend := sync.OnceValue(func() string { return runtimeSupervisionBackend(ctx) })
 	withService := func(status runtimeStatus) runtimeStatus {
 		switch op {
 		case "status", "adopt-install", "start", "stop", "restart", "ensure", "enable-supervision", "disable-supervision":
@@ -456,7 +458,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 			if r.Definition != nil && r.Definition.System && platformOS == "linux" {
 				status.SupervisionBackend = "systemd"
 			} else {
-				status.SupervisionBackend = probeBackend()
+				status.SupervisionBackend = userManager.backend()
 			}
 		}
 		return status
@@ -545,6 +547,8 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 			r.SupervisionRevision = ""
 		} else if e != nil && op != "stop" {
 			return result, e
+		} else if enabled && !d.System {
+			userManager.configHome = d.ConfigHome
 		}
 	}
 	adopt := op == "adopt-install"
@@ -552,7 +556,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		r.PolicySource = "install"
 		if legacyDisabledSupervision(r) {
 			r.PolicySource = "disabled"
-		} else if !r.ManualStop && canRegisterRuntimeService(result.SupervisionBackend) {
+		} else if !r.ManualStop && userManager.canRegister() {
 			r.SupervisionRevision = newRuntimeUUID()
 		} else if !r.ManualStop {
 			r.SupervisionRevision = ""
@@ -562,8 +566,8 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		op == "enable-supervision" && r.SupervisionRevision == "" ||
 		op == "disable-supervision" && r.SupervisionRevision != ""
 	if op == "enable-supervision" {
-		backend := probeBackend()
-		if backend == "unavailable" || officialInstallPath(binary) && !canRegisterRuntimeService(backend) {
+		backend := userManager.backend()
+		if backend == "unavailable" || officialInstallPath(binary) && !userManager.canRegister() {
 			return result, errors.New("runtime_supervision_unavailable")
 		}
 	}
@@ -588,15 +592,15 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		return result, errors.New("runtime_recovery_cooldown")
 	}
 	if wantStart && r.SupervisionRevision != "" && (live == nil || restart) && !adopt {
-		backend := probeBackend()
+		backend := userManager.backend()
 		if op == "start" && live == nil && r.PolicySource == "install" && r.Definition == nil {
 			// A previous installer may have committed its intent before discovering
 			// that the service directory was unavailable. Existing tokens still
 			// go through the normal verified retirement before a detached launch.
-			if !canRegisterRuntimeService(backend) {
+			if !userManager.canRegister() {
 				r.SupervisionRevision = ""
 			}
-		} else if backend == "unavailable" {
+		} else if backend == "unavailable" || r.Definition != nil && !r.Definition.System && !userManager.canRegister() {
 			return result, errors.New("runtime_supervision_unavailable")
 		}
 	}
@@ -697,7 +701,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		unresponsive = false
 	}
 	if wantStart && live == nil {
-		live, err = startDesiredRuntime(ctx, s, key, &r)
+		live, err = userManager.startDesiredRuntime(ctx, s, key, &r)
 		if err != nil {
 			return runtimeStatus{}, err
 		}

@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+func fixtureUserManager(backend string, paths []string, linger bool) runtimeUserManager {
+	return runtimeUserManager{
+		backend:   func() string { return backend },
+		unitPaths: func() []string { return paths },
+		linger:    func() (bool, error) { return linger, nil },
+	}
+}
+
 func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged account")
@@ -19,7 +27,7 @@ func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if canRegisterRuntimeService("unavailable") {
+	if fixtureUserManager("unavailable", nil, false).canRegister() {
 		t.Fatal("registered a service without a user manager")
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
@@ -28,7 +36,7 @@ func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	if platformOS == "freebsd" {
 		return
 	}
-	path, err := runtimeDefinitionPath(newRuntimeUUID())
+	path, err := (runtimeServiceDefinition{Token: newRuntimeUUID()}).userPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +50,7 @@ func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	if err := os.Chmod(dir, 0555); err != nil {
 		t.Fatal(err)
 	}
-	if canRegisterRuntimeService("systemd") {
+	if fixtureUserManager("systemd", nil, false).canRegister() {
 		t.Fatal("read-only service directory accepted")
 	}
 
@@ -91,7 +99,7 @@ func TestRuntimeInstallSharedServiceDirectories(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	s, _, key, r := supervisedFixture(t)
-	path, err := runtimeDefinitionPath(r.ServiceToken)
+	path, err := (runtimeServiceDefinition{Token: r.ServiceToken}).userPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +117,8 @@ func TestRuntimeInstallSharedServiceDirectories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !canRegisterRuntimeService(backend) {
+	manager := fixtureUserManager(backend, nil, false)
+	if !manager.canRegister() {
 		t.Fatal("writable service directories rejected")
 	}
 	// Never claim a service file or enablement link already in use.
@@ -121,7 +130,7 @@ func TestRuntimeInstallSharedServiceDirectories(t *testing.T) {
 		if err = os.WriteFile(slot, []byte("unrelated"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err = installRuntimeDefinition(t.Context(), s, key, &r); err == nil || r.Definition != nil {
+		if err = manager.installRuntimeDefinition(t.Context(), s, key, &r); err == nil || r.Definition != nil {
 			t.Fatal("accepted occupied service path")
 		}
 		if got, err := os.ReadFile(slot); err != nil || string(got) != "unrelated" {
@@ -131,7 +140,7 @@ func TestRuntimeInstallSharedServiceDirectories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err = installRuntimeDefinition(t.Context(), s, key, &r); err != nil {
+	if err = manager.installRuntimeDefinition(t.Context(), s, key, &r); err != nil {
 		t.Fatal(err)
 	}
 	if platformOS == "linux" {
@@ -313,7 +322,7 @@ func TestRuntimeInstallServiceDirectoryAlias(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	s, _, key, r := supervisedFixture(t)
-	logical, err := runtimeDefinitionPath(r.ServiceToken)
+	logical, err := (runtimeServiceDefinition{Token: r.ServiceToken}).userPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,10 +339,11 @@ func TestRuntimeInstallServiceDirectoryAlias(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !canRegisterRuntimeService("available") {
+	manager := fixtureUserManager("available", nil, false)
+	if !manager.canRegister() {
 		t.Fatal("rejected writable directory alias")
 	}
-	if err = installRuntimeDefinition(t.Context(), s, key, &r); err != nil {
+	if err = manager.installRuntimeDefinition(t.Context(), s, key, &r); err != nil {
 		t.Fatal(err)
 	}
 	physical, err := filepath.EvalSymlinks(logical)

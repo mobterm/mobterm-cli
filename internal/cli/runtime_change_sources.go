@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
@@ -110,13 +113,24 @@ func watchAgentDigest(s Store, selected string) string {
 	search, _ := absoluteProbePath(os.Getenv("PATH"))
 	exe, _ := os.Executable()
 	var fields []string
-	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
+	for _, spec := range agentAdapters {
+		agent := spec.name
 		if selected != "" && agent != selected {
 			continue
 		}
 		paths, _ := integrationPaths(s, exe, agent)
-		if path, err := probeLookPath(agent, search); err == nil {
+		if path, err := agentEntry(agent, search); err == nil {
 			paths = append(paths, path)
+		} else if !errors.Is(err, exec.ErrNotFound) {
+			// Discovery distinguishes a broken launcher from an absent one.
+			fields = append(fields, agent, "unusable_launcher")
+		}
+		// A Pi launcher can stay unchanged while its selected package is
+		// replaced. Observe the metadata only, just as for the executable.
+		if pkg := os.Getenv("PI_PACKAGE_DIR"); agent == "pi" && pkg != "" {
+			if path, err := absolutePiPackageDir(pkg); err == nil {
+				paths = append(paths, filepath.Join(path, "package.json"))
+			}
 		}
 		for _, path := range paths {
 			info, err := os.Stat(path)

@@ -2,7 +2,7 @@
 """Reproduce shared Codex daemon ownership and queue races with synthetic local input.
 
 The named Codex package must be the signed standalone Darwin x86_64 release
-for Codex 0.171.0 or 0.178.0. Each invocation owns a fresh private fixture.
+for Codex 0.171.0, 0.178.0 or 0.179.0. Each invocation owns a fresh private fixture.
 """
 
 import argparse

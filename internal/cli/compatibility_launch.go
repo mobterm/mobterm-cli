@@ -31,12 +31,24 @@ func probeCommand(c *exec.Cmd, budget *int) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// OpenCode V2 publishes both opencode and opencode2. Only a genuinely absent
+// primary permits an alias. A broken shim, incompatible version or failed
+// launcher must stay visible instead of silently selecting another install.
+// The same metadata-only selection is used by Doctor and Runtime watches.
+func agentEntry(agent, searchPath string) (string, error) {
+	entry, err := probeLookPath(agent, searchPath)
+	if alias := agentCompatibilities[agent].alternateCommand; alias != "" && errors.Is(err, exec.ErrNotFound) {
+		return probeLookPath(alias, searchPath)
+	}
+	return entry, err
+}
+
 func resolveAgentLaunch(ctx context.Context, agent string, budget *int) (agentLaunch, error) {
 	searchPath, err := absoluteProbePath(os.Getenv("PATH"))
 	if err != nil {
 		return agentLaunch{}, err
 	}
-	entry, err := probeLookPath(agent, searchPath)
+	entry, err := agentEntry(agent, searchPath)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			err = errAgentNotFound

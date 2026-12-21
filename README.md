@@ -46,8 +46,9 @@ curl -fsSL https://raw.githubusercontent.com/mobterm/mobterm-cli/main/install.sh
 Check for `state=running`. The `service_level` field tells you whether the daemon
 will start at boot (`boot`), at login (`login`) or needs a manual start after
 reboot (`manual`). Keep the installer and daemon under your own account.
-On Linux with systemd, the installer prefers a system service if already
-authorized. Otherwise it tries a user service. Use `sh install.sh --user-service`
+On Linux with systemd, the installer first checks if a user service can
+already start at boot with linger. Otherwise it tries an authorized system
+service, then falls back to user startup. Use `sh install.sh --user-service`
 to skip the sudo check. See [startup options](docs/install.md#session-recovery)
 for permissions, platform limits and upgrading an existing installation.
 macOS release binaries are unsigned and

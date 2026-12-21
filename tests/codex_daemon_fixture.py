@@ -15,7 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from darwin_codex import assess_native, digest, identity
+from darwin_codex import NATIVE_SHA256, assess_native, digest, identity
 
 
 def prepare_runner():
@@ -235,8 +235,9 @@ class CodexFixture:
         assess_native(native)
         assert identity(native) == initial
         releases = {
-            "0.171.0": "0cc2c99ee61041ecde0c848f85861ea9cb6e45c5c136fd66383a7eb2198e307c",
+            "0.171.0": NATIVE_SHA256["0.171.0", "x64"],
             "0.178.0": "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b",
+            "0.179.0": NATIVE_SHA256["0.179.0", "x64"],
         }
         version = json.loads((native.parent.parent / "codex-package.json").read_text())["version"]
         if digest(native) != releases.get(version):

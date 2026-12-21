@@ -79,27 +79,46 @@ func runtimeIPC(s Store, key string, r runtimeRecord) (*runtimeLive, error) {
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return readRuntimePeer(r, true)
 	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+	// macOS may report ENOTCONN when the passive peer closes just
+	// after identification and before the format greeting is written.
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ENOTCONN) {
 		return readRuntimePeer(r, false)
 	}
 	return live, err
 }
 
-func readRuntimePeer(r runtimeRecord, negotiate bool) (*runtimeLive, error) {
-	path := runtimeSocket(r)
-	if err := doctorDirectory(filepath.Dir(path)); err != nil {
-		return nil, err
+// A legacy daemon can close immediately after writing its status. Darwin
+// may then return ENOTCONN between LOCAL_PEERCRED and LOCAL_PEERPID. Discard
+// that socket and all its data. Nothing has been sent at this point.
+func dialRuntimePeer(path string, identify func(*net.UnixConn) (int, int, error)) (*net.UnixConn, int, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := doctorDirectory(filepath.Dir(path)); err != nil {
+			return nil, 0, err
+		}
+		conn, err := net.DialTimeout("unix", path, 250*time.Millisecond)
+		if err != nil {
+			return nil, 0, err
+		}
+		c := conn.(*net.UnixConn)
+		c.SetDeadline(time.Now().Add(500 * time.Millisecond))
+		pid, uid, err := identify(c)
+		if err == nil && uid == os.Geteuid() {
+			return c, pid, nil
+		}
+		c.Close()
+		if !errors.Is(err, syscall.ENOTCONN) {
+			break
+		}
 	}
-	c, err := net.DialTimeout("unix", path, 250*time.Millisecond)
+	return nil, 0, errors.New("runtime_peer_unverified")
+}
+
+func readRuntimePeer(r runtimeRecord, negotiate bool) (*runtimeLive, error) {
+	c, pid, err := dialRuntimePeer(runtimeSocket(r), codexSocketPeer)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(500 * time.Millisecond))
-	pid, uid, err := codexSocketPeer(c.(*net.UnixConn))
-	if err != nil || uid != os.Geteuid() {
-		return nil, errors.New("runtime_peer_unverified")
-	}
 	if negotiate {
 		if _, err := c.Write([]byte{1}); err != nil {
 			return nil, err
@@ -192,7 +211,7 @@ func runtimeEnvironment(s Store) []string {
 	}
 	// A supervised integration resolves the same account-selected Agent roots
 	// as its installer. Relative roots would acquire a new meaning under /.
-	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR"} {
 		if path := os.Getenv(name); safeUninstallPath(path) && strings.IndexFunc(path, func(c rune) bool { return c < 32 || c == 127 }) < 0 {
 			environment = append(environment, name+"="+path)
 		}
@@ -456,6 +475,9 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		// after cancellation must not keep a stuck service alive indefinitely.
 		if !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
 			result = errors.New("runtime_worker_drain_timeout")
+		}
+		if service != "" && result == nil && ctx.Err() != nil {
+			recordRuntimeShutdown(s, key, service, epoch)
 		}
 	}()
 	stopAccept := context.AfterFunc(runCtx, func() { listener.Close() })

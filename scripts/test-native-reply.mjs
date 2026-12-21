@@ -54,8 +54,8 @@ async function claudeFixture(change) {
   mod.register((name, f) => hooks.set(name, f));
   const $ = {
     clock:{now:async () => Date.now(), every:() => ({cancel(){}})},
-    session:{id:async () => host.session, info:async () => ({promptId:host.prompt}),
-      version:async () => ({version:"2.1.328"}), surfaces:async () => host.surfaces},
+    session:{id:async () => host.session, info:async () => ({promptId:host.prompt, ...host.info}),
+      version:async () => ({version:host.version ?? "2.1.328"}), surfaces:async () => host.surfaces},
     process:{
       hookEnv:async () => ({CLAUDE_CODE_SESSION_ID:host.envSession ?? host.session}),
       spawn(req) {
@@ -289,8 +289,70 @@ async function testOpenCodeServerChanges() {
   } finally { stop(); }
 }
 
+async function testOpenCodeSparseRequestCaches() {
+  for (const change of ["idle","permission","child-form","unavailable","malformed","new-input","missing-root","late-permission","late-change","late-failure"]) {
+    const fixture = cli(), handlers = new Map(), submissions = [], reads = [];
+    const plugin = await adapter("opencode/tui.js", {spawn:fixture.spawn});
+    const location = {directory:"/fixture"}, session = {id:"S",location};
+    const memory = {instance:"fixture",seen:[]}, gate = Promise.withResolvers();
+    let pending = change === "permission", unavailable = change === "unavailable", sequence = 0;
+    const list = kind => async ({sessionID}, {signal}) => {
+      assert.ok(signal instanceof AbortSignal);
+      reads.push([kind,sessionID]);
+      if (change === "new-input") await gate.promise;
+      if (unavailable) throw Error("unavailable");
+      if (change === "malformed") return {};
+      if (kind === "form" && sessionID === "child" && change === "child-form") return [{id:"F"}];
+      if (kind === "permission" && sessionID === "S" && pending) return [{id:"P"}];
+      return [];
+    };
+    const client = {
+      server:{info:async()=>({pid:101,version:"2.6.6"})},
+      permission:{list:list("permission")},
+      session:{get:async()=>session,active:async()=>({}),inbox:{list:async()=>[]},form:{list:list("form")},
+        prompt:async input => { submissions.push(input); return {...input,type:"user",payload:{text:input.text}}; }},
+    };
+    const family = change === "missing-root" ? ["child"] : ["S","child"];
+    const stop = plugin.default.setup({
+      app:{version:"2.6.6",channel:"latest"}, client, storage:{memory:()=>[memory,mutate=>mutate(memory)]},
+      ui:{router:{current:()=>({type:"session",sessionID:"S"})},toast:{show:()=>{}}},
+      data:{on:(name,callback)=>{handlers.set(name,callback);return ()=>handlers.delete(name);},session:{
+        get:id=>id==="S"?session:{id,location,parentID:"S"}, root:()=>"S",family:()=>family,
+        permission:{list:()=>undefined},form:{list:id=>id==="global"?[]:undefined}}},
+    });
+    const emit = type => handlers.get(type)({type,id:"evt_"+(++sequence),
+      durable:{aggregateID:"S",version:1,seq:sequence},location,data:{sessionID:"S"}});
+    try {
+      emit("session.execution.started");emit("session.execution.succeeded");await turn();
+      if (change === "missing-root") {
+        assert.equal(fixture.waiters.length,0);
+        assert.equal(reads.length,0);
+        continue;
+      }
+      assert.deepEqual(reads.slice(0,4),[["form","S"],["permission","S"],["form","child"],["permission","child"]]);
+      if (change === "new-input") {
+        emit("session.inbox.enqueued");await turn();gate.resolve();await turn();
+      }
+      if (!["idle","late-permission","late-change","late-failure"].includes(change)) {
+        assert.equal(fixture.waiters.length,0,change);
+        continue;
+      }
+      assert.equal(fixture.waiters.length,1);
+      fixture.setBeforeAuthorize(()=>{
+        if (change === "late-permission") pending = true;
+        if (change === "late-change") family.push("new-child");
+        if (change === "late-failure") unavailable = true;
+      });
+      fixture.waiters[0].answer();await turn();
+      assert.equal(submissions.length,change==="idle"?1:0,change);
+      assert.equal(fixture.receipts[0].state,change==="idle"?"native_accepted":"not_dispatched");
+    } finally { stop(); }
+  }
+}
+
 export async function testNativeReply() {
   await testOpenCodeServerChanges();
+  await testOpenCodeSparseRequestCaches();
   const policy = await import("data:text/javascript;base64," + Buffer.from(minimum + "\nexport {minimums, atLeast};").toString("base64"));
   for (const floor of Object.values(policy.minimums)) {
     const stable = floor.join(".");
@@ -302,12 +364,16 @@ export async function testNativeReply() {
   }
   await testPiInputBeforeSettlement();
   await testClaudeConversationChange();
-  for (const change of ["unknown-pending","question-before","compact-before","send","limit","busy","switch","tree","question","input","reload","late-authorize"]) {
+  for (const change of ["unknown-pending","question-before","compact-before","send","limit","busy","switch","tree","question","input","reload","late-authorize","moved-file","new-leaf"]) {
     const fixture = cli(), handlers=new Map(), submitted=[];
     const originalText=answer.text;
     if (change==="limit") answer.text="\u0001".repeat(16*1024);
     const plugin = await adapter("pi/mobterm-jumpto.ts",{spawn:fixture.spawn,VERSION:"1.5.3-rc.1"});
     const state={mode:"tui",sessionManager:{getSessionId:()=>"S"}, isIdle:()=>true,hasPendingMessages:()=>false};
+    if (change==="moved-file" || change==="new-leaf") {
+      state.sessionManager.getSessionFile=()=>"/fixture/original";
+      state.sessionManager.getLeafEntry=()=>({id:"leaf",type:"message",message:{role:"assistant",stopReason:"stop"}});
+    }
     plugin.default({on:(name,f)=>handlers.set(name,f),sendUserMessage:(...args)=>submitted.push(args)});
     const emit=(name,data={})=>handlers.get(name)(data,state);
     emit("session_start");emit("agent_start");
@@ -328,6 +394,8 @@ export async function testNativeReply() {
     if(change==="tree")emit("session_before_tree");
     if(change==="question")emit("ui_prompt_start",{kind:"custom",reason:"ui_prompt"});
     if(change==="input") emit("input");
+    if(change==="moved-file")fixture.setBeforeAuthorize(()=>{state.sessionManager.getSessionFile=()=>"/fixture/moved";});
+    if(change==="new-leaf")fixture.setBeforeAuthorize(()=>{state.sessionManager.getLeafEntry=()=>({id:"another",type:"message",message:{role:"assistant",stopReason:"stop"}});});
     if(change==="reload"){ emit("session_shutdown"); emit("session_start"); }
     if(change==="late-authorize") fixture.setBeforeAuthorize(() => {
       emit("input");
@@ -407,6 +475,22 @@ export async function testNativeReply() {
       assert.notEqual(submissions[1].id,submissions[0].id,"independent sources never share a native ID");
     }
     dispose();
+  }
+
+  for (const [info,accepted] of [
+    [{state:{status:"idle"},isWorkspaceRemote:false},true],
+    [{state:{status:"waiting",waitingFor:"permission prompt"}},false],
+    [{state:{status:"busy"}},false], [{state:{status:"unknown"}},false],
+    [{isWorkspaceRemote:true},false], [{transcriptPath:"/different"},false],
+  ]) {
+    const {emit,waiters,receipts,sent,host,rootTurn} = await claudeFixture();
+    host.version = "2.1.353";
+    await emit("session.start",{surface:"terminal",isInteractive:true});
+    await rootTurn();
+    host.authorize = () => { host.info = info; };
+    waiters[0].answer();await turn();
+    assert.equal(sent.length,accepted?1:0);
+    assert.equal(receipts[0].state,accepted?"native_accepted":"not_dispatched");
   }
 
   for (const change of ["send","drop","clear","stop","new-prompt","child","reload","missing-native-fields"]) {

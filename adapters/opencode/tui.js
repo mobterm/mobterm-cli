@@ -461,31 +461,58 @@ export default Plugin.define({
       }
     };
     const registerReply = (payload, sessionID, location, valid, resumedSource) => {
-      const server=routeServer, api=context.client?.session;
+      const server=routeServer, client=context.client, api=client?.session, data=context.data.session;
       if (!server?.supported || !api?.get || !api?.prompt || !api?.active || !api?.inbox?.list ||
-          !api?.form?.list || !context.client.permission?.list || !location || route() !== sessionID) return;
+          !api?.form?.list || !client.permission?.list || !data?.family || !data?.permission?.list ||
+          !data?.form?.list || !location || route() !== sessionID) return;
       invalidateReply();
       replySession = sessionID;
-      const current = () => server === routeServer && valid() && replySession === sessionID && route() === sessionID &&
-        !(context.data.session.form.list("global", context.data.session.get(sessionID)?.location)?.length) &&
-        context.data.session.family(sessionID).every(id => context.data.session.permission.list(id)?.length === 0 &&
-          context.data.session.form.list(id, context.data.session.get(id)?.location)?.length === 0);
+      // OpenCode 2.6 can omit empty lists even after a successful sync. An
+      // absent cache is inconclusive. Confirm it on the original server,
+      // including child sessions, before arming or sending a reply.
+      const empty = list => Array.isArray(list) && list.length === 0;
+      const family = [...data.family(sessionID)];
+      if (!family.includes(sessionID) || !family.every(validID)) return;
+      const lists = id => [data.permission.list(id), data.form.list(id, data.get(id)?.location)];
+      const sparse = new Set(family.filter(id => lists(id).includes(undefined)));
+      const current = () => {
+        if (client !== context.client || server !== routeServer || !valid() || replySession !== sessionID ||
+            route() !== sessionID || !empty(data.form.list("global",data.get(sessionID)?.location))) return false;
+        const members = data.family(sessionID);
+        return members.length === family.length && family.every((id,i) => id === members[i] &&
+          lists(id).every(list => empty(list) || (list === undefined && sparse.has(id))));
+      };
+      const clearRequests = async (ids, options) => {
+        // Bound fan-out and share one deadline across all descendants.
+        for (let i=0; i<ids.length; i+=4) {
+          if (!current() || options.signal.aborted) return false;
+          try {
+            const pending = await Promise.all(ids.slice(i,i+4).flatMap(id => [
+              api.form.list({sessionID:id},options), client.permission.list({sessionID:id},options),
+            ]));
+            if (!pending.every(empty)) return false;
+          } catch { return false; }
+        }
+        return !options.signal.aborted && current();
+      };
       if (!current()) return;
       const preflight = async () => {
-        const [session, active, inbox, forms, permissions, live] = await Promise.all([
-          api.get({sessionID}), api.active(), api.inbox.list({sessionID}),
-          api.form.list({sessionID}), context.client.permission.list({sessionID}),
+        const options = {signal:AbortSignal.timeout(2500)};
+        const [session, active, inbox, clear, live] = await Promise.all([
+          api.get({sessionID},options), api.active(options), api.inbox.list({sessionID},options),
+          clearRequests([...new Set([sessionID,...sparse])],options),
           currentServer(server),
         ]);
-        if (!live) return false;
+        if (!live || !clear) return false;
         if (resumedSource && (await latestIdle(sessionID)) !== payload.turn) return false;
         return current() && session.id === sessionID && !session.parentID && !session.time?.archived &&
           locationKey(session.location) === location && active && typeof active === "object" && !Array.isArray(active) && !(sessionID in active) &&
-          [inbox, forms, permissions].every(list => Array.isArray(list) && list.length === 0);
+          empty(inbox);
       };
       const source = {...payload, runtime_version:version, server_version:server.version};
-      stopReply = replyOpportunity(mailbox, "opencode", source, current, preflight, async (decision, tuple) => {
-        if (!await currentServer(server) || !current()) return "not_dispatched";
+      const submit = async (decision, tuple, deadline) => {
+        if (sparse.size && !await clearRequests([...sparse],{signal:AbortSignal.timeout(2500)})) return "not_dispatched";
+        if (!await currentServer(server) || !current() || Date.now() >= deadline) return "not_dispatched";
         const id = "msg_mobterm_" + decision.source_id;
         // A delivery event may arrive before the admission promise resolves.
         // Retain only identity and receipt proof; never retain the reply text.
@@ -494,7 +521,17 @@ export default Plugin.define({
         const result = await api.prompt({sessionID, id, text:decision.text, delivery:"queue"});
         return result?.id === id && result.sessionID === sessionID && result.type === "user"
           && result.payload?.text === decision.text && result.delivery === "queue" ? "native_accepted" : "delivery_unknown";
-      }, resumedSource);
+      };
+      const arm = () => {
+        stopReply = replyOpportunity(mailbox, "opencode", source, current, preflight, submit, resumedSource);
+      };
+      if (!sparse.size) { arm(); return; }
+      const controller = new AbortController();
+      stopReply = () => controller.abort();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]);
+      void clearRequests([...sparse],{signal}).then(async clear => {
+        if (clear && !signal.aborted && await currentServer(server) && !signal.aborted && current()) arm();
+      }).catch(() => { /* An unreadable list cannot establish idleness. */ });
     };
     // An execution.succeeded event projects an idle message via the native
     // SessionMessage.ID.fromEvent. Read only the latest row of this session.
