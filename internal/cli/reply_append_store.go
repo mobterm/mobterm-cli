@@ -13,6 +13,7 @@ const (
 	appendPurpose       = "mobterm/reply/2"
 	appendScope         = "codex.thread_append"
 	appendSourceTTL     = 7 * 86400
+	embeddedAppendTTL   = 3600 // Limited by the originating completion's lifetime.
 	appendDecisionTTL   = 90 * 86400
 	appendCapacity      = 2048
 	appendFenceCapacity = 32768
@@ -41,6 +42,13 @@ type appendSource struct {
 	QueueID      string                       `json:"queue_id,omitempty"`
 	Reason       string                       `json:"reason,omitempty"`
 	Ack          bool                         `json:"ack,omitempty"`
+}
+
+func (r *appendSource) expiresAt() int64 {
+	if r.Runtime.Embedded {
+		return r.Created + embeddedAppendTTL
+	}
+	return r.Created + appendSourceTTL
 }
 
 type appendStore struct {
@@ -111,7 +119,8 @@ func appendSourceID(rt codexRuntimeSource, thread, turn string) string {
 }
 
 func registerAppendSource(s Store, rt codexRuntimeSource, thread, turn string, created, now int64) (string, error) {
-	if !filepath.IsAbs(rt.Home) || !filepath.IsAbs(rt.Socket) || rt.UID != os.Geteuid() || rt.PeerPID <= 1 || rt.PeerBirth == "" || !opaqueID.MatchString(rt.Installation) || !codexRolloutUUID.MatchString(thread) || !codexRolloutUUID.MatchString(turn) || created <= 0 || created > now+1 || created+appendSourceTTL <= now {
+	validEndpoint := !rt.Embedded && filepath.IsAbs(rt.Socket) || rt.Embedded && rt.Socket == "" && strongTmuxOccupant.MatchString(rt.PeerBirth)
+	if !filepath.IsAbs(rt.Home) || !validEndpoint || rt.UID != os.Geteuid() || rt.PeerPID <= 1 || rt.PeerBirth == "" || !opaqueID.MatchString(rt.Installation) || !codexRolloutUUID.MatchString(thread) || !codexRolloutUUID.MatchString(turn) || created <= 0 || created > now+1 || created+appendSourceTTL <= now {
 		return "", errors.New("invalid_append_source")
 	}
 	db, err := loadAppendStore(s)
@@ -129,7 +138,7 @@ func registerAppendSource(s Store, rt codexRuntimeSource, thread, turn string, c
 		return "", errors.New("append_source_expired")
 	}
 	for k, r := range db.Sources {
-		if r.Created+appendSourceTTL > now || r.Decision != nil && r.ClaimedAt+appendDecisionTTL > now {
+		if r.expiresAt() > now || r.Decision != nil && r.ClaimedAt+appendDecisionTTL > now {
 			continue
 		}
 		if len(db.Retired) >= appendFenceCapacity {

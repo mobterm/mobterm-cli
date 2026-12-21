@@ -29,7 +29,7 @@ func readCapabilities(s Store) (map[string]any, error) {
 		"v":              1, "version": version, "commit": commit, "operations": workspaceOperations,
 		"server_time": time.Now().Unix(), "execution_backends": []string{},
 		"quick_command_result_protocols": []int{1},
-		"agent_session_protocols":        []int{1},
+		"agent_session_protocols":        []int{1, 2},
 		"uninstall_retirement_protocols": []int{1}, "uninstall_partial_protocols": []int{1}, "uninstall_cancel_protocols": []int{1}, "uninstall_protocols": []int{1},
 		"runtime_persistent_service_protocols": []int{1},
 		"runtime_supervision_backend":          runtimeSupervisionBackend(context.Background()),

@@ -107,7 +107,7 @@ func runtimeBindingCommitted(ctx context.Context, s Store, key string, r runtime
 				break
 			}
 			check, cancel := context.WithTimeout(ctx, 5*time.Second)
-			grant, err := readRuntimeCloudGrant(check, api, r, pairID, false)
+			grant, err := readRuntimeCloudGrant(check, api, r, pairID, "")
 			cancel()
 			if err == nil && grant.GrantGeneration == g.Generation && slices.Equal(grant.Capabilities, g.Capabilities) && current() {
 				return true

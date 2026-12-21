@@ -30,7 +30,7 @@ func installationStatus(id string) map[string]any {
 	r["runtime_persistent_service_protocols"] = []int{1}
 	r["support_policy"] = agentSupportPolicy
 	r["remote_access_protocols"] = []int{1}
-	r["agent_session_protocols"] = []int{1}
+	r["agent_session_protocols"] = []int{1, 2}
 	r["approval_receipt_protocols"] = []int{1}
 	addInstallGeneration(r)
 	return r

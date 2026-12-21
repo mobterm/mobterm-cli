@@ -6,7 +6,7 @@ its own original source, grant, host mode and native schema.
 
 | Agent | Structured interactions | Ordinary reply to the current source |
 | --- | --- | --- |
-| Codex | Native permission hooks and async follow-up questions | Verified shared daemon and original thread, via reply v2. Embedded sessions lack a reconnectable endpoint. |
+| Codex | Native permission hooks and async follow-up questions | Original thread and verified shared daemon or embedded foreground TUI via [reply v2](reply-v2.md). |
 | Claude Code | Classic Hooks for permissions, questions and forms | Loaded interactive Mod and verified completed prompt |
 | OpenCode V2 | TUI plugin permission and session Form APIs | Current root session, execution and location |
 | Pi | Optional extension-owned tool gate | Idle extension in the verified session and settled run |
@@ -217,6 +217,9 @@ The [fixed samples](compatibility.md#notification-version-policy-and-fixed-sampl
 were exercised on Darwin x86_64 in disposable homes with a loopback model.
 Codex 0.179.0 ran its shared daemon with two terminal sessions, a verified
 thread append, queue limits, a cold resume and an interrupted append.
+With `--no-daemon`, Codex 0.171.0 in tmux and 0.179.0 in both a plain shell
+and Herdr 0.9.5 consumed a signed reply in the original TUI. Repeating the decision returned
+the same queue receipt. Only the current completion could close the TUI.
 Claude Code 2.1.353, OpenCode 2.6.6 and Pi 1.10.0 processed follow-ups in
 both original and restored native sessions. The checks observed the exact
 messages in the synthetic conversation. Pi still reported unknown delivery.

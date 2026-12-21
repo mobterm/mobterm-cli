@@ -1,8 +1,9 @@
 # Remote Runtime business wire v1
 
 This optional transport uses an outbound WSS connector for paired management,
-notification, native Agent, workspace directory and existing job operations. Trusted SSH remains
-available. A running process, a paired device or a presence grant alone never
+notifications, native Agent actions, [managed conversations](agent-session-v2.md),
+workspace directories and existing jobs. Trusted SSH remains available.
+A running process, a paired device or a presence grant alone never
 authorizes business requests. The cloud routes authenticated ciphertext; native
 authorization, source verification and final execution stay on the host.
 
@@ -39,6 +40,7 @@ lists each capability, operation and relay admission pool.
 
 | Capability | Allowed operations | Domain |
 | --- | --- | --- |
+| [`agent.session/v1`](agent-session-v2.md) | `inspect`, `send`, `status` | `agent-session/1` |
 | `agent.reply/v1` | `inspect`, `send`, `status` | `business/1` |
 | `agent.append/v2` | `inspect`, `send`, `status` | `business/1` |
 | `agent.interaction/v1` | `inspect`, `send`, `status` | `agent-interaction/1` |

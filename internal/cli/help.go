@@ -75,8 +75,10 @@ var helpGroups = []helpGroup{
 		{name: "capabilities", summary: "Report supported protocols and operations.", usage: "--json", example: "capabilities --json"},
 		framedHelp("setup", "Pair this installation using the App's setup frame."),
 		{name: "agent-session", summary: "Manage Agent sessions over trusted SSH.", children: []helpTopic{
-			framedHelp("start", "Launch an interactive Agent in its own tmux session."),
-			framedHelp("close", "Request termination of a verified foreground Agent."),
+			framedHelp("start", "Start an Agent conversation or a legacy interactive session."),
+			framedHelp("reply", "Continue a managed conversation at the expected turn."),
+			framedHelp("inspect", "Read the original managed turn and its answer."),
+			framedHelp("close", "Close a managed conversation or a verified foreground Agent."),
 			framedHelp("status", "Check the original operation without repeating it."),
 		}},
 		{name: "job", summary: "Manage Quick Command jobs.", children: []helpTopic{

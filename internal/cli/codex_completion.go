@@ -12,6 +12,7 @@ import (
 // Stored only on the paired host. This is provenance for a notification, not
 // authorization to reconnect, enqueue input, or select a terminal.
 type codexRuntimeSource struct {
+	Embedded     bool   `json:"embedded,omitempty"`
 	Transcript   string `json:"transcript_path,omitempty"`
 	Installation string `json:"installation_id"`
 	Home         string `json:"home"`
@@ -24,6 +25,20 @@ type codexRuntimeSource struct {
 func publishUnboundCodexCompletion(ctx context.Context, s Store, api API, installation string, activity Activity, targetErr error) error {
 	if activity.Reminder != "turn_completed" || !codexRolloutUUID.MatchString(activity.Session) || !codexRolloutUUID.MatchString(activity.Run) {
 		return targetErr
+	}
+	// An embedded TUI has no RPC listener. Accept only its direct notification
+	// process, with the exact root rollout still open in the foreground TUI.
+	// Never infer a plain shell from a failed tmux or Herdr verification.
+	if plainShellContext() {
+		pid := os.Getppid()
+		if process := codexTerminalProcess(ctx, pid, pid); process.valid() {
+			if !nativeForeground(ctx, pid) || codexRolloutOrigin(ctx, activity.Session, pid) != codexOriginRoot ||
+				os.Getppid() != pid || !process.alive() {
+				return targetErr
+			}
+			activity.CodexRoot, activity.codexShell = true, &process
+			return publishActivity(ctx, s, api, Locator{InstallationID: installation}, activity)
+		}
 	}
 	client, err := codexConnect(ctx)
 	if err != nil {

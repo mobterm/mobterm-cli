@@ -10,7 +10,7 @@ CLI's advertised capabilities.
 | Read or apply a Pair remote interaction grant | `access configuration\|apply --stdin-frame --json` over trusted SSH. See [remote access v1](remote-access-v1.md). |
 | Identify the installed build | `version` prints the version, revision and platform. |
 | Inspect configuration and delivery | `status`, `doctor`, `test` and `outbox`. See [usage and diagnosis](usage.md). |
-| Start, close or check an Agent session | `agent-session start\|close\|status --stdin-frame` over trusted SSH. See [Agent sessions](agent-session-v1.md). |
+| Start, close or check an Agent session | `agent-session start\|reply\|inspect\|close\|status --stdin-frame` as SSH fallback. See [managed conversations](agent-session-v2.md) and [foreground sessions](agent-session-v1.md). |
 | Manage an Agent integration or binary | `hooks` and `upgrade`. See [installation](install.md). |
 | Inspect or recover pairings | `status` and `pairs`. See [pairing and recovery](usage.md). |
 | Implement an App command or Agent callback | Use the relevant [protocol contract](README.md#implementing-a-protocol-client) for frames, receipts and exit status. |

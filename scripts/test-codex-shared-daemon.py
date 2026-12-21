@@ -9,12 +9,14 @@ import argparse
 import atexit
 import base64
 import hashlib
+import hmac
 import json
 import os
 import queue
 import shlex
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -38,6 +40,7 @@ parser.add_argument("--herdr", type=Path)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--first-registration", action="store_true", help="Hold the first notify until the next turn reaches the local inbox")
 mode.add_argument("--no-daemon", action="store_true", help="Probe an embedded TUI with a separate stdio app-server")
+mode.add_argument("--embedded-reply", action="store_true", help="Exercise signed reply and daemon close against an embedded TUI")
 mode.add_argument("--queue-lifecycle", action="store_true", help="Probe cold resume and interruption in a disposable native app-server")
 args = parser.parse_args()
 kind = args.mux
@@ -69,6 +72,19 @@ class Capture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if args.embedded_reply:
+            if self.path == "/v1/pairs/" + pair:
+                return self.result(dict(pair_id=pair, installation_id=installation, status="active"))
+            if "interaction-capabilities" in self.path:
+                kinds = ("approval", "question", "form", "elicitation", "planApproval", "followupMessage")
+                return self.result(dict(
+                    v=1, pair_id=pair, installation_id=installation, enabled=True, capability_generation=1,
+                    interaction_protocols=[1], policy_generation=1, expires_at=int(time.time()) + 50,
+                    interactions={
+                        agent: {k: (agent == "codex" and k == "followupMessage") for k in kinds}
+                        for agent in ("claude", "codex", "pi", "opencode")
+                    },
+                ))
         self.result(
             dict(
                 v=2,
@@ -92,13 +108,26 @@ class Capture(BaseHTTPRequestHandler):
 
 
 capture = ThreadingHTTPServer(("127.0.0.1", 0), Capture)
+if args.embedded_reply:
+    # Both SSH frames and the local daemon require a verified HTTPS origin.
+    cert, key = root / "cert.pem", root / "key.pem"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1",
+        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    ], capture_output=True, check=True, timeout=15)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    capture.socket = tls.wrap_socket(capture.socket, server_side=True)
+    env.update(MOBTERM_CONFIG_DIR=str(store), SSL_CERT_FILE=str(cert), GODEBUG="x509sslcertoverrideplatform=1")
+    # The existing synthetic notifier stands in for the installed v2 Hook.
+    (store / "hooks-codex.json").write_text(json.dumps({"codex_native": "fixture"}))
 threading.Thread(target=capture.serve_forever, daemon=True).start()
 stack.callback(capture.server_close)
 stack.callback(capture.shutdown)
 installation = "I" * 32
 pair = "P" * 32
 sender = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
-origin = "http://127.0.0.1:" + str(capture.server_port)
+origin = ("https" if args.embedded_reply else "http") + "://127.0.0.1:" + str(capture.server_port)
 sk = fixture.write_pair(installation, pair, sender, origin)
 fixture.configure_notify()
 gate = None
@@ -198,6 +227,95 @@ def add(c, d, prompt):
     )["queuedSubmission"]
     assert v["clientUserMessageId"] == token and v["input"][0]["text"] == prompt
     return bool(v["id"])
+
+
+def embedded_reply(pane, first):
+    """Run the ordinary CLI entry points with a synthetic authenticated Pair."""
+    purpose = "mobterm/reply/2"
+    prk = hmac.digest(pair.encode(), base64.b64decode(sk), "sha256")
+    signing_key = hmac.digest(prk, purpose.encode() + b"\x01", "sha256")
+    target = dict(api_url=origin, installation_id=installation, pair_id=pair, agent="codex")
+
+    def event_for(record):
+        def current():
+            path = store / "runs-v2.json"
+            if not path.exists():
+                return None
+            runs = json.loads(path.read_text())
+            for run in runs.get("runs", {}).values():
+                if (run["session"], run["run"]) != ids(record):
+                    continue
+                assert run["codex_terminal"]["pid"] == record["ppid"] and "codex_runtime" not in run
+                for session, head in runs.get("visible", {}).items():
+                    if head["run_order"] == run["source_order"] and (root / (head["event"] + ".delivery")).exists():
+                        return dict(event_id=head["event"], envelope_digest=head["envelope"]), session
+            return None
+        return until(current)
+
+    def fresh():
+        return base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+
+    def prefixed(data):
+        return struct.pack("!I", len(data)) + data
+
+    def action(command, op, frame):
+        return json.loads(subprocess.check_output(
+            [cli, command, op, "--stdin-frame"], input=prefixed(json.dumps(frame).encode()), env=env, cwd=work, timeout=30,
+        ))
+
+    def reply(op, **values):
+        request = dict(target, v=2, mode="thread_append", nonce=fresh(), **values)
+        request.setdefault("expires_at", int(time.time()) + 55)
+        names = (
+            "agent enabled activation_revision policy_generation expected_revision nonce expires_at"
+            if op == "configure" else
+            "event_id envelope_digest nonce source_id lease agent action response_digest decision_id "
+            "client_message_id activation_revision policy_generation expires_at"
+        )
+        fields = [purpose, "2", request["mode"], op, origin, installation, pair]
+        for name in names.split():
+            value = request.get(name, 0 if name in ("activation_revision", "policy_generation") else "")
+            fields.append(str(value).lower() if isinstance(value, bool) else str(value))
+        signed = b"".join(prefixed(field.encode()) for field in fields)
+        request["proof"] = base64.b64encode(hmac.digest(signing_key, signed, "sha256")).decode()
+        return action("reply", op, request)
+
+    event, session = event_for(first)
+    assert reply("inspect", **event)["reason"] == "activation_required"
+    reply("configure", enabled=True, activation_revision=1, policy_generation=1, expected_revision=0)
+    offer = reply("inspect", **event)
+    assert offer["state"] == "eligible" and "thread_state" not in offer
+    text = "mobile-probe-reply"
+    decision = dict(
+        event, action="send", decision_id=fresh(), client_message_id=fresh(),
+        response_digest=hashlib.sha256(text.encode()).hexdigest(),
+        **{k: offer[k] for k in ("source_id", "lease", "policy_generation", "activation_revision")},
+    )
+    ack = reply("send", **decision, text=text, expires_at=offer["expires_at"])
+    assert ack["state"] == "queued" and ack["ack_confirmed"]
+    second = notice(text)
+    assert first["ppid"] == second["ppid"] and ids(first)[0] == ids(second)[0] and ids(first)[1] != ids(second)[1]
+    until(lambda: second["last-assistant-message"] in visible(pane))
+    latest, same = event_for(second)
+    assert same == session and latest != event
+    assert reply("status", **decision)["ack_confirmed"]
+    duplicate = reply("send", **decision, text=text)
+    assert duplicate["queue_id"] == ack["queue_id"]
+    assert len([p for p in root.glob("*.seen") if text in (json.loads(p.read_text())["input-messages"] or [])]) == 1
+    log(verified_embedded_reply=True, same_tui=True, repeated_decision_same_receipt=True)
+
+    def daemon(op):
+        fixture.cmd(cli, "daemon", op, "--origin", origin, "--json")
+
+    def close(event):
+        frame = dict(target, v=1, operation_id=str(uuid.uuid4()), source_session=session, **event)
+        return action("agent-session", "close", frame)
+
+    stack.callback(daemon, "stop")
+    daemon("start")
+    assert close(event)["error"] == "target_unverified"
+    assert close(latest)["state"] == "closed"
+    log(stale_close_refused=True, original_tui_closed=True)
 
 
 def embedded_probe(pane, first):
@@ -469,7 +587,10 @@ try:
     if args.queue_lifecycle:
         queue_lifecycle()
         sys.exit(0)
-    a, first = fixture.first_pane(no_daemon=args.no_daemon)
+    a, first = fixture.first_pane(no_daemon=args.no_daemon or args.embedded_reply)
+    if args.embedded_reply:
+        embedded_reply(a, first)
+        sys.exit(0)
     if args.first_registration:
         with gate.accept()[0] as paused:
             enter(a, "mobile-probe-next")

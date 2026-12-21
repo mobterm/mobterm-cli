@@ -274,7 +274,7 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 	p, err := replyPair(s, g.Pair.PairID)
 	grant := r.Grants[g.Pair.PairID]
 	if err != nil || p != g.Pair || grant.Generation != g.Envelope.GrantGeneration ||
-		g.Capability == runtimeUpgradeCapability && !grant.Confirmed ||
+		(g.Capability == runtimeUpgradeCapability || g.Capability == runtimeSessionCapability) && !grant.Confirmed ||
 		grant.KeyDigest != digest(p.EncryptionKey) || !slices.Contains(grant.Capabilities, g.Capability) {
 		return errors.New("runtime_capability_not_authorized")
 	}
@@ -290,7 +290,12 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		return nil
 	}
 	g.CloudChecked = time.Time{}
-	delivery := g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send"
+	purpose := ""
+	if g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send" {
+		purpose = "notification-send"
+	} else if g.Capability == runtimeSessionCapability && g.Envelope.Operation != "status" {
+		purpose = "agent-session"
+	}
 	for attempt := 0; ; attempt++ {
 		r, err := readRuntimeRecord(s, g.Key)
 		if err != nil {
@@ -300,7 +305,7 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		// time against its two seconds and retain the outer operation deadline.
 		checkedAt := time.Now()
 		check, cancel := context.WithDeadline(ctx, checkedAt.Add(runtimeGrantWindow))
-		grant, err := readRuntimeCloudGrant(check, api, r, g.Pair.PairID, delivery)
+		grant, err := readRuntimeCloudGrant(check, api, r, g.Pair.PairID, purpose)
 		cancel()
 		if err == nil {
 			if grant.RuntimeID != g.Envelope.RuntimeID || grant.InstallationID != g.Envelope.InstallationID ||
@@ -342,10 +347,10 @@ type runtimeCloudGrant struct {
 	Capabilities         []string `json:"capabilities"`
 }
 
-func readRuntimeCloudGrant(ctx context.Context, api API, r runtimeRecord, pair string, delivery bool) (runtimeCloudGrant, error) {
+func readRuntimeCloudGrant(ctx context.Context, api API, r runtimeRecord, pair, purpose string) (runtimeCloudGrant, error) {
 	url := r.APIURL + "/runtime/v1/connect/" + r.ID + "/grants/" + pair
-	if delivery {
-		url += "?purpose=notification-send"
+	if purpose != "" {
+		url += "?purpose=" + purpose
 	}
 	raw, err := runtimeCredentialRequest(ctx, api.Client, http.MethodGet, url, r.Connector, nil)
 	if err != nil {
@@ -375,6 +380,11 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 	route := runtimeBusinessRoutes[q.Capability]
 	if q.Capability == runtimeAccessCapability || q.Capability == runtimeJobCapability {
 		err := parseRuntimeAccountRequest(&q, wire.Frame, e, p)
+		return q, err
+	}
+	if q.Capability == runtimeSessionCapability {
+		frame, err := parseRuntimeSession(wire.Frame, e, p)
+		q.session = frame
 		return q, err
 	}
 	if q.Capability == runtimeSourceCapability {
@@ -591,7 +601,9 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	// arbitrary executables, or caller-selected native endpoints.
 	var result any
 	var operationErr error
-	if q.source != nil {
+	if q.session != nil {
+		result, operationErr = runRuntimeSession(requestCtx, s, api, *q.session)
+	} else if q.source != nil {
 		result, operationErr = readRuntimeSource(requestCtx, s, api, p, *q.source)
 	} else if q.event != nil {
 		result, operationErr = runRuntimeEvent(requestCtx, s, api, p, *q.event)

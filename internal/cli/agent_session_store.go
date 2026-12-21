@@ -41,7 +41,7 @@ func sessionLog(s Store, installation string) (agentSessionLog, error) {
 		return nil, invalid
 	}
 	for key, r := range log {
-		if !r.agentSessionID.valid() || r.Installation != installation || r.Operation != key || r.Created <= 0 || !bodyHashPattern.MatchString(r.Request) ||
+		if r.V != 1 || !r.agentSessionID.valid() || r.Installation != installation || r.Operation != key || r.Created <= 0 || !bodyHashPattern.MatchString(r.Request) ||
 			!interactionAgent(r.Agent) || (r.Start != "" && !runtimeBusinessUUID(r.Start)) {
 			return nil, invalid
 		}
@@ -142,18 +142,21 @@ func (srv *agentSessionService) execute(ctx context.Context, api API, op string,
 	if err != nil {
 		return q.failure(op, "pair_unavailable")
 	}
+	if q.V == 2 {
+		return srv.conversation(ctx, api, p, op, q)
+	}
 	r, claimed := srv.claim(ctx, p, op, q)
 	if !claimed {
 		return r.result(srv.runtime)
 	}
 	// Pair revocation on the API must take effect even if this host hasn't
 	// received a policy change yet. Payload and directory stay on the host.
-	if checkRemoteReplyPair(ctx, srv.store, api, p) != nil {
+	if consent, ok := verifySessionConsent(ctx, srv.store, api, p); !ok {
 		r.State, r.Error = "failed", "pair_unavailable"
 	} else if op == "start" {
-		srv.start(ctx, p, q, &r)
+		srv.start(ctx, p, q, &r, consent)
 	} else {
-		srv.close(ctx, p, q, &r)
+		srv.close(ctx, api, p, q, &r, consent)
 	}
 	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()

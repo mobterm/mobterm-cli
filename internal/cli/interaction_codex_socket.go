@@ -16,11 +16,12 @@ import (
 	"time"
 )
 
-// This deliberately small WebSocket client only speaks the version-pinned local
-// Codex protocol: masked outbound text, uncompressed final inbound text/control.
-// It opens no listener, follows no redirects and never retries a native mutation.
+// Only the local Codex protocol is supported over a verified Unix WebSocket
+// or the private stdin/stdout pipes of a short-lived app-server. Neither
+// transport opens a listener, follows redirects or retries a mutation.
 type codexRPC struct {
 	conn          *net.UnixConn
+	stdio         *codexStdio
 	reader        *bufio.Reader
 	next          int
 	peerPID       int
@@ -88,6 +89,10 @@ func (c *codexRPC) writeFrame(op byte, payload []byte) (bool, error) {
 	if len(payload) > c.limit() {
 		return false, errors.New("codex_rpc_frame_too_large")
 	}
+	if c.stdio != nil {
+		n, err := c.stdio.input.Write(append(payload, '\n'))
+		return n > 0, err
+	}
 	header := []byte{0x80 | op}
 	n := len(payload)
 	if n < 126 {
@@ -128,6 +133,14 @@ func (c *codexRPC) limit() int {
 }
 
 func (c *codexRPC) read() ([]byte, error) {
+	if c.stdio != nil {
+		line, err := c.reader.ReadSlice('\n')
+		if err != nil || len(line) > c.remainingRead {
+			return nil, errors.New("codex_rpc_read_failed")
+		}
+		c.remainingRead -= len(line)
+		return line, nil
+	}
 	for skipped := 0; skipped < 32; skipped++ {
 		var h [2]byte
 		if _, err := io.ReadFull(c.reader, h[:]); err != nil {
@@ -185,7 +198,13 @@ func (c *codexRPC) request(ctx context.Context, method string, params any) (json
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
-	_ = c.conn.SetDeadline(deadline)
+	if c.stdio != nil {
+		if c.stdio.input.SetWriteDeadline(deadline) != nil || c.stdio.output.SetReadDeadline(deadline) != nil {
+			return nil, errors.New("codex_rpc_timeout_unavailable")
+		}
+	} else {
+		_ = c.conn.SetDeadline(deadline)
+	}
 	c.next++
 	id := c.next
 	raw, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})

@@ -23,6 +23,15 @@ type sessionCloseTarget struct {
 // SessionStart removes close authority for other threads on this terminal.
 // SessionEnd removes it for the ended thread only. Keep notification history.
 func retireCodexTerminal(ctx context.Context, s Store, l Locator, thread string, ended bool) error {
+	// All plain shells share the installation-only sentinel. A lifecycle
+	// hook in one shell may invalidate only that exact TUI process.
+	var shell sessionProcess
+	if installationOnly(l) {
+		shell = codexTerminalProcess(ctx, os.Getppid(), 0)
+		if !shell.valid() {
+			return nil
+		}
+	}
 	unlock, err := s.lockActivity(ctx, true)
 	if err != nil {
 		return err
@@ -38,6 +47,7 @@ func retireCodexTerminal(ctx context.Context, s Store, l Locator, thread string,
 	changed := false
 	for k, r := range db.Runs {
 		if r.CodexTerminal != nil && r.Agent == "codex" && (r.Session == thread) == ended &&
+			(!installationOnly(l) || *r.CodexTerminal == shell) &&
 			nativeTargetIdentity("", r.Locator) == nativeTargetIdentity("", l) {
 			r.CodexTerminal = nil
 			db.Runs[k] = r
@@ -63,8 +73,14 @@ func currentSessionRun(s Store, p Pair, q agentSessionRequest) (StoredRun, deliv
 	head := db.Visible[q.Session]
 	var found StoredRun
 	for _, r := range db.Runs {
+		installation := r.Locator.InstallationID
+		if r.Agent == "codex" && r.CodexRuntime != nil && r.Locator == (Locator{}) {
+			// Shared notifications carry the installation on the native
+			// source. This identifies the refusal, never a process to signal.
+			installation = r.CodexRuntime.Installation
+		}
 		if r.SourceOrder != head.RunOrder || r.Agent != q.Agent || r.LogicalSession == "" || r.ChildWait != nil ||
-			audienceSession(p, r.LogicalSession) != q.Session || r.Locator.InstallationID != q.Installation {
+			audienceSession(p, r.LogicalSession) != q.Session || installation != q.Installation {
 			continue
 		}
 		l := r.Locator
@@ -82,7 +98,10 @@ func currentSessionRun(s Store, p Pair, q agentSessionRequest) (StoredRun, deliv
 	}
 	// A new conversation may only have sent state updates so far.
 	for _, r := range db.Runs {
-		if r.SourceOrder > found.SourceOrder && r.ChildWait == nil && r.LogicalSession != found.LogicalSession &&
+		if r.SourceOrder <= found.SourceOrder || r.ChildWait != nil || r.LogicalSession == found.LogicalSession {
+			continue
+		}
+		if found.CodexTerminal != nil && r.CodexTerminal != nil && *found.CodexTerminal == *r.CodexTerminal ||
 			!installationOnly(found.Locator) && nativeTargetIdentity("", r.Locator) == nativeTargetIdentity("", found.Locator) {
 			return StoredRun{}, d, false
 		}
@@ -112,19 +131,31 @@ func closeTarget(s Store, p Pair, q agentSessionRequest, log agentSessionLog) (s
 	}
 	target.locator = run.Locator
 	if q.Agent == "codex" {
-		if !run.CodexRoot || run.CodexTerminal == nil || run.CodexRuntime != nil || !codexRolloutUUID.MatchString(run.Session) || run.Locator.OccupantID == "" {
+		if !run.CodexRoot || run.CodexTerminal == nil || run.CodexRuntime != nil || !codexRolloutUUID.MatchString(run.Session) ||
+			run.Locator.OccupantID == "" && !installationOnly(run.Locator) {
 			return target, false
 		}
 		target.process, target.codexThread = *run.CodexTerminal, run.Session
 	} else {
-		if installationOnly(run.Locator) && d.Reply != nil && d.Reply.Agent == q.Agent {
-			r, err := readReply(s, d.Reply.SourceID)
-			if err != nil || r.Agent != q.Agent || r.NativeStorage == "" || r.LogicalSession != run.LogicalSession ||
-				r.Locator != run.Locator || r.Cursor != d.Reply.Cursor || replyCursorReason(s, r) != "" ||
-				replySourceID(replyScope(q.Installation, run.LogicalSession), run.Run, run.Instance, r.Cursor, r.ParentBirth) != d.Reply.SourceID {
+		if installationOnly(run.Locator) {
+			if d.Reply == nil || d.Reply.Agent != q.Agent {
 				return target, false
 			}
-			d.Navigation = &navigationOwner{Agent: r.Agent, PID: r.ParentPID, Birth: r.ParentBirth, Storage: r.NativeStorage}
+			d.Navigation = run.ShellOwner
+			if d.Navigation == nil {
+				// Older observations only retained the foreground identity in
+				// the original native reply registration.
+				r, err := readReply(s, d.Reply.SourceID)
+				if err != nil || r.Agent != q.Agent || r.LogicalSession != run.LogicalSession || r.Locator != run.Locator || r.Cursor != d.Reply.Cursor {
+					return target, false
+				}
+				d.Navigation = &navigationOwner{Agent: r.Agent, PID: r.ParentPID, Birth: r.ParentBirth, Storage: r.NativeStorage}
+			}
+			cursor := replyRecord{LogicalSession: run.LogicalSession, Locator: run.Locator, Cursor: d.Reply.Cursor}
+			if replyCursorReason(s, cursor) != "" || replySourceID(replyScope(q.Installation, run.LogicalSession),
+				run.Run, run.Instance, d.Reply.Cursor, d.Navigation.Birth) != d.Reply.SourceID {
+				return target, false
+			}
 		}
 		owner, err := navigationCandidate(s, p, d)
 		if err != nil || d.Navigation == nil || owner != *d.Navigation || owner.Agent != q.Agent || owner.Storage == "" {
@@ -149,13 +180,16 @@ func (t sessionCloseTarget) verify(ctx context.Context, s Store, p Pair, q agent
 			return true
 		}
 	}
-	if approvalTarget(ctx, s, t.locator) != nil {
+	if !installationOnly(t.locator) && approvalTarget(ctx, s, t.locator) != nil {
 		return false
 	}
 	if t.codexThread != "" {
 		known, tui := codexProcessRole(ctx, t.process.PID)
 		if !known || !tui || codexRolloutOrigin(ctx, t.codexThread, t.process.PID) != codexOriginRoot {
 			return false
+		}
+		if installationOnly(t.locator) {
+			return true
 		}
 		var panePID int
 		var err error
@@ -176,10 +210,10 @@ func (t sessionCloseTarget) verify(ctx context.Context, s Store, p Pair, q agent
 		host, e2 := unix.Getsid(t.process.PID)
 		return e1 == nil && e2 == nil && pane == host
 	}
-	return true
+	return !installationOnly(t.locator)
 }
 
-func (srv *agentSessionService) close(ctx context.Context, p Pair, q agentSessionRequest, r *agentSessionRecord) {
+func (srv *agentSessionService) close(ctx context.Context, api API, p Pair, q agentSessionRequest, r *agentSessionRecord, consent sessionConsent) {
 	s := srv.store
 	r.State, r.Error = "failed", "target_unverified"
 	unlock, err := s.lock(ctx)
@@ -189,6 +223,11 @@ func (srv *agentSessionService) close(ctx context.Context, p Pair, q agentSessio
 	}
 	log, err := sessionLog(s, q.Installation)
 	t, ok := closeTarget(s, p, q, log)
+	if err == nil && !ok && q.Agent == "codex" && q.Event != "" && q.Start == "" {
+		if run, _, current := currentSessionRun(s, p, q); current && run.CodexRuntime != nil {
+			r.Error = "shared_codex"
+		}
+	}
 	unlock()
 	if err != nil || !ok {
 		return
@@ -203,7 +242,7 @@ func (srv *agentSessionService) close(ctx context.Context, p Pair, q agentSessio
 		return
 	}
 	defer proc.Release()
-	if !t.verify(ctx, s, p, q) {
+	if !t.verify(ctx, s, p, q) || refreshRuntimeBusinessGrant(ctx, s, api) != nil {
 		return
 	}
 	unlock, err = s.lock(ctx)
@@ -218,7 +257,7 @@ func (srv *agentSessionService) close(ctx context.Context, p Pair, q agentSessio
 	}()
 	log, err = sessionLog(s, q.Installation)
 	current, ok := closeTarget(s, p, q, log)
-	if err != nil || !ok || current != t || !srv.authorized(ctx, q, p) || log[q.Operation].Request != r.Request || !nativeForeground(ctx, proc.Pid) {
+	if err != nil || !ok || current != t || !srv.authorized(ctx, q, p) || !consent.current(srv.store, p) || log[q.Operation].Request != r.Request || !nativeForeground(ctx, proc.Pid) {
 		return
 	}
 	for _, prior := range log {

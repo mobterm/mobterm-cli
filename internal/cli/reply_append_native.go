@@ -32,21 +32,32 @@ func (source codexRuntimeSource) checkOwner(ctx context.Context) error {
 	return nil
 }
 
-func openAppendNative(ctx context.Context, source codexRuntimeSource, thread string, sending bool) (*codexRPC, string, error) {
-	if !codexRolloutUUID.MatchString(thread) {
+func openAppendNative(ctx context.Context, s Store, p Pair, f replyFrame, r *appendSource, sending bool) (*codexRPC, string, error) {
+	if !codexRolloutUUID.MatchString(r.Thread) {
 		return nil, "", errors.New("codex_thread_identity_unverified")
 	}
-	client, err := dialCodex(ctx, source.Home, &source)
+	var client *codexRPC
+	var err error
+	if r.Runtime.Embedded {
+		client, err = dialEmbeddedAppend(ctx, s, p, f, r)
+	} else {
+		client, err = dialCodex(ctx, r.Runtime.Home, &r.Runtime)
+	}
 	if err != nil {
 		return nil, "", err
 	}
-	state, err := client.appendThreadState(ctx, thread, sending)
+	state, err := client.appendThreadState(ctx, r.Thread, sending)
 	if err == nil {
-		err = client.checkRuntimeOwner(ctx, source)
+		err = client.checkAppendOwner(ctx, s, p, r.Runtime)
 	}
 	if err != nil {
-		client.conn.Close()
+		client.close()
 		return nil, "", err
+	}
+	// The independent helper has no loaded thread. Publishing its own
+	// notLoaded value would ask the user to reopen an already running TUI.
+	if client.stdio != nil && state == "notLoaded" {
+		state = ""
 	}
 	return client, state, nil
 }
@@ -58,19 +69,28 @@ func (c *codexRPC) appendThreadState(ctx context.Context, thread string, sending
 	}
 	var read struct {
 		Thread struct {
-			ID                   string
-			ThreadSource         string
-			Originator           string
-			ParentThreadID       json.RawMessage
-			Ephemeral            *bool
-			CanAcceptDirectInput *bool
-			Status               struct{ Type string }
+			Path, SessionID, Source string
+			ID                      string
+			ThreadSource            string
+			Originator              string
+			ParentThreadID          json.RawMessage
+			Ephemeral               *bool
+			CanAcceptDirectInput    *bool
+			Status                  struct{ Type string }
 		}
 	}
 	t := &read.Thread
 	if json.Unmarshal(result, &read) != nil || t.ID != thread || t.ThreadSource != "user" ||
 		t.Originator != "codex-tui" || string(t.ParentThreadID) != "null" || t.Ephemeral == nil || *t.Ephemeral {
 		return "", errors.New("codex_thread_identity_unverified")
+	}
+	if c.stdio != nil {
+		// Only the original TUI may own this session. The temporary reader
+		// should see persisted metadata with no loaded session of its own.
+		if t.Status.Type != "notLoaded" || t.SessionID != thread || t.Source != "cli" || !filepath.IsAbs(t.Path) {
+			return "", errEmbeddedSource
+		}
+		c.stdio.path = t.Path
 	}
 	switch t.Status.Type {
 	case "notLoaded", "idle", "active":
@@ -90,13 +110,24 @@ func (c *codexRPC) appendThreadState(ctx context.Context, thread string, sending
 	}
 	state := t.Status.Type
 	if state == "idle" || state == "notLoaded" {
-		raw, e := c.request(ctx, "thread/turns/list", map[string]any{"threadId": thread, "itemsView": "notLoaded", "sortDirection": "desc", "limit": 1})
-		var turns struct{ Data []struct{ Status string } }
-		if e == nil && json.Unmarshal(raw, &turns) == nil && len(turns.Data) == 1 && turns.Data[0].Status == "interrupted" {
+		latest := c.appendLatestTurn(ctx, thread)
+		if c.stdio != nil && sending && !c.stdio.matchesTurn(latest) {
+			return "", errEmbeddedSource
+		}
+		if latest.Status == "interrupted" {
 			state = "interrupted"
 		}
 	}
 	return state, nil
+}
+
+func (c *codexRPC) appendLatestTurn(ctx context.Context, thread string) codexLatestTurn {
+	raw, err := c.request(ctx, "thread/turns/list", map[string]any{"threadId": thread, "itemsView": "notLoaded", "sortDirection": "desc", "limit": 1})
+	var turns struct{ Data []codexLatestTurn }
+	if err != nil || json.Unmarshal(raw, &turns) != nil || len(turns.Data) != 1 {
+		return codexLatestTurn{}
+	}
+	return turns.Data[0]
 }
 
 // Only messages verified against the upstream pre-enqueue paths are definitive.

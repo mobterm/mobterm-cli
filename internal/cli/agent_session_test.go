@@ -109,8 +109,9 @@ func TestAgentSessionRuntime(t *testing.T) {
 	if r := call("start", mismatch); r.Error != "operation_conflict" {
 		t.Fatal(r)
 	}
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
-		if _, err := os.Stat(filepath.Join(dir, "launched")); err == nil {
+	// The shell creates this file before printf writes the argument.
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); {
+		if info, err := os.Stat(filepath.Join(dir, "launched")); err == nil && info.Size() != 0 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -155,6 +156,51 @@ func TestAgentSessionRuntime(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(s.Dir, agentSessionsFile)); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("receipt permissions")
+	}
+}
+
+func TestAgentSessionSharedCodexRefusesCloseAndKeepsAppend(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("unprivileged runtime only")
+	}
+	fx := newReplyFixture(t)
+	p := fx.pairs[0]
+	ctx := t.Context()
+	srv := agentSessionService{ctx: ctx, store: fx.s, runtime: businessRuntimeFixture(t, fx, []string{runtimeSessionCapability})}
+	source := codexRuntimeSource{Installation: p.InstallationID, Home: t.TempDir(), Socket: "/fixture/socket",
+		UID: os.Geteuid(), PeerPID: 22, PeerBirth: "birth"}
+	now := time.Now().Unix()
+	a := Activity{Agent: "codex", Session: appendThreadFixture, Run: appendTurnFixture, Instance: digest("incarnation"),
+		Occurrence: digest("occurrence"), State: "turn_completed", Reminder: "turn_completed", CodexRoot: true,
+		CodexRuntime: &source, appendCreated: &now}
+	if _, _, _, err := applyActivity(ctx, fx.s, Locator{}, a); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := loadRuns(fx.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := digest(p.PairID + "\x00" + a.Occurrence)
+	intent, err := encodeRunIntent(ctx, fx.s, key, runs.Intents[key], RunCapabilities{CapabilityGeneration: 1}, p)
+	if err != nil || intent.AppendSource == "" {
+		t.Fatal("missing append target", err)
+	}
+	d, err := enqueueRunReminder(ctx, fx.s, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := agentSessionRequest{agentSessionID: agentSessionID{1, p.APIURL, p.InstallationID, p.PairID, newRuntimeUUID()},
+		Agent: "codex", Event: d.EventID, Envelope: envelopeBodyDigest(*intent.Envelope), Session: d.VisibleSession}
+	if got := srv.execute(ctx, fx.api, "close", q); got.State != "failed" || got.Error != "shared_codex" {
+		t.Fatal(got.State, got.Error)
+	}
+	db, err := loadAppendStore(fx.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := replyFrame{bodyIdentity: bodyIdentity{2, p.APIURL, p.InstallationID, p.PairID, q.Event, q.Envelope, randomID()}, Mode: appendMode, Agent: "codex"}
+	if _, saved := db.source(f); saved == nil || saved.Runtime != source || saved.Thread != a.Session || saved.Turn != a.Run {
+		t.Fatal("refusal changed the original thread or append target")
 	}
 }
 

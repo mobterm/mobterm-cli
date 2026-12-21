@@ -100,6 +100,7 @@ type PendingRequest struct {
 }
 
 type Activity struct {
+	codexShell     *sessionProcess
 	appendCreated  *int64
 	storageID      string
 	legacySession  string
@@ -130,6 +131,7 @@ type Activity struct {
 	retainedRequestState string
 }
 type StoredRun struct {
+	ShellOwner       *navigationOwner                    `json:"shell_owner,omitempty"`
 	CodexTerminal    *sessionProcess                     `json:"codex_terminal,omitempty"`
 	RuntimeSnapshots map[string][]runtimeSnapshotBinding `json:"runtime_snapshots,omitempty"`
 	InstanceKey      string                              `json:"instance_key,omitempty"`
@@ -421,12 +423,16 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		r.ChildWait = a.ChildWait
 	}
 	r.CodexRoot = r.CodexRoot || a.CodexRoot
-	// Only a terminal-bound root notify comes directly from the original
-	// interactive process. Never retain a shared Codex server as a close target.
-	if a.Agent == "codex" && a.CodexRoot && a.Reminder == "turn_completed" && l.OccupantID != "" {
-		pid := os.Getppid()
-		if birth, e := processIdentity(pid); e == nil {
-			r.CodexTerminal = &sessionProcess{pid, birth}
+	// Only a root notify from an interactive process can create a close
+	// target. The shared app-server owns many unrelated conversations.
+	if a.Agent == "codex" && a.CodexRoot && a.Reminder == "turn_completed" && a.CodexRuntime == nil {
+		if l.OccupantID != "" {
+			pid := os.Getppid()
+			if birth, e := processIdentity(pid); e == nil {
+				r.CodexTerminal = &sessionProcess{pid, birth}
+			}
+		} else if installationOnly(l) && a.codexShell != nil && a.codexShell.PID == os.Getppid() && a.codexShell.alive() {
+			r.CodexTerminal = a.codexShell
 		}
 	}
 	if a.CodexRuntime != nil {
@@ -546,6 +552,11 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		db.ReplyHeads[replyTarget] = head
 	}
 	navigation := noticeNavigationOwner(a, l)
+	if installationOnly(l) {
+		// Keep the original host even if this Pair has no reply activation.
+		// An installation-only event must never become navigable.
+		r.ShellOwner, navigation = navigation, nil
+	}
 	parentBirth := ""
 	if a.Reminder == "turn_completed" && a.Agent != "codex" {
 		parentBirth, _ = processIdentity(replyParent(a.Agent))
@@ -558,6 +569,8 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 	if a.appendCreated != nil && *a.appendCreated > 0 && a.CodexRuntime != nil && a.CodexRoot && a.Reminder == "turn_completed" {
 		// Notification delivery remains independent of optional append storage.
 		appendSource, _ = registerAppendSource(s, *a.CodexRuntime, a.Session, a.Run, *a.appendCreated, now)
+	} else if r.CodexTerminal != nil && a.CodexRuntime == nil && a.CodexRoot && a.Reminder == "turn_completed" {
+		appendSource = registerEmbeddedAppend(s, installation, *r.CodexTerminal, a, now)
 	}
 	for pid, pair := range pairs {
 		if pair.Status != "active" || pair.InstallationID != installation {
@@ -663,7 +676,7 @@ func payloadForRun(r StoredRun, stream string) RunPayload {
 		}
 	}
 	p := RunPayload{Summary: r.Summary, V: 2, Locator: r.Locator, Agent: r.Agent, SessionID: r.Session, RunID: r.Run, StreamID: stream, Revision: r.Revision, State: r.State, OccurredAt: r.Updated, Tools: tools, Approval: r.Approval, Interaction: r.Interaction, ActiveToolCount: active}
-	if installationOnly(r.Locator) && nativeCompletionAgent(r.Agent) {
+	if installationOnly(r.Locator) && (nativeCompletionAgent(r.Agent) || r.Agent == "codex" && r.CodexRoot) {
 		p.InstallationID, p.Locator = r.Locator.InstallationID, Locator{}
 	}
 	if r.CodexRuntime != nil && r.Locator == (Locator{}) {

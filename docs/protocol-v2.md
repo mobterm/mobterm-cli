@@ -31,7 +31,11 @@ The encrypted run contains `installation_id`, a Pair-scoped `source` and
 `state:turn_completed`. The outer kind is `turn_completed` or a policy-reduced
 `state`. It carries no locator, approval or interaction. The host retains
 the local storage identity, input cursor and [reply proof](reply-v1.md).
-Codex shared-daemon completions retain their existing v2 negotiation.
+Codex completions use the existing v2 inbox negotiation. Both a verified
+shared daemon and an embedded foreground Codex TUI in a plain shell can
+produce this representation. The latter must hold its exact root rollout.
+Neither case requires a new decoder. The [reply v2](reply-v2.md) checks are
+independent of notification delivery.
 
 ### Shared-daemon Codex questions
 

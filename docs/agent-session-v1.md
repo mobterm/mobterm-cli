@@ -1,15 +1,15 @@
-# Agent sessions over trusted SSH v1
+# Foreground and legacy Agent sessions v1
 
-The App uses a dedicated, host-verified non-PTY exec under the Agent user's
-account. `capabilities --json` and `status --installation-json --read-only`
-advertise `agent_session_protocols: [1]`. The CLI also checks the actual
-running daemon. A newly installed CLI may require a daemon restart.
+Use [managed conversations v2](agent-session-v2.md) for new App chats.
+An explicitly granted encrypted relay accepts v1 close and status. The
+trusted SSH fallback uses a dedicated non-PTY exec under the Agent account.
+Discovery advertises `agent_session_protocols:[1,2]`. Older installations
+can advertise v1 alone. Interactive v1 launch remains available over SSH.
 
 Every command uses an active Pair in the original configuration and installation.
 Start and close also check that Pair with the service. A compatible daemon must
 already be running for that account and API origin. Explicit stops remain in
-effect. There is no network listener, relay capability or new notification
-permission for these operations.
+effect. The relay uses the existing outbound connector and a confirmed session grant.
 
 ## Requests
 
@@ -87,29 +87,26 @@ environment. It launches an interactive TUI in a new private tmux server
 with an independent socket and no user tmux configuration. The working
 directory is passed as process context. There is no client-supplied shell
 script, prompt, executable path, flag or input injection. Codex uses
-`--no-daemon` for a verifiable terminal source. Enter its first message
-and further input in the terminal. Other supported Agents can also use
-[ordinary replies](reply-v1.md) once their adapters have produced a new
-eligible completion. Starting an Agent leaves its trust prompts and existing
-permissions intact.
+`--no-daemon` for a verifiable terminal source. These legacy launches
+require initial input in the terminal. After an eligible completion the
+App can use [ordinary replies](reply-v1.md) or [thread append](reply-v2.md).
 
 A managed close verifies the original launch receipt, process birth and
 pane occupant. Supplying source fields adds the same conversation checks
 as a user-launched close. The host checks the bound event and latest visible
 source, retained run and live foreground owner. Claude Code, Pi and OpenCode
 must prove the original native session and physical storage with a fresh
-challenge. A shell session without a pane also requires a matching native
-reply record. A resumed session in a new process cannot take over a previous
+challenge. A shell session without a pane needs the original retained foreground
+owner and reply cursor or, on older installations, the matching native reply record. A resumed session in a new process cannot take over a previous
 close request.
 
 For Codex, the client must confirm **ending the interactive process** and
 warn that this also affects a thread just opened in the same terminal.
 An empty `/new` view may leave the previous rollout open until the next
-prompt and emit no observable thread change. A terminal-bound Codex completion
+prompt and emit no observable thread change. A Codex completion from an independent TUI, including a plain shell,
 must have recorded the interactive process, which must still hold the matching
 root rollout file. A different observed thread, a session-end callback or
-a shared app-server invalidates that target. A shared app-server cannot be
-closed from a reminder.
+a shared app-server invalidates that target. A verified shared app-server returns `shared_codex` without closing or archiving any thread.
 
 The host sends SIGTERM to the verified foreground process only. It never
 kills a shell workspace, process group or shared Agent server and never

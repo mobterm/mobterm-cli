@@ -14,8 +14,7 @@ import (
 	"unicode"
 )
 
-// This operation requires a trusted SSH exec and the matching local daemon.
-// It is deliberately absent from the relay's capabilities and dispatch table.
+// Both transports terminate in the same account daemon and operation journal.
 type agentSessionID struct {
 	V            int    `json:"v"`
 	Origin       string `json:"api_url"`
@@ -32,6 +31,8 @@ type agentSessionRequest struct {
 	Event     string `json:"event_id,omitempty"`
 	Envelope  string `json:"envelope_digest,omitempty"`
 	Session   string `json:"source_session,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Previous  string `json:"previous_turn_id,omitempty"`
 }
 
 type agentSessionReceipt struct {
@@ -42,10 +43,12 @@ type agentSessionReceipt struct {
 	Start     string   `json:"start_id,omitempty"`
 	Directory string   `json:"directory,omitempty"`
 	Locator   *Locator `json:"locator,omitempty"`
+	Answer    string   `json:"answer,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
 }
 
 func (id agentSessionID) valid() bool {
-	return id.V == 1 && validRuntimeOrigin(id.Origin) && opaqueID.MatchString(id.Installation) &&
+	return (id.V == 1 || id.V == 2) && validRuntimeOrigin(id.Origin) && opaqueID.MatchString(id.Installation) &&
 		opaqueID.MatchString(id.Pair) && runtimeBusinessUUID(id.Operation)
 }
 
@@ -64,6 +67,12 @@ func sessionDirectoryValid(path string) bool {
 
 func (q agentSessionRequest) valid(op string) bool {
 	if !q.agentSessionID.valid() {
+		return false
+	}
+	if q.V == 2 {
+		return q.validConversation(op)
+	}
+	if q.Text != "" || q.Previous != "" {
 		return false
 	}
 	if op == "status" {
@@ -86,7 +95,7 @@ func (q agentSessionRequest) valid(op string) bool {
 
 func (id agentSessionID) failure(op, reason string) agentSessionReceipt {
 	state := "failed"
-	if op == "status" || reason == "outcome_unknown" {
+	if op == "status" || op == "inspect" || reason == "outcome_unknown" {
 		state = "unknown"
 	}
 	return agentSessionReceipt{agentSessionID: id, State: state, Error: reason}
@@ -94,7 +103,17 @@ func (id agentSessionID) failure(op, reason string) agentSessionReceipt {
 
 // The two-byte negotiation is separate from the legacy passive and read-only
 // status greetings. Never submit a frame to a daemon that did not acknowledge.
-const agentSessionGreeting = 2
+const (
+	agentSessionGreeting byte = 2
+	conversationGreeting byte = 3
+)
+
+func (q agentSessionRequest) greeting() byte {
+	if q.V == 2 {
+		return conversationGreeting
+	}
+	return agentSessionGreeting
+}
 
 type agentSessionIPC struct {
 	Operation string              `json:"operation"`
@@ -109,16 +128,7 @@ func agentSessionCommand(ctx context.Context, s Store, op string, in io.Reader) 
 	}
 	// All wire fields are nonempty when supplied. In particular, explicit
 	// null or empty source fields must never downgrade a close to start-only.
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return q.failure(op, "invalid_request"), nil
-	}
-	for _, v := range fields {
-		if string(v) == "null" || string(v) == `""` {
-			return q.failure(op, "invalid_request"), nil
-		}
-	}
-	if !q.valid(op) {
+	if !validSessionFields(raw) || !q.valid(op) {
 		return q.failure(op, "invalid_request"), nil
 	}
 	key := digest(q.Origin)
@@ -139,11 +149,11 @@ func agentSessionCommand(ctx context.Context, s Store, op string, in io.Reader) 
 		return q.failure(op, "runtime_unavailable"), nil
 	}
 	c.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err = c.Write([]byte{agentSessionGreeting}); err != nil {
+	if _, err = c.Write([]byte{q.greeting()}); err != nil {
 		return q.failure(op, "runtime_unavailable"), nil
 	}
 	var ok [1]byte
-	if _, err = io.ReadFull(c, ok[:]); err != nil || ok[0] != agentSessionGreeting {
+	if _, err = io.ReadFull(c, ok[:]); err != nil || ok[0] != q.greeting() {
 		return q.failure(op, "runtime_upgrade_required"), nil
 	}
 	if ctx.Err() != nil || !sameQuickProcess(pid, live.Birth) || !runtimeProcessImage(ctx, pid, r.Executable) {
@@ -156,9 +166,9 @@ func agentSessionCommand(ctx context.Context, s Store, op string, in io.Reader) 
 	if _, err = c.Write(interactionFrameBytes(agentSessionIPC{op, q})); err != nil || c.CloseWrite() != nil {
 		return unknown, nil
 	}
-	reply, err := io.ReadAll(io.LimitReader(c, maxFrame+1))
+	reply, err := io.ReadAll(io.LimitReader(c, sessionReceiptLimit+1))
 	var result agentSessionReceipt
-	if err != nil || len(reply) > maxFrame || interactionJSON(reply, &result) != nil || result.agentSessionID != q.agentSessionID {
+	if err != nil || len(reply) > sessionReceiptLimit || interactionJSON(reply, &result) != nil || result.agentSessionID != q.agentSessionID {
 		return unknown, nil
 	}
 	return result, nil
@@ -170,6 +180,7 @@ type agentSessionService struct {
 	runtime runtimeRecord
 	slots   chan struct{}
 	jobs    sync.WaitGroup
+	turns   sync.Map // operation ID -> sessionProcess, until its final receipt is durable
 }
 
 func (srv *agentSessionService) drain() <-chan struct{} {
@@ -180,7 +191,7 @@ func (srv *agentSessionService) drain() <-chan struct{} {
 
 // Runtime liveness checks, control and shutdown remain independent of slow
 // pair lookups or native session challenges.
-func (srv *agentSessionService) accept(c *net.UnixConn, pid int) {
+func (srv *agentSessionService) accept(c *net.UnixConn, pid int, greeting byte) {
 	select {
 	case srv.slots <- struct{}{}:
 	default:
@@ -198,11 +209,11 @@ func (srv *agentSessionService) accept(c *net.UnixConn, pid int) {
 		if !runtimeProcessImage(ctx, pid, srv.runtime.Executable) {
 			return
 		}
-		if _, err := c.Write([]byte{agentSessionGreeting}); err != nil {
+		if _, err := c.Write([]byte{greeting}); err != nil {
 			return
 		}
 		var frame agentSessionIPC
-		if readStrictFrame(ctx, c, &frame, maxFrame+1024) != nil || !frame.Request.valid(frame.Operation) {
+		if readStrictFrame(ctx, c, &frame, 6*maxFrame+1024) != nil || frame.Request.greeting() != greeting || !frame.Request.valid(frame.Operation) {
 			return
 		}
 		api, release := newOwnedAPI()
@@ -214,7 +225,7 @@ func (srv *agentSessionService) accept(c *net.UnixConn, pid int) {
 }
 
 func (srv *agentSessionService) authorized(ctx context.Context, q agentSessionRequest, p Pair) bool {
-	if ctx.Err() != nil || os.Geteuid() == 0 || checkUninstallFence(srv.store) != nil {
+	if ctx.Err() != nil || os.Geteuid() == 0 || runtimeBusinessClaim(ctx, srv.store) != nil {
 		return false
 	}
 	r, err := readRuntimeRecord(srv.store, digest(q.Origin))
@@ -225,4 +236,33 @@ func (srv *agentSessionService) authorized(ctx context.Context, q agentSessionRe
 	current, err := replyPair(srv.store, q.Pair)
 	return err == nil && current == p && current.SetupPacket.validate() == nil &&
 		current.InstallationID == q.Installation && strings.TrimSuffix(current.APIURL, "/") == q.Origin
+}
+
+// The Runtime capability and SSH trust are transport authorities. Neither
+// overrides an explicit disable on a migrated Pair. Keep the local snapshot
+// through the final dispatch lock, including a concurrent policy migration.
+type sessionConsent struct {
+	local   localAccess
+	expires int64
+}
+
+func verifySessionConsent(ctx context.Context, s Store, api API, p Pair) (sessionConsent, bool) {
+	policies, err := readAccess(s)
+	if err != nil || checkRemoteReplyPair(ctx, s, api, p) != nil {
+		return sessionConsent{}, false
+	}
+	policy, unified := policies[p.PairID]
+	if !unified {
+		return sessionConsent{}, true
+	}
+	if !policy.grants(p, p.PairID, p.InstallationID) {
+		return sessionConsent{}, false
+	}
+	head, err := accessCloudGrant(ctx, s, api, p, accessFrame{Operation: policy.Operation, Generation: &policy.Generation, PiGate: &policy.PiGate})
+	return sessionConsent{policy, head.expires}, err == nil && head.notifications
+}
+
+func (c sessionConsent) current(s Store, p Pair) bool {
+	policies, err := readAccess(s)
+	return err == nil && policies[p.PairID] == c.local && (c.expires == 0 || c.expires > time.Now().Unix())
 }

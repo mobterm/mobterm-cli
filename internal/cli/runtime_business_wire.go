@@ -20,6 +20,7 @@ import (
 const runtimeBusinessLimit = 256 << 10
 const runtimeBusinessInnerLimit = 128 << 10
 
+const runtimeSessionCapability = "agent.session/v1"
 const runtimeSourceCapability = "notification.source/v1"
 const runtimeInteractionCapability = "agent.interaction/v1"
 const runtimeInteractionV2 = "agent.interaction/v2"
@@ -43,6 +44,7 @@ type runtimeBusinessRoute struct {
 
 var nativeOperations = []string{"inspect", "send", "status"}
 var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
+	runtimeSessionCapability:     {1, "agent-session", nativeOperations, nil},
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
 	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel"}, nil},
 	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
@@ -89,6 +91,7 @@ type runtimeBusinessEnvelope struct {
 }
 
 type runtimeBusinessRequest struct {
+	session       *agentSessionIPC
 	access        *accessFrame
 	jobLookup     *runtimeJobLookup
 	source        *runtimeSourceFrame

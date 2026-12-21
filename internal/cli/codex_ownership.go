@@ -71,6 +71,12 @@ func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
 // A close request also requires the verified terminal process to still hold
 // this exact rollout. Reuse the bounded metadata scan, never a caller's path.
 func codexRolloutOrigin(ctx context.Context, thread string, owner int) codexOrigin {
+	return inspectCodexRollout(ctx, thread, owner, "")
+}
+
+// The embedded queue reader must identify the same open rollout as the
+// original terminal. Its path is compared against our scan and never opened.
+func inspectCodexRollout(ctx context.Context, thread string, owner int, expectedPath string) codexOrigin {
 	if thread == "" || len(thread) > 256 || strings.ContainsAny(thread, "/\\\x00") {
 		return codexOriginUnknown
 	}
@@ -176,6 +182,9 @@ func codexRolloutOrigin(ctx context.Context, thread string, owner int) codexOrig
 					}
 					if owner != 0 {
 						rolloutPath, rolloutInfo = filepath.Join(path, name), info
+						if expectedPath != "" && (archived || rolloutPath != expectedPath) {
+							failed = true
+						}
 					}
 					found, identity := parseCodexMetadata(line, thread)
 					if found == codexOriginUnknown || fingerprint != "" && (identity != fingerprint || found != origin) {

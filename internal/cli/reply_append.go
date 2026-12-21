@@ -120,7 +120,7 @@ func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f r
 		return result, nil
 	}
 	result.SourceID = id
-	result.OpportunityExpires = r.Created + appendSourceTTL
+	result.OpportunityExpires = r.expiresAt()
 	if r.Decision != nil || op == "status" {
 		if err = checkRemoteReplyPair(ctx, s, api, p); err != nil {
 			return result, err
@@ -149,16 +149,19 @@ func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f r
 	if _, why := appendAllowed(s, p, grant); why != "" {
 		return appendUnavailable(result, op, f, why), nil
 	}
-	client, threadState, err := openAppendNative(ctx, r.Runtime, r.Thread, true)
+	client, threadState, err := openAppendNative(ctx, s, p, f, r, true)
 	if err != nil {
 		return appendUnavailable(result, op, f, safeCode(err.Error())), nil
 	}
-	defer client.conn.Close()
+	defer client.close()
 	result.ThreadState = threadState
 	if op == "send" {
 		grant, err = interactionCapabilities(ctx, s, api, p)
 		if err != nil {
 			return result, err
+		}
+		if h := client.stdio; h != nil && (!h.target.verify(ctx, s, p, h.request) || !h.matchesTurn(client.appendLatestTurn(ctx, r.Thread))) {
+			return appendUnavailable(result, op, f, "codex_thread_identity_unverified"), nil
 		}
 	}
 	if err = refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
@@ -173,7 +176,7 @@ func appendCommand(ctx context.Context, s Store, api API, p Pair, op string, f r
 		unlock()
 		return result, err
 	}
-	if err = client.checkRuntimeOwner(ctx, r.Runtime); err != nil {
+	if err = client.checkAppendOwner(ctx, s, p, r.Runtime); err != nil {
 		unlock()
 		return appendUnavailable(result, op, f, "codex_daemon_owner_changed"), nil
 	}
@@ -209,7 +212,7 @@ func prepareAppend(ctx context.Context, s Store, p Pair, op string, f replyFrame
 	}
 	now := time.Now().Unix()
 	result.Generation, result.ActivationRevision = g.PolicyGeneration, a.Revision
-	expires := min(g.ExpiresAt, f.Expires, r.Created+appendSourceTTL)
+	expires := min(g.ExpiresAt, f.Expires, r.expiresAt())
 	if expires <= now {
 		return appendUnavailable(result, op, f, "opportunity_expired"), false, nil
 	}
@@ -256,9 +259,9 @@ func appendStatus(ctx context.Context, s Store, p Pair, r *appendSource, f reply
 		return appendReceipt(result, r, f, "status")
 	}
 	state, qid := "", ""
-	client, threadState, err := openAppendNative(ctx, r.Runtime, r.Thread, false)
+	client, threadState, err := openAppendNative(ctx, s, p, f, r, false)
 	if err == nil {
-		defer client.conn.Close()
+		defer client.close()
 		result.ThreadState = threadState
 		state, qid = client.appendEvidence(ctx, r.Thread, f.ClientID, r.QueueID, f.ResponseDigest)
 	}

@@ -37,7 +37,7 @@ func sessionDirectory(path string) (string, bool) {
 // argv mode (at least two words) and pass the directory only as the process
 // cwd. Verify tmux didn't fall back to HOME or / if the directory vanished.
 // The shell fragment is fixed. No user text enters the command or format.
-func (srv *agentSessionService) start(ctx context.Context, p Pair, q agentSessionRequest, r *agentSessionRecord) {
+func (srv *agentSessionService) start(ctx context.Context, p Pair, q agentSessionRequest, r *agentSessionRecord, consent sessionConsent) {
 	r.State, r.Error = "failed", "directory_unavailable"
 	dir, ok := sessionDirectory(q.Directory)
 	if !ok {
@@ -79,7 +79,7 @@ func (srv *agentSessionService) start(ctx context.Context, p Pair, q agentSessio
 		r.Error = "storage_unavailable"
 		return
 	}
-	if !srv.authorized(ctx, q, p) {
+	if !srv.authorized(ctx, q, p) || !consent.current(srv.store, p) {
 		unlock()
 		r.Error = "runtime_unavailable"
 		return

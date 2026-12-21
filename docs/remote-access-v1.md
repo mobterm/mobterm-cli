@@ -7,7 +7,7 @@ capabilities and Runtime enrollment each have their own authority.
 
 | Standard capability IDs | Conditions |
 | --- | --- |
-| `codex.approval`, `codex.async-question`, `codex.append` | Original native approval or verified shared daemon/thread. Synchronous questions remain in the terminal. |
+| `codex.approval`, `codex.async-question`, `codex.append` | Original native approval or verified shared daemon/thread. Append also supports a verified embedded TUI on its original queue. Synchronous questions remain in the terminal. |
 | `claude.approval`, `claude.question`, `claude.elicitation`, `claude.reply` | Classic Hook, supported form schema or current completed source with loaded Mod. |
 | `opencode.approval`, `opencode.form`, `opencode.reply` | Verified request, session and host. Deny additionally requires its complete affected scope. |
 | `pi.reply` | Verified settled run and loaded extension. |

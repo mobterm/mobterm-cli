@@ -24,11 +24,14 @@ python3 tests/install_test.py
 
 ## Agent session lifecycle
 
-Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestAgentSession' -count=1`.
+Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(AgentSession|Conversation)' -count=1`.
 The fixture uses a private installation, temporary HOME, a loopback TLS
 service, real tmux servers and synthetic Agent processes. It checks explicit
 Runtime stops, working directories, replay, daemon restart, native target
-changes and preservation of the user's shell.
+changes and preservation of the user's shell. Managed turn tests cover
+provider output, exact continuation, competing replies, recovery and a
+close while the child is running. See the [isolated native conversation
+checks](agent-conversation-validation.md) for local model fixtures.
 
 ## Original job and interaction history recovery
 
@@ -355,10 +358,17 @@ python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$C
 python3 scripts/test-codex-shared-daemon.py shell --cli ./mobterm-cli --codex "$CODEX_BINARY"
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --first-registration
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --no-daemon
+python3 scripts/test-codex-shared-daemon.py shell --cli ./mobterm-cli --codex "$CODEX_BINARY" --embedded-reply
+python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --embedded-reply
 python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$CODEX_BINARY" --queue-lifecycle
 ```
 
 For Herdr, replace `tmux` with `herdr` and pass `--herdr "$HERDR_BINARY"`.
+The `--embedded-reply` check needs OpenSSL with `req -addext` support.
+It starts a loopback HTTPS relay and isolated MobTerm daemon, verifies
+explicit consent, submits a signed follow-up to the original TUI, checks
+the duplicate receipt and closes the TUI using the current notification.
+The previous notification must fail to close it.
 For native replies, run [the Claude test](../scripts/test-claude-native-reply.py)
 or [the Pi/OpenCode test](../scripts/test-plugin-native-reply.py) using the
 invocation in each script and a supported native executable. Run each test

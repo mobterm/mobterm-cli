@@ -123,8 +123,12 @@ func testLiveAgentHost(t *testing.T, agent, binary, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A real Claude idle_prompt follows Stop after the native idle timer.
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	// The shell close also waits for the second Claude idle_prompt.
+	budget := 150 * time.Second
+	if agent == "claude" && shell {
+		budget += 75 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	s := Store{filepath.Join(root, "store")}
 	id, err := s.installation()
@@ -500,7 +504,22 @@ data: [DONE]
 		time.Sleep(100 * time.Millisecond)
 	}
 	check(ctx.Err())
-	tmux("kill-pane", "-t", newPane)
+	if shell {
+		// Only the second completion may close this original foreground TUI.
+		var latest Envelope
+		for latest.EventID == "" || latest.EventID == envelope.EventID {
+			select {
+			case latest = <-events:
+			case <-recoverDelivery.C:
+				flushDue("turn_completed")
+			case <-ctx.Done():
+				t.Fatal("missing completion after native reply")
+			}
+		}
+		verifyLiveShellClose(t, ctx, s, api, p, agent, envelope, latest)
+	} else {
+		tmux("kill-pane", "-t", newPane)
+	}
 	decision.Expires = time.Now().Unix() + 30
 	status, err := replyRequest(ctx, s, api, p, "status", decision)
 	check(err)
@@ -508,6 +527,35 @@ data: [DONE]
 	check(err)
 	if status.State != wantReceipt || status.Decision != decision.DecisionID || durable.Frame == nil || durable.Frame.Text != "" || durable.Frame.DecisionID != decision.DecisionID {
 		t.Fatal("original decision did not remain queryable without its body after native exit")
+	}
+}
+
+func verifyLiveShellClose(t *testing.T, ctx context.Context, s Store, api API, p Pair, agent string, old, latest Envelope) {
+	t.Helper()
+	if _, err := manageRuntime(ctx, s, "status", runtimeRequest{V: 1, APIURL: p.APIURL, InstallationID: p.InstallationID}, false); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := readRuntimeRecord(s, digest(p.APIURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := agentSessionService{store: s, runtime: runtime}
+	closeRequest := func(event Envelope) agentSessionRequest {
+		source := summaryPlaintext(t, p, event)["source"].(map[string]any)
+		return agentSessionRequest{agentSessionID: agentSessionID{1, p.APIURL, p.InstallationID, p.PairID, newRuntimeUUID()},
+			Agent: agent, Event: event.EventID, Envelope: envelopeBodyDigest(event), Session: source["session"].(string)}
+	}
+	if r := srv.execute(ctx, api, "close", closeRequest(old)); r.State != "failed" || r.Error != "target_unverified" {
+		t.Fatal("superseded close", r.State, r.Error)
+	}
+	current := closeRequest(latest)
+	result := srv.execute(ctx, api, "close", current)
+	for until := time.Now().Add(10 * time.Second); result.State == "closing" && time.Now().Before(until); {
+		time.Sleep(150 * time.Millisecond)
+		result = srv.execute(ctx, api, "status", agentSessionRequest{agentSessionID: current.agentSessionID})
+	}
+	if result.State != "closed" {
+		t.Fatal("native shell close", result.State, result.Error)
 	}
 }
 

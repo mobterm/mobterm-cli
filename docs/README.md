@@ -26,7 +26,7 @@ interactions and replies negotiate their versions independently.
 | Discover workspaces | [SSH discovery](workspace-discovery.md) and [encrypted directory pages](runtime-business-v1.md#workspace-directory) |
 | Configure remote interactions for one Pair | [Remote access v1](remote-access-v1.md) |
 | Answer a native request | [Interaction wire v1](interaction-v1.md) and [Runtime interaction v1/v2 grants](runtime-business-v1.md#notification-source-and-human-decisions) |
-| Start, inspect or close an Agent session | [Agent sessions over trusted SSH v1](agent-session-v1.md) |
+| Start, inspect or close an Agent session | [Managed conversations v2](agent-session-v2.md) and [foreground or legacy sessions v1](agent-session-v1.md) |
 | Reply to a running Agent or append to a verified Codex thread | [Ordinary replies v1](reply-v1.md) and [Codex thread append v2](reply-v2.md) |
 | Authenticate optional runtime presence | [Presence v1](runtime-presence-v1.md) and [local lifecycle](cli-reference.md#local-remote-runtime-management) |
 | Check which operations a Pair can relay | [Business wire v1 and capability table](runtime-business-v1.md#capabilities-and-operations) |

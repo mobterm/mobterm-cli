@@ -25,7 +25,8 @@ type navigationOwner struct {
 }
 
 func noticeNavigationOwner(a Activity, l Locator) *navigationOwner {
-	if a.Reminder == "" || l.OccupantID == "" || a.ChildWait != nil || a.NativeStorage != "" && a.storageID == "" {
+	shell := installationOnly(l) && a.Reminder == "turn_completed" && a.storageID != ""
+	if a.Reminder == "" || l.OccupantID == "" && !shell || a.ChildWait != nil || a.NativeStorage != "" && a.storageID == "" {
 		return nil
 	}
 	switch a.Agent {
@@ -82,6 +83,13 @@ func navigationForeground(ctx context.Context, pid int) bool {
 // job without being its leader. This check conveys no navigation authority.
 func nativeForeground(ctx context.Context, pid int) bool {
 	return pid > 1 && foregroundGroup(ctx, pid) != ""
+}
+
+func challengeForeground(ctx context.Context, pid int, unbound bool) bool {
+	if unbound {
+		return nativeForeground(ctx, pid)
+	}
+	return navigationForeground(ctx, pid)
 }
 
 func foregroundGroup(ctx context.Context, pid int) string {
@@ -210,7 +218,7 @@ func observeNavigation(ctx context.Context, s Store, op string, in io.Reader) (a
 		err = s.writeJSON(navigationObservationFile, navigationObservation{ch.Nonce, f.Agent, logical, birth, target, storage})
 	} else {
 		var observation navigationObservation
-		if navigationRead(s, navigationObservationFile, &observation) != nil || observation.Nonce != ch.Nonce || observation.Agent != f.Agent || observation.Birth != birth || observation.Logical != logical || observation.Storage != storage || !navigationForeground(ctx, pid) {
+		if navigationRead(s, navigationObservationFile, &observation) != nil || observation.Nonce != ch.Nonce || observation.Agent != f.Agent || observation.Birth != birth || observation.Logical != logical || observation.Storage != storage || !challengeForeground(ctx, pid, ch.Unbound) {
 			return nil, errNavigationBinding
 		}
 		err = s.writeJSON(navigationConfirmedFile, ch.Nonce)
@@ -248,7 +256,7 @@ func confirmNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until 
 	if err != nil {
 		return Locator{}, err
 	}
-	if birth, err := processIdentity(owner.PID); err != nil || birth != owner.Birth || !navigationForeground(ctx, owner.PID) {
+	if birth, err := processIdentity(owner.PID); err != nil || birth != owner.Birth || !challengeForeground(ctx, owner.PID, unbound) {
 		return Locator{}, errNavigationBinding
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -294,7 +302,7 @@ func confirmNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until 
 			if err != nil || e != nil || birth != owner.Birth || ch.Until <= time.Now().Unix() || observation.Nonce != nonce || observation.Agent != owner.Agent || observation.Birth != birth ||
 				audienceSession(p, observation.Logical) != d.VisibleSession || observation.Locator.InstallationID != p.InstallationID ||
 				(!unbound && observation.Locator.validate() != nil || unbound && !installationOnly(observation.Locator)) ||
-				(owner.Storage == "" && nativeTargetIdentity("", observation.Locator) != owner.Target || owner.Storage != "" && observation.Storage != owner.Storage) || !navigationForeground(ctx, owner.PID) {
+				(owner.Storage == "" && nativeTargetIdentity("", observation.Locator) != owner.Target || owner.Storage != "" && observation.Storage != owner.Storage) || !challengeForeground(ctx, owner.PID, unbound) {
 				return Locator{}, errNavigationBinding
 			}
 			if current, e := navigationCandidate(s, p, d); e != nil || current != owner {

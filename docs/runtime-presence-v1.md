@@ -11,8 +11,9 @@ compatible daemon starts, its business capabilities are unknown and the CLI
 refuses additional business grants. A stopped scope advertises the installed
 CLI's next-start capabilities. Matching version strings do not establish support.
 
-The [SSH Agent session protocol](agent-session-v1.md) uses a separate local
-greeting (byte 2). It does not change presence messages or relay grants.
+The [Agent session SSH fallback](agent-session-v2.md) uses local greeting
+byte 3 for managed conversations and byte 2 for v1. An independent
+`agent.session/v1` grant enables encrypted relay operations.
 
 ## Confirming enrollment
 

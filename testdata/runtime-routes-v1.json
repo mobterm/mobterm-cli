@@ -3,6 +3,7 @@
   "agent.interaction/v1": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.interaction/v2": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.reply/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "agent.session/v1": {"inspect": "query", "send": "mutation", "status": "query"},
   "management.access/v1": {"inspect": "query", "restrict": "mutation"},
   "management.doctor/v1": {"inspect": "query", "send": "mutation", "status": "query"},
   "management.integrations/v1": {"inspect": "query", "send": "mutation", "status": "query"},

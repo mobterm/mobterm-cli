@@ -79,13 +79,12 @@ different private directory.
 
 ### Start or close an Agent session
 
-On a compatible App and CLI, open Agent sessions, choose a paired host and
-Agent, and select an existing directory. Use `~` for your account home.
-The daemon needs tmux 3.2 or newer and the Agent executable on its PATH.
-Open the returned terminal to handle project trust, login and the first
-message. Use the existing Agent integration and notification preferences
-to receive later turns. Codex starts with `--no-daemon` in this flow and
-accepts input at the terminal.
+Open Agent sessions, choose a paired server, Agent and existing project
+directory, and enter your first message. The configured CLI runs on the
+server. Continue and close the chat in the App. Authorize encrypted
+session management on the Pair to prefer the relay. SSH remains available
+when the route is unavailable before submission. See the
+[managed conversation contract](agent-session-v2.md) for provider limits.
 
 Close requests may interrupt work. For a user-launched Agent, MobTerm
 needs recent notification evidence and the original live native process.
@@ -151,8 +150,8 @@ increase unread counts. Abnormal-end reminders are opt-in.
   verified default Codex shared daemon, a completion can reach the inbox
   without an identified pane. Appending to the original thread requires
   reply protocol 2 and a verified queue. The App synchronizes the cloud
-  follow-up grant and local append activation. Embedded `codex --no-daemon` is an
-  optional pane-owned mode without this append capability. See
+  follow-up grant and local append activation. An independent `codex --no-daemon` TUI can also consume an append after
+  verification of its original foreground process, thread and native storage. See
   [Codex terminal ownership](compatibility.md#codex-terminal-ownership)
   and [conversation append](reply-v2.md).
 

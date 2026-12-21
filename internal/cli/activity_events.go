@@ -477,6 +477,9 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		// A TUI can resume another thread without a prompt, completion or
 		// change of PID. This hook can retire a binding, never grant one.
 		if id, e := s.existingInstallation(); e == nil {
+			if plainShellContext() {
+				return nil, retireCodexTerminal(ctx, s, Locator{InstallationID: id}, input.SessionID, input.HookEventName == "SessionEnd")
+			}
 			if l, e := captureHookTarget(ctx, id, source, true); e == nil {
 				return nil, retireCodexTerminal(ctx, s, l, input.SessionID, input.HookEventName == "SessionEnd")
 			}
@@ -506,6 +509,9 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 	}
 	if err != nil && source == "codex" && input.Type == "agent-turn-complete" && input.AgentID == "" {
 		return nil, publishUnboundCodexCompletion(ctx, s, api, id, a, err)
+	}
+	if err != nil && source == "codex" && input.HookEventName == "UserPromptSubmit" && input.AgentID == "" && plainShellContext() {
+		return nil, retireCodexTerminal(ctx, s, Locator{InstallationID: id}, input.SessionID, false)
 	}
 	if err != nil && source == "codex" && input.AgentID == "" &&
 		(input.ToolName == "request_user_input" || input.ToolName == "request_user_input_async") &&

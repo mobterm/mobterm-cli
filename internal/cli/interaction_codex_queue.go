@@ -225,6 +225,11 @@ func dialCodex(ctx context.Context, home string, source *codexRuntimeSource) (*c
 	client.socket = physical
 	client.peerPID = pid
 	client.peerBirth = birth
+	return client.initialize(ctx, source)
+}
+
+func (client *codexRPC) initialize(ctx context.Context, source *codexRuntimeSource) (*codexRPC, error) {
+	fail := func(e error) (*codexRPC, error) { client.close(); return nil, e }
 	result, err := client.request(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "mobterm-interaction", "title": "MobTerm interaction", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true, "mcpServerOpenaiFormElicitation": false}})
 	if err != nil {
 		return fail(err)

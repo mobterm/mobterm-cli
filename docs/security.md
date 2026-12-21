@@ -364,12 +364,12 @@ An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
-[Agent session management](agent-session-v1.md) requires an explicit trusted
-SSH operation and its own local IPC negotiation with the same executable.
-Start and close verify the active Pair and original account at the host.
-The relay cannot request either action. The daemon starts an interactive
-Agent in a private tmux server. A close request targets a verified process
-and leaves its native session history on disk.
+[Managed conversations](agent-session-v2.md) use a separate, explicitly
+confirmed encrypted relay grant. The SSH fallback requires authenticated
+local IPC. The host verifies the Pair, policy, workspace and current turn,
+owns the launch arguments and passes the message through stdin. Legacy
+interactive launches still use private tmux. [Foreground close](agent-session-v1.md)
+requires the verified original process and never stops a shared Agent server.
 
 On Linux with systemd, local installation first checks for user boot
 startup under the existing linger policy. A positive check requires a

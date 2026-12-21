@@ -18,9 +18,13 @@ func installationOnly(l Locator) bool {
 	return opaqueID.MatchString(l.InstallationID) && l == (Locator{InstallationID: l.InstallationID})
 }
 
+func plainShellContext() bool {
+	return os.Getenv("TMUX") == "" && os.Getenv("TMUX_PANE") == "" &&
+		os.Getenv("HERDR_PANE_ID") == "" && os.Getenv("HERDR_SOCKET_PATH") == "" && os.Getenv("HERDR_SESSION") == ""
+}
+
 func captureNativeContext(ctx context.Context, id, agent string) (Locator, error) {
-	if !nativeCompletionAgent(agent) || os.Getenv("TMUX") != "" || os.Getenv("TMUX_PANE") != "" ||
-		os.Getenv("HERDR_PANE_ID") != "" || os.Getenv("HERDR_SOCKET_PATH") != "" || os.Getenv("HERDR_SESSION") != "" {
+	if !nativeCompletionAgent(agent) || !plainShellContext() {
 		return captureTarget(ctx, id)
 	}
 	if !nativeForeground(ctx, replyParent(agent)) {

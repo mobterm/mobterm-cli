@@ -24,20 +24,27 @@ func codexExecutable(name string) bool {
 // in the foreground of the original pane. Follow a native shell only up to its
 // proven pane process; never skip a recognized server to reach another TUI.
 func codexTerminalHost(ctx context.Context, hostPID, panePID int) bool {
+	return codexTerminalProcess(ctx, hostPID, panePID).valid()
+}
+
+func codexTerminalProcess(ctx context.Context, hostPID, stopPID int) sessionProcess {
 	for depth := 0; depth < 8 && hostPID > 1; depth++ {
 		birth, err := processIdentity(hostPID)
 		if err != nil {
-			return false
+			break
 		}
 		known, terminal := codexProcessRole(ctx, hostPID)
 		if known {
 			if !terminal || !codexIsAncestor(hostPID) {
-				return false
+				break
 			}
 			current, err := processIdentity(hostPID)
-			return err == nil && current == birth
+			if err == nil && current == birth {
+				return sessionProcess{hostPID, birth}
+			}
+			break
 		}
-		if hostPID == panePID {
+		if hostPID == stopPID {
 			break
 		}
 		parent, err := codexProcessParent(hostPID)
@@ -46,7 +53,7 @@ func codexTerminalHost(ctx context.Context, hostPID, panePID int) bool {
 		}
 		hostPID = parent
 	}
-	return false
+	return sessionProcess{}
 }
 
 func codexTerminalArgs(reader io.Reader, structured bool) bool {

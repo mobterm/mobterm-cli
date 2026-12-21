@@ -82,7 +82,8 @@ an upper bound.
 
 - Codex 0.170 already exposed the shared daemon queue. [0.171's turn reconciliation](https://github.com/openai/codex/pull/61801)
   keeps a delayed terminal event from an old turn from cancelling the new turn's approval.
-  Append requires the shared daemon and a verified original thread.
+  Append requires a verified original thread and native queue. A shared
+  daemon and an embedded TUI use separate identity checks.
 - Claude 2.1.326 introduced the [Mod session identity](https://github.com/anthropics/claude-code/blob/bc1e8a88cb447f43697e848d991efed6cac2a64c/mods/types/claude-code.d.ts)
   needed to bind a reply to the transcript and original prompt. A user or
   organization may still disable loading the Mod.
@@ -307,8 +308,13 @@ Missing evidence, child threads and unaccepted async calls cannot use this path.
 This sample verifies the local integration and encrypted relay with a simulated
 push service. Actual phone presentation depends on device and system settings.
 
-For supplementary embedded operation, `codex --no-daemon` and
-`codex --no-daemon resume` retain the existing pane-owner checks. Mobterm leaves launch commands and global settings
+For embedded operation, `codex --no-daemon` and `codex --no-daemon resume`
+retain the existing pane-owner checks in tmux and Herdr. In a plain shell,
+the notify parent must be the foreground TUI with the original root rollout
+open. With explicit append access the CLI can [queue a reply](reply-v2.md)
+to the current completion. A [close request](agent-session-v1.md) checks
+the same live owner. The shared app-server has no reliable per-TUI close
+target and is never terminated for a notification. Mobterm leaves launch commands and global settings
 under the operator's control. On Codex 0.170.0, specifying a profile also
 changes daemon selection, so `-p` is a separate configuration case.
 

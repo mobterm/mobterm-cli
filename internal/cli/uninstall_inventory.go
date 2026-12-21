@@ -364,6 +364,17 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				}
 			}
 			continue
+		case name == conversationFile:
+			log, err := readConversations(s, id)
+			if err != nil {
+				return err
+			}
+			for _, r := range log {
+				if (r.State == "working" || r.State == "closing") && !r.Target.gone() || r.State == "unknown" && r.Created > time.Now().Unix()-30 {
+					p.block("outstanding_job")
+					p.ActiveJobs = append(p.ActiveJobs, r.Operation)
+				}
+			}
 		case name == agentSessionsFile:
 			log, err := sessionLog(s, id)
 			if err != nil {

@@ -376,6 +376,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	sessions := agentSessionService{ctx: runCtx, store: s, runtime: r, slots: make(chan struct{}, 4)}
+	runCtx = context.WithValue(runCtx, sessionServiceKey{}, &sessions)
 	rotationDone := make(chan struct{})
 	rotationWake := make(chan struct{}, 1)
 	go func() {
@@ -474,7 +475,9 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		cancel()
 		// This loop is the daemon's process entry. A worker that cannot drain
 		// after cancellation must not keep a stuck service alive indefinitely.
-		if !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
+		// A relay request may still be registering its native worker.
+		// Stop producers before waiting on the session WaitGroup.
+		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 		if service != "" && result == nil && ctx.Err() != nil {
@@ -538,8 +541,8 @@ func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSess
 		switch greeting[0] {
 		case 1:
 			status.Business = installedRuntimeBusiness()
-		case agentSessionGreeting:
-			sessions.accept(c, pid)
+		case agentSessionGreeting, conversationGreeting:
+			sessions.accept(c, pid, greeting[0])
 			return
 		}
 	}

@@ -4,6 +4,9 @@ The remote companion CLI for MobTerm. Install it on the host where you run
 your coding Agent to get completion notifications in the MobTerm App. When
 the CLI can verify the original terminal, you can jump back to it from your phone.
 
+- **Start a [managed chat](docs/agent-session-v2.md).** Choose a project and
+  send the first message, follow up or close the chat from the App. Enable
+  the encrypted relay for session management. Trusted SSH is the fallback.
 - **Follow an Agent session.** Receive notifications from Codex, Claude Code,
   OpenCode or Pi. The App sets up replies for supported sessions automatically.
   Native approvals and questions still require their own grants.
