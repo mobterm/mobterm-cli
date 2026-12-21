@@ -1,0 +1,334 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	workspaceGreeting   byte = 4
+	workspaceFrameLimit      = 96 << 10
+	workspaceTextLimit       = 16 << 10
+)
+
+type workspaceReceipt struct {
+	LatestID     string `json:"latest_id,omitempty"`
+	LatestDigest string `json:"latest_digest,omitempty"`
+	Delta        bool   `json:"delta,omitempty"`
+	agentSessionID
+	State        string              `json:"state"`
+	Error        string              `json:"error,omitempty"`
+	Session      *workspaceSession   `json:"session,omitempty"`
+	Sessions     []workspaceSession  `json:"sessions,omitempty"`
+	Messages     []workspaceMessage  `json:"messages,omitempty"`
+	Requests     []workspaceRequest  `json:"requests,omitempty"`
+	Next         string              `json:"next_cursor,omitempty"`
+	Providers    []workspaceProvider `json:"providers,omitempty"`
+	AttachmentID string              `json:"attachment_id,omitempty"`
+	Offset       int64               `json:"offset"`
+	Bytes        int64               `json:"bytes,omitempty"`
+	Name         string              `json:"name,omitempty"`
+	MIME         string              `json:"mime,omitempty"`
+	Data         string              `json:"data,omitempty"`
+	Project      json.RawMessage     `json:"project,omitempty"`
+}
+
+type workspaceProvider struct {
+	Agent     string   `json:"agent"`
+	Available bool     `json:"available"`
+	Version   string   `json:"version,omitempty"`
+	Models    []string `json:"models,omitempty"`
+}
+
+func (q workspaceRequestFrame) result(state, reason string) workspaceReceipt {
+	return workspaceReceipt{agentSessionID: q.agentSessionID, State: state, Error: reason}
+}
+
+func workspaceMessageID(v string) bool {
+	return bodyHashPattern.MatchString(v) || runtimeBusinessUUID(v)
+}
+
+var workspaceModelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,191}$`)
+
+func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
+	var q workspaceRequestFrame
+	var fields map[string]json.RawMessage
+	invalid := errors.New("invalid_request")
+	if len(raw) > workspaceFrameLimit || decodeQuickResultObject(raw, &q) != nil || q.V != 1 || !q.agentSessionID.valid() || json.Unmarshal(raw, &fields) != nil {
+		return q, invalid
+	}
+	for _, name := range []string{"v", "api_url", "installation_id", "pair_id", "operation_id"} {
+		delete(fields, name)
+	}
+	if op == "status" {
+		if len(fields) != 0 {
+			return q, invalid
+		}
+		return q, nil
+	}
+	delete(fields, "action")
+	if q.Limit < 0 || q.Limit > 100 || q.Offset < 0 || q.Offset > workspaceFileLimit || len(q.Cursor) > 256 ||
+		q.Model != "" && !workspaceModelName.MatchString(q.Model) || len(q.Text) > workspaceTextLimit || cleanTerminalText(q.Text) != q.Text ||
+		q.Agent != "" && !interactionAgent(q.Agent) || q.Directory != "" && !sessionDirectoryValid(q.Directory) || len(q.Attachments) > 4 {
+		return q, invalid
+	}
+	for _, id := range q.Attachments {
+		if !runtimeBusinessUUID(id) {
+			return q, invalid
+		}
+	}
+	required := "send"
+	session, turn := true, false
+	var keys []string
+	switch q.Action {
+	case "list", "history":
+		required, session = "inspect", q.Action == "history"
+		keys = []string{"limit", "cursor"}
+		if q.Action == "list" {
+			if len(q.Query) > 512 || cleanTerminalText(q.Query) != q.Query {
+				return q, invalid
+			}
+			keys = append(keys, "query")
+		} else if _, present := fields["after_id"]; present || q.AfterDigest != "" {
+			if q.Cursor != "" || !workspaceMessageID(q.AfterID) || !bodyHashPattern.MatchString(q.AfterDigest) {
+				return q, invalid
+			}
+			keys = append(keys, "after_id", "after_digest")
+		}
+	case "providers":
+		required, session = "inspect", false
+	case "resolve":
+		required, session = "inspect", false
+		keys = []string{"agent", "notification_session"}
+		if q.Agent == "" || !bodyHashPattern.MatchString(q.NotificationSession) {
+			return q, invalid
+		}
+	case "attachment":
+		required = "inspect"
+		if !bodyHashPattern.MatchString(q.AttachmentID) {
+			return q, invalid
+		}
+		keys = []string{"attachment_id", "offset"}
+	case "project", "search", "file", "diff", "preview", "service", "worktree":
+		if q.Action != "worktree" {
+			required = "inspect"
+		}
+		session = q.Action != "project" || q.SessionID != ""
+		if len(q.Project) > 0 && q.Project[0] != '{' {
+			return q, invalid
+		}
+		keys = []string{"project"}
+	case "create", "fork", "handoff", "reply", "resume", "queue":
+		turn, session = true, q.Action != "create"
+		keys = []string{"text", "attachments", "model"}
+		if q.Action == "create" || q.Action == "fork" || q.Action == "handoff" {
+			if q.Agent == "" && q.Action != "fork" || q.Action == "create" && q.Directory == "" {
+				return q, invalid
+			}
+			keys = append(keys, "directory", "agent")
+			if q.Action != "create" {
+				if _, present := fields["through_message_id"]; present && !workspaceMessageID(q.Through) {
+					return q, invalid
+				}
+				keys = append(keys, "through_message_id")
+			}
+		}
+	case "respond":
+		if q.RequestID == "" || len(q.RequestID) > 512 || q.Decision == "" || len(q.Decision) > 64 {
+			return q, invalid
+		}
+		keys = []string{"request_id", "decision", "answers"}
+	case "interrupt", "close":
+	case "rename":
+		if strings.TrimSpace(q.Title) == "" || len(q.Title) > 512 || cleanTerminalText(q.Title) != q.Title {
+			return q, invalid
+		}
+		keys = []string{"title"}
+	case "pin", "mute", "read", "archive":
+		if q.Enabled == nil {
+			return q, invalid
+		}
+		keys = []string{"enabled"}
+	case "upload":
+		session = false
+		if !runtimeBusinessUUID(q.AttachmentID) || q.Bytes < 1 || q.Bytes > workspaceFileLimit || q.Data == "" || q.Name == "" || q.MIME == "" {
+			return q, invalid
+		}
+		keys = []string{"attachment_id", "bytes", "name", "mime", "offset", "data"}
+	default:
+		return q, invalid
+	}
+	if op != required || turn && strings.TrimSpace(q.Text) == "" {
+		return q, invalid
+	}
+	if session {
+		if !bodyHashPattern.MatchString(q.SessionID) {
+			return q, invalid
+		}
+		keys = append(keys, "session_id", "revision")
+		if op == "send" && !bodyHashPattern.MatchString(q.Revision) {
+			return q, invalid
+		}
+	}
+	for key, v := range fields {
+		if !slices.Contains(keys, key) || string(v) == "null" {
+			return q, invalid
+		}
+	}
+	return q, nil
+}
+
+// A verified SSH command only forwards a bounded frame to the identical
+// daemon. The local call still needs a confirmed workspace enrollment.
+type workspaceIPC struct {
+	Operation string          `json:"operation"`
+	Request   json.RawMessage `json:"request"`
+}
+
+func agentWorkspaceCommand(ctx context.Context, s Store, op string, in io.Reader) (workspaceReceipt, error) {
+	var raw json.RawMessage
+	if readStrictFrame(ctx, in, &raw, workspaceFrameLimit) != nil {
+		return workspaceReceipt{}, errors.New("invalid_request")
+	}
+	q, err := parseAgentWorkspace(raw, op)
+	if err != nil {
+		return workspaceReceipt{}, err
+	}
+	c, reason := dialAgentService(ctx, s, q.agentSessionID, workspaceGreeting)
+	if reason != "" {
+		return q.result("failed", reason), nil
+	}
+	defer c.Close()
+	if _, err = c.Write(interactionFrameBytes(workspaceIPC{op, raw})); err == nil && c.CloseWrite() == nil {
+		b, e := io.ReadAll(io.LimitReader(c, workspaceFrameLimit+1))
+		var out workspaceReceipt
+		if e == nil && len(b) <= workspaceFrameLimit && interactionJSON(b, &out) == nil && out.agentSessionID == q.agentSessionID {
+			return out, nil
+		}
+	}
+	return q.result("unknown", "outcome_unknown"), nil
+}
+
+func (srv *agentSessionService) serveWorkspace(ctx context.Context, c *net.UnixConn) {
+	var ipc workspaceIPC
+	if readStrictFrame(ctx, c, &ipc, 6*workspaceFrameLimit+1024) != nil {
+		return
+	}
+	q, err := parseAgentWorkspace(ipc.Request, ipc.Operation)
+	if err != nil {
+		return
+	}
+	api, done := newOwnedAPI()
+	defer done()
+	ctx = context.WithValue(ctx, sessionServiceKey{}, srv)
+	out, err := runAgentWorkspace(ctx, srv.store, api, ipc.Operation, q)
+	if err != nil {
+		out = q.result("failed", safeCode(err.Error()))
+	}
+	c.SetWriteDeadline(time.Now().Add(time.Second))
+	_ = json.NewEncoder(c).Encode(out)
+}
+
+// The local gate captures the same installation, grant, stop and credential
+// generations as WSS. A queued turn revalidates that original generation.
+func (srv *agentSessionService) localWorkspaceGate(ctx context.Context, q workspaceRequestFrame, op string) (context.Context, error) {
+	r, e := readRuntimeRecord(srv.store, digest(q.Origin))
+	p, err := replyPair(srv.store, q.Pair)
+	if e != nil || err != nil || r.ID != srv.runtime.ID || r.Epoch != srv.runtime.Epoch || r.Installation != q.Installation || r.APIURL != q.Origin || p.InstallationID != q.Installation || strings.TrimSuffix(p.APIURL, "/") != q.Origin {
+		return ctx, errors.New("pair_unavailable")
+	}
+	gate := &runtimeBusinessGate{Key: digest(q.Origin), Pair: p, TrustedLocal: true, Capability: runtimeAgentWorkspace,
+		Envelope: runtimeBusinessEnvelope{RuntimeID: r.ID, InstallationID: q.Installation, PairID: q.Pair, RunEpoch: r.Epoch, GrantGeneration: r.Grants[q.Pair].Generation, StopGeneration: r.Generation, CredentialGeneration: r.CredentialGeneration, Capability: runtimeAgentWorkspace, Operation: op, Deadline: time.Now().Unix() + 30}}
+	return context.WithValue(ctx, runtimeBusinessContextKey{}, gate), nil
+}
+
+func (srv *agentSessionService) workspaceAllowed(ctx context.Context, q workspaceRequestFrame) bool {
+	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	if !ok || os.Geteuid() == 0 || srv.ctx.Err() != nil || g.Capability != runtimeAgentWorkspace || q.Pair != g.Pair.PairID ||
+		q.Installation != srv.runtime.Installation || q.Origin != srv.runtime.APIURL || g.Envelope.RunEpoch != srv.runtime.Epoch ||
+		runtimeBusinessLocalCheck(ctx, srv.store) != nil || checkUninstallFence(srv.store) != nil {
+		return false
+	}
+	access, err := readAccess(srv.store)
+	row, exists := access[q.Pair]
+	return err == nil && (!exists || row.grants(g.Pair, q.Pair, q.Installation))
+}
+
+func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q workspaceRequestFrame) (workspaceReceipt, error) {
+	srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService)
+	if !ok || srv.store.Dir != s.Dir {
+		return workspaceReceipt{}, errors.New("runtime_unavailable")
+	}
+	if ctx.Value(runtimeBusinessContextKey{}) == nil {
+		var err error
+		if ctx, err = srv.localWorkspaceGate(ctx, q, op); err != nil {
+			return workspaceReceipt{}, err
+		}
+	}
+	if !srv.workspaceAllowed(ctx, q) {
+		return workspaceReceipt{}, errors.New("runtime_capability_not_authorized")
+	}
+	if err := refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
+		return workspaceReceipt{}, err
+	}
+	ctx = withWorkspaceAPI(ctx, api)
+	var out workspaceReceipt
+	if op == "inspect" {
+		if q.Action == "list" || q.Action == "history" {
+			g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+			g.watchDigest = watchWorkspaceSessions(ctx, s, g.Key)
+		}
+		out = srv.inspectWorkspace(ctx, q)
+	} else {
+		out = srv.changeWorkspace(ctx, op, q)
+	}
+	if !srv.workspaceAllowed(ctx, q) {
+		return q.result("unknown", "authorization_changed"), nil
+	}
+	if op == "inspect" && (q.Action == "list" || q.Action == "history") && out.State == "completed" {
+		noteWorkspaceObserver(s, ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).Pair)
+	}
+	if raw, e := json.Marshal(out); e != nil || len(raw) > workspaceFrameLimit-1 {
+		return q.result("unknown", "result_too_large"), nil
+	}
+	return out, nil
+}
+
+// Provider version checks, history reads and queue probes may outlast the
+// original grant window. Recheck the captured Pair and runtime generations
+// at the last point before native submission. Provider-only local probes have
+// no runtime envelope and do not acquire an authorization through this helper.
+func workspaceBeforeNative(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	original, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	if !ok {
+		return nil
+	}
+	srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService)
+	api, hasAPI := ctx.Value(workspaceAPIKey{}).(API)
+	denied := errors.New("authorization_changed")
+	if !ok || !hasAPI || original.Capability != runtimeAgentWorkspace || original.Envelope.Operation != "send" {
+		return denied
+	}
+	g := *original
+	ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
+	q := workspaceRequestFrame{agentSessionID: agentSessionID{V: 1, Origin: srv.runtime.APIURL, Installation: g.Pair.InstallationID, Pair: g.Pair.PairID}}
+	if !srv.workspaceAllowed(ctx, q) || !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(ctx, srv.store, api) != nil ||
+		runtimeBusinessClaim(ctx, srv.store) != nil || !srv.workspaceAllowed(ctx, q) {
+		return denied
+	}
+	if agent, ok := ctx.Value(workspaceReplyAgent{}).(string); ok && !workspaceReplyAllowed(srv.store, g.Pair, agent) {
+		return denied
+	}
+	return nil
+}

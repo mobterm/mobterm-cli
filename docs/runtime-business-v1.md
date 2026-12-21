@@ -40,6 +40,7 @@ lists each capability, operation and relay admission pool.
 
 | Capability | Allowed operations | Domain |
 | --- | --- | --- |
+| [`agent.workspace/v1`](agent-workspace-v1.md) | `inspect`, `send`, `status` | `agent-workspace/1` |
 | [`agent.session/v1`](agent-session-v2.md) | `inspect`, `send`, `status` | `agent-session/1` |
 | `agent.reply/v1` | `inspect`, `send`, `status` | `business/1` |
 | `agent.append/v2` | `inspect`, `send`, `status` | `business/1` |
@@ -138,6 +139,17 @@ commands keep their previous semantics.
 
 The [Doctor vector](../testdata/runtime-doctor-v1.json) gives synthetic
 request and receipt ciphertext, AAD and plaintext for a selected repair.
+
+## Agent workspace
+
+Use the [workspace protocol](agent-workspace-v1.md) for native and managed
+chat history, project reads, file transfers and user decisions. The grant
+requires confirmed enrollment and an active Pair. Each command checks
+`purpose=agent-workspace`. Notification preferences are independent.
+The `sessions` and `session_send` journals retain a digest for 60 seconds,
+covering the transport deadline without recording file blocks. A new
+authenticated `status` request uses the original workspace operation ID.
+A new read can use a fresh ID. A missing receipt never calls for a new write.
 
 ## Notification source and human decisions
 
@@ -376,8 +388,10 @@ request. It can retrieve a saved receipt. An interrupted attempt without a
 receipt remains `runtime_delivery_unknown`. Native source claims are shared
 with SSH and all Pairs. A second Decision cannot reopen a claimed source.
 
-For a [unified Pair](remote-access-v1.md), new `agent.*` inspections and
-sends require the standard profile and an open Pair notification gate.
+For a [unified Pair](remote-access-v1.md), `agent.workspace/v1` checks the
+enabled access profile independently of the notification gate. Other
+`agent.*` inspections and sends require the standard profile and an open
+Pair notification gate.
 The original receipt and `status` can still be queried after a mute or native
 access restriction if the transport grant and its generations remain valid.
 A management grant by itself never enables Agent actions.
@@ -431,19 +445,23 @@ occupied or cannot confirm admission, the controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
-Each host scope uses four independent journals. Each holds up to 1,024
+Each host scope uses six independent journals. Each holds up to 1,024
 attempts, reserves response space before admission and checks request
-identity across all four journals. The relay has separate capacity limits.
+identity across all six journals. The relay has separate capacity limits.
 
 | Host journal | Operations | Byte limit |
 | --- | --- | ---: |
-| Mutations | `send`, `sync`, `cancel` and `restrict` | 4 MiB |
+| Agent workspace reads | `agent.workspace/v1` inspect | 4 MiB |
+| Agent workspace writes | `agent.workspace/v1` send | 4 MiB |
+| Mutations | Other `send`, `sync`, `cancel` and `restrict` | 4 MiB |
 | Directory | `workspace.directory/v1` pages | 12 MiB |
 | Reads | Other `read` operations, `runtime.status/v1` and inspections except reply, append and lifecycle | 4 MiB |
 | Queries | Remaining `inspect` and `status` operations | 4 MiB |
 
-Encrypted receipts and read correlations expire after ten minutes.
-Mutation digests survive for 24 hours.
+The two Agent workspace journals keep only a digest for one minute.
+The independent workspace operation record serves subsequent status queries.
+In the other journals encrypted receipts and read correlations expire
+after ten minutes. Mutation digests survive for 24 hours.
 Earlier receipts retain their original location and lifetime, including status or body
 receipts in a shared query journal and queries in the original send journal. New admissions reserve a share of each local journal for other Pairs,
 including space for their maximum responses. The host associates new records

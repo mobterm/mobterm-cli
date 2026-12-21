@@ -364,6 +364,11 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				}
 			}
 			continue
+		case name == workspaceStoreDir:
+			if err := p.scanWorkspace(ctx, s, id); err != nil {
+				return err
+			}
+			continue
 		case name == conversationFile:
 			log, err := readConversations(s, id)
 			if err != nil {
@@ -731,7 +736,7 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if name == ".control" || ownedServiceFiles[name] {
 			continue
 		}
-		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal), string(runtimeDirectoryJournal), string(doctorJournalKind), string(deliveryJournalKind), string(integrationJournalKind), string(lifecycleJournalKind)} {
+		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal), string(runtimeDirectoryJournal), string(runtimeSessionReads), string(runtimeSessionWrites), string(doctorJournalKind), string(deliveryJournalKind), string(integrationJournalKind), string(lifecycleJournalKind)} {
 			key, ok := strings.CutSuffix(name, ext)
 			if !ok || !bodyHashPattern.MatchString(key) {
 				continue

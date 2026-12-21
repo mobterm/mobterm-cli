@@ -1,0 +1,647 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Discovery is bounded and confined to the configured user's native session
+// stores. A directory name, mtime or process name is never a conversation ID.
+func workspaceProviderRoot(agent string) string {
+	var path string
+	switch agent {
+	case "codex", "claude":
+		config, err := configPath(agent)
+		if err != nil {
+			return ""
+		}
+		path = filepath.Dir(config)
+	case "pi":
+		config, err := nativeConfigPath(agent)
+		if err != nil {
+			return ""
+		}
+		path = filepath.Dir(filepath.Dir(config))
+	case "opencode":
+		path = os.Getenv("XDG_DATA_HOME")
+		if path == "" {
+			h, err := os.UserHomeDir()
+			if err != nil {
+				return ""
+			}
+			path = filepath.Join(h, ".local", "share")
+		}
+		path = filepath.Join(path, "opencode")
+	}
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved == "/" {
+		return ""
+	}
+	return resolved
+}
+
+func workspaceNativeLog(agent, path string) (*os.File, os.FileInfo, error) {
+	root := workspaceProviderRoot(agent)
+	if root == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Ext(path) != ".jsonl" {
+		return nil, nil, errProviderTarget
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, nil, errProviderTarget
+	}
+	parts := strings.Split(rel, "/")
+	switch agent {
+	case "codex":
+		if len(parts) != 5 || parts[0] != "sessions" || !metadataDatePart(parts[1], 0) || !metadataDatePart(parts[2], 1) || !metadataDatePart(parts[3], 2) {
+			return nil, nil, errProviderTarget
+		}
+	case "claude":
+		if len(parts) != 3 || parts[0] != "projects" {
+			return nil, nil, errProviderTarget
+		}
+	case "pi":
+		if len(parts) != 3 || parts[0] != "sessions" {
+			return nil, nil, errProviderTarget
+		}
+	default:
+		return nil, nil, errProviderTarget
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, errProviderTarget
+	}
+	defer dir.Close()
+	f, err := workspaceOpenChild(dir, rel, false)
+	if err != nil {
+		return nil, nil, errProviderTarget
+	}
+	fi, err := f.Stat()
+	st, statErr := os.Lstat(path)
+	if err != nil || statErr != nil || fi.Size() == 0 || !os.SameFile(fi, st) || workspaceFileIdentity(path) == "" {
+		f.Close()
+		return nil, nil, errProviderTarget
+	}
+	return f, fi, nil
+}
+
+func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSession {
+	root := workspaceProviderRoot(agent)
+	if root == "" {
+		return nil
+	}
+	sub, depth := "sessions", 1
+	if agent == "claude" {
+		sub = "projects"
+	}
+	if agent == "codex" {
+		depth = 3
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	type candidate struct {
+		path    string
+		updated int64
+	}
+	var files []candidate
+	budget := 8192
+	var walk func(string, int)
+	walk = func(rel string, level int) {
+		if budget <= 0 || ctx.Err() != nil {
+			return
+		}
+		f, err := workspaceOpenChild(dir, rel, true)
+		if err != nil {
+			return
+		}
+		entries, err := f.ReadDir(budget)
+		f.Close()
+		if err != nil && err != io.EOF {
+			return
+		}
+		budget -= len(entries)
+		if agent == "codex" {
+			slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(b.Name(), a.Name()) })
+		}
+		for _, e := range entries {
+			if ctx.Err() != nil {
+				return
+			}
+			if e.Type()&os.ModeSymlink != 0 || !workspaceSafePath(e.Name()) {
+				continue
+			}
+			path := filepath.Join(rel, e.Name())
+			if level < depth {
+				if e.IsDir() && (agent != "codex" || metadataDatePart(e.Name(), level)) {
+					walk(path, level+1)
+				}
+				continue
+			}
+			if !strings.HasSuffix(e.Name(), ".jsonl") || e.IsDir() {
+				continue
+			}
+			fi, err := dir.Lstat(path)
+			if err == nil && fi.Mode().IsRegular() {
+				files = append(files, candidate{filepath.Join(root, path), fi.ModTime().UnixNano()})
+			}
+		}
+	}
+	walk(sub, 0)
+	slices.SortFunc(files, func(a, b candidate) int {
+		if a.updated > b.updated {
+			return -1
+		}
+		if b.updated > a.updated {
+			return 1
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	var rows []workspaceSession
+	byID := map[string]int{}
+	for _, v := range files[:min(len(files), 256)] {
+		if ctx.Err() != nil {
+			break
+		}
+		row, err := inspectWorkspaceFile(agent, v.path)
+		if err != nil {
+			continue
+		}
+		if index, ok := byID[row.NativeID]; ok {
+			// A reverted or copied transcript is readable but not an unambiguous
+			// CLI resume target.
+			rows[index].Actions = nil
+			row.Actions = nil
+		}
+		byID[row.NativeID] = len(rows)
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+type workspaceNativeHeader struct {
+	Type, SessionID, ID, Cwd string
+	IsSidechain, IsMeta      bool
+	Message                  json.RawMessage
+	Payload                  json.RawMessage
+}
+
+func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
+	row := workspaceSession{Source: "external", State: "stopped", Agent: agent, Storage: path}
+	f, fi, err := workspaceNativeLog(agent, path)
+	if err != nil {
+		return row, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 128<<10))
+	if err != nil {
+		return row, errProviderTarget
+	}
+	for line := range bytes.Lines(data) {
+		var h workspaceNativeHeader
+		if json.Unmarshal(line, &h) != nil {
+			break
+		}
+		switch agent {
+		case "claude":
+			if h.IsSidechain {
+				return row, errProviderTarget
+			}
+			if h.SessionID != "" && h.Cwd != "" {
+				if h.SessionID+".jsonl" != fi.Name() {
+					return row, errProviderTarget
+				}
+				row.NativeID, row.Directory = h.SessionID, h.Cwd
+			}
+			if !h.IsMeta && h.Type == "user" {
+				var m struct{ Content string }
+				if json.Unmarshal(h.Message, &m) == nil {
+					row.Summary = cleanMessageSummary(m.Content)
+				}
+			}
+		case "pi":
+			if h.Type == "session" {
+				if !(strings.HasSuffix(fi.Name(), "_"+h.ID+".jsonl") || fi.Name() == h.ID+".jsonl") {
+					return row, errProviderTarget
+				}
+				row.NativeID, row.Directory = h.ID, h.Cwd
+			} else if h.Type == "message" {
+				var m struct{ Role, Content string }
+				if json.Unmarshal(h.Message, &m) == nil && m.Role == "user" {
+					row.Summary = cleanMessageSummary(m.Content)
+				}
+			}
+		case "codex":
+			switch h.Type {
+			case "session_meta":
+				var p struct {
+					ID, Cwd, Source string
+					Parent          string `json:"parent_thread_id"`
+					Session         string `json:"session_id"`
+				}
+				if json.Unmarshal(h.Payload, &p) != nil || !codexRolloutForThread(fi.Name(), p.ID) || p.Parent != "" ||
+					p.Session != "" && p.Session != p.ID || !slices.Contains([]string{"cli", "vscode", "exec", "appServer"}, p.Source) {
+					return row, errProviderTarget
+				}
+				row.NativeID, row.Directory = p.ID, p.Cwd
+			case "event_msg":
+				if event := workspaceCodexFileMessage("", row.NativeID, h.Type, h.Payload, 0); event.Role == "user" {
+					for _, block := range event.Blocks {
+						if block.Text != "" {
+							row.Summary = cleanMessageSummary(block.Text)
+							break
+						}
+					}
+				}
+			}
+		}
+		if row.NativeID != "" && row.Summary != "" {
+			break
+		}
+	}
+	if !validConversationID(agent, row.NativeID) || !filepath.IsAbs(row.Directory) || !sessionDirectoryValid(row.Directory) {
+		return row, errProviderTarget
+	}
+	if dir, ok := sessionDirectory(row.Directory); ok {
+		row.Directory = dir
+	}
+	row.Title = providerTitle(row.Summary, row.Directory)
+	row.Updated = fi.ModTime().Unix()
+	project := conversationWorkspace(row.Directory)
+	row.Binding = workspaceProviderBinding(row, project)
+	if row.Binding == "" {
+		return row, errProviderTarget
+	}
+	row.Revision = digest(fmt.Sprintf("%s/%d/%d", row.Binding, fi.ModTime().UnixNano(), fi.Size()))
+	if project != "" {
+		row.Actions = []string{"resume"}
+	}
+	return row, nil
+}
+
+func checkWorkspaceHistory(ctx context.Context, session workspaceSession) error {
+	if session.Agent == "opencode" {
+		for _, r := range discoverOpenCodeWorkspace(ctx) {
+			if r.NativeID == session.NativeID && r.Revision == session.Revision && r.Binding == session.Binding {
+				return nil
+			}
+		}
+		return errProviderChanged
+	}
+	row, err := inspectWorkspaceFile(session.Agent, session.Storage)
+	if err != nil || row.NativeID != session.NativeID || row.Binding != session.Binding || row.Revision != session.Revision {
+		return errProviderChanged
+	}
+	return nil
+}
+
+// Only explicit conversation records are projected. Never relay thinking,
+// system/developer instructions, synthetic tool-result text or credentials.
+func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspaceMessage, error) {
+	header, err := inspectWorkspaceFile(session.Agent, session.Storage)
+	if err != nil || header.NativeID != session.NativeID || header.Binding != session.Binding {
+		return nil, errProviderTarget
+	}
+	f, fi, err := workspaceNativeLog(session.Agent, session.Storage)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if !workspaceBindingMatches(session, conversationWorkspace(session.Directory)) {
+		return nil, errProviderChanged
+	}
+	// Keep a bounded tail for large transcripts. Ignore the first partial row.
+	raw, start, err := workspaceReadTail(f, fi)
+	if err != nil {
+		return nil, errProviderTarget
+	}
+	var out []workspaceMessage
+	if session.Agent == "pi" {
+		raw = workspacePiBranch(raw)
+	}
+	for line := range bytes.Lines(raw) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		key := fmt.Sprintf("%s/%d", session.NativeID, start)
+		start += int64(len(line))
+		var e struct {
+			SessionID, Type, UUID, ID, Timestamp string
+			IsSidechain, IsMeta                  bool
+			Message, Payload                     json.RawMessage
+		}
+		if json.Unmarshal(line, &e) != nil || e.IsMeta || e.IsSidechain || e.SessionID != "" && e.SessionID != session.NativeID {
+			continue
+		}
+		at := session.Updated
+		if t, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
+			at = t.Unix()
+		}
+		var m workspaceMessage
+		switch session.Agent {
+		case "claude":
+			if e.Type != "user" && e.Type != "assistant" {
+				continue
+			}
+			if e.UUID != "" {
+				key = session.NativeID + "/" + e.UUID
+			}
+			m = providerConversationMessage(key, e.Message, at)
+		case "pi":
+			if e.Type != "message" {
+				continue
+			}
+			if e.ID != "" {
+				key = session.NativeID + "/" + e.ID
+			}
+			m = providerConversationMessage(key, e.Message, at)
+		case "codex":
+			m = workspaceCodexFileMessage(key, session.NativeID, e.Type, e.Payload, at)
+		}
+		if m.Usage != nil && len(m.Blocks) == 0 && len(out) > 0 {
+			out[len(out)-1].Usage = m.Usage
+		}
+		if len(m.Blocks) > 0 {
+			out = append(out, m)
+		}
+		if len(out) > 4096 {
+			out = out[1024:]
+		}
+	}
+	return out, nil
+}
+
+func workspaceReadTail(f *os.File, fi os.FileInfo) ([]byte, int64, error) {
+	start := max(0, fi.Size()-(32<<20))
+	raw, err := io.ReadAll(io.NewSectionReader(f, start, fi.Size()-start))
+	if start > 0 {
+		_, raw, _ = bytes.Cut(raw, []byte("\n"))
+		start = fi.Size() - int64(len(raw))
+	}
+	return raw, start, err
+}
+
+func workspacePiBranch(raw []byte) []byte {
+	type link struct {
+		ID, ParentID string
+		Line         []byte
+	}
+	nodes := map[string]link{}
+	last := ""
+	for line := range bytes.Lines(raw) {
+		var n link
+		if json.Unmarshal(line, &n) == nil && n.ID != "" {
+			n.Line = line
+			nodes[n.ID] = n
+			last = n.ID
+		}
+	}
+	var branch [][]byte
+	for last != "" {
+		node, ok := nodes[last]
+		if !ok {
+			break
+		}
+		branch = append(branch, node.Line)
+		delete(nodes, last)
+		last = node.ParentID
+	}
+	slices.Reverse(branch)
+	return bytes.Join(branch, nil)
+}
+
+func workspaceCodexFileMessage(key, thread, kind string, raw json.RawMessage, at int64) workspaceMessage {
+	var p struct {
+		Type, Name, Message, Result string
+		Thread                      string `json:"thread_id"`
+		Turn                        string `json:"turn_id"`
+		Item                        struct {
+			ID, Type string
+			Content  []struct{ Type, Text, URL string }
+		}
+		Info struct {
+			Total struct {
+				Input  int64 `json:"input_tokens"`
+				Output int64 `json:"output_tokens"`
+			} `json:"total_token_usage"`
+			Last struct {
+				Total int64 `json:"total_tokens"`
+			} `json:"last_token_usage"`
+			Window int64 `json:"model_context_window"`
+		}
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return workspaceMessage{}
+	}
+	if kind == "event_msg" {
+		switch p.Type {
+		case "item_completed":
+			if p.Thread != thread || !nativeInteractionID(p.Turn) || !nativeInteractionID(p.Item.ID) {
+				return workspaceMessage{}
+			}
+			role := map[string]string{"UserMessage": "user", "AgentMessage": "assistant"}[p.Item.Type]
+			if role == "" {
+				return workspaceMessage{}
+			}
+			m := providerMsg(thread+"/"+p.Turn+"/"+p.Item.ID, role, at)
+			for _, part := range p.Item.Content {
+				switch part.Type {
+				case "text", "Text":
+					if part.Text != "" {
+						m.Blocks = append(m.Blocks, providerTextBlock(role, part.Text))
+					}
+				case "image", "Image":
+					if b, ok := providerInlineImage(part.URL); ok {
+						m.Blocks = append(m.Blocks, b)
+					}
+				}
+			}
+			return m
+		case "user_message":
+			return providerMsg(key, "user", at, providerTextBlock("user", p.Message))
+		case "agent_message":
+			return providerMsg(key, "assistant", at, providerTextBlock("assistant", p.Message))
+		case "token_count":
+			if p.Info.Total.Input > 0 {
+				return workspaceMessage{Usage: &workspaceUsage{Input: p.Info.Total.Input, Output: p.Info.Total.Output, Context: p.Info.Last.Total, Limit: p.Info.Window}}
+			}
+		}
+	}
+	if kind == "response_item" {
+		switch p.Type {
+		case "function_call", "custom_tool_call":
+			return providerMsg(key, "tool", at, workspaceBlock{Kind: "tool", Name: providerText(p.Name, 128)})
+		case "image_generation_call":
+			if b, ok := providerInlineImage(p.Result); ok {
+				return providerMsg(key, "assistant", at, b)
+			}
+		}
+	}
+	return workspaceMessage{}
+}
+
+func providerConversationMessage(key string, raw json.RawMessage, at int64) workspaceMessage {
+	var v struct {
+		Role    string
+		Content json.RawMessage
+		Usage   struct {
+			InputTokens                int64 `json:"input_tokens"`
+			OutputTokens               int64 `json:"output_tokens"`
+			Input, Output, TotalTokens int64
+			Cost                       struct{ Total float64 }
+		}
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Role != "user" && v.Role != "assistant" && v.Role != "toolResult" {
+		return workspaceMessage{}
+	}
+	m := providerMsg(key, v.Role, at)
+	if v.Role == "toolResult" {
+		m.Role = "tool"
+		m.Blocks = workspaceToolMedia(v.Content)
+		return m
+	}
+	var text string
+	var blocks []struct {
+		workspaceInlineMedia
+		Text, Name string
+		Content    json.RawMessage
+	}
+	if json.Unmarshal(v.Content, &text) == nil && text != "" {
+		m.Blocks = append(m.Blocks, providerTextBlock(v.Role, text))
+	} else if json.Unmarshal(v.Content, &blocks) == nil {
+		var toolMedia []workspaceBlock
+		for _, part := range blocks {
+			switch part.Type {
+			case "text":
+				if part.Text != "" {
+					m.Blocks = append(m.Blocks, providerTextBlock(v.Role, part.Text))
+				}
+			case "tool_use", "toolCall":
+				m.Blocks = append(m.Blocks, workspaceBlock{Kind: "tool", Name: providerText(part.Name, 128)})
+			case "tool_result":
+				// Claude wraps a tool result in a user event. Never echo its
+				// text as a message from the person using the app.
+				if v.Role == "user" && len(toolMedia) < 8 {
+					toolMedia = append(toolMedia, workspaceToolMedia(part.Content)...)
+				}
+			case "image", "audio", "video", "file", "document":
+				if b, ok := part.media(); ok {
+					m.Blocks = append(m.Blocks, b)
+				}
+			}
+			if len(m.Blocks) >= 128 {
+				break
+			}
+		}
+		if len(m.Blocks) == 0 && len(toolMedia) != 0 {
+			m.Role, m.Blocks = "tool", toolMedia[:min(8, len(toolMedia))]
+		}
+	}
+	u := v.Usage
+	if u.InputTokens+u.OutputTokens+u.Input+u.Output > 0 {
+		m.Usage = &workspaceUsage{Input: max(u.InputTokens, u.Input), Output: max(u.OutputTokens, u.Output), Context: u.TotalTokens, CostUSD: u.Cost.Total}
+	}
+	return m
+}
+
+func workspaceToolMedia(raw json.RawMessage) []workspaceBlock {
+	var parts []workspaceInlineMedia
+	if json.Unmarshal(raw, &parts) != nil {
+		return nil
+	}
+	var blocks []workspaceBlock
+	for _, part := range parts {
+		if media, ok := part.media(); ok {
+			blocks = append(blocks, media)
+			if len(blocks) >= 8 {
+				break
+			}
+		}
+	}
+	return blocks
+}
+
+// Some Codex providers only persist the Responses API image_generation_call.
+// A 0.179 thread can advertise text alone even though its saved turn already
+// has a generated image. Read only records carrying that precise turn ID.
+func workspaceCodexStoredImages(ctx context.Context, session workspaceSession) map[string][]workspaceMessage {
+	if session.Storage == "" || session.Agent != "codex" {
+		return nil
+	}
+	header, err := inspectWorkspaceFile("codex", session.Storage)
+	if err != nil || header.NativeID != session.NativeID || header.Binding != session.Binding {
+		return nil
+	}
+	f, fi, err := workspaceNativeLog("codex", session.Storage)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if !workspaceBindingMatches(session, conversationWorkspace(session.Directory)) {
+		return nil
+	}
+	raw, _, err := workspaceReadTail(f, fi)
+	if err != nil {
+		return nil
+	}
+	items := map[string][]workspaceMessage{}
+	for line := range bytes.Lines(raw) {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !bytes.Contains(line, []byte(`"image_generation_call"`)) {
+			continue
+		}
+		var e struct {
+			Type, Timestamp string
+			Payload         struct {
+				ID, Type, Status, Result string
+				Metadata                 struct {
+					TurnID string `json:"turn_id"`
+				} `json:"internal_chat_message_metadata_passthrough"`
+			}
+		}
+		if json.Unmarshal(line, &e) != nil || e.Type != "response_item" || e.Payload.Type != "image_generation_call" || e.Payload.Status != "completed" {
+			continue
+		}
+		turn := e.Payload.Metadata.TurnID
+		if !nativeInteractionID(turn) || !nativeInteractionID(e.Payload.ID) {
+			continue
+		}
+		if b, ok := providerInlineImage(e.Payload.Result); ok {
+			at := session.Updated
+			if t, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
+				at = t.Unix()
+			}
+			m := providerMsg(session.NativeID+"/"+turn+"/"+e.Payload.ID, "assistant", at, b)
+			items[turn] = append(items[turn], m)
+		}
+	}
+	return items
+}
+
+func workspaceImageIncluded(messages []workspaceMessage, image workspaceMessage) bool {
+	for _, m := range messages {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, b := range m.Blocks {
+			if b.Kind == "image" && (m.ID == image.ID || bytes.Equal(b.Data, image.Blocks[0].Data)) {
+				return true
+			}
+		}
+	}
+	return false
+}

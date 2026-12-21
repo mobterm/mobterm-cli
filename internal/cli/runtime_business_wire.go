@@ -20,6 +20,7 @@ import (
 const runtimeBusinessLimit = 256 << 10
 const runtimeBusinessInnerLimit = 128 << 10
 
+const runtimeAgentWorkspace = "agent.workspace/v1"
 const runtimeSessionCapability = "agent.session/v1"
 const runtimeSourceCapability = "notification.source/v1"
 const runtimeInteractionCapability = "agent.interaction/v1"
@@ -44,6 +45,7 @@ type runtimeBusinessRoute struct {
 
 var nativeOperations = []string{"inspect", "send", "status"}
 var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
+	runtimeAgentWorkspace:        {1, "agent-workspace", nativeOperations, nil},
 	runtimeSessionCapability:     {1, "agent-session", nativeOperations, nil},
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
 	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel"}, nil},
@@ -91,20 +93,21 @@ type runtimeBusinessEnvelope struct {
 }
 
 type runtimeBusinessRequest struct {
-	session       *agentSessionIPC
-	access        *accessFrame
-	jobLookup     *runtimeJobLookup
-	source        *runtimeSourceFrame
-	event         *runtimeEventFrame
-	lifecycle     *lifecycleFrame
-	workspace     *runtimeWorkspaceFrame
-	Capability    string     `json:"capability"`
-	Operation     string     `json:"operation"`
-	Frame         replyFrame `json:"frame"`
-	bodyPage      *runtimeBodyPage
-	doctorFrame   *runtimeDoctorFrame
-	integration   *runtimeIntegrationFrame
-	deliveryFrame *runtimeDeliveryFrame
+	agentWorkspace *workspaceRequestFrame
+	session        *agentSessionIPC
+	access         *accessFrame
+	jobLookup      *runtimeJobLookup
+	source         *runtimeSourceFrame
+	event          *runtimeEventFrame
+	lifecycle      *lifecycleFrame
+	workspace      *runtimeWorkspaceFrame
+	Capability     string     `json:"capability"`
+	Operation      string     `json:"operation"`
+	Frame          replyFrame `json:"frame"`
+	bodyPage       *runtimeBodyPage
+	doctorFrame    *runtimeDoctorFrame
+	integration    *runtimeIntegrationFrame
+	deliveryFrame  *runtimeDeliveryFrame
 }
 
 type runtimeBodyPage struct {

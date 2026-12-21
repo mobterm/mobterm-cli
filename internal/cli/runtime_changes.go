@@ -66,6 +66,8 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	w := runtimeWatch{generation: g.Envelope.GrantGeneration, stopGeneration: g.Envelope.StopGeneration, binding: accessBinding(g.Pair)}
 	w.pair, w.capability = g.Pair.PairID, q.Capability
 	switch {
+	case q.agentWorkspace != nil && q.Operation == "inspect" && g.watchDigest != "":
+		w.topic, w.digest = "sessions", g.watchDigest
 	case sink.host && q.Operation == "inspect" && g.watchDigest != "" &&
 		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):
 		w.topic, w.digest = "runtime", g.watchDigest
@@ -116,11 +118,21 @@ func (w runtimeWatch) authorizedRecord(s Store, key string, connected runtimeRec
 	}
 	p, err := replyPair(s, w.pair)
 	g := r.Grants[w.pair]
+	if w.capability == runtimeAgentWorkspace {
+		access, e := readAccess(s)
+		row, exists := access[w.pair]
+		if !g.Confirmed || e != nil || exists && !row.grants(p, w.pair, r.Installation) {
+			return r, false
+		}
+	}
 	return r, err == nil && p.InstallationID == r.Installation && strings.TrimSuffix(p.APIURL, "/") == r.APIURL &&
 		accessBinding(p) == w.binding && g.Generation == w.generation && g.KeyDigest == digest(p.EncryptionKey) && slices.Contains(g.Capabilities, w.capability)
 }
 
 func (w runtimeWatch) interval() time.Duration {
+	if w.topic == "sessions" {
+		return time.Second
+	}
 	if w.topic == "jobs" {
 		return 2 * time.Second
 	}
@@ -190,6 +202,8 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 		var current string
 		var finished bool
 		switch w.topic {
+		case "sessions":
+			current = watchWorkspaceSessions(ctx, s, key)
 		case "runtime":
 			current = runtimeHostDigest(record, w.capability)
 		case "workspace":

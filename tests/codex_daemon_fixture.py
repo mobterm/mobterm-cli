@@ -24,7 +24,7 @@ def prepare_runner():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
-def start_model(stack, queue_lifecycle):
+def start_model(stack, queue_lifecycle, *, workspace_requests=None):
     wait_model = threading.Event()
     release = threading.Event()
     counter = 0
@@ -104,6 +104,15 @@ def start_model(stack, queue_lifecycle):
                             "name": name,
                             "arguments": json.dumps(params),
                         }
+            if workspace_requests is not None:
+                workspace_requests.append(body["input"])
+                if "probe-follow-up" in json.dumps(body["input"]):
+                    image = {"type": "image_generation_call", "id": "ig_test"}
+                    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    events[1:1] = [
+                        {"type": "response.output_item.added", "item": dict(image, status="in_progress", result="")},
+                        {"type": "response.output_item.done", "item": dict(image, status="completed", result=png)},
+                    ]
             data = "".join("event: " + e["type"] + "\ndata: " + json.dumps(e) + "\n\n" for e in events).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

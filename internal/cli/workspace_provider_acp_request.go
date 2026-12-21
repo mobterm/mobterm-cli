@@ -1,0 +1,147 @@
+package cli
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+)
+
+func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.RawMessage) error {
+	session := t.out.Session.NativeID
+	if !validWorkspaceRPCID(id) || len(raw) > 32<<10 || !uniqueJSONKeys(raw) || t.seen[string(id)] || len(t.seen) >= 512 || len(liveWorkspaceRequests(t.out.Session)) >= 32 {
+		return errProviderUnknown
+	}
+	var p struct {
+		SessionID, Mode, Message  string
+		ToolCall, RequestedSchema json.RawMessage
+		Options                   []struct{ OptionID, Kind string }
+	}
+	if json.Unmarshal(raw, &p) != nil || p.SessionID != session {
+		return errProviderChanged
+	}
+	r := workspaceRequest{ID: digest(strings.Join([]string{session, t.operation, string(id), method, string(raw)}, "\x00"))}
+	var answer func(workspaceRequestFrame) (any, error)
+	switch method {
+	case "session/request_permission":
+		var tool struct {
+			Name, Title, ToolCallID string
+			RawInput                map[string]json.RawMessage
+		}
+		if json.Unmarshal(p.ToolCall, &tool) != nil || !nativeInteractionID(tool.ToolCallID) || cleanTerminalText(string(p.ToolCall)) != string(p.ToolCall) {
+			return errProviderAction
+		}
+		decisions := map[string]string{}
+		used := map[string]bool{}
+		for _, opt := range p.Options {
+			if !nativeInteractionID(opt.OptionID) || used[opt.OptionID] {
+				return errProviderAction
+			}
+			used[opt.OptionID] = true
+			switch opt.Kind {
+			case "allow_once":
+				// OpenCode only supplies rawInput for an associated tool.
+				if opt.OptionID == "once" && nativeInteractionID(tool.Name) && len(tool.RawInput) != 0 {
+					decisions["allow_once"] = opt.OptionID
+				}
+			case "reject_once":
+				if opt.OptionID == "reject" {
+					decisions["deny"] = opt.OptionID
+				}
+			}
+		}
+		r.Kind = "approval"
+		r.Title = "OpenCode · " + providerText(tool.Name, 128)
+		r.Detail = string(p.ToolCall)
+		if decisions["allow_once"] != "" {
+			r.Actions = append(r.Actions, "allow_once")
+		}
+		if decisions["deny"] != "" {
+			r.Actions = append(r.Actions, "deny")
+			r.Detail = "Rejecting can also cancel other pending permissions in this OpenCode session.\n" + r.Detail
+		}
+		answer = func(q workspaceRequestFrame) (any, error) {
+			if len(q.Answers) != 0 || decisions[q.Decision] == "" {
+				return nil, errProviderInvalid
+			}
+			return map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": decisions[q.Decision]}}, nil
+		}
+	case "elicitation/create":
+		if p.Mode != "form" || p.Message == "" || cleanTerminalText(p.Message) != p.Message {
+			return errProviderAction
+		}
+		r.Kind, r.Title, r.Detail = "elicitation", "OpenCode", p.Message
+		var err error
+		answer, err = workspaceElicitation(&r, workspaceACPSchema(p.RequestedSchema))
+		if err != nil {
+			return err
+		}
+	default:
+		return errProviderAction
+	}
+	if b, err := json.Marshal(r); err != nil || len(b) > 40<<10 || len(r.Actions) == 0 {
+		return errProviderAction
+	}
+	t.seen[string(id)] = true
+	t.run.add(workspacePending{request: r, rpcID: id, response: func(q workspaceRequestFrame) (any, error) {
+		if q.RequestID != r.ID || q.Pair != t.pair || !slices.Contains(r.Actions, q.Decision) {
+			return nil, errProviderChanged
+		}
+		result, err := answer(q)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}, nil
+	}})
+	return nil
+}
+
+// ACP uses oneOf and array items.anyOf with {const,title}. Normalize only
+// those exact shapes before applying MobTerm's shared schema validator.
+func workspaceACPSchema(raw json.RawMessage) json.RawMessage {
+	var schema map[string]json.RawMessage
+	var properties map[string]map[string]json.RawMessage
+	if interactionJSON(raw, &schema) != nil || interactionJSON(schema["properties"], &properties) != nil {
+		return nil
+	}
+	enum := func(dst map[string]json.RawMessage, key string) bool {
+		var values []struct{ Const, Title, Description string }
+		if interactionJSON(dst[key], &values) != nil || len(values) == 0 || len(values) > 64 || dst["enum"] != nil || dst["enumNames"] != nil {
+			return false
+		}
+		ids, names := []string{}, []string{}
+		for _, v := range values {
+			if !nativeInteractionID(v.Const) || !nativeInteractionID(v.Title) || slices.Contains(ids, v.Const) {
+				return false
+			}
+			if v.Description != "" {
+				v.Title += " · " + v.Description
+			}
+			ids, names = append(ids, v.Const), append(names, v.Title)
+		}
+		dst["enum"], _ = json.Marshal(ids)
+		dst["enumNames"], _ = json.Marshal(names)
+		delete(dst, key)
+		return true
+	}
+	for _, prop := range properties {
+		if prop["oneOf"] != nil && !enum(prop, "oneOf") {
+			return nil
+		}
+		if prop["items"] != nil {
+			var items map[string]json.RawMessage
+			if interactionJSON(prop["items"], &items) != nil {
+				return nil
+			}
+			if items["anyOf"] != nil {
+				if len(items) != 1 || !enum(items, "anyOf") {
+					return nil
+				}
+				items["type"] = json.RawMessage(`"string"`)
+				prop["items"], _ = json.Marshal(items)
+			}
+		}
+	}
+	schema["properties"], _ = json.Marshal(properties)
+	body, _ := json.Marshal(schema)
+	return body
+}

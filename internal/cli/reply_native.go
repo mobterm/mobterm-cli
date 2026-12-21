@@ -93,12 +93,20 @@ func replyRegistration(s Store, agent string, f replyWaitInput, l Locator, renew
 		return r, err
 	}
 	for id, p := range pairs {
+		if renewable && storage != "" && p.InstallationID == l.InstallationID {
+			if _, proof := workspaceReplyProof(s, p, agent); proof != "" {
+				if r.WorkspacePairs == nil {
+					r.WorkspacePairs = map[string]string{}
+				}
+				r.WorkspacePairs[id] = proof
+			}
+		}
 		a := m[id][agent]
 		if p.Status == "active" && p.InstallationID == l.InstallationID && a.Generation > 0 && a.Token != "" {
 			r.Pairs[id] = a.Token
 		}
 	}
-	if len(r.Pairs) == 0 {
+	if len(r.Pairs)+len(r.WorkspacePairs) == 0 {
 		return r, errors.New("reply_disabled")
 	}
 	if renewable && storage != "" {
@@ -116,11 +124,11 @@ func replyCheckNative(ctx context.Context, s Store, api API, r replyRecord) (Pai
 	if err != nil {
 		return p, empty, err
 	}
-	c, err := interactionCapabilities(ctx, s, api, p)
+	c, err := nativeReplyGrant(ctx, s, api, r, p)
 	if err != nil {
 		return p, c, err
 	}
-	if reason := replyGrantReason(s, r, p, c); reason != "" {
+	if reason := nativeReplyGrantReason(s, r, p, c); reason != "" {
 		return p, c, errors.New(reason)
 	}
 	if c.PolicyGeneration != r.Frame.PolicyGeneration {
@@ -223,7 +231,7 @@ func claimReplyLocked(s Store, expected replyRecord, p Pair, c InteractionCapabi
 	if r.State != "decision_recorded" || r.Frame == nil || expected.Frame == nil || !sameReplyDecision(*r.Frame, *expected.Frame) || r.PID != os.Getpid() || r.OwnerToken != expected.OwnerToken || !interactionCurrentPair(s, p) || min(c.ExpiresAt, r.Frame.Expires) <= time.Now().Unix() {
 		return nil, errors.New("reply_claim_conflict")
 	}
-	if reason := replyGrantReason(s, r, p, c); reason != "" {
+	if reason := nativeReplyGrantReason(s, r, p, c); reason != "" {
 		return nil, errors.New(reason)
 	}
 	if reason := replyOpportunityReason(s, r, true); reason != "" {
@@ -329,7 +337,7 @@ func replyNativeCommand(ctx context.Context, s Store, api API, op string, in io.
 	if err != nil {
 		return nil, err
 	}
-	if !ownsReply(r, f) || r.State != "dispatching" || r.Authorized || replyOpportunityReason(s, r, false) != "" || !interactionCurrentPair(s, p) || replyGrantReason(s, r, p, c) != "" || min(c.ExpiresAt, r.Frame.Expires) <= time.Now().Unix() {
+	if !ownsReply(r, f) || r.State != "dispatching" || r.Authorized || replyOpportunityReason(s, r, false) != "" || !interactionCurrentPair(s, p) || nativeReplyGrantReason(s, r, p, c) != "" || min(c.ExpiresAt, r.Frame.Expires) <= time.Now().Unix() {
 		return denied, nil
 	}
 	r.Authorized = true

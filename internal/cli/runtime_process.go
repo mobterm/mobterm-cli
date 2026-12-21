@@ -541,7 +541,7 @@ func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSess
 		switch greeting[0] {
 		case 1:
 			status.Business = installedRuntimeBusiness()
-		case agentSessionGreeting, conversationGreeting:
+		case agentSessionGreeting, conversationGreeting, workspaceGreeting:
 			sessions.accept(c, pid, greeting[0])
 			return
 		}

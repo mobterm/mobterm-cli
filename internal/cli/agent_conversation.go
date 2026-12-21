@@ -262,7 +262,7 @@ func (srv *agentSessionService) conversation(ctx context.Context, api API, p Pai
 	if op == "start" {
 		r.Start = q.Operation
 	} else {
-		if !prev.matches(p, q) || prev.Agent != q.Agent || prev.Start != q.Start || prev.Next != "" ||
+		if !prev.matches(p, q) || prev.Agent != q.Agent || prev.Start != q.Start || prev.Next != "" || workspaceOwnsConversation(s, q) ||
 			(prev.State != "ready" && !(op == "close" && (prev.State == "working" || prev.State == "turn_failed"))) {
 			return fail("target_unverified")
 		}

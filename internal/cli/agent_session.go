@@ -131,39 +131,13 @@ func agentSessionCommand(ctx context.Context, s Store, op string, in io.Reader) 
 	if !validSessionFields(raw) || !q.valid(op) {
 		return q.failure(op, "invalid_request"), nil
 	}
-	key := digest(q.Origin)
-	r, err := readRuntimeRecord(s, key)
-	if err != nil || r.Installation != q.Installation || r.APIURL != q.Origin || r.ManualStop {
-		return q.failure(op, "runtime_unavailable"), nil
-	}
-	live, err := observeRuntime(s, key, r)
-	if err != nil || live == nil {
-		return q.failure(op, "runtime_unavailable"), nil
-	}
-	c, pid, err := dialRuntimePeer(runtimeSocket(r), codexSocketPeer)
-	if err != nil {
-		return q.failure(op, "runtime_unavailable"), nil
+	c, reason := dialAgentService(ctx, s, q.agentSessionID, q.greeting())
+	if reason != "" {
+		return q.failure(op, reason), nil
 	}
 	defer c.Close()
-	if pid != live.PID || !sameQuickProcess(pid, live.Birth) {
-		return q.failure(op, "runtime_unavailable"), nil
-	}
-	c.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err = c.Write([]byte{q.greeting()}); err != nil {
-		return q.failure(op, "runtime_unavailable"), nil
-	}
-	var ok [1]byte
-	if _, err = io.ReadFull(c, ok[:]); err != nil || ok[0] != q.greeting() {
-		return q.failure(op, "runtime_upgrade_required"), nil
-	}
-	if ctx.Err() != nil || !sameQuickProcess(pid, live.Birth) || !runtimeProcessImage(ctx, pid, r.Executable) {
-		return q.failure(op, "runtime_upgrade_required"), nil
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		c.SetDeadline(deadline)
-	}
 	unknown := q.failure(op, "outcome_unknown")
-	if _, err = c.Write(interactionFrameBytes(agentSessionIPC{op, q})); err != nil || c.CloseWrite() != nil {
+	if _, err := c.Write(interactionFrameBytes(agentSessionIPC{op, q})); err != nil || c.CloseWrite() != nil {
 		return unknown, nil
 	}
 	reply, err := io.ReadAll(io.LimitReader(c, sessionReceiptLimit+1))
@@ -174,7 +148,51 @@ func agentSessionCommand(ctx context.Context, s Store, op string, in io.Reader) 
 	return result, nil
 }
 
+// Pin the account daemon, its birth and the installed executable before
+// sending a protocol frame on the verified SSH fallback.
+func dialAgentService(ctx context.Context, s Store, q agentSessionID, greeting byte) (*net.UnixConn, string) {
+	key := digest(q.Origin)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil || r.Installation != q.Installation || r.APIURL != q.Origin || r.ManualStop {
+		return nil, "runtime_unavailable"
+	}
+	live, err := observeRuntime(s, key, r)
+	if err != nil || live == nil {
+		return nil, "runtime_unavailable"
+	}
+	c, pid, err := dialRuntimePeer(runtimeSocket(r), codexSocketPeer)
+	if err != nil {
+		return nil, "runtime_unavailable"
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = c.Close()
+		}
+	}()
+	if pid != live.PID || !sameQuickProcess(pid, live.Birth) {
+		return nil, "runtime_unavailable"
+	}
+	c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err = c.Write([]byte{greeting}); err != nil {
+		return nil, "runtime_unavailable"
+	}
+	var ok [1]byte
+	if _, err = io.ReadFull(c, ok[:]); err != nil || ok[0] != greeting {
+		return nil, "runtime_upgrade_required"
+	}
+	if ctx.Err() != nil || !sameQuickProcess(pid, live.Birth) || !runtimeProcessImage(ctx, pid, r.Executable) {
+		return nil, "runtime_upgrade_required"
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		c.SetDeadline(deadline)
+	}
+	ready = true
+	return c, ""
+}
+
 type agentSessionService struct {
+	board   workspaceController
 	ctx     context.Context
 	store   Store
 	runtime runtimeRecord
@@ -210,6 +228,10 @@ func (srv *agentSessionService) accept(c *net.UnixConn, pid int, greeting byte) 
 			return
 		}
 		if _, err := c.Write([]byte{greeting}); err != nil {
+			return
+		}
+		if greeting == workspaceGreeting {
+			srv.serveWorkspace(ctx, c)
 			return
 		}
 		var frame agentSessionIPC

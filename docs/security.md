@@ -364,6 +364,22 @@ An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
 
+The [Agent workspace](agent-workspace-v1.md) grants a confirmed Pair access
+to the host account's discovered Agent conversations, including pre-existing
+history, project files, supported local previews and native decisions.
+Grant access only to devices trusted for that account. The daemon checks
+an active Pair and the independent workspace grant on each transport.
+Disabling notifications leaves the grant in place. Revoke the Pair or
+stop the daemon to withdraw access. A running native turn may already have
+submitted work. Queued turns require a fresh grant before dispatch.
+
+The private `agent-workspace-v1` directory stores session metadata, managed
+messages, recent external context for active turns, operation receipts,
+uploaded files and media. The directory uses owner-only permissions.
+This content can be sensitive. An archive or close operation preserves
+history. Explicit data purge includes these records. A fork or handoff
+intentionally shares a bounded excerpt with the selected provider.
+
 [Managed conversations](agent-session-v2.md) use a separate, explicitly
 confirmed encrypted relay grant. The SSH fallback requires authenticated
 local IPC. The host verifies the Pair, policy, workspace and current turn,

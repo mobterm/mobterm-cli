@@ -1,0 +1,241 @@
+# Agent workspace v1
+
+The CLI advertises `agent_workspace_protocols:[1]`.
+See [native providers](agent-workspace-providers.md) for discovery,
+available actions, tool permissions and attachment limits by Agent.
+A confirmed Pair enrollment with the independent `agent.workspace/v1` grant
+lets the App discover and use the host account's Agent sessions. The host
+checks this grant even on verified non-PTY SSH fallback. An explicit stop or
+revocation wins. Turning off notifications or declining APNs leaves this
+workspace available. Older grants keep their existing authority.
+
+Use Runtime operations `inspect`, `send`, `status` with the
+`agent-workspace/1` domain or `mobterm-cli agent-workspace OP --stdin-frame`
+on the original trusted host. The encrypted payload and SSH frame contain the
+same JSON object directly. The maximum frame and receipt size is 96 KiB.
+
+Every request and receipt carries the following five identity fields.
+Use the canonical HTTPS origin, exact Pair and installation and a fresh
+lowercase UUID per inspect or explicit send. A status query uses the original
+send's UUID and these five fields alone.
+
+```json
+{"v":1,"api_url":"https://api.example.org","installation_id":"example-installation","pair_id":"example-pair","operation_id":"0e2d4072-2581-44fd-8e35-37165cedc51c","action":"list"}
+```
+
+A receipt adds `state` (`completed`, `working`, `queued`, `accepted`, `unknown`
+or `failed`) and optional stable `error` code. A successful send may include
+`session` with the created or affected session. Poll `status` for a working
+operation and refresh history using the session id. After ambiguous delivery
+query the same operation only. Never redispatch via a different channel.
+Only use SSH on confirmed pre-submission relay failure. The `sessions` change
+hint signals a refresh and carries no conversation data.
+
+## Reads
+
+| action | Additional request fields | Receipt fields |
+| --- | --- | --- |
+| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100) | `sessions` newest first including archived items, optional `next_cursor` |
+| history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_id,after_digest` | `session`, `messages` oldest first within page, `requests`, optional `next_cursor` for **older** messages |
+| resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
+| providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
+| attachment | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Data uses padded standard Base64. Bytes is total length. Stop when offset plus decoded size equals total. |
+
+A list query matches session title, directory, summary and readable message
+text case-insensitively. Pass the same query when following a list cursor.
+`notification_session` on a session can match the validated v2 payload's
+`source.session` within its Pair, installation and Agent. Images can include
+integer `width` and `height` in pixels.
+
+Absent optional arrays are empty. Dates are Unix seconds. An initial history
+read with messages includes `latest_id` and `latest_digest`. On a change,
+send both values as `after_id` and `after_digest` without a paging cursor.
+When the receipt has `delta:true`, merge by message ID. A changed streaming
+message is sent again using its existing ID. An unchanged history can have
+an empty delta. Always replace the session and the request list. Save the
+new latest values. A missing anchor or a delta that will not fit returns a
+regular newest page without `delta:true`. Replace the previous snapshot and
+load older messages on demand with `next_cursor`.
+
+A stale revision requires
+a refresh and a new explicit decision. Do not infer permissions from origin.
+
+```json
+{
+  "session": {
+    "id":"opaque","agent":"codex","title":"Fix layout","directory":"/project",
+    "source":"managed","state":"idle","updated_at":1797900000,
+    "revision":"opaque","actions":["reply","rename","pin","mute","read","archive","fork","handoff"],
+    "summary":"Optional preview","model":"example","parent_id":"opaque",
+    "pinned":true,"archived":false,"muted":false,"unread":true,"queued":1,
+    "usage":{"input_tokens":10,"output_tokens":5,"context_tokens":193,"context_limit":8000,"cost_usd":0.01}
+  },
+  "messages":[
+    {"id":"opaque","role":"assistant","created_at":1797900000,"blocks":[
+      {"kind":"markdown","text":"**Result**"},
+      {"kind":"image","name":"result.png","mime":"image/png","bytes":173,"attachment_id":"opaque"}
+    ]}
+  ],
+  "requests":[
+    {"id":"opaque","kind":"question","title":"Choose","detail":"Optional","expires_at":1797900300,
+     "actions":["answer","cancel"],"fields":[{"id":"f","label":"Where?","type":"select","options":["here","there"],"required":true}]}
+  ]
+}
+```
+
+Session fields through `actions` are required. Optional booleans default false.
+When `text_only` is true, a native reply accepts plain text without a
+model selection or an upload. Sources are `managed` or `external`. Session states include `idle`, `working`,
+`waiting`, `stopped`, `failed` and `unknown`. Message roles are `user`,
+`assistant`, `tool` and `system`. Blocks have `kind` (`text`, `markdown`, `code`,
+`diff`, `tool`, `image`, `audio`, `video`, `file`) and optional `text`, `language`,
+`name`, `state`, `attachment_id`, `mime`, `bytes`. A message may include `usage`.
+Request kinds include `approval`, `plan`, `question`, `form`, `elicitation`.
+Use the supplied action names and fields. Field types are `text`, `number`,
+`integer`, `boolean`, `select`, `multiselect` and `external`. Unsupported or
+expired requests have no actionable choices. Show a plan approval only for
+a complete, pending native request. A Codex plan text block by itself
+provides no decision authority. Classic Claude hooks cannot attest the
+resulting permission mode. A managed Claude request with an incomplete
+plan or additional permissions is deny-only.
+
+OpenCode fields can depend on earlier visible answers. Each entry of
+`when` must match. Use type-sensitive equality with `eq` or inequality
+with `neq`, testing containment when the earlier answer is a multi-select
+array. An absent or inactive dependency never matches. Do not submit
+inactive fields. The server maps option labels back to native identifiers
+and validates the native schema before recording any decision.
+
+```json
+{"id":"count","type":"integer","label":"Items","required":true,"when":[{"field_id":"branch","op":"eq","value":"Main"}]}
+```
+
+An OpenCode `external` field can offer a manual HTTPS link. Show the
+destination and let the user explicitly confirm completion. Opening the
+link or returning from a browser does not answer the field. The only
+valid answer for an active external step is a user-confirmed boolean true.
+
+```json
+{"id":"auth","type":"external","label":"Verify","required":true,"url":"https://example.test/verify"}
+```
+
+## Writes
+
+| action | Additional request fields |
+| --- | --- |
+| create | `agent,directory,text`, optional `model,attachments` (array of uploaded IDs) |
+| reply, queue, resume | `session_id,revision,text`, optional `model,attachments` |
+| respond | `session_id,revision,request_id,decision`, optional `answers` object keyed by field id with typed JSON values |
+| interrupt, close | `session_id,revision` |
+| rename | `session_id,revision,title` |
+| pin, mute, read, archive | `session_id,revision,enabled` (boolean). Read true marks read. |
+| fork, handoff | `session_id,revision,text`, optional `agent` (required for handoff), `model,directory,attachments,through_message_id` |
+| upload | `attachment_id` (new lowercase UUID per file), `name,mime,offset,bytes,data` as for download. Each chunk has a unique operation id. |
+
+Text is UTF-8 up to 16 KiB. Send chunks sequentially with up to 48 KiB
+decoded bytes. Files are limited to 16 MiB and four per turn. Retain the
+same upload ID, name, MIME type and total byte count for every chunk.
+The receipt gives `attachment_id` and `offset` for the **next** byte.
+Only finalized uploads for this Pair can be sent. Attachment reads require
+a reference from that session's messages. The wire accepts no file path as
+an attachment id.
+
+Fork and handoff start a new chat with a bounded, labeled copy of recent
+conversation text. `through_message_id` ends this context at the selected
+message or displayed fragment, inclusive. A missing selection fails with
+`session_changed`. Without a selection the latest messages are used. Up to
+12 KiB of recent user and assistant text is quoted. Original attachments,
+tool output and pending permissions stay with the original conversation.
+Interrupt stops the current managed turn. Archive changes the
+workspace view. Close retires a managed conversation or asks an independently
+verified native provider to end its own session.
+
+## Project tools
+
+The same encrypted workspace frame carries project operations. For an
+existing session, pass `session_id` and a nested `project` object. A caller
+cannot supply a different project root. All paths are relative. The daemon
+checks the original directory identity again and excludes symlinks, files
+with multiple hard links, private state, hidden directories, common
+credential files and dependency trees.
+
+| Operation | Action | Fields inside `project` | Fields inside the response's `project` |
+| --- | --- | --- | --- |
+| inspect | project | optional `path,offset` | `directory,files,more`, and optional `branch,services` at the project root |
+| inspect | search | `query` | Matching relative paths, optional `line,summary` and a truncation flag `more` |
+| inspect | file, preview | `path`, optional `offset,version` | Document chunks |
+| inspect | diff | optional `path,offset,version` | Status and tracked changes as document chunks |
+| inspect | service | `port`, optional `offset,version` | A static text or HTML document |
+| send | worktree | empty | The new absolute `directory` |
+
+A `project` read without a session only browses directories under the
+account's home for the new task picker. A listing page contains up to 64
+entries with `path,directory?,bytes?`. Use the total count of entries read
+as the next offset. Omitted arrays are empty. A search examines up to 4096
+entries and 16 MiB of UTF-8 documents, returning at most 26 results. A file
+in the account's home directory requires a more specific project root.
+
+Documents return a `version`, `mime`, total byte count `bytes`, up to 32 KiB
+of standard Base64-encoded `data` and `more`. Empty documents may omit
+`data` and `bytes`. Repeat the original request with the same version and
+next **byte** offset until `more` is absent or false. Discard partial results
+on a version change. The iOS viewer caps documents at 16 MiB.
+
+A service must already be listening on IPv4 loopback, belong to this user,
+and have this exact project as its current directory. Discovery requires
+`lsof`. The daemon issues a bounded GET of the root document with no cookies
+or redirects. The viewer blocks scripts and remote subresources. No
+arbitrary URL, proxy, shell or service start command is accepted.
+
+`worktree` includes the usual top-level `revision` and operation UUID. It
+requires the repository root and a committed HEAD. The daemon creates a
+sibling detached Git worktree with an operation-specific suffix. Uncommitted
+changes remain in the original checkout. A separate create request starts
+the next task after the user reviews the new directory.
+
+
+## Optional reminders
+
+Managed completions and new waiting requests can notify the Pair that
+started a turn. A muted session, an absent device decoder, disabled
+notifications, a disabled event type or lost workspace authorization
+suppresses that reminder. The daemon sends one short-lived
+[encrypted request link](protocol-v2.md#workspace-request-links) per
+pending request ID while the request is still live. A tap resolves the
+session within the same Pair and reads the current history. The user must
+review and answer a current request in the Agent page. Push failure cannot
+block an answer or resume a closed request.
+
+## Ownership and retention
+
+The daemon refreshes an account index on a first list page. Conversation
+identity includes the installation and API origin. Native records include
+the project identity, Agent session ID and storage evidence where available.
+The revised identity must match at the mutation boundary. An unchanged
+title, matching directory or a new terminal alone cannot establish ownership.
+Multiple paired devices share names, archive, pin, mute and read state.
+Receipts and uploads remain Pair-bound.
+
+A list or history read renews a 90-second observer lease. On supported,
+already installed adapters a live observer can receive a held request.
+This lease never grants a response. The waiter needs the same physical
+owner, current native cursor and confirmed workspace grant. Pi's external TUI
+tool gate remains opt-in. The runtime never installs a hook or enables a
+tool gate as a side effect of a list operation. Managed Pi permission
+requests apply only to that private run.
+
+A managed session can have one active turn and eight queued messages.
+The daemon runs up to eight sessions at once. A queued turn rechecks the
+original Pair and generation. Interruption, failure or an uncertain result
+cancels the remaining queue. After restart any unfinished claims become
+`unknown`. A receipt of `accepted` represents handoff to the native
+interaction or reply path. Only native history can establish subsequent
+execution or the final answer.
+
+The private host store retains up to 2,048 indexed sessions. Managed
+history keeps at most 4,096 recent messages and 12 MiB per session.
+A provider can impose a smaller native history window. Finalized uploads
+can be selected for 24 hours. The shared 256 MiB media cache reclaims files
+older than seven days on subsequent writes. Operation receipts have a
+seven-day retention window. A missing receipt after expiry cannot prove
+that a turn was never submitted.

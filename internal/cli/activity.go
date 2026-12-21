@@ -14,6 +14,7 @@ import (
 )
 
 type RunCapabilities struct {
+	WorkspaceRequests    bool            `json:"workspace_requests_v1,omitempty"`
 	UnboundCompletions   bool            `json:"unbound_completions_v1,omitempty"`
 	CodexQuestions       bool            `json:"codex_questions_v1,omitempty"`
 	NotificationsEnabled *bool           `json:"notifications_enabled,omitempty"`
@@ -51,7 +52,7 @@ func parseRunCapabilities(m map[string]any, p Pair) (RunCapabilities, error) {
 	if m["pair_id"] != p.PairID || m["installation_id"] != p.InstallationID {
 		return c, errors.New("invalid_capability_receipt")
 	}
-	for _, name := range []string{"codex_questions_v1", "unbound_completions_v1"} {
+	for _, name := range []string{"codex_questions_v1", "unbound_completions_v1", "workspace_requests_v1"} {
 		if field, ok := m[name]; ok {
 			if _, valid := field.(bool); !valid {
 				return c, errors.New("invalid_capability_receipt")
@@ -100,6 +101,7 @@ type PendingRequest struct {
 }
 
 type Activity struct {
+	workspaceOnly  bool
 	codexShell     *sessionProcess
 	appendCreated  *int64
 	storageID      string
@@ -571,6 +573,11 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		appendSource, _ = registerAppendSource(s, *a.CodexRuntime, a.Session, a.Run, *a.appendCreated, now)
 	} else if r.CodexTerminal != nil && a.CodexRuntime == nil && a.CodexRoot && a.Reminder == "turn_completed" {
 		appendSource = registerEmbeddedAppend(s, installation, *r.CodexTerminal, a, now)
+	}
+	// A workspace-only prompt has no legacy locator or reminder envelope.
+	// Keep its run and source cursor local to the authenticated workspace.
+	if a.workspaceOnly || installationOnly(l) && nativeCompletionAgent(a.Agent) && a.Reminder != "turn_completed" {
+		pairs = nil
 	}
 	for pid, pair := range pairs {
 		if pair.Status != "active" || pair.InstallationID != installation {

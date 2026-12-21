@@ -56,6 +56,7 @@ type InteractionOutput struct {
 	RequestID string
 }
 type InteractionRecord struct {
+	Workspace            *workspacePrompt        `json:"workspace,omitempty"`
 	CodexReadOnlyDigest  string                  `json:"codex_read_only_digest,omitempty"`
 	CodexRuntime         *codexRuntimeSource     `json:"codex_runtime,omitempty"`
 	RuntimeSource        *runtimeDecisionSource  `json:"runtime_source,omitempty"`
@@ -456,6 +457,9 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if e != nil {
 		return nil, e
 	}
+	if mutation && r.Workspace != nil && r.Workspace.Claim != "" {
+		return nil, errors.New("interaction_conflict")
+	}
 	if mutation && r.Frame != nil && r.Frame.DecisionID == f.DecisionID && r.Frame.PairID == f.PairID && r.Frame.Action == f.Action && r.Frame.ResponseDigest == f.ResponseDigest {
 		return interactionResult(r, f.PairID, false), nil
 	}
@@ -607,7 +611,15 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	if e != nil && len(configured) == 0 {
 		return nil, e
 	}
-	enabled := false
+	workspace := workspacePromptAudience(s, l, a, spec.Kind)
+	unbound := installationOnly(l) && nativeCompletionAgent(a.Agent)
+	if unbound {
+		if workspace == nil {
+			return nil, nil
+		}
+		configured = nil
+	}
+	enabled := workspace != nil
 	for _, agents := range configured {
 		enabled = enabled || agents[a.Agent][spec.Kind] > 0
 	}
@@ -713,7 +725,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	if err := a.identifySession(); err != nil {
 		return nil, err
 	}
-	r := InteractionRecord{LogicalSession: a.LogicalSession, V: 1, RequestID: spec.RequestID, Digest: digest(string(raw)), Kind: spec.Kind, Agent: a.Agent, RequestJSON: string(raw), Locator: l, CodexRuntime: a.CodexRuntime, PID: os.Getpid(), Birth: birth, ParentPID: parentPID, ParentBirth: parent, CreatedAt: now, ExpiresAt: expires, Revision: 1, State: "pending", Pairs: map[string]int64{}, OwnerToken: randomID()}
+	r := InteractionRecord{Workspace: workspace, LogicalSession: a.LogicalSession, V: 1, RequestID: spec.RequestID, Digest: digest(string(raw)), Kind: spec.Kind, Agent: a.Agent, RequestJSON: string(raw), Locator: l, CodexRuntime: a.CodexRuntime, PID: os.Getpid(), Birth: birth, ParentPID: parentPID, ParentBirth: parent, CreatedAt: now, ExpiresAt: expires, Revision: 1, State: "pending", Pairs: map[string]int64{}, OwnerToken: randomID()}
 	if a.ChildWait != nil {
 		r.ChildRunKey = childRunKey(a, l)
 		a.ChildWait.Until = expires
@@ -738,10 +750,12 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 			r.Pairs[id] = c.PolicyGeneration
 		}
 	}
-	if e := r.addLegacyApprovalAudience(ctx, s, api, spec, pairs); e != nil {
-		return nil, e
+	if !unbound {
+		if e := r.addLegacyApprovalAudience(ctx, s, api, spec, pairs); e != nil {
+			return nil, e
+		}
 	}
-	if len(r.Pairs) == 0 && r.LegacyApproval == nil {
+	if len(r.Pairs) == 0 && r.LegacyApproval == nil && !r.Workspace.active(s) {
 		if a.CodexRuntime != nil {
 			return nil, interactionUnavailable(ctx, s, api, l, a, spec, "interaction_disabled")
 		}
@@ -1122,6 +1136,7 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 // A waiter, its reminder intent and the current source share one writer lock.
 // A delayed network sender only flushes the durable event and cannot advance the head.
 func registerInteractionWaitLocked(s Store, r InteractionRecord, a Activity) (bool, error) {
+	a.workspaceOnly = r.Workspace != nil && len(r.Pairs) == 0 && r.LegacyApproval == nil
 	if r.CodexRuntime != nil {
 		// A detached worker can outlive removal or replacement of this store.
 		id, err := s.existingInstallation()
@@ -1375,7 +1390,7 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 			check, cancel := context.WithTimeout(ctx, 2*time.Second)
 			e = interactionDispatchEligible(check, s, api, p, r)
 			if e == nil {
-				e = approvalTarget(check, s, r.Locator)
+				e = r.Workspace.verifyTarget(check, s, r.Locator)
 			}
 			cancel()
 			allowed = e == nil

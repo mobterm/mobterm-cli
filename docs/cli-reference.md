@@ -10,6 +10,7 @@ CLI's advertised capabilities.
 | Read or apply a Pair remote interaction grant | `access configuration\|apply --stdin-frame --json` over trusted SSH. See [remote access v1](remote-access-v1.md). |
 | Identify the installed build | `version` prints the version, revision and platform. |
 | Inspect configuration and delivery | `status`, `doctor`, `test` and `outbox`. See [usage and diagnosis](usage.md). |
+| Find, read or manage Agent conversations | `agent-workspace inspect\|send\|status --stdin-frame` through [the authenticated daemon](agent-workspace-v1.md) |
 | Start, close or check an Agent session | `agent-session start\|reply\|inspect\|close\|status --stdin-frame` as SSH fallback. See [managed conversations](agent-session-v2.md) and [foreground sessions](agent-session-v1.md). |
 | Manage an Agent integration or binary | `hooks` and `upgrade`. See [installation](install.md). |
 | Inspect or recover pairings | `status` and `pairs`. See [pairing and recovery](usage.md). |
@@ -113,7 +114,7 @@ for their independent lifetimes.
 | Command or phase | Maximum budget |
 | --- | --- |
 | `setup`, `notify`, `test`, full/pair `status`, `outbox flush/refresh`, `pairs reconcile` | 125 seconds total, including retries/readback and persistence |
-| `agent-session` | 20 seconds total, including a 14-second host handler budget |
+| `agent-session`, `agent-workspace` | 20 seconds total, including a 14-second host handler budget |
 | One notification API request | 60 seconds across DNS, connection, TLS, headers and body; TLS negotiation is included, not added |
 | Agent version probe | 20 seconds |
 | `hooks reconcile` | 60 seconds total; parallel candidate probes up to 20 seconds, then up to 8 seconds per Agent for local planning, locking and writing |

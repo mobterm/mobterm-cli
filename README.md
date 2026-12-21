@@ -1,15 +1,17 @@
 # mobterm-cli
 
 The remote companion CLI for MobTerm. Install it on the host where you run
-your coding Agent to get completion notifications in the MobTerm App. When
-the CLI can verify the original terminal, you can jump back to it from your phone.
+Codex, Claude Code, OpenCode or Pi. A paired App can discover conversations,
+read history and work with an Agent directly from the Agent page.
 
-- **Start a [managed chat](docs/agent-session-v2.md).** Choose a project and
-  send the first message, follow up or close the chat from the App. Enable
-  the encrypted relay for session management. Trusted SSH is the fallback.
-- **Follow an Agent session.** Receive notifications from Codex, Claude Code,
-  OpenCode or Pi. The App sets up replies for supported sessions automatically.
-  Native approvals and questions still require their own grants.
+- **Use the [Agent workspace](docs/agent-workspace-v1.md).** Find sessions
+  started on the host, start a project chat, answer a supported native
+  question or review a change. Confirmed workspace enrollment uses encrypted
+  HTTPS/WSS. Trusted SSH can reach the same daemon if the route is unavailable
+  before submission.
+- **Follow progress.** Read streamed updates and media in the App. Completion
+  notifications are optional. A verified live adapter can accept a follow-up
+  in the original session. Historical sessions show available recovery actions.
 - **Run a Quick Command.** Foreground commands use plain SSH. With the MobTerm
   daemon running on the host, submit a background job, disconnect and check
   its result later. Completion notifications are optional.
@@ -62,29 +64,33 @@ PATH setup, see the [installation guide](docs/install.md).
 
 ## Getting started
 
-1. With the daemon running, open **Agent Notifications** in the MobTerm App
-   for the saved connection and pair the installation. The App passes the
-   secret over host-verified SSH. Keep it out of shell commands and logs.
-2. Allow notifications on the phone, enable delivery for the server and
-   choose the Agent events you want. New event preferences start off.
-3. Configure the Agent integration, restart or reload the Agent and complete
-   any native hook trust review.
-4. Send a test notification and check the phone. To try **Jump to**, complete
-   a real Agent turn in a supported terminal with a verifiable target.
+1. With the daemon running, pair the installation from the App using the
+   saved connection. **Manage MobTerm CLI** also supports pairing without
+   push. The App passes the setup packet over host-verified SSH. Keep it
+   out of shell commands and logs.
+2. Open the Agent page. The App enrolls compatible hosts for the workspace
+   by default, subject to previous withdrawals. This gives that Pair access
+   to the account's existing Agent history, projects and supported actions.
+   Choose a host conversation or start a task in a project.
+3. Review a native question or approval in the chat. Each response requires
+   a current request and a deliberate decision. A loaded adapter or shared
+   Agent server may be needed to reach an independently running session.
+   See [supported actions](docs/agent-workspace-providers.md).
+4. For optional reminders, allow notifications on the phone, enable server
+   delivery and select event types. To receive terminal-specific events,
+   configure the native Agent integration, reload the Agent and complete
+   any required native hook trust review.
 
-You can also pair from **Manage MobTerm CLI** before enabling push. The
-current App sets up the relay and runtime status automatically. With server
-delivery on, it also activates supported replies and Codex appends. Older
-clients may ask you to enable these features separately. See
+With server delivery on, the App can also activate supported replies and
+Codex appends from verified completion notifications. Older clients may ask
+you to enable these features separately. See
 [pairing and permissions](docs/usage.md#pair-a-saved-connection) for how
 existing grants and withdrawals are handled.
 
-Launch Codex with `codex` as usual. With compatible versions, verified questions
-and completions from its shared daemon can reach the inbox even without a
-known terminal. Enable needs-input reminders for questions. Answer blocking
-questions in the original terminal. To send a new message to the original
-thread, open a verified completion notification. Each Agent has one minimum version for its complete
-integration. See [Agent compatibility](docs/compatibility.md)
+Launch Codex with `codex` as usual. Compatible shared daemons can expose
+pending questions in the workspace. The older notification inbox also
+supports verified questions and completions without a known terminal.
+See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 
 For [Claude Code, OpenCode and Pi](docs/reply-v1.md#launching-the-agent),

@@ -19,6 +19,13 @@ after a revoke starts with this gate off. Each actual action still checks its
 original request and requires a decision. Unsupported requests return to the
 terminal. See [native support](native-interactions.md) for host restrictions.
 
+The [Agent workspace](agent-workspace-v1.md) uses a separate confirmed
+grant. An explicit access revocation disables it. Turning off notifications
+does not revoke that grant. The table describes the original integration
+routes. Workspace-native questions and private managed tasks use the
+[provider actions](agent-workspace-providers.md) available for the current
+session. The independent Pi terminal extension still requires consent.
+
 ## SSH exchange
 
 Discover `remote_access_protocols:[1]` through `capabilities --json` or

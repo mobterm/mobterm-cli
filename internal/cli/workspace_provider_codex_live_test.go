@@ -1,0 +1,191 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Invoked by tests/codex_workspace_fixture.py, never against the developer's
+// account. The harness owns the scratch home, executable and loopback model.
+func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
+	root := os.Getenv("MOBTERM_WORKSPACE_FIXTURE")
+	if root == "" {
+		t.Skip("requires the isolated Codex fixture")
+	}
+	wd, err := os.Getwd()
+	if err != nil || !filepath.IsAbs(root) || !strings.HasPrefix(filepath.Base(root), "mt-a-") ||
+		wd != filepath.Join(root, "work") || os.Getenv("HOME") != filepath.Join(root, "home") ||
+		os.Getenv("CODEX_HOME") != filepath.Join(root, "p") || os.Getenv("TMPDIR") != filepath.Join(root, "tmp") {
+		t.Fatal("fixture not isolated")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+	defer cancel()
+	store := Store{Dir: t.TempDir()}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "embedded" {
+		rows, err := discoverWorkspaceSessions(ctx, store)
+		if err != nil || len(rows) != 1 || !rows[0].TextOnly || !slices.Contains(rows[0].Actions, "reply") {
+			t.Fatalf("embedded discovery: %d rows, %v", len(rows), err)
+		}
+		w := rows[0]
+		w.ID = digest(w.Binding)
+		p, ok := workspaceCodexOwner(ctx, w)
+		if !ok || !p.valid() || !workspaceEmbeddedCurrent(ctx, w, p) {
+			t.Fatal("embedded owner")
+		}
+		image, err := classicProcessImage(ctx, p.PID, codexExecutable)
+		queue := embeddedQueue(ctx, embeddedCodexHome(), p.PID)
+		if err != nil || image != filepath.Join(root, "codex") || queue == nil {
+			t.Fatal("embedded queue")
+		}
+		sandbox := os.Getenv("MOBTERM_FIXTURE_SANDBOX")
+		if !strings.Contains(sandbox, "(deny network-outbound)") {
+			t.Fatal("missing embedded fixture profile")
+		}
+		// This native helper runs under the same profile as the original
+		// embedded TUI. Only its Go verifier needs unsandboxed ps.
+		c, err := startWorkspaceCodexChild(ctx, store, "/", agentLaunch{executable: "/usr/bin/sandbox-exec", args: []string{"-p", sandbox, image}, path: "/usr/bin:/bin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.close()
+		q := workspaceRequestFrame{Action: "reply", Text: "probe-follow-up"}
+		q.Operation = newRuntimeUUID()
+		out, err := c.queueInTerminal(ctx, w, q, p, image, queue)
+		if err != nil || out.State != "queued" {
+			t.Fatalf("embedded submission: %s %v", out.State, err)
+		}
+		return
+	}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "managed" {
+		var opened workspaceSession
+		for _, action := range []string{"create", "reply"} {
+			if action == "create" {
+				opened.ID = digest("managed")
+			}
+			q := workspaceRequestFrame{Action: action, Agent: "codex", Text: "probe-question", Directory: wd}
+			q.Operation = newRuntimeUUID()
+			done := make(chan error, 1)
+			if action == "create" {
+				go func(w workspaceSession) {
+					for range 300 {
+						if req := liveWorkspaceRequests(w); len(req) == 1 {
+							_, err := actWorkspaceSession(ctx, store, w, workspaceFixtureAnswer(req[0].ID), nil)
+							done <- err
+							return
+						}
+						select {
+						case <-ctx.Done():
+							done <- ctx.Err()
+							return
+						case <-time.After(100 * time.Millisecond):
+						}
+					}
+					cancel()
+					done <- errProviderUnavailable
+				}(opened)
+			} else {
+				q.Text = "probe-follow-up"
+			}
+			result, err := actWorkspaceSession(ctx, store, opened, q, nil)
+			if err != nil || result.State != "completed" || len(result.Messages) == 0 || action == "reply" && result.Session.NativeID != opened.NativeID {
+				t.Fatalf("managed %s: %s %v", action, result.State, err)
+			}
+			if action == "create" {
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			} else if !workspaceFixtureHasImage(result.Messages) {
+				t.Fatal("missing managed generated image")
+			}
+			opened = result.Session
+		}
+		return
+	}
+	find := func(state string) workspaceSession {
+		rows, err := discoverWorkspaceSessions(ctx, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.Agent == "codex" && r.NativeID == os.Getenv("MOBTERM_FIXTURE_THREAD") && r.State == state {
+				r.ID = digest(r.Binding)
+				return r
+			}
+		}
+		return workspaceSession{}
+	}
+	session := find("waiting")
+	if session.NativeID == "" {
+		c, err := openWorkspaceCodex(ctx)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer c.close()
+		_, err = c.thread(ctx, os.Getenv("MOBTERM_FIXTURE_THREAD"), false)
+		t.Fatalf("list missing TUI, native read error: %v", err)
+	}
+	messages, requests, err := readWorkspaceSession(ctx, store, session)
+	if err != nil || len(messages) == 0 || len(requests) != 1 {
+		t.Fatalf("history messages=%d requests=%d err=%v", len(messages), len(requests), err)
+	}
+	req := requests[0]
+	if req.Kind != "question" || len(req.Fields) != 1 || !slices.Contains(req.Fields[0].Options, "Second") {
+		t.Fatal("native request lost choices")
+	}
+	q := workspaceFixtureAnswer(req.ID)
+	res, err := actWorkspaceSession(ctx, store, session, q, nil)
+	if err != nil || res.State != "accepted" {
+		t.Fatalf("answer: %s %v", res.State, err)
+	}
+	for range 30 {
+		time.Sleep(120 * time.Millisecond)
+		if row := find("idle"); row.ID == session.ID {
+			session = row
+			break
+		}
+	}
+	if session.State != "idle" {
+		t.Fatal("TUI did not consume reply")
+	}
+	if _, err := actWorkspaceSession(ctx, store, session, q, nil); err == nil {
+		t.Fatal("stale request reused")
+	}
+	q = workspaceRequestFrame{Action: "reply", Text: "probe-follow-up"}
+	q.Operation = newRuntimeUUID()
+	res, err = actWorkspaceSession(ctx, store, session, q, nil)
+	if err != nil || res.State != "completed" || res.Session.NativeID != session.NativeID || len(res.Messages) == 0 {
+		t.Fatalf("same thread reply: %s %v", res.State, err)
+	}
+	if !workspaceFixtureHasImage(res.Messages) {
+		t.Fatal("live generated image missing")
+	}
+	history, _, err := readWorkspaceSession(ctx, store, session)
+	if err != nil || !workspaceFixtureHasImage(history) {
+		t.Fatalf("history image: %v", err)
+	}
+	files, err := readWorkspaceFile(ctx, session)
+	if err != nil || !workspaceFixtureHasImage(files) || !slices.ContainsFunc(files, func(m workspaceMessage) bool { return m.Role == "user" && m.Blocks[0].Text == "probe-question" }) {
+		t.Fatalf("persisted native transcript: %v", err)
+	}
+}
+
+func workspaceFixtureHasImage(messages []workspaceMessage) bool {
+	for _, m := range messages {
+		for _, b := range m.Blocks {
+			if b.Kind == "image" && b.MIME == "image/png" && len(b.Data) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func workspaceFixtureAnswer(id string) workspaceRequestFrame {
+	return workspaceRequestFrame{Action: "respond", RequestID: id, Decision: "answer", Answers: map[string]json.RawMessage{"choice": json.RawMessage(`"Second"`)}}
+}

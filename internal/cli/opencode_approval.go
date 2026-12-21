@@ -102,6 +102,12 @@ func recordLegacyInteractionLocked(s Store, v ApprovalRequest, f ApprovalFrame) 
 // The original audience decides which policy must still authorize native I/O.
 // A legacy Pair cannot acquire the interaction protocol's deny action.
 func interactionDispatchEligible(ctx context.Context, s Store, api API, p Pair, r InteractionRecord) error {
+	if r.Workspace != nil && r.Workspace.Claim != "" {
+		if r.Frame == nil || r.Frame.PairID != p.PairID {
+			return errors.New("authorization_changed")
+		}
+		return r.Workspace.authorize(ctx, s, api, p)
+	}
 	if r.LegacyApproval != nil && r.LegacyApproval.Pairs[p.PairID] > 0 {
 		v, err := r.legacyApprovalView()
 		if err != nil {
@@ -116,6 +122,9 @@ func interactionDispatchEligible(ctx context.Context, s Store, api API, p Pair, 
 }
 
 func (r InteractionRecord) locallyAllowed(s Store, m InteractionPolicy, id string) bool {
+	if r.Workspace != nil && r.Workspace.Claim != "" {
+		return r.Frame != nil && r.Frame.PairID == id && r.Workspace.eligible(s, id)
+	}
 	if r.LegacyApproval != nil && r.LegacyApproval.Pairs[id] > 0 {
 		legacy, err := localApprovals(s, id)
 		return err == nil && legacy[id][r.Agent] > 0 && accessGenerationCurrent(s, id, r.LegacyApproval.Pairs[id])
@@ -124,6 +133,9 @@ func (r InteractionRecord) locallyAllowed(s Store, m InteractionPolicy, id strin
 }
 
 func (r InteractionRecord) hasLocalParticipant(s Store, m InteractionPolicy) bool {
+	if r.Workspace.active(s) {
+		return true
+	}
 	for id := range r.Pairs {
 		if r.locallyAllowed(s, m, id) {
 			return true

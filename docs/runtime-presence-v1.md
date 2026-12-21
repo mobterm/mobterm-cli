@@ -14,6 +14,8 @@ CLI's next-start capabilities. Matching version strings do not establish support
 The [Agent session SSH fallback](agent-session-v2.md) uses local greeting
 byte 3 for managed conversations and byte 2 for v1. An independent
 `agent.session/v1` grant enables encrypted relay operations.
+[Agent workspace v1](agent-workspace-v1.md) uses greeting byte 4 and
+requires the confirmed `agent.workspace/v1` grant on both transports.
 
 ## Confirming enrollment
 
@@ -133,6 +135,7 @@ a host watch. Replaying a cached receipt does not renew it.
 
 | Topic | Read | Observed changes |
 | --- | --- | --- |
+| `sessions` | `agent.workspace/v1` list or history | Session metadata, recent native file changes, live requests and output |
 | `workspace` | `workspace.directory/v1` first page | Bound tmux or Herdr directory structure, names and availability |
 | `agents` | `management.doctor/v1` or `management.integrations/v1` inspection | Agent executable and integration file metadata within the inspected scope |
 | `access` | `management.access/v1` inspection | This Pair's local native policy |
@@ -151,8 +154,8 @@ presence evidence for connection and run changes.
 
 Each watch lasts 90 seconds at most. The host checks local authority before
 sampling and again before sending. It keeps up to 32 watches per connector
-and 16 per Pair. The normal sampling intervals are two seconds for jobs
-and five seconds for other topics. A single observer rotates directory
+and 16 per Pair. The normal sampling intervals are one second for Agent sessions,
+two seconds for jobs and five seconds for other topics. A single observer rotates directory
 queries and combines changes for the same Pair and topic in a sampling pass.
 It queues at most 32 distinct hints and sends up to four per second.
 Terminal activity, scrollback size and Agent status revisions do not count

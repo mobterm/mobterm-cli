@@ -293,7 +293,7 @@ func (r InteractionRecord) installationID() string {
 
 func (r InteractionRecord) verifyTarget(ctx context.Context, s Store) error {
 	if r.CodexRuntime == nil {
-		return approvalTarget(ctx, s, r.Locator)
+		return r.Workspace.verifyTarget(ctx, s, r.Locator)
 	}
 	source := *r.CodexRuntime
 	id, err := s.existingInstallation()

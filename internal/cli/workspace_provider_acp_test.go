@@ -1,0 +1,211 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestWorkspaceProviderACPRequest(t *testing.T) {
+	w := workspaceSession{Agent: "opencode", ID: randomID(), NativeID: "ses_test"}
+	run, end, err := newWorkspaceRun(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	out := workspaceProviderResult{Session: w}
+	turn := workspaceACPTurn{workspaceCLIStream: workspaceCLIStream{run: run, out: &out, operation: newRuntimeUUID()}, seen: map[string]bool{}, pair: "pair"}
+	permission := json.RawMessage(`{"sessionId":"ses_test","toolCall":{"name":"read","toolCallId":"tool","rawInput":{"path":"sample.txt"}},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"reject","kind":"reject_once"}]}`)
+	if turn.request(json.RawMessage("0"), "session/request_permission", permission) != nil {
+		t.Fatal("permission")
+	}
+	pending := liveWorkspaceRequests(w)
+	if len(pending) != 1 || len(pending[0].Actions) != 2 || !strings.Contains(pending[0].Detail, "sample.txt") {
+		t.Fatal("missing input")
+	}
+	q := workspaceRequestFrame{RequestID: pending[0].ID, Decision: "allow_always"}
+	q.Pair = "pair"
+	if _, err := run.take(q); err == nil {
+		t.Fatal("permanent permission")
+	}
+	q.Decision = "allow_once"
+	v, err := run.take(q)
+	b, _ := json.Marshal(v)
+	if err != nil || !bytes.Contains(b, []byte(`"optionId":"once"`)) {
+		t.Fatal("single permission")
+	}
+	if turn.request(json.RawMessage("0"), "session/request_permission", permission) == nil {
+		t.Fatal("duplicate id")
+	}
+	form := json.RawMessage(`{"mode":"form","sessionId":"ses_test","message":"Select","requestedSchema":{"type":"object","properties":{"q0":{"type":"string","title":"Letter","oneOf":[{"const":"A","title":"Alpha","description":"First"},{"const":"B","title":"Beta","description":"Second"}]},"q1":{"type":"array","items":{"anyOf":[{"const":"yes","title":"Yes"},{"const":"no","title":"No"}]}}},"required":["q0"]}}`)
+	if err := turn.request(json.RawMessage("1"), "elicitation/create", form); err != nil {
+		t.Fatal(err)
+	}
+	r := liveWorkspaceRequests(w)[0]
+	if len(r.Fields) != 2 || r.Fields[1].Type != "multiselect" || !strings.Contains(r.Detail, "Beta") {
+		t.Fatal("single and multiple choices")
+	}
+	q.RequestID, q.Decision = r.ID, "answer"
+	q.Answers = map[string]json.RawMessage{"q0": json.RawMessage(`"missing"`)}
+	if _, err := run.take(q); err == nil {
+		t.Fatal("invalid answer")
+	}
+	q.Answers = map[string]json.RawMessage{"q0": json.RawMessage(`"B"`), "q1": json.RawMessage(`["yes"]`)}
+	if _, err := run.take(q); err != nil {
+		t.Fatal(err)
+	}
+	if err := turn.update(json.RawMessage(`{"sessionId":"ses_other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hidden"}}}`)); err == nil {
+		t.Fatal("cross session stream")
+	}
+}
+
+// Run only against the npm 2.6.6 fixture. The service uses an isolated home,
+// a synthetic OpenAI-compatible model and a private ephemeral loopback port.
+func TestWorkspaceProviderACPIsolatedFixture(t *testing.T) {
+	binary := os.Getenv("MOBTERM_ACP_FIXTURE_CLI")
+	if binary == "" || runtime.GOOS != "darwin" {
+		t.Skip("requires isolated OpenCode fixture")
+	}
+	binary, err := filepath.EvalSymlinks(binary)
+	if err != nil || !strings.HasPrefix(binary, "/private/tmp/") {
+		t.Fatal("OpenCode fixture must be under /tmp")
+	}
+	file, err := os.Open(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, file)
+	file.Close()
+	if err != nil || hex.EncodeToString(hash.Sum(nil)) != "692324ea871740db7ab504ee822595bcafe7fa9ded59fd257059148adcc0f360" {
+		t.Fatal("requires @opencode/cli-darwin-x64 2.6.6")
+	}
+	f := newWorkspaceFixture(t)
+	t.Setenv("XDG_CONFIG_HOME", f.dir+"/config")
+	t.Setenv("OPENCODE_CONFIG_DIR", f.dir+"/config/opencode")
+	var completed atomic.Int64
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
+			Tools []json.RawMessage
+		}
+		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body) != nil || len(body.Messages) == 0 {
+			http.Error(w, "invalid", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		last := body.Messages[len(body.Messages)-1]
+		delta, finish := `{"role":"assistant","content":"fixture-result"}`, "stop"
+		if len(body.Tools) > 0 {
+			if last.Role == "tool" {
+				count := completed.Add(1)
+				if count == 1 && !bytes.Contains(last.Content, []byte("fixture-data")) || count == 2 && !bytes.Contains(last.Content, []byte("Beta")) {
+					t.Error("wrong native tool result")
+				}
+			} else {
+				tool, input := "read", `{"path":"sample.txt"}`
+				if completed.Load() == 1 {
+					tool, input = "question", `{"questions":[{"question":"Pick a letter","header":"Letter","options":[{"label":"Alpha","description":"First"},{"label":"Beta","description":"Second"}]}]}`
+				}
+				delta, finish = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"id":"fixture_%d","index":0,"type":"function","function":{"name":"%s","arguments":%q}}]}`, completed.Load(), tool, input), "tool_calls"
+			}
+		}
+		fmt.Fprintf(w, "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\n", delta)
+		fmt.Fprintf(w, "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"%s\"}]}\n\ndata: [DONE]\n\n", finish)
+	}))
+	defer model.Close()
+	sandbox := `(version 1)(allow default)(deny file-read* file-write* (subpath "/Users"))(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))`
+	wrapper := "#!/bin/sh\nexport OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1\nexec /usr/bin/sandbox-exec -p " + shellQuote(sandbox) + " " + shellQuote(binary) + " \"$@\"\n"
+	providerFixtureFile(t, f.dir+"/opencode", wrapper)
+	if err := os.Chmod(f.dir+"/opencode", 0700); err != nil {
+		t.Fatal(err)
+	}
+	providerFixtureFile(t, f.dir+"/project/sample.txt", "fixture-data")
+	providerFixtureFile(t, os.Getenv("OPENCODE_CONFIG_DIR")+"/opencode.json", fmt.Sprintf(`{"model":"fake/fixture","providers":{"fake":{"name":"Fixture","package":"@ai-sdk/openai-compatible","settings":{"apiKey":"fixture","baseURL":"%s/v1"},"models":{"fixture":{"name":"Fixture","capabilities":{"tools":true}}}}},"permissions":[{"action":"*","resource":"*","effect":"ask"}],"update":"disable"}`, model.URL))
+	ctx, cancel := context.WithTimeout(f.ctx, 80*time.Second)
+	defer cancel()
+	session := workspaceSession{ID: digest(newRuntimeUUID())}
+	var prior *workspaceACP
+	defer closeWorkspaceACP(session)
+	for round := range 3 {
+		q := f.frame("create", nil)
+		q.Agent, q.Model, q.Text, q.Directory = "opencode", "fake/fixture", "example", f.dir+"/project"
+		if round > 0 {
+			q.Action = "reply"
+		}
+		done := make(chan error, 1)
+		pending := make(chan workspaceRequest, 4)
+		session.onRequest = func(req workspaceRequest) { pending <- req }
+		go func(w workspaceSession) {
+			for {
+				select {
+				case <-ctx.Done():
+					done <- ctx.Err()
+					return
+				case req := <-pending:
+					reply := f.frame("respond", nil)
+					reply.RequestID, reply.Decision = req.ID, "allow_once"
+					if req.Kind == "elicitation" {
+						reply.Decision, reply.Answers = "answer", map[string]json.RawMessage{"q0": json.RawMessage(`"Beta"`)}
+					}
+					if round == 2 {
+						reply.Action = "interrupt"
+					}
+					_, err := actWorkspaceSession(ctx, f.srv.store, w, reply, nil)
+					if err != nil || round != 1 || req.Kind == "elicitation" {
+						done <- err
+						return
+					}
+				}
+			}
+		}(session)
+		out, err := actWorkspaceSession(ctx, f.srv.store, session, q, nil)
+		if round == 2 {
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("ACP cancel: %v", err)
+			}
+		} else if err != nil || out.State != "completed" || out.Session.Storage == "" || len(out.Messages) == 0 || out.Messages[len(out.Messages)-1].Blocks[0].Text != "fixture-result" || round > 0 && out.Session.NativeID != session.NativeID {
+			t.Fatalf("ACP round %d state=%q messages=%d storage=%t err=%v", round, out.State, len(out.Messages), out.Session.Storage != "", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		session = out.Session
+		if round < 2 {
+			idleWorkspaceACP.Lock()
+			lease := idleWorkspaceACP.clients[session.ID]
+			idleWorkspaceACP.Unlock()
+			if lease == nil || prior != nil && lease.client != prior {
+				t.Fatal("ACP child not retained")
+			}
+			prior = lease.client
+			if round == 1 {
+				records, err := readOpenCodeWorkspace(ctx, session)
+				if err != nil || len(records) < 4 {
+					t.Fatalf("native history: %d, %v", len(records), err)
+				}
+				closeWorkspaceACP(session)
+			}
+		}
+	}
+	if completed.Load() != 2 {
+		t.Fatal("wrong native turn count")
+	}
+}

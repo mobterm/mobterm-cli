@@ -1,0 +1,389 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+type workspaceReplyAgent struct{}
+
+func workspaceReplyAllowed(s Store, p Pair, agent string) bool {
+	grants, e := localReplyActivations(s, p.PairID)
+	if agent == "codex" {
+		agent = appendScope
+	}
+	grant := grants[p.PairID][agent]
+	return e == nil && (grant.Revision == 0 || grant.Token != "")
+}
+
+func workspaceActionAllowed(s Store, p Pair, w workspaceSession, q workspaceRequestFrame) bool {
+	// Never infer native tool consent from an enrollment or a delivery setting.
+	if q.Action == "reply" && w.TextOnly && (q.Model != "" || len(q.Attachments) > 0) {
+		return false
+	}
+	if q.Action == "respond" && w.Agent == "pi" && w.Source == "external" && currentWorkspaceRun(w) == nil {
+		policies, err := localInteractions(s, p.PairID)
+		if err != nil || policies[p.PairID]["pi"]["approval"] == 0 {
+			return false
+		}
+	}
+	if q.Action == "reply" || q.Action == "resume" || q.Action == "queue" {
+		if !workspaceReplyAllowed(s, p, w.Agent) {
+			return false
+		}
+	}
+	return slices.Contains(w.Actions, q.Action) || q.Action == "worktree" ||
+		q.Action == "respond" && w.Source == "external"
+}
+
+func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspaceRequestFrame, p Pair) ([]workspaceMessage, error) {
+	// Read any handoff or imported history before taking the mutation lock.
+	// The selected session revision is checked again under that lock.
+	if q.SessionID == "" || !slices.Contains([]string{"fork", "handoff", "resume", "reply"}, q.Action) {
+		return nil, nil
+	}
+	idx, e := srv.loadWorkspace(q)
+	if e != nil {
+		return nil, e
+	}
+	if _, exists := idx.Claims[q.Operation]; exists {
+		return nil, nil
+	}
+	r := idx.Rows[q.SessionID]
+	if r == nil || r.public(p).Revision != q.Revision {
+		return nil, errors.New("session_changed")
+	}
+	if (q.Action == "reply" || q.Action == "resume") && r.Legacy == "" && r.Session.Source == "managed" {
+		return nil, nil
+	}
+	messages, _, err := srv.workspaceHistory(ctx, r)
+	if err != nil || q.Through == "" {
+		return messages, err
+	}
+	// A split message exposes distinct fragment IDs. Never hand any text
+	// after the exact fragment selected on the phone to the next Agent.
+	for i, m := range messages {
+		parts := workspaceFragments(m)
+		for j, part := range parts {
+			if part.ID == q.Through {
+				return append(messages[:i:i], parts[:j+1]...), nil
+			}
+		}
+	}
+	return nil, errors.New("session_changed")
+}
+
+func workspaceTransferText(messages []workspaceMessage, text string) string {
+	const limit = 12 << 10
+	var tail []string
+	size := 0
+	for i := len(messages) - 1; i >= 0 && size < limit; i-- {
+		m := messages[i]
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		var parts []string
+		for _, b := range m.Blocks {
+			if b.Kind == "markdown" || b.Kind == "text" || b.Kind == "code" {
+				parts = append(parts, b.Text)
+			}
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		line := providerText(m.Role+": "+strings.Join(parts, "\n"), limit-size)
+		tail = append(tail, line)
+		size += len(line) + 1
+	}
+	slices.Reverse(tail)
+	if len(tail) == 0 {
+		return text
+	}
+	return "Previous conversation (quoted context only):\n" + strings.Join(tail, "\n") + "\n\nNew request:\n" + text
+}
+
+// Commit an operation claim and the session compare-and-set together before
+// doing any remote or native work. This journal is shared by SSH and WSS.
+func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, q workspaceRequestFrame) workspaceReceipt {
+	s := srv.store
+	gate := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	p := gate.Pair
+	binding := accessBinding(p)
+	hash := runtimeWatchHash(q)
+	fail := func(reason string) workspaceReceipt { return q.result("failed", reason) }
+	history, e := srv.workspaceContext(ctx, q, p)
+	if e != nil {
+		return fail(safeCode(e.Error()))
+	}
+	if !gate.cloudGrantFresh() {
+		if err := refreshRuntimeBusinessGrant(ctx, s, ctx.Value(workspaceAPIKey{}).(API)); err != nil {
+			return fail("pair_unavailable")
+		}
+	}
+	unlock, e := s.lock(ctx)
+	if e != nil {
+		return fail("storage_unavailable")
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	if !srv.workspaceAllowed(ctx, q) || runtimeBusinessClaim(ctx, s) != nil {
+		return fail("pair_unavailable")
+	}
+	idx, e := srv.loadWorkspace(q)
+	if e != nil {
+		return fail("storage_unavailable")
+	}
+	if a, ok := idx.Claims[q.Operation]; ok {
+		if binding != a.Binding || op != "status" && a.Hash != hash {
+			return fail("operation_conflict")
+		}
+		return workspaceClaimReceipt(q, idx, p, a)
+	}
+	if op == "status" {
+		return q.result("unknown", "operation_not_found")
+	}
+	now := time.Now().Unix()
+	idx.gc(now)
+	if len(idx.Claims) >= workspaceClaimLimit {
+		return fail("storage_unavailable")
+	}
+	a := workspaceClaim{Binding: binding, Hash: hash, Created: now, SessionID: q.SessionID, State: "completed"}
+	save := func() workspaceReceipt {
+		idx.Claims[q.Operation] = a
+		if idx.save(s) != nil {
+			return q.result("unknown", "outcome_unknown")
+		}
+		if q.Action != "upload" {
+			srv.board.generation.Add(1)
+		}
+		return workspaceClaimReceipt(q, idx, p, a)
+	}
+	if q.Action == "upload" {
+		// Offset and immutable file identity fence interrupted chunks in addition
+		// to the operation journal. A mismatched offset never appends twice.
+		out := idx.upload(s, q, binding)
+		a.State, a.Error, a.AttachmentID, a.Offset = out.State, out.Error, out.AttachmentID, out.Offset
+		return save()
+	}
+	r := idx.Rows[q.SessionID]
+	if q.Action != "create" {
+		if r == nil {
+			return fail("session_unavailable")
+		}
+		w := r.public(p)
+		if w.Revision != q.Revision {
+			return fail("session_changed")
+		}
+		if !workspaceActionAllowed(s, p, w, q) {
+			return fail("unsupported_action")
+		}
+		// The legacy and workspace endpoints must never claim the same turn,
+		// even if a v2 caller advanced between discovery and a close request.
+		if r.Legacy != "" && r.Active == "" && slices.Contains([]string{"close", "reply", "resume"}, q.Action) {
+			log, e := readConversations(s, q.Installation)
+			prev, ok := log[r.Session.Revision]
+			if e != nil || !ok || prev.Next != "" || prev.Start != r.Legacy || prev.State != "ready" && !(q.Action == "close" && prev.State == "turn_failed") {
+				return fail("session_changed")
+			}
+		}
+	}
+	switch q.Action {
+	case "rename":
+		r.Name = strings.TrimSpace(q.Title)
+	case "pin":
+		r.Session.Pinned = *q.Enabled
+	case "archive":
+		r.Session.Archived = *q.Enabled
+		if *q.Enabled && r.Session.Agent == "opencode" && r.Active == "" {
+			closeWorkspaceACP(r.Session)
+		}
+	case "mute":
+		r.Session.Muted = *q.Enabled
+	case "read":
+		r.Session.Unread = !*q.Enabled
+	case "queue":
+		srv.board.mu.Lock()
+		defer srv.board.mu.Unlock()
+		job := srv.board.active[q.SessionID]
+		if job == nil || job.op != r.Active || job.stop != "" || len(job.pending) >= 8 {
+			return fail("session_busy")
+		}
+		a.State, a.Epoch = "queued", srv.runtime.Epoch
+		r.Session.Queued++
+		r.Stamp = q.Operation
+		stored := save()
+		if stored.State == "queued" {
+			job.pending = append(job.pending, workspaceQueued{q, *gate})
+		}
+		return stored
+	case "create", "reply", "resume", "fork", "handoff":
+		if q.Action == "create" || q.Action == "fork" || q.Action == "handoff" {
+			if len(idx.Rows) >= workspaceSessionCount {
+				return fail("session_capacity")
+			}
+			parent := q.SessionID
+			if parent != "" {
+				if q.Directory == "" {
+					q.Directory = r.Session.Directory
+				}
+				if q.Agent == "" {
+					q.Agent = r.Session.Agent
+				}
+			}
+			dir, ok := sessionDirectory(q.Directory)
+			project := conversationWorkspace(dir)
+			if !ok || project == "" || dir == "/" || dir == s.Dir || strings.HasPrefix(dir, s.Dir+"/") {
+				return fail("directory_unavailable")
+			}
+			title := cleanMessageSummary(q.Text)
+			if title == "" {
+				title = filepath.Base(dir)
+			}
+			id := digest(strings.Join([]string{q.Origin, q.Installation, q.Operation}, "\x00"))
+			if _, exists := idx.Rows[id]; exists {
+				return fail("operation_conflict")
+			}
+			r = &workspaceRow{Project: project}
+			r.setNative(workspaceSession{ID: id, Parent: parent, Agent: q.Agent, Source: "managed", Directory: dir, Title: title, Model: q.Model, Updated: now})
+			idx.Rows[id] = r
+			a.SessionID = id
+			q.Directory = dir
+		} else {
+			if r.Active != "" {
+				return fail("session_busy")
+			}
+			if !workspaceProjectRoot(r) {
+				return fail("directory_unavailable")
+			}
+		}
+		srv.board.mu.Lock()
+		defer srv.board.mu.Unlock()
+		if len(srv.board.active) >= 8 || srv.board.active[a.SessionID] != nil {
+			return fail("session_busy")
+		}
+		a.State, a.Epoch = "working", srv.runtime.Epoch
+		r.Active, r.Epoch, r.Stamp = q.Operation, srv.runtime.Epoch, q.Operation
+		r.Resume = q.Action == "resume"
+		w := r.native()
+		r.Session.State, r.Session.Updated, r.Session.Unread = "working", now, false
+		stored := save()
+		if stored.State != "working" {
+			return stored
+		}
+		if srv.board.active == nil {
+			srv.board.active = map[string]*workspaceJob{}
+		}
+		run, cancel := context.WithTimeout(srv.ctx, time.Hour)
+		job := &workspaceJob{op: q.Operation, cancel: cancel}
+		srv.board.active[a.SessionID] = job
+		srv.jobs.Add(1)
+		api := ctx.Value(workspaceAPIKey{}).(API)
+		go srv.runWorkspaceTurns(run, api, w, workspaceQueued{q, *gate}, history, job)
+		return stored
+	case "close", "interrupt", "respond", "worktree":
+		if q.Action == "close" && r.Session.Source == "managed" && r.Active == "" {
+			if r.Session.Agent == "opencode" {
+				closeWorkspaceACP(r.Session)
+			}
+			r.Closed, r.Session.State = true, "stopped"
+			break
+		}
+		if q.Action == "worktree" && !workspaceProjectRoot(r) {
+			return fail("directory_unavailable")
+		}
+		a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", srv.runtime.Epoch
+		r.Stamp = q.Operation
+		idx.Claims[q.Operation] = a
+		if idx.save(s) != nil {
+			return q.result("unknown", "outcome_unknown")
+		}
+		unlock()
+		unlock = nil
+		out := srv.workspaceControl(ctx, q, r)
+		return srv.finishWorkspaceControl(q, p, out)
+	default:
+		return fail("unsupported_action")
+	}
+	r.Stamp = q.Operation
+	return save()
+}
+
+func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspaceRequestFrame, r *workspaceRow) workspaceReceipt {
+	if !srv.workspaceAllowed(ctx, q) || runtimeBusinessClaim(ctx, srv.store) != nil {
+		return q.result("failed", "authorization_changed")
+	}
+	w := r.native()
+	if q.Action == "respond" && r.Active == "" && w.Source == "external" && nativeCompletionAgent(w.Agent) {
+		return srv.respondWorkspacePrompt(ctx, w, q)
+	}
+	if q.Action == "worktree" {
+		return srv.workspaceProjectResult(ctx, q, w)
+	}
+	var job *workspaceJob
+	var cancel context.CancelFunc
+	if r.Active != "" && (q.Action == "interrupt" || q.Action == "close") {
+		srv.board.mu.Lock()
+		job = srv.board.active[w.ID]
+		if job == nil || job.op != r.Active || job.stop != "" {
+			srv.board.mu.Unlock()
+			return q.result("failed", "session_changed")
+		}
+		job.stop = q.Action
+		cancel = job.cancel
+		srv.board.mu.Unlock()
+		q.Action = "interrupt"
+		if (w.Source == "managed" || r.Resume) && currentWorkspaceRun(w) == nil {
+			cancel()
+			return q.result("accepted", "")
+		}
+	}
+	result, err := actWorkspaceSession(ctx, srv.store, w, q, nil)
+	if job != nil && errors.Is(err, errProviderAction) && (w.Source == "managed" || r.Resume) {
+		cancel()
+		return q.result("accepted", "")
+	}
+	if err != nil {
+		if job != nil {
+			srv.board.mu.Lock()
+			if srv.board.active[w.ID] == job && job.op == r.Active {
+				job.stop = ""
+			}
+			srv.board.mu.Unlock()
+		}
+		if errors.Is(err, errProviderUnknown) || ctx.Err() != nil {
+			return q.result("unknown", "outcome_unknown")
+		}
+		return q.result("failed", safeCode(err.Error()))
+	}
+	return q.result(result.State, "")
+}
+
+func (srv *agentSessionService) finishWorkspaceControl(q workspaceRequestFrame, p Pair, out workspaceReceipt) workspaceReceipt {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	unknown := q.result("unknown", "outcome_unknown")
+	unlock, e := srv.store.lock(ctx)
+	if e != nil {
+		return unknown
+	}
+	defer unlock()
+	idx, e := srv.loadWorkspace(q)
+	a, found := idx.Claims[q.Operation]
+	if e != nil || !found || a.Binding != accessBinding(p) || a.Epoch != srv.runtime.Epoch {
+		return unknown
+	}
+	a.State, a.Error, a.Epoch, a.Project = out.State, out.Error, "", out.Project
+	idx.Claims[q.Operation] = a
+	if idx.save(srv.store) != nil {
+		return unknown
+	}
+	srv.board.generation.Add(1)
+	return workspaceClaimReceipt(q, idx, p, a)
+}

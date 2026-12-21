@@ -74,6 +74,11 @@ var helpGroups = []helpGroup{
 	{"App protocol", []helpTopic{
 		{name: "capabilities", summary: "Report supported protocols and operations.", usage: "--json", example: "capabilities --json"},
 		framedHelp("setup", "Pair this installation using the App's setup frame."),
+		{name: "agent-workspace", summary: "Use a paired Agent workspace over trusted SSH.", children: []helpTopic{
+			framedHelp("inspect", "Browse sessions, messages or project data."),
+			framedHelp("send", "Perform one authorized workspace action."),
+			framedHelp("status", "Read the receipt for an original action."),
+		}},
 		{name: "agent-session", summary: "Manage Agent sessions over trusted SSH.", children: []helpTopic{
 			framedHelp("start", "Start an Agent conversation or a legacy interactive session."),
 			framedHelp("reply", "Continue a managed conversation at the expected turn."),

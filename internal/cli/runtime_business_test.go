@@ -44,6 +44,10 @@ func TestRuntimeBusinessRoutesAndJournalKinds(t *testing.T) {
 			switch runtimeJournalFor(capability, operation) {
 			case runtimeSendJournal:
 				pool = "mutation"
+			case runtimeSessionWrites:
+				pool = "session_send"
+			case runtimeSessionReads:
+				pool = "sessions"
 			case runtimeDirectoryJournal:
 				pool = "directory"
 			case runtimeReadJournal:

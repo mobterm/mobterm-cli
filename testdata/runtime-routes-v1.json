@@ -4,6 +4,7 @@
   "agent.interaction/v2": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.reply/v1": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.session/v1": {"inspect": "query", "send": "mutation", "status": "query"},
+  "agent.workspace/v1": {"inspect": "sessions", "send": "session_send", "status": "query"},
   "management.access/v1": {"inspect": "query", "restrict": "mutation"},
   "management.doctor/v1": {"inspect": "query", "send": "mutation", "status": "query"},
   "management.integrations/v1": {"inspect": "query", "send": "mutation", "status": "query"},

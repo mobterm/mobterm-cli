@@ -1,0 +1,251 @@
+package cli
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+var errWorkspaceACPUnavailable = errors.New("acp_not_supported")
+
+func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) {
+	text, files, err := workspaceTurnFiles(q, "opencode")
+	if err != nil {
+		return nil, err
+	}
+	parts := []any{map[string]string{"type": "text", "text": text}}
+	for _, f := range files {
+		data, err := secureRead(f.Path, workspaceFileLimit)
+		if err != nil || len(data) == 0 {
+			return nil, errProviderInvalid
+		}
+		if image, ok := providerImageBytes(data); ok {
+			if !c.inputImage {
+				return nil, errProviderAction
+			}
+			parts = append(parts, map[string]string{"type": "image", "mimeType": image.MIME, "data": base64.StdEncoding.EncodeToString(data)})
+			continue
+		}
+		if !c.inputResource {
+			return nil, errProviderAction
+		}
+		resource := map[string]string{"uri": "mobterm://attachment/" + url.PathEscape(f.Name), "mimeType": f.MIME}
+		if strings.HasPrefix(f.MIME, "text/") && utf8.Valid(data) && len(data) <= 256<<10 {
+			resource["text"] = string(data)
+		} else {
+			resource["blob"] = base64.StdEncoding.EncodeToString(data)
+		}
+		parts = append(parts, map[string]any{"type": "resource", "resource": resource})
+	}
+	if raw, err := json.Marshal(parts); err != nil || len(raw) > 30<<20 {
+		return nil, errProviderInvalid
+	}
+	return parts, nil
+}
+
+func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage)) (workspaceProviderResult, error) {
+	out := workspaceProviderResult{Session: w}
+	if w.NativeID != "" && w.Storage != "" {
+		if hasWorkspaceOwner(s, w) {
+			return out, errors.New("session_busy")
+		}
+		if !workspaceBindingMatches(w, conversationWorkspace(w.Directory)) || workspaceOpenCodeDB() != w.Storage {
+			return out, errProviderChanged
+		}
+	}
+	run, end, err := newWorkspaceRun(w)
+	if err != nil {
+		return out, err
+	}
+	defer end()
+	c, err := openWorkspaceACP(ctx, s, w, q)
+	if err != nil {
+		return out, err
+	}
+	keep := false
+	defer func() {
+		if keep {
+			c.park(out.Session)
+		} else {
+			c.close()
+		}
+	}()
+	prep, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if err = c.init(prep); err != nil {
+		// Only an unsupported handshake may fall back. Once a session or
+		// message has been submitted, ambiguity cannot cause a second run.
+		if ctx.Err() == nil && (errors.Is(err, errProviderUnknown) || errors.Is(err, errProviderUnavailable)) {
+			return out, errWorkspaceACPUnavailable
+		}
+		return out, err
+	}
+	parts, err := workspaceACPInput(q, c)
+	if err != nil {
+		return out, err
+	}
+	if w.NativeID != "" && w.Storage != "" && hasWorkspaceOwner(s, w) {
+		return out, errors.New("session_busy")
+	}
+	if w.Source == "external" && checkWorkspaceHistory(ctx, w) != nil {
+		return out, errProviderChanged
+	}
+	if err = c.attach(prep, &out.Session, q.Model); err != nil {
+		return out, err
+	}
+	if out.Session.Storage == "" {
+		if path := workspaceOpenCodeDB(); path != "" {
+			for _, row := range discoverOpenCodeWorkspace(ctx) {
+				if row.NativeID == out.Session.NativeID && row.Directory == w.Directory {
+					out.Session.Storage = path
+					break
+				}
+			}
+		}
+	}
+	if w.Storage != "" && (!workspaceBindingMatches(w, conversationWorkspace(w.Directory)) || hasWorkspaceOwner(s, w)) {
+		return out, errProviderChanged
+	}
+	turn := &workspaceACPTurn{
+		workspaceCLIStream: workspaceCLIStream{out: &out, run: run, operation: q.Operation, emit: emit},
+		pair:               q.Pair, seen: make(map[string]bool), tools: make(map[string]string),
+	}
+	result, err := c.call(ctx, "session/prompt", map[string]any{"sessionId": c.native, "prompt": parts}, turn)
+	if err != nil {
+		return out, err
+	}
+	var final struct {
+		StopReason string
+		Usage      struct{ InputTokens, OutputTokens, TotalTokens int64 }
+	}
+	if json.Unmarshal(result, &final) != nil {
+		return out, errProviderUnknown
+	}
+	switch final.StopReason {
+	case "cancelled":
+		return out, context.Canceled
+	case "end_turn", "max_tokens", "max_turn_requests":
+	default:
+		return out, errors.New("turn_failed")
+	}
+	turn.flush()
+	if final.Usage.TotalTokens+final.Usage.InputTokens+final.Usage.OutputTokens > 0 {
+		u := &workspaceUsage{}
+		if out.Session.Usage != nil {
+			*u = *out.Session.Usage
+		}
+		out.Session.Usage = u
+		u.Input, u.Output = final.Usage.InputTokens, final.Usage.OutputTokens
+	}
+	out, err = finishWorkspaceCLI(out, q)
+	keep = err == nil && len(liveWorkspaceRequests(w)) == 0
+	return out, err
+}
+
+type workspaceACPTurn struct {
+	workspaceCLIStream
+	pair, textID string
+	media        []workspaceBlock
+	seen         map[string]bool
+	tools        map[string]string
+}
+
+func (t *workspaceACPTurn) flush() {
+	if t.partial != "" || len(t.media) != 0 {
+		blocks := []workspaceBlock{}
+		if t.partial != "" {
+			blocks = append(blocks, providerTextBlock("assistant", t.partial))
+		}
+		blocks = append(blocks, t.media...)
+		t.publish(providerMsg(t.textID, "assistant", 0, blocks...))
+	}
+	t.textID, t.partial, t.media = "", "", nil
+}
+
+func (t *workspaceACPTurn) update(raw json.RawMessage) error {
+	var p struct {
+		SessionID string
+		Update    struct {
+			SessionUpdate, MessageID, ToolCallID, Name, Kind, Title, Status string
+			Content                                                         json.RawMessage
+			Used, Size                                                      int64
+			Cost                                                            struct {
+				Amount   float64
+				Currency string
+			}
+		}
+	}
+	if json.Unmarshal(raw, &p) != nil || p.SessionID != t.out.Session.NativeID {
+		return errProviderChanged
+	}
+	u := p.Update
+	switch u.SessionUpdate {
+	case "agent_message_chunk":
+		var block struct {
+			workspaceInlineMedia
+			Text string
+		}
+		if json.Unmarshal(u.Content, &block) != nil {
+			return errProviderUnknown
+		}
+		id := t.operation + "/assistant/" + u.MessageID
+		if t.textID != "" && t.textID != id {
+			t.flush()
+		}
+		t.textID = id
+		if block.Type == "text" && len(t.partial)+len(block.Text) <= 512<<10 {
+			t.partial += block.Text
+			if t.emit != nil && time.Since(t.last) > 150*time.Millisecond {
+				t.last = time.Now()
+				t.emit(providerMsg(id, "assistant", 0, providerTextBlock("assistant", t.partial)))
+			}
+		} else if b, ok := block.media(); ok && len(t.media) < 16 {
+			t.media = append(t.media, b)
+		}
+	case "tool_call", "tool_call_update":
+		if !nativeInteractionID(u.ToolCallID) {
+			return errProviderUnknown
+		}
+		t.flush()
+		if u.Name != "" {
+			t.tools[u.ToolCallID] = providerText(u.Name, 128)
+		}
+		name := t.tools[u.ToolCallID]
+		if name == "" {
+			name = providerText(u.Kind, 128)
+		}
+		tool := workspaceBlock{Kind: "tool", Name: name, State: providerText(u.Status, 40)}
+		blocks := []workspaceBlock{tool}
+		var data []struct {
+			Type, OldText, NewText string
+			Content                workspaceInlineMedia
+		}
+		if json.Unmarshal(u.Content, &data) == nil {
+			for _, d := range data {
+				if len(blocks) >= 10 {
+					break
+				}
+				if d.Type == "content" {
+					if media, ok := d.Content.media(); ok {
+						blocks = append(blocks, media)
+					}
+				} else if d.Type == "diff" && len(d.OldText)+len(d.NewText) <= 64<<10 {
+					blocks = append(blocks, workspaceBlock{Kind: "diff", Text: "-" + strings.ReplaceAll(cleanTerminalText(d.OldText), "\n", "\n-") + "\n+" + strings.ReplaceAll(cleanTerminalText(d.NewText), "\n", "\n+")})
+				}
+			}
+		}
+		t.publish(providerMsg(t.operation+"/tool/"+u.ToolCallID, "tool", 0, blocks...))
+	case "usage_update":
+		usage := &workspaceUsage{Context: u.Used, Limit: u.Size}
+		if u.Cost.Currency == "USD" {
+			usage.CostUSD = u.Cost.Amount
+		}
+		t.out.Session.Usage = usage
+	}
+	return nil
+}

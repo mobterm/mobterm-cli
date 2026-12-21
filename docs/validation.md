@@ -22,6 +22,13 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Agent workspace
+
+Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|WorkspaceProvider|RuntimeBusinessRoutesAndJournalKinds)' -count=1`
+to check session discovery, history paging, media transfers, confirmed
+grants, multiple devices, native replies, pending decisions, streaming,
+queue cancellation and cross-transport deduplication with local fixtures.
+
 ## Agent session lifecycle
 
 Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(AgentSession|Conversation)' -count=1`.

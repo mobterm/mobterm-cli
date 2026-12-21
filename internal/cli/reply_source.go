@@ -157,6 +157,8 @@ type replyRecord struct {
 	ParentPID      int               `json:"parent_pid"`
 	ParentBirth    string            `json:"parent_birth"`
 	Pairs          map[string]string `json:"pairs"`
+	WorkspacePairs map[string]string `json:"workspace_pairs,omitempty"`
+	WorkspaceClaim string            `json:"workspace_claim,omitempty"`
 	OwnerToken     string            `json:"owner_token"`
 	Expires        int64             `json:"expires_at"`
 	State          string            `json:"state"`
@@ -214,7 +216,11 @@ func replyOpportunityReason(s Store, r replyRecord, waiting bool) string {
 			return err.Error()
 		}
 	}
-	if r.Frame != nil && !visibleSourceCurrent(s, r.Frame.bodyIdentity, r.VisibleSession) {
+	if r.WorkspaceClaim != "" {
+		if r.Frame == nil || r.Frame.V != 3 || !r.Renewable || r.NativeStorage == "" || r.WorkspacePairs[r.Frame.Pair] != r.WorkspaceClaim {
+			return "source_changed"
+		}
+	} else if r.Frame != nil && !visibleSourceCurrent(s, r.Frame.bodyIdentity, r.VisibleSession) {
 		return "source_changed"
 	}
 	if r.Expires <= time.Now().Unix() {

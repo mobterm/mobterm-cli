@@ -1,0 +1,122 @@
+package cli
+
+import "encoding/json"
+
+// Storage and native IDs never leave the host. Each Pair sees opaque session
+// handles. Provider adapters fill in the public fields and the local bindings.
+type workspaceSession struct {
+	onRequest           func(workspaceRequest)
+	onBind              func(workspaceSession)
+	TextOnly            bool            `json:"text_only,omitempty"`
+	ID                  string          `json:"id"`
+	Agent               string          `json:"agent"`
+	Title               string          `json:"title"`
+	Directory           string          `json:"directory"`
+	Source              string          `json:"source"`     // external, managed
+	State               string          `json:"state"`      // idle, working, waiting, stopped, failed, unknown
+	Updated             int64           `json:"updated_at"` // Unix seconds
+	Revision            string          `json:"revision"`
+	Actions             []string        `json:"actions"`
+	Summary             string          `json:"summary,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	Usage               *workspaceUsage `json:"usage,omitempty"`
+	Parent              string          `json:"parent_id,omitempty"`
+	Pinned              bool            `json:"pinned,omitempty"`
+	Archived            bool            `json:"archived,omitempty"`
+	Muted               bool            `json:"muted,omitempty"`
+	Unread              bool            `json:"unread,omitempty"`
+	Queued              int             `json:"queued,omitempty"`
+	NotificationSession string          `json:"notification_session,omitempty"`
+	NativeID            string          `json:"-"`
+	Storage             string          `json:"-"` // native transcript / storage path
+	Binding             string          `json:"-"` // storage and runtime identity as needed by provider
+}
+
+type workspaceUsage struct {
+	Input   int64   `json:"input_tokens,omitempty"`
+	Output  int64   `json:"output_tokens,omitempty"`
+	Context int64   `json:"context_tokens,omitempty"`
+	Limit   int64   `json:"context_limit,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+}
+
+type workspaceMessage struct {
+	ID      string           `json:"id"`
+	Role    string           `json:"role"`       // user, assistant, tool, system
+	Created int64            `json:"created_at"` // Unix seconds
+	Blocks  []workspaceBlock `json:"blocks"`
+	Usage   *workspaceUsage  `json:"usage,omitempty"`
+}
+
+type workspaceBlock struct {
+	Kind       string `json:"kind"` // markdown, text, code, diff, tool, image, audio, video, file
+	Text       string `json:"text,omitempty"`
+	Language   string `json:"language,omitempty"`
+	Name       string `json:"name,omitempty"`
+	State      string `json:"state,omitempty"`
+	Attachment string `json:"attachment_id,omitempty"`
+	MIME       string `json:"mime,omitempty"`
+	Bytes      int64  `json:"bytes,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Path       string `json:"-"` // trusted provider-owned artifact only
+	Data       []byte `json:"-"` // inline bytes
+}
+
+type workspaceRequest struct {
+	ID      string           `json:"id"`
+	Kind    string           `json:"kind"` // approval, question, form, elicitation, plan
+	Title   string           `json:"title"`
+	Detail  string           `json:"detail,omitempty"`
+	Actions []string         `json:"actions"`
+	Fields  []workspaceField `json:"fields,omitempty"`
+	Expires int64            `json:"expires_at,omitempty"`
+}
+type workspaceField struct {
+	When     []InteractionCondition `json:"when,omitempty"`
+	URL      string                 `json:"url,omitempty"`
+	ID       string                 `json:"id"`
+	Label    string                 `json:"label"`
+	Type     string                 `json:"type"` // text, number, integer, boolean, select, multiselect
+	Options  []string               `json:"options,omitempty"`
+	Required bool                   `json:"required,omitempty"`
+}
+
+type workspaceProviderResult struct {
+	Session  workspaceSession
+	State    string // completed, queued, accepted, unknown
+	Messages []workspaceMessage
+	Requests []workspaceRequest
+}
+
+type workspaceRequestFrame struct {
+	Through             string `json:"through_message_id,omitempty"`
+	AfterID             string `json:"after_id,omitempty"`
+	AfterDigest         string `json:"after_digest,omitempty"`
+	uploadBlocks        []workspaceBlock
+	NotificationSession string `json:"notification_session,omitempty"`
+	agentSessionID
+	Action       string                     `json:"action,omitempty"`
+	Query        string                     `json:"query,omitempty"`
+	SessionID    string                     `json:"session_id,omitempty"`
+	Revision     string                     `json:"revision,omitempty"`
+	Cursor       string                     `json:"cursor,omitempty"`
+	Limit        int                        `json:"limit,omitempty"`
+	Agent        string                     `json:"agent,omitempty"`
+	Directory    string                     `json:"directory,omitempty"`
+	Model        string                     `json:"model,omitempty"`
+	Text         string                     `json:"text,omitempty"`
+	Title        string                     `json:"title,omitempty"`
+	Enabled      *bool                      `json:"enabled,omitempty"`
+	RequestID    string                     `json:"request_id,omitempty"`
+	Decision     string                     `json:"decision,omitempty"`
+	Answers      map[string]json.RawMessage `json:"answers,omitempty"`
+	AttachmentID string                     `json:"attachment_id,omitempty"`
+	Attachments  []string                   `json:"attachments,omitempty"`
+	Offset       int64                      `json:"offset,omitempty"`
+	Bytes        int64                      `json:"bytes,omitempty"`
+	Name         string                     `json:"name,omitempty"`
+	MIME         string                     `json:"mime,omitempty"`
+	Data         string                     `json:"data,omitempty"`
+	Project      json.RawMessage            `json:"project,omitempty"`
+}

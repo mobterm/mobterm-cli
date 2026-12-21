@@ -31,6 +31,7 @@ func installationStatus(id string) map[string]any {
 	r["support_policy"] = agentSupportPolicy
 	r["remote_access_protocols"] = []int{1}
 	r["agent_session_protocols"] = []int{1, 2}
+	r["agent_workspace_protocols"] = []int{1}
 	r["approval_receipt_protocols"] = []int{1}
 	addInstallGeneration(r)
 	return r
@@ -202,7 +203,7 @@ func commandTimeout(args []string) time.Duration {
 		if len(args) > 1 && args[1] == "adopt-install" {
 			return 30 * time.Second
 		}
-	case "job", "agent-session":
+	case "job", "agent-session", "agent-workspace":
 		return 20 * time.Second
 	case "activity":
 		if len(args) == 2 && args[1] == "dispatch" {
@@ -382,6 +383,12 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			err = errors.New("invalid_request")
 		} else {
 			value, err = readCapabilities(s)
+		}
+	case "agent-workspace":
+		if len(args) != 3 || args[2] != "--stdin-frame" {
+			err = errors.New("invalid_request")
+		} else {
+			value, err = agentWorkspaceCommand(ctx, s, args[1], in)
 		}
 	case "agent-session":
 		if len(args) != 3 || args[2] != "--stdin-frame" {

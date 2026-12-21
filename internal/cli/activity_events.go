@@ -502,6 +502,9 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 	if nativeCompletionAgent(source) {
 		l, err = captureNativeContext(ctx, id, source)
 		if err == nil && installationOnly(l) {
+			if input.HookEventName == "PermissionRequest" && input.AgentID == "" && workspacePromptAudience(s, l, a, "approval") != nil {
+				return approvalWait(ctx, s, api, l, a, input)
+			}
 			return nil, observeNativeSession(ctx, s, api, l, a, input)
 		}
 	} else {

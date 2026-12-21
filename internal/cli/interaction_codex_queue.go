@@ -187,6 +187,13 @@ func codexConnect(ctx context.Context) (*codexRPC, error) {
 // Callback connections prove ancestry. A later SSH exec has only the immutable
 // peer identity captured by that callback and must prove it on the new stream.
 func dialCodex(ctx context.Context, home string, source *codexRuntimeSource) (*codexRPC, error) {
+	return dialCodexSocket(ctx, home, source, false)
+}
+
+// Workspace access comes from an independently verified host grant. Unlike
+// hook callbacks it can originate outside the daemon's process tree. Pin the
+// local account, native peer image, birth, rendezvous and resolved Codex home.
+func dialCodexSocket(ctx context.Context, home string, source *codexRuntimeSource, workspace bool) (*codexRPC, error) {
 	physical, err := codexVerifiedSocket(home)
 	if err != nil {
 		return nil, err
@@ -206,7 +213,12 @@ func dialCodex(ctx context.Context, home string, source *codexRuntimeSource) (*c
 	if err != nil {
 		return fail(err)
 	}
-	if source == nil {
+	if workspace {
+		if source != nil || !codexDaemonImage(ctx, pid) {
+			return fail(errors.New("codex_daemon_owner_mismatch"))
+		}
+		source = &codexRuntimeSource{Home: home, UID: uid, Socket: physical, PeerPID: pid, PeerBirth: birth}
+	} else if source == nil {
 		if !codexIsAncestor(pid) {
 			return fail(errors.New("codex_daemon_owner_mismatch"))
 		}

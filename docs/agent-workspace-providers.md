@@ -1,0 +1,68 @@
+# Native providers for Agent workspace
+
+The [workspace API](agent-workspace-v1.md) uses one provider layer for the authenticated Runtime and the SSH fallback. The host reads native IDs, projects and transcript paths from its own stores. A phone sends an opaque session ID, revision and operation ID. Refresh the row after an action, honor its `actions` list and hide model and file controls for `text_only` sessions.
+
+## Session ownership
+
+| Source | Discovery and history | Input |
+| --- | --- | --- |
+| Codex shared App Server | Existing user-owned Unix rendezvous, verified peer image and birth, resolved home, `thread/loaded/list` and `thread/read`. `thread/turns/list` returns chronological items after pagination. | Idle threads accept `turn/start` on the same ID. A working thread with native direct input can accept a text queue entry. Waiting threads expose eligible native requests. Interrupt targets a verified turn ID. |
+| Codex embedded terminal | A local rollout held by a Codex process remains under that process's control. | Only a verified foreground terminal with the same queue database and a completed last turn can receive a text queue entry. The helper checks the original executable and never resumes the open thread. |
+| Claude Code, Pi and OpenCode terminals | Native session records and the current registered adapter owner identify a live session. | The adapter can receive text on its authenticated current opportunity. Routing and approval are independent of notification delivery. Missing or ambiguous ownership does not authorize terminal input. |
+| Persisted history | Codex rollouts, Claude project logs, the selected Pi message branch, and local OpenCode SQLite session tables. | Explicit resume opens the selected native session. The daemon checks project identity, file identity and revision before accepting a restored conversation. |
+| Created or resumed in the app | The host stores typed updates and final replies under a stable session ID. | Codex uses App Server RPC. Claude uses bidirectional stream JSON. OpenCode runs a private Agent Client Protocol (ACP) service. Pi uses a private RPC process whose built-in tools each require approval. |
+
+Discovery does not launch an agent or resume dormant conversations. A Codex thread that is already loaded and waiting has to be subscribed to before its native requests can be replayed. Opening its details can establish this subscription. It sends no decision.
+
+The client rechecks an exact request on submission. For a shared Codex question this includes the server instance, native thread, turn, item, RPC ID and request body. Native JSON-RPC responses retain the original ID, including numeric zero. `serverRequest/resolved` may be broadcast when another client wins a race. A submission receipt does not prove that a specific answer won. An acknowledged native queue submission is `queued` inside the provider and `accepted` in the workspace receipt. The public `queued` state refers to a message waiting in the daemon's own queue. Reconcile unknown outcomes through the original operation before attempting any further write.
+
+## Interactions and content
+
+- Codex supports non-secret questions, command decisions, scoped turn permissions and validated MCP form schemas. A file-change prompt without the exact change permits denial or cancellation. A session-wide grant is never inferred from a one-time choice.
+- Claude control requests support one-time decisions, single and multiple choice questions, and complete plans. A plan with missing text or additional grants cannot be approved through the workspace.
+- OpenCode [ACP](https://opencode.ai/docs/cli/acp/) starts through `opencode acp` and uses stdio. Each idle child belongs to a single Runtime, Pair, project and session. Up to eight are retained for 90 seconds. The next turn reuses that child or attaches to the saved session via `session/resume` or `session/load`. Closing or archiving an idle session releases its child. A failed initialization can fall back to `run --standalone --format json` before submission. No fallback replays a submitted prompt.
+- OpenCode's own project policies determine which operations need permission. The app can choose a native one-time decision for a tool with visible input. A rejection can affect other waiting permissions in that private session. The provider never selects `allow_always`. It supports typed `elicitation/create` forms with validated single or multiple choice and custom fields. Interrupt sends `session/cancel`.
+- Pi [RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md) checks `get_state`, the requested session file and the native ID before submitting the prompt. Stream completion needs a prompt acknowledgment and `agent_settled`. Retryable errors and intermediate `agent_end` events leave the turn open. Interrupt sends `abort` and cancels pending dialogs.
+- A managed Pi process disables extension discovery and MCP. It loads one temporary MobTerm extension for an authorized Pair. Its session and project handshake must succeed before the prompt is sent. Each read, search, edit, write or shell call needs its own native confirmation within 120 seconds. The phone sees the exact tool input. Expiry, revocation, changed input or an invalid approval blocks that call. Missing authority or an unavailable handshake selects `--no-tools`. This process leaves the installed TUI extension and its [separate consent](remote-access-v1.md) unchanged. The RPC bridge understands confirm, select, input and editor dialogs. The default isolated child only loads the confirmation gate.
+- Assistant Markdown, user text, bounded patches, tool names, statuses, provider token counts and costs are typed separately. Hidden reasoning, automatic instructions, raw tool output and stderr are excluded. A permission prompt can show the exact tool input needed to make a decision.
+- Codex images may arrive inline, in a provider-owned generation path, through a deferred `thread/images/read` reference, or only in a saved `image_generation_call`. The last case requires the same stored thread and turn when merging with RPC history. Images are deduplicated within that turn.
+- Explicit inline media blocks can contain PNG, JPEG, GIF, WebP, recognized audio or video, or PDF. Typed tool media is allowed. Terminal text, arbitrary paths, model output links and remote URLs never authorize downloads or host filesystem reads. The workspace attachment API applies session scope and byte limits.
+
+## Sending files
+
+A finalized upload belongs to the sending Pair. The host verifies the upload digest before calling the provider. Native model capabilities and provider limits may be narrower than the transport limits.
+
+| Provider | Input on a full conversation |
+| --- | --- |
+| Codex | Local images and recognized native audio, plus UTF-8 documents |
+| Claude Code | Base64 image or PDF blocks, plus UTF-8 documents |
+| Pi | Inline RPC images and quoted UTF-8 documents |
+| OpenCode | ACP image or embedded text/blob resources. The standalone fallback uses `--file`. |
+
+Each file is limited to 16 MiB. A quoted UTF-8 document is limited to 256 KiB with a 512 KiB combined limit per turn. Only its sanitized display name and quoted content enter the prompt. Claude and Pi input frames must fit in 32 MiB. OpenCode ACP prompt blocks must fit in 30 MiB after encoding. Unsupported or excessive files reject the turn before dispatch. A text-only route cannot send a model override or an attachment.
+
+## Read limits and validation
+
+History reads are bounded. The discovery walker inspects up to 8,192 directory entries and 256 recent transcript candidates per provider. File readers use up to the last 32 MiB. Codex App Server history reads up to 256 turns and resolves up to eight deferred images per request within a 64 MiB RPC budget. The OpenCode reader uses the [local database path](https://opencode.ai/docs/cli/#paths), [V2 tables](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/sql.ts) and [message schema](https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/session-message.ts). It also understands legacy `session`, `message` and `part` tables. Its fixed read-only queries require the system SQLite shell or isolated system Python with SQLite. No server is started by those reads.
+
+Run the synthetic provider checks from the CLI repository.
+
+```sh
+go test -race ./internal/cli -run '^Test(WorkspaceProvider|ConversationProviderResults|CodexQueue)' -count=1
+```
+
+On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.179.0 binary. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. It checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue.
+
+```sh
+python3.12 -IB tests/codex_workspace_fixture.py --native /absolute/path/to/codex
+```
+
+Two additional opt-in Darwin fixtures use new temporary homes and a synthetic local model. Pi 1.10.0 verifies one allowed read, a refused read on the same session, and abort. OpenCode 2.6.6 verifies a native permission, a question answered through its form, child reuse, saved history, process release, resume and cancellation. The OpenCode binary is pinned to the npm x64 package digest. Its private ACP service requires a loopback port. The fixtures deny access to `/Users` and outbound connections beyond loopback.
+
+```sh
+scratch=$(mktemp -d /tmp/mobterm-fixtures.XXXXXX)
+npm install --prefix "$scratch" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.10.0 @opencode/cli-darwin-x64@2.6.6
+MOBTERM_PI_FIXTURE_CLI="$scratch/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" \
+MOBTERM_ACP_FIXTURE_CLI="$scratch/node_modules/@opencode/cli-darwin-x64/bin/opencode" \
+go test -race ./internal/cli -run '^TestWorkspaceProvider(Pi|ACP)IsolatedFixture$' -count=1
+```

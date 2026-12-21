@@ -81,7 +81,7 @@ func freezePurge(ctx context.Context, p *uninstallInventory, last uninstallInven
 	m := purgeManifest{V: 1, Plan: p.uninstallPlan, Index: index}
 	for _, s := range configs {
 		m.Roots = append(m.Roots, s.Dir)
-		for _, name := range []string{"", "runtime-v1", "outbox-v1", "message-bodies-v1"} {
+		for _, name := range []string{"", "runtime-v1", "outbox-v1", "message-bodies-v1", workspaceStoreDir} {
 			path := filepath.Join(s.Dir, name)
 			if _, e := os.Lstat(path); errors.Is(e, os.ErrNotExist) {
 				if name == "" {
@@ -107,7 +107,7 @@ func freezePurge(ctx context.Context, p *uninstallInventory, last uninstallInven
 					m.Items = append(m.Items, purgeItem{len(m.Directories), n, stamp})
 				} else {
 					switch {
-					case name == "" && slices.Contains([]string{"outbox-v1", "runtime-v1", "message-bodies-v1"}, n):
+					case name == "" && slices.Contains([]string{"outbox-v1", "runtime-v1", "message-bodies-v1", workspaceStoreDir}, n):
 						if _, e = scopeDirectoryID(file); e != nil {
 							return nil, e
 						}
@@ -222,7 +222,7 @@ func (r *purgeRecovery) inspect(ctx context.Context, s Store, bin string) error 
 	expected := make([]map[string]bool, len(m.Directories))
 	for i, d := range m.Directories {
 		root := slices.Contains(m.Roots, d.Path)
-		if !root && !(slices.Contains(m.Roots, filepath.Dir(d.Path)) && slices.Contains([]string{"runtime-v1", "outbox-v1", "message-bodies-v1"}, filepath.Base(d.Path))) {
+		if !root && !(slices.Contains(m.Roots, filepath.Dir(d.Path)) && slices.Contains([]string{"runtime-v1", "outbox-v1", "message-bodies-v1", workspaceStoreDir}, filepath.Base(d.Path))) {
 			return errPurgeChanged
 		}
 		id, e := scopeDirectoryID(d.Path)

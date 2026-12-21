@@ -11,14 +11,16 @@ SSH. The daemon can connect to the relay after enrollment.
 
 - **Relay.** You can pair before granting notification permission or
   receiving an APNs token. The current App uses the verified SSH connection
-  to enroll the Pair for presence and runtime status. A manual service stop
+  to enroll the Pair for presence, runtime status and the Agent workspace
+  on compatible installations. The workspace includes the host account's
+  existing Agent conversations and project access. A manual service stop
   stays in effect. See [what the management grant covers](#what-the-management-grant-covers).
 - **Notifications.** Allow notifications on the phone and check the server’s
   delivery switch. A Pair created without push starts muted. Registering a
   token later preserves that setting. Enable the Agent events you want.
   Turn completion, input requests, abnormal endings and QuickCommand
   completions all start off for a new Pair.
-- **Replies.** With server delivery on, the App automatically activates
+- **Notification replies.** With server delivery on, the App automatically activates
   supported Agent replies and Codex appends for this Pair. Install and load
   the native integration, then open a completion notice to write a message.
   Only tapping **Send** submits it.
@@ -35,15 +37,18 @@ App verify the host and complete any pending setup. Opening a reply editor
 can also trigger this check. A failed enrollment leaves the Pair intact.
 The App preserves existing grants and respects previous withdrawals.
 
-Automatic setup grants no new permission to approve tools, answer questions,
-submit forms or administer the host. Existing [remote access](remote-access-v1.md)
-grants still apply to their original Pair. The Pi tool gate requires separate
-consent because it can block tools while waiting for a decision.
+A confirmed [workspace enrollment](agent-workspace-v1.md) gives the Pair
+access to supported native decisions. Every approval, answer and form
+submission needs an explicit action. Existing [remote access](remote-access-v1.md)
+grants still apply to their original Pair. The Pi terminal tool gate requires
+separate consent because it can block tools while waiting for a decision.
 
 ## Activate your Agent
 
-Run these commands as the Agent user. Discovery works before pairing, leaves
-MobTerm state untouched and makes no notification API request:
+Open the Agent page after pairing to browse sessions or start a conversation.
+The following optional host commands check an installation or set up native
+terminal integrations. Run them as the Agent user. Discovery works before
+pairing, leaves MobTerm state untouched and makes no notification API request.
 
 ```sh
 mobterm-cli status --agents-json
@@ -79,14 +84,25 @@ different private directory.
 
 ### Start or close an Agent session
 
-Open Agent sessions, choose a paired server, Agent and existing project
-directory, and enter your first message. The configured CLI runs on the
-server. Continue and close the chat in the App. Authorize encrypted
-session management on the Pair to prefer the relay. SSH remains available
-when the route is unavailable before submission. See the
-[managed conversation contract](agent-session-v2.md) for provider limits.
+Open the Agent page and choose a paired server. With a current daemon and
+confirmed [workspace enrollment](agent-workspace-v1.md), you can search and
+read the host account's conversations, including native session files from
+before pairing. Select an existing project and send a first message to
+create a managed conversation. Follow progress, review a request or queue
+the next message in the App. Notification delivery is optional.
 
-Close requests may interrupt work. For a user-launched Agent, MobTerm
+Available actions depend on the provider and live session. **Reply** uses
+the original verified target. **Resume** can start a new managed turn from
+a verified native history. **Fork** and **handoff** pass recent conversation
+text through the selected message to a new chat. Review the selected Agent
+and project before sharing that context. Closing a managed chat retires it in the workspace. Archive
+preserves the chat and changes its visibility across paired devices.
+
+Encrypted HTTPS/WSS is the primary route. Trusted SSH can reach the same
+daemon if submission has not started. Older clients retain the
+[managed conversation contract](agent-session-v2.md).
+
+The older session controls can interrupt work. To close a user-launched Agent, MobTerm
 needs recent notification evidence and the original live native process.
 Closing Codex ends its interactive process, including a new thread you
 may have just opened in that terminal. Shared Codex servers are excluded.

@@ -19,6 +19,28 @@ network failure are unavailable, not permission to downgrade. An explicit old-AP
 404 or a complete disabled receipt permits v1 selection before admission. API
 admission and delivery check the current capability generation again.
 
+### Workspace request links
+
+An eligible device can register `workspace_requests_v1:true` independently
+of `unbound_completions_v1`. The sender requires an explicit true on a
+fresh Pair capability receipt with notifications, v2, states, inbox and the
+`needs_input` preference enabled. The sender rechecks the originating Pair's
+workspace grant, live request and mute status. A missing or false capability
+suppresses the notification. No older notification format is used.
+
+A workspace link has outer kind `needs_input` and a lower-case 64-hex event ID
+derived from the Pair, operation, session and request. Its encrypted body
+contains `installation_id`, `source.session` scoped to that Pair, positive
+`source.run_order`, `agent`, `session_id` (workspace handle), `run_id`
+(initiating operation UUID), `stream_id`, `revision:1`, `v:2`, `occurred_at`,
+`workspace_request_id` (lower-case 64-hex), `state` (`waiting_input` or
+`waiting_approval`), `tools:[]`, `active_tool_count:0` and
+`tools_truncated:false`. Expiry is bounded by both request validity and
+180 seconds from occurrence. These links omit locators, approvals,
+interaction hints, tool contents, question previews and summaries.
+Open the [workspace](agent-workspace-v1.md) using `resolve` and verify
+the current request before presenting a decision.
+
 ### Completions without a terminal locator
 
 A compatible device registers `unbound_completions_v1:true` with its current

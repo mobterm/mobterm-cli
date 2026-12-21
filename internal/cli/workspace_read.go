@@ -1,0 +1,473 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspaceRequestFrame) workspaceReceipt {
+	p := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).Pair
+	out := q.result("completed", "")
+	failure := func(err error) workspaceReceipt { return q.result("failed", safeCode(err.Error())) }
+	if q.Action == "providers" {
+		out.Providers = make([]workspaceProvider, len(agentAdapters))
+		probe, cancel := context.WithTimeout(ctx, 7*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		for i, spec := range agentAdapters {
+			wg.Go(func() {
+				result := probeAgent(probe, spec.name)
+				out.Providers[i] = workspaceProvider{Agent: spec.name, Version: result.actual, Available: result.installed && result.reason == ""}
+			})
+		}
+		wg.Wait()
+		return out
+	}
+	if q.Action == "list" || q.Action == "resolve" {
+		if q.Cursor == "" {
+			if err := srv.refreshWorkspace(ctx, q); err != nil {
+				return failure(err)
+			}
+		}
+		idx, e := srv.loadWorkspace(q)
+		if e != nil {
+			return failure(e)
+		}
+		if q.Action == "resolve" {
+			for _, r := range idx.Rows {
+				w := r.public(p)
+				if w.Agent != q.Agent || w.NotificationSession != q.NotificationSession && (r.Logical == "" || audienceSession(p, r.Logical) != q.NotificationSession) {
+					continue
+				}
+				if out.Session != nil {
+					return q.result("failed", "session_ambiguous")
+				}
+				out.Session = &w
+			}
+			if out.Session == nil {
+				return q.result("failed", "session_unavailable")
+			}
+			return out
+		}
+		return srv.workspaceSessionPage(ctx, idx, p, q)
+	}
+	if q.Action == "project" && q.SessionID == "" {
+		return srv.workspaceProjectResult(ctx, q, workspaceSession{})
+	}
+	idx, e := srv.loadWorkspace(q)
+	if e != nil {
+		return failure(e)
+	}
+	r := idx.Rows[q.SessionID]
+	if r == nil {
+		return q.result("failed", "session_unavailable")
+	}
+	switch q.Action {
+	case "history":
+		history, requests, e := srv.workspaceHistory(ctx, r)
+		if e != nil {
+			return failure(e)
+		}
+		public := r.public(p)
+		if !r.Closed && r.Active == "" && r.Session.Source == "external" && nativeCompletionAgent(r.Session.Agent) {
+			if held := workspacePendingPrompt(srv.store, p, r.native()); held != nil {
+				requests = append(requests, held.request)
+			}
+		}
+		if len(requests) > 0 {
+			public.State = "waiting"
+			if !slices.Contains(public.Actions, "respond") {
+				public.Actions = append(public.Actions, "respond")
+			}
+		}
+		return workspaceHistoryPage(srv.store, q, public, history, requests)
+	case "attachment":
+		return srv.readWorkspaceAttachment(q)
+	default:
+		if !workspaceProjectRoot(r) {
+			return q.result("failed", "directory_unavailable")
+		}
+		return srv.workspaceProjectResult(ctx, q, r.native())
+	}
+}
+
+func (srv *agentSessionService) workspaceProjectResult(ctx context.Context, q workspaceRequestFrame, w workspaceSession) workspaceReceipt {
+	v, err := workspaceProject(ctx, srv.store, w, q)
+	if err != nil {
+		return q.result("failed", safeCode(err.Error()))
+	}
+	out := q.result("completed", "")
+	out.Project, err = json.Marshal(v)
+	if err != nil || len(out.Project) > 80<<10 {
+		return q.result("unknown", "result_too_large")
+	}
+	return out
+}
+
+func workspaceNativeKey(w workspaceSession) string {
+	return w.Agent + "\x00" + w.NativeID + "\x00" + w.Directory
+}
+
+func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspaceRequestFrame) error {
+	// Discovery never takes ownership. Merge an old managed receipt with a
+	// native row only on one unambiguous account, provider and project identity.
+	native, err := discoverWorkspaceSessions(ctx, srv.store)
+	if err != nil {
+		return errors.New("discovery_unavailable")
+	}
+	srv.board.observeNativeFiles(native)
+	unlock, err := srv.store.lock(ctx)
+	if err != nil {
+		return errWorkspaceStore
+	}
+	defer unlock()
+	if !srv.workspaceAllowed(ctx, q) {
+		return errors.New("pair_unavailable")
+	}
+	idx, err := srv.loadWorkspace(q)
+	if err != nil {
+		return err
+	}
+	old, err := readConversations(srv.store, q.Installation)
+	if err != nil {
+		return errWorkspaceStore
+	}
+	before := runtimeWatchHash(idx.Rows)
+	previous := make(map[string]string)
+	for id, turn := range old {
+		if turn.Next != "" && turn.Origin == q.Origin {
+			previous[turn.Next] = id
+		}
+	}
+	for _, turn := range old {
+		if turn.Origin != q.Origin || turn.Next != "" || turn.Native == "" || turn.State == "failed" || turn.State == "unknown" {
+			continue
+		}
+		id := digest(q.Origin + "\x00" + q.Installation + "\x00legacy\x00" + turn.Start)
+		r := idx.Rows[id]
+		if turn.State == "closed" && r != nil {
+			if r.Legacy == turn.Start && !r.Closed {
+				r.Closed, r.Session.State, r.Stamp = true, "stopped", turn.Operation
+			}
+			continue
+		}
+		if r != nil && (r.Legacy == "" || r.Active != "" || r.Session.Revision == turn.Operation) {
+			continue
+		}
+		if r == nil {
+			if len(idx.Rows) >= workspaceSessionCount {
+				continue
+			}
+			r = &workspaceRow{Project: turn.Workspace, Legacy: turn.Start}
+			idx.Rows[id] = r
+		}
+		state := "idle"
+		switch turn.State {
+		case "working", "closing":
+			state = "working"
+		case "turn_failed":
+			state = "failed"
+		case "closed":
+			// Closed before the first workspace scan. Preserve the last
+			// answer and project for history, without exposing a live writer.
+			state, r.Closed = "stopped", true
+			if last, ok := old[previous[turn.Operation]]; ok && last.Start == turn.Start && last.Native == turn.Native {
+				turn.Answer = last.Answer
+			}
+		}
+		w := workspaceSession{ID: id, Agent: turn.Agent, Directory: turn.Directory, Source: "managed", NativeID: turn.Native, Binding: turn.Workspace,
+			Title: filepath.Base(turn.Directory), State: state, Updated: turn.Created, Summary: cleanMessageSummary(turn.Answer), Revision: turn.Operation,
+			Archived: r.Session.Archived, Pinned: r.Session.Pinned, Muted: r.Session.Muted, Unread: r.Session.Unread}
+		r.setNative(w)
+	}
+	managed := map[string][]*workspaceRow{}
+	starting := map[string]bool{}
+	for _, r := range idx.Rows {
+		if r.Session.Source == "managed" && r.NativeID != "" {
+			k := workspaceNativeKey(r.native())
+			managed[k] = append(managed[k], r)
+		} else if r.Session.Source == "managed" && r.Active != "" {
+			starting[r.Session.Agent+"\x00"+r.Session.Directory] = true
+		}
+	}
+	counts := map[string]int{}
+	for _, w := range native {
+		counts[workspaceNativeKey(w)]++
+	}
+	present := map[string]bool{}
+	for _, w := range native {
+		if !interactionAgent(w.Agent) || !validConversationID(w.Agent, w.NativeID) || w.Binding == "" {
+			continue
+		}
+		k := workspaceNativeKey(w)
+		if rows := managed[k]; len(rows) == 1 && counts[k] == 1 {
+			r := rows[0]
+			if r.Storage == "" && r.Project != "" && r.Project == conversationWorkspace(w.Directory) {
+				r.Storage, r.Binding = w.Storage, w.Binding
+			}
+			if r.Storage == w.Storage && r.Binding == w.Binding {
+				continue
+			}
+		}
+		id := digest(q.Origin + "\x00" + q.Installation + "\x00external\x00" + w.Binding)
+		present[id] = true
+		r := idx.Rows[id]
+		if r == nil {
+			// A transcript can become visible just before the launching
+			// process provides its native ID. Defer only new candidates
+			// from this provider and project until the ID is known.
+			if len(idx.Rows) >= workspaceSessionCount || starting[w.Agent+"\x00"+w.Directory] {
+				continue
+			}
+			r = &workspaceRow{Project: conversationWorkspace(w.Directory)}
+			idx.Rows[id] = r
+		}
+		if r.Active != "" {
+			continue
+		}
+		w.Pinned, w.Muted, w.Archived = r.Session.Pinned, r.Session.Muted, r.Session.Archived
+		w.Unread = r.Session.Unread || r.Session.Updated > 0 && w.Updated > r.Session.Updated
+		w.ID, w.Source = id, "external"
+		if base, e := logicalSession(w.Agent, w.NativeID); e == nil {
+			r.Logical = sessionWithStorage(base, nativeStorageKey(w.Agent, w.Storage))
+		}
+		r.setNative(w)
+	}
+	for id, r := range idx.Rows {
+		if r.Session.Source == "external" && !present[id] && r.Active == "" {
+			// Never reuse a stale live action after the provider lost its session.
+			if r.Name == "" && !r.Session.Archived && !r.Session.Pinned && !r.Session.Muted {
+				delete(idx.Rows, id)
+				continue
+			}
+			r.Session.Actions, r.Session.State = nil, "unknown"
+		}
+	}
+	if runtimeWatchHash(idx.Rows) != before {
+		if err := idx.save(srv.store); err != nil {
+			return err
+		}
+		srv.board.generation.Add(1)
+	}
+	return nil
+}
+
+func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx workspaceIndex, p Pair, q workspaceRequestFrame) workspaceReceipt {
+	rows := make([]workspaceSession, 0, len(idx.Rows))
+	for _, r := range idx.Rows {
+		rows = append(rows, r.public(p))
+	}
+	slices.SortFunc(rows, func(a, b workspaceSession) int {
+		if a.Updated > b.Updated {
+			return -1
+		}
+		if a.Updated < b.Updated {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	if q.Cursor != "" {
+		at := slices.IndexFunc(rows, func(w workspaceSession) bool { return w.ID == q.Cursor })
+		if at < 0 {
+			return q.result("failed", "cursor_expired")
+		}
+		rows = rows[at+1:]
+	}
+	out := q.result("completed", "")
+	limit := q.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	size := 1024
+	query := strings.ToLower(strings.TrimSpace(q.Query))
+	for _, v := range rows {
+		if ctx.Err() != nil {
+			return q.result("failed", "search_unavailable")
+		}
+		if query != "" && !srv.workspaceSearch(ctx, idx.Rows[v.ID], v, query) {
+			continue
+		}
+		b, _ := json.Marshal(v)
+		if len(out.Sessions) == limit || size+len(b) > workspaceFrameLimit-2048 {
+			if len(out.Sessions) == 0 {
+				return q.result("failed", "result_too_large")
+			}
+			out.Next = out.Sessions[len(out.Sessions)-1].ID
+			break
+		}
+		out.Sessions = append(out.Sessions, v)
+		size += len(b) + 1
+	}
+	return out
+}
+
+func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspaceRow) ([]workspaceMessage, []workspaceRequest, error) {
+	w := r.native()
+	var history []workspaceMessage
+	var requests []workspaceRequest
+	if (w.Source == "external" || r.Legacy != "") && r.Active == "" {
+		messages, items, e := readWorkspaceSession(ctx, srv.store, w)
+		if e == nil {
+			history, requests = messages, items
+		}
+		if e != nil && w.Source == "external" {
+			return nil, nil, e
+		}
+		if r.Legacy != "" && len(history) == 0 {
+			log, err := readConversations(srv.store, srv.runtime.Installation)
+			if err != nil {
+				return nil, nil, err
+			}
+			// Seconds are not unique. Follow the original mutation chain so
+			// fast replies do not swap positions on successive history reads.
+			previous := make(map[string]string)
+			for id, turn := range log {
+				if turn.Start == r.Legacy && turn.Origin == srv.runtime.APIURL {
+					previous[turn.Next] = id
+				}
+			}
+			for id := previous[""]; id != "" && len(previous) > 0; id = previous[id] {
+				turn := log[id]
+				delete(previous, turn.Next)
+				if turn.Answer != "" {
+					history = append(history, workspaceMessage{ID: turn.Operation, Role: "assistant", Created: turn.Created, Blocks: []workspaceBlock{{Kind: "markdown", Text: turn.Answer}}})
+				}
+			}
+			slices.Reverse(history)
+		}
+	} else {
+		var err error
+		history, err = loadWorkspaceHistory(srv.store, w.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	srv.board.mu.Lock()
+	if active := srv.board.active[w.ID]; active != nil {
+		for _, m := range active.messages {
+			history = upsertWorkspaceMessage(history, m)
+		}
+	}
+	srv.board.mu.Unlock()
+	if live := liveWorkspaceRequests(w); len(live) > 0 {
+		requests = live
+	}
+	if r.Closed {
+		requests = nil
+	}
+	return history, requests, nil
+}
+
+// Keep long replies available across pages, including heavily escaped JSON
+// and multi-byte code points. A fragment has its own stable cursor.
+func workspaceFragments(m workspaceMessage) []workspaceMessage {
+	const maxBody = 8 << 10
+	var result []workspaceMessage
+	part := m
+	part.Blocks = nil
+	size := 0
+	flush := func() {
+		if len(part.Blocks) == 0 {
+			return
+		}
+		if len(result) > 0 {
+			part.ID = digest(fmt.Sprintf("%s/%d", m.ID, len(result)))
+		}
+		result = append(result, part)
+		part.Blocks = nil
+		size = 0
+	}
+	for _, b := range m.Blocks {
+		for {
+			n := min(len(b.Text), maxBody)
+			for n < len(b.Text) && n > 0 && !utf8.RuneStart(b.Text[n]) {
+				n--
+			}
+			if size+n > maxBody || len(part.Blocks) >= 12 {
+				flush()
+			}
+			block := b
+			block.Text = b.Text[:n]
+			part.Blocks = append(part.Blocks, block)
+			size += n
+			if n >= len(b.Text) {
+				break
+			}
+			b.Text = b.Text[n:]
+			flush()
+		}
+	}
+	flush()
+	return result
+}
+
+func workspaceHistoryPage(s Store, q workspaceRequestFrame, w workspaceSession, messages []workspaceMessage, requests []workspaceRequest) workspaceReceipt {
+	out := q.result("completed", "")
+	out.Session = &w
+	for _, r := range requests {
+		out.Requests = append(out.Requests, r)
+		if b, _ := json.Marshal(out); len(b) > 40<<10 {
+			out.Requests = out.Requests[:len(out.Requests)-1]
+			if len(out.Requests) == 0 {
+				return q.result("failed", "request_too_large")
+			}
+			break
+		}
+	}
+	var all []workspaceMessage
+	for _, m := range messages {
+		all = append(all, workspaceFragments(m)...)
+	}
+	if q.Cursor != "" {
+		at := slices.IndexFunc(all, func(m workspaceMessage) bool { return m.ID == q.Cursor })
+		if at < 0 {
+			return q.result("failed", "cursor_expired")
+		}
+		all = all[:at]
+	} else if len(all) > 0 {
+		latest := freezeWorkspaceMessage(s, w, all[len(all)-1])
+		all[len(all)-1] = latest
+		out.LatestID, out.LatestDigest = latest.ID, runtimeWatchHash(latest)
+		if q.AfterID != "" {
+			at := slices.IndexFunc(all, func(m workspaceMessage) bool { return m.ID == q.AfterID })
+			if at >= 0 {
+				anchor := freezeWorkspaceMessage(s, w, all[at])
+				// A partially streamed message keeps its original ID.
+				// Re-send that one message whenever its contents changed.
+				if runtimeWatchHash(anchor) == q.AfterDigest {
+					at++
+				}
+				all = all[at:]
+				out.Delta = true
+			}
+		}
+	}
+	limit := q.Limit
+	if limit == 0 {
+		limit = 40
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		msg := freezeWorkspaceMessage(s, w, all[i])
+		out.Messages = append(out.Messages, msg)
+		b, e := json.Marshal(out)
+		if e != nil || len(b) > workspaceFrameLimit-512 || len(out.Messages) > limit {
+			out.Messages = out.Messages[:len(out.Messages)-1]
+			if len(out.Messages) == 0 {
+				return q.result("failed", "message_too_large")
+			}
+			out.Delta = false
+			out.Next = out.Messages[len(out.Messages)-1].ID
+			break
+		}
+	}
+	slices.Reverse(out.Messages)
+	return out
+}

@@ -20,6 +20,7 @@ import (
 )
 
 type ApprovalRequest struct {
+	Workspace          *workspacePrompt       `json:"workspace,omitempty"`
 	RuntimeSource      *runtimeDecisionSource `json:"runtime_source,omitempty"`
 	SharedInteraction  bool                   `json:"-"`
 	DecisionGeneration int64                  `json:"decision_generation,omitempty"`
@@ -396,12 +397,16 @@ func approvalOperation(l Locator, a Activity, input activityInput, id string, cr
 	return raw, nil
 }
 func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, input activityInput) (result any, resultErr error) {
-	// Opt-in is local as well as remote: disabled hooks never wait on an API lookup.
+	// Existing approvals and the account workspace are independent grants.
+	workspace := workspacePromptAudience(s, l, a, "approval")
 	configured, err := localApprovals(s, "")
 	if err != nil && len(configured) == 0 {
 		return nil, err
 	}
-	enabled := false
+	if installationOnly(l) {
+		configured = nil
+	}
+	enabled := workspace != nil
 	for _, agents := range configured {
 		if agents[a.Agent] > 0 {
 			enabled = true
@@ -454,7 +459,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 	if err = a.identifySession(); err != nil {
 		return nil, err
 	}
-	r := ApprovalRequest{LogicalSession: a.LogicalSession, Session: a.Session, Run: a.Run, Instance: a.Instance, V: 3, RequestID: id, Digest: digest(string(raw)), Agent: a.Agent, OperationJSON: string(raw), Locator: l, ExpiresAt: expires, CreatedAt: created, PID: os.Getpid(), Birth: birth, ParentPID: os.Getppid(), ParentBirth: parentBirth, State: "pending", Pairs: map[string]int64{}}
+	r := ApprovalRequest{Workspace: workspace, LogicalSession: a.LogicalSession, Session: a.Session, Run: a.Run, Instance: a.Instance, V: 3, RequestID: id, Digest: digest(string(raw)), Agent: a.Agent, OperationJSON: string(raw), Locator: l, ExpiresAt: expires, CreatedAt: created, PID: os.Getpid(), Birth: birth, ParentPID: os.Getppid(), ParentBirth: parentBirth, State: "pending", Pairs: map[string]int64{}}
 	if input.ToolUseID != "" {
 		r.NativeIdentity = digest(a.Agent + "\x00" + a.Session + "\x00" + a.Run + "\x00" + input.ToolUseID + "\x00" + l.InstallationID + "\x00" + l.OccupantID)
 	}
@@ -473,7 +478,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			}
 		}
 	}
-	if len(r.Pairs) == 0 {
+	if len(r.Pairs) == 0 && !r.Workspace.active(s) {
 		return nil, nil
 	}
 	for pid, generation := range r.Pairs {
@@ -482,7 +487,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			return nil, nil
 		}
 	}
-	if err = approvalTarget(ctx, s, l); err != nil {
+	if err = r.Workspace.verifyTarget(ctx, s, l); err != nil {
 		return nil, err
 	}
 	unlock, err := s.lock(ctx)
@@ -500,7 +505,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			delete(r.Pairs, pid)
 		}
 	}
-	if len(r.Pairs) == 0 {
+	if len(r.Pairs) == 0 && !r.Workspace.active(s) {
 		unlock()
 		return nil, nil
 	}
@@ -552,6 +557,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 		a.State, a.Reminder = "waiting_approval", "needs_input"
 		a.RequestID = id
 		a.Approval = &ApprovalHint{id, r.Digest, expires}
+		a.workspaceOnly = r.Workspace != nil && len(r.Pairs) == 0
 		a.Occurrence = digest("approval\x00" + id)
 		var changed bool
 		_, _, changed, err = applyActivityLocked(s, l, a)
@@ -602,7 +608,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 		if e != nil && len(configured) == 0 {
 			return nil, finishApproval(s, id, "cancelled")
 		}
-		anyEnabled := false
+		anyEnabled := current.Workspace.active(s)
 		for pid := range current.Pairs {
 			if configured[pid][current.Agent] > 0 {
 				anyEnabled = true
@@ -615,7 +621,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			if time.Since(lastValidation) >= time.Second {
 				lastValidation = time.Now()
 				check, cancel := context.WithTimeout(ctx, 2*time.Second)
-				e = approvalTarget(check, s, l)
+				e = current.Workspace.verifyTarget(check, s, l)
 				cancel()
 				if e != nil {
 					return nil, finishApproval(s, id, "cancelled")
@@ -628,9 +634,9 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			return nil, finishApproval(s, id, "cancelled")
 		}
 		check, cancel := context.WithTimeout(ctx, 2*time.Second)
-		e = approvalEligible(check, s, api, p, current, current.Pairs[current.DecidingPair])
+		e = current.workspaceOrApprovalGrant(check, s, api, p)
 		if e == nil {
-			e = approvalTarget(check, s, l)
+			e = current.Workspace.verifyTarget(check, s, l)
 		}
 		cancel()
 		if e != nil {
@@ -641,7 +647,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			return nil, e
 		}
 		again, e := approvalRead(s, id)
-		if e == nil && accessGenerationCurrent(s, p.PairID, again.Pairs[p.PairID]) && approvalLocalAuthority(s, p, again.Agent) && again.State == "decision_recorded" && again.DecisionID == current.DecisionID && time.Now().Unix() < expires && approvalAlive(again) && approvalRunWaiting(s, again) && nativeRequestCurrent(s, again.Agent, again.Session, again.RequestID, again.Locator, again.LogicalSession) {
+		if e == nil && again.workspaceOrApprovalAllowed(s, p) && again.State == "decision_recorded" && again.DecisionID == current.DecisionID && time.Now().Unix() < expires && approvalAlive(again) && approvalRunWaiting(s, again) && nativeRequestCurrent(s, again.Agent, again.Session, again.RequestID, again.Locator, again.LogicalSession) {
 			again.State = "consumed"
 			again.OperationJSON = ""
 			e = s.writeJSON("approval-"+id+".json", again)

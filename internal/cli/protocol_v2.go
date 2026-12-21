@@ -24,28 +24,29 @@ type ApprovalHint struct {
 	ExpiresAt int64  `json:"expires_at"`
 }
 type RunPayload struct {
-	Source          *noticeSource    `json:"source,omitempty"`
-	Summary         string           `json:"summary,omitempty"`
-	QuestionPreview string           `json:"question_preview,omitempty"`
-	Interaction     *InteractionHint `json:"interaction,omitempty"`
-	ActiveToolCount int              `json:"active_tool_count"`
-	ToolsTruncated  bool             `json:"tools_truncated"`
-	V               int              `json:"v"`
-	Locator         Locator          `json:"locator,omitzero"`
-	InstallationID  string           `json:"installation_id,omitempty"`
-	Agent           string           `json:"agent"`
-	SessionID       string           `json:"session_id"`
-	RunID           string           `json:"run_id"`
-	StreamID        string           `json:"stream_id"`
-	Revision        int64            `json:"revision"`
-	State           string           `json:"state"`
-	OccurredAt      int64            `json:"occurred_at"`
-	Tools           []RunTool        `json:"tools"`
-	Approval        *ApprovalHint    `json:"approval,omitempty"`
+	WorkspaceRequest string           `json:"workspace_request_id,omitempty"`
+	Source           *noticeSource    `json:"source,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	QuestionPreview  string           `json:"question_preview,omitempty"`
+	Interaction      *InteractionHint `json:"interaction,omitempty"`
+	ActiveToolCount  int              `json:"active_tool_count"`
+	ToolsTruncated   bool             `json:"tools_truncated"`
+	V                int              `json:"v"`
+	Locator          Locator          `json:"locator,omitzero"`
+	InstallationID   string           `json:"installation_id,omitempty"`
+	Agent            string           `json:"agent"`
+	SessionID        string           `json:"session_id"`
+	RunID            string           `json:"run_id"`
+	StreamID         string           `json:"stream_id"`
+	Revision         int64            `json:"revision"`
+	State            string           `json:"state"`
+	OccurredAt       int64            `json:"occurred_at"`
+	Tools            []RunTool        `json:"tools"`
+	Approval         *ApprovalHint    `json:"approval,omitempty"`
 }
 
 func (p RunPayload) codexQuestion() bool {
-	return p.InstallationID != "" && p.Agent == "codex" && p.State == "waiting_input"
+	return p.WorkspaceRequest == "" && p.InstallationID != "" && p.Agent == "codex" && p.State == "waiting_input"
 }
 
 func (p RunPayload) validCodexQuestion(kind string) bool {
@@ -67,9 +68,18 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 	if e.V != 2 || p.V != 2 || e.StreamID != p.StreamID || e.Revision != p.Revision || e.Revision <= 0 || e.CapabilityGeneration <= 0 || !opaqueID.MatchString(e.StreamID) {
 		return e, errors.New("invalid_v2_identity")
 	}
+	workspace := p.WorkspaceRequest != ""
+	if workspace && (!bodyHashPattern.MatchString(p.WorkspaceRequest) || p.InstallationID == "" || !bodyHashPattern.MatchString(e.EventID) ||
+		e.Kind != "needs_input" || p.State != "waiting_input" && p.State != "waiting_approval" ||
+		p.Source == nil || !bodyHashPattern.MatchString(p.Source.Session) || p.Source.RunOrder <= 0 || p.Source.Retires != "" ||
+		!bodyHashPattern.MatchString(p.SessionID) || !runtimeBusinessUUID(p.RunID) || p.Revision != 1 ||
+		e.ExpiresAt <= p.OccurredAt || e.ExpiresAt > p.OccurredAt+180 || p.Summary != "" || p.QuestionPreview != "" ||
+		p.Approval != nil || p.Interaction != nil || p.Tools == nil || len(p.Tools) != 0 || p.ActiveToolCount != 0 || p.ToolsTruncated) {
+		return e, errors.New("invalid_workspace_request")
+	}
 	if p.InstallationID != "" {
 		completion := p.State == "turn_completed" && (e.Kind == "turn_completed" || e.Kind == "state") && p.Interaction == nil
-		if !opaqueID.MatchString(p.InstallationID) || p.Locator != (Locator{}) || p.Agent != "codex" && !nativeCompletionAgent(p.Agent) || p.Source == nil || p.Approval != nil || (!completion && !p.validCodexQuestion(e.Kind)) {
+		if !opaqueID.MatchString(p.InstallationID) || p.Locator != (Locator{}) || p.Agent != "codex" && !nativeCompletionAgent(p.Agent) || p.Source == nil || p.Approval != nil || (!completion && !workspace && !p.validCodexQuestion(e.Kind)) {
 			return e, errors.New("invalid_unbound_completion")
 		}
 	} else if err := p.Locator.validate(); err != nil {

@@ -1,0 +1,489 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+func workspaceCLIInput(session workspaceSession, q workspaceRequestFrame) ([]string, []byte, error) {
+	agent := session.Agent
+	args := conversationArgs(agent, session.NativeID)
+	text, files, err := workspaceTurnFiles(q, agent)
+	if err != nil {
+		return nil, nil, err
+	}
+	prompt := []byte(text)
+	switch agent {
+	case "claude":
+		args = []string{"--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"}
+		if session.NativeID != "" {
+			args = append(args, "--resume", session.NativeID)
+		}
+		content := []any{map[string]string{"type": "text", "text": text}}
+		for _, b := range files {
+			content = append(content, map[string]any{"type": b.Kind, "source": map[string]string{"type": "base64", "media_type": b.MIME, "data": base64.StdEncoding.EncodeToString(b.Data)}})
+		}
+		payload, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}, "parent_tool_use_id": nil})
+		if err != nil || len(payload) > 32<<20 {
+			return nil, nil, errProviderInvalid
+		}
+		prompt = append(payload, '\n')
+	case "pi":
+		args, prompt, err = workspacePiInput(session, q, text, files)
+		if err != nil {
+			return nil, nil, err
+		}
+	case "opencode":
+		for _, b := range files {
+			args = append(args, "--file", b.Path)
+		}
+	default:
+		return nil, nil, errProviderAction
+	}
+	if q.Model != "" {
+		args = append(args, "--model", q.Model)
+	}
+	return args, prompt, nil
+}
+
+func runWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage)) (workspaceProviderResult, error) {
+	if session.Agent == "opencode" {
+		out, err := runWorkspaceACP(ctx, s, session, q, emit)
+		if !errors.Is(err, errWorkspaceACPUnavailable) {
+			return out, err
+		}
+	}
+	if session.Agent != "pi" {
+		return execWorkspaceCLI(ctx, s, session, q, emit, nil)
+	}
+	out, err := execWorkspaceCLI(ctx, s, session, q, emit, newWorkspacePiRPC(s, q, true))
+	// A failed extension handshake occurs strictly before any prompt.
+	if errors.Is(err, errWorkspacePiGate) {
+		return execWorkspaceCLI(ctx, s, session, q, emit, newWorkspacePiRPC(s, q, false))
+	}
+	return out, err
+}
+
+func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage), pi *workspacePiRPC) (workspaceProviderResult, error) {
+	out := workspaceProviderResult{Session: session}
+	args, prompt, err := workspaceCLIInput(session, q)
+	if err != nil {
+		return out, err
+	}
+	launcher, ok := conversationLauncher(ctx, session.Agent)
+	if !ok {
+		return out, errProviderUnavailable
+	}
+	if session.NativeID != "" && session.Storage != "" {
+		if hasWorkspaceOwner(s, session) {
+			return out, errors.New("session_busy")
+		}
+		if !workspaceBindingMatches(session, conversationWorkspace(session.Directory)) {
+			return out, errProviderChanged
+		}
+	}
+	run, end, err := newWorkspaceRun(session)
+	if err != nil {
+		return out, err
+	}
+	defer end()
+	if pi != nil {
+		defer pi.close()
+		args = pi.args(args)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, launcher.executable, append(launcher.args, args...)...)
+	cmd.Env = workspaceCLIEnvironment(s, session, launcher)
+	cmd.Dir = session.Directory
+	cmd.WaitDelay = time.Second
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return out, errProviderUnavailable
+	}
+	defer stdout.Close()
+	var control io.WriteCloser
+	if session.Agent == "claude" || pi != nil {
+		control, err = cmd.StdinPipe()
+		if err != nil {
+			return out, errProviderUnavailable
+		}
+		defer control.Close()
+	} else {
+		cmd.Stdin = bytes.NewReader(prompt)
+	}
+	if err := workspaceBeforeNative(ctx); err != nil {
+		return out, err
+	}
+	if cmd.Start() != nil {
+		return out, errProviderUnavailable
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+	events := make(chan []byte)
+	go func() {
+		defer close(events)
+		scan := bufio.NewScanner(io.LimitReader(stdout, 64<<20))
+		scan.Buffer(make([]byte, 64<<10), workspaceCodexFrameLimit)
+		for scan.Scan() {
+			if len(bytes.TrimSpace(scan.Bytes())) == 0 {
+				continue
+			}
+			select {
+			case events <- bytes.Clone(scan.Bytes()):
+			case <-ctx.Done():
+				return
+			}
+		}
+		if scan.Err() != nil {
+			select {
+			case events <- nil:
+			case <-ctx.Done():
+			}
+		}
+	}()
+	if pi != nil {
+		if json.NewEncoder(control).Encode(map[string]string{"id": q.Operation + "/state", "type": "get_state"}) != nil {
+			return out, errProviderUnknown
+		}
+	} else if control != nil {
+		if _, err = control.Write(prompt); err != nil {
+			return out, errProviderUnknown
+		}
+	}
+	state := workspaceCLIStream{out: &out, emit: emit, run: run, operation: q.Operation}
+	for {
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case d := <-run.deliver:
+			if err := workspaceBeforeNative(d.ctx); err != nil {
+				d.done <- err
+				continue
+			}
+			if d.frame.Action == "interrupt" {
+				if pi != nil {
+					d.done <- pi.interrupt(&state, control, cancel)
+					continue
+				}
+				cancel()
+				d.done <- nil
+				return out, context.Canceled
+			}
+			if control == nil {
+				d.done <- errProviderAction
+				continue
+			}
+			v, err := run.take(d.frame)
+			if err == nil && json.NewEncoder(control).Encode(v) != nil {
+				err = errProviderUnknown
+			}
+			d.done <- err
+		case data, ok := <-events:
+			if !ok {
+				if control != nil {
+					control.Close()
+				}
+				// EOF without a provider completion cannot prove delivery.
+				if !state.finished || out.Session.NativeID == "" {
+					return out, errProviderUnknown
+				}
+				completed = true
+				if cmd.Wait() != nil {
+					return out, errProviderUnknown
+				}
+				if pi != nil && pi.storage != "" && out.Session.Storage == "" {
+					if path, err := filepath.EvalSymlinks(pi.storage); err == nil {
+						if record, err := inspectWorkspaceFile("pi", path); err == nil && record.NativeID == out.Session.NativeID && record.Directory == session.Directory {
+							out.Session.Storage = path
+						}
+					}
+				}
+				return finishWorkspaceCLI(out, q)
+			}
+			if pi != nil {
+				err = pi.receive(ctx, &state, data, prompt, control)
+			} else {
+				err = state.consume(data)
+			}
+			if err != nil {
+				return out, err
+			}
+			if control != nil && state.finished {
+				control.Close()
+			}
+		}
+	}
+}
+
+type workspaceCLIStream struct {
+	out       *workspaceProviderResult
+	emit      func(workspaceMessage)
+	run       *workspaceRun
+	operation string
+	finished  bool
+	partial   string
+	last      time.Time
+}
+
+func (s *workspaceCLIStream) publish(m workspaceMessage) {
+	if len(m.Blocks) == 0 || m.Role == "user" {
+		return
+	}
+	if m.Usage != nil {
+		s.out.Session.Usage = m.Usage
+	}
+	if len(s.out.Messages) < 1024 {
+		s.out.Messages = upsertWorkspaceMessage(s.out.Messages, m)
+	}
+	if s.emit != nil {
+		s.emit(m)
+	}
+}
+func (s *workspaceCLIStream) key() string {
+	return fmt.Sprintf("%s/%d", s.operation, len(s.out.Messages))
+}
+func (s *workspaceCLIStream) delta(text string) {
+	if len(s.partial)+len(text) > 512<<10 || s.emit == nil {
+		return
+	}
+	s.partial += text
+	if time.Since(s.last) < 150*time.Millisecond {
+		return
+	}
+	s.last = time.Now()
+	s.emit(providerMsg(s.key(), "assistant", 0, providerTextBlock("assistant", s.partial)))
+}
+
+func (s *workspaceCLIStream) consume(data []byte) error {
+	var e struct {
+		Type, ID, Subtype, SessionID, Model string
+		Session                             string  `json:"session_id"`
+		Error                               bool    `json:"is_error"`
+		Cost                                float64 `json:"total_cost_usd"`
+		Usage                               struct {
+			Input  int64 `json:"input_tokens"`
+			Output int64 `json:"output_tokens"`
+		}
+		Message json.RawMessage
+		Part    workspaceOpenPart
+		Event   struct {
+			Type  string
+			Delta struct{ Type, Text string }
+		}
+
+		RequestID string `json:"request_id"`
+		Result    json.RawMessage
+	}
+	if json.Unmarshal(data, &e) != nil {
+		return errProviderUnknown
+	}
+	w := &s.out.Session
+	bind := func(id string) bool {
+		if !validConversationID(w.Agent, id) || w.NativeID != "" && id != w.NativeID {
+			return false
+		}
+		if w.NativeID == "" {
+			w.NativeID = id
+			if w.onBind != nil {
+				w.onBind(*w)
+			}
+		}
+		return true
+	}
+	if e.Type == "error" || e.Error {
+		return errors.New("turn_failed")
+	}
+	switch w.Agent {
+	case "claude":
+		if e.Session != "" && !bind(e.Session) {
+			return errProviderUnknown
+		}
+		switch e.Type {
+		case "system":
+			if e.Subtype == "init" && e.Model != "" {
+				w.Model = providerText(e.Model, 128)
+			}
+		case "control_request":
+			p, ok := workspaceClaudeRequest(w.NativeID, s.operation, data)
+			if !ok {
+				return errProviderAction
+			}
+			s.run.add(p)
+		case "control_cancel_request":
+			id, _ := json.Marshal(e.RequestID)
+			s.run.resolved(id)
+		case "stream_event":
+			if e.Event.Delta.Type == "text_delta" && w.NativeID != "" {
+				s.delta(e.Event.Delta.Text)
+			}
+		case "user":
+			if media := providerConversationMessage(s.key(), e.Message, 0); w.NativeID != "" && media.Role == "tool" {
+				s.publish(media)
+			}
+		case "assistant":
+			if w.NativeID == "" {
+				return errProviderUnknown
+			}
+			s.publish(providerConversationMessage(s.key(), e.Message, 0))
+			s.partial = ""
+		case "result":
+			if s.finished || !bind(e.Session) || e.Subtype != "" && e.Subtype != "success" {
+				return errProviderUnknown
+			}
+			s.finished = true
+			if e.Usage.Input+e.Usage.Output > 0 || e.Cost > 0 {
+				w.Usage = &workspaceUsage{Input: e.Usage.Input, Output: e.Usage.Output, CostUSD: e.Cost}
+			}
+			var text string
+			if len(s.out.Messages) == 0 && json.Unmarshal(e.Result, &text) == nil && text != "" {
+				s.publish(providerMsg(s.key(), "assistant", 0, providerTextBlock("assistant", text)))
+			}
+		}
+	case "opencode":
+		if !bind(e.SessionID) || e.Part.SessionID != "" && e.Part.SessionID != w.NativeID {
+			return errProviderUnknown
+		}
+		if e.Type == "step_start" {
+			s.finished = false
+		}
+		if e.Type == "step_finish" {
+			s.finished = true
+			u := e.Part.Tokens
+			if u.Input+u.Output > 0 || e.Part.Cost > 0 {
+				w.Usage = &workspaceUsage{Input: u.Input, Output: u.Output, Context: u.Total, CostUSD: e.Part.Cost}
+			}
+		}
+		if e.Type == "text" || e.Type == "tool_use" || e.Type == "file" {
+			role := "assistant"
+			if e.Part.Type == "tool" {
+				role = "tool"
+			}
+			s.publish(providerMsg(s.key(), role, 0, workspaceOpenBlock(role, e.Part)...))
+		}
+	}
+	return nil
+}
+
+func workspaceClaudeRequest(session, operation string, raw []byte) (workspacePending, bool) {
+	var p workspacePending
+	var e struct {
+		RequestID string `json:"request_id"`
+		Request   struct {
+			Subtype  string
+			ToolName string `json:"tool_name"`
+			Input    json.RawMessage
+		}
+	}
+	if !validConversationID("claude", session) || len(raw) > 32<<10 || !uniqueJSONKeys(raw) || json.Unmarshal(raw, &e) != nil ||
+		!nativeInteractionID(e.RequestID) || e.Request.Subtype != "can_use_tool" || !nativeInteractionID(e.Request.ToolName) {
+		return p, false
+	}
+	id, _ := json.Marshal(e.RequestID)
+	r := workspaceRequest{ID: digest(session + "/" + operation + "/" + string(raw)), Kind: "approval", Title: "Claude Code · " + e.Request.ToolName, Actions: []string{"allow_once", "deny"}}
+	var spec InteractionSpec
+	if e.Request.ToolName == "AskUserQuestion" {
+		var err error
+		spec, err = claudeQuestionSpec(e.Request.Input)
+		if err != nil {
+			return p, false
+		}
+		r.Kind, r.Actions = "question", []string{"answer", "cancel"}
+		for _, f := range spec.Fields {
+			field := workspaceField{Type: "select", ID: f.ID, Label: f.Label, Required: true}
+			if f.Type == "multiselect" {
+				field.Type = f.Type
+			}
+			for _, o := range f.Options {
+				field.Options = append(field.Options, o.Label)
+			}
+			if f.Description != "" {
+				r.Detail += f.Description + "\n"
+			}
+			r.Fields = append(r.Fields, field)
+		}
+	} else if e.Request.ToolName == "ExitPlanMode" {
+		// Permission changes must not travel behind an incomplete plan. This
+		// response never echoes a list of session-wide prompt grants.
+		r.Kind = "plan"
+		var plan struct {
+			Plan string `json:"plan"`
+		}
+		if interactionJSON(e.Request.Input, &plan) != nil || strings.TrimSpace(plan.Plan) == "" || plan.Plan != cleanTerminalText(plan.Plan) {
+			r.Actions = []string{"deny"}
+			r.Detail = "Cannot verify a complete plan without additional permissions."
+		} else {
+			r.Detail = plan.Plan
+		}
+	} else {
+		var input map[string]json.RawMessage
+		if json.Unmarshal(e.Request.Input, &input) != nil || len(input) == 0 {
+			return p, false
+		}
+		r.Detail = string(e.Request.Input)
+	}
+	if body, err := json.Marshal(r); err != nil || len(body) > 32<<10 || cleanTerminalText(r.Detail) != r.Detail || cleanTerminalText(r.Title) != r.Title {
+		return p, false
+	}
+	p = workspacePending{request: r, rpcID: id, response: func(q workspaceRequestFrame) (any, error) {
+		if q.RequestID != r.ID || !slices.Contains(r.Actions, q.Decision) {
+			return nil, errProviderChanged
+		}
+		var updated any = e.Request.Input
+		if q.Decision == "answer" {
+			response, _ := json.Marshal(map[string]any{"answers": q.Answers})
+			payload, err := claudeQuestionOutput(spec, InteractionDecision{Action: "answer", ResponseJSON: string(response)})
+			if err != nil {
+				return nil, errProviderInvalid
+			}
+			updated = payload.(map[string]any)["hookSpecificOutput"].(map[string]any)["updatedInput"]
+		} else if len(q.Answers) != 0 {
+			return nil, errProviderInvalid
+		}
+		reply := map[string]any{"behavior": "deny", "message": "The user declined this request."}
+		if q.Decision == "allow_once" || q.Decision == "answer" {
+			reply = map[string]any{"behavior": "allow", "updatedInput": updated}
+		}
+		return map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": e.RequestID, "response": reply}}, nil
+	}}
+	return p, true
+}
+
+func finishWorkspaceCLI(out workspaceProviderResult, q workspaceRequestFrame) (workspaceProviderResult, error) {
+	out.Session.Binding = workspaceProviderBinding(out.Session, conversationWorkspace(out.Session.Directory))
+	if out.Session.Binding == "" {
+		return out, errProviderUnknown
+	}
+	out.Session.State, out.State = "idle", "completed"
+	out.Session.Actions = []string{"reply"}
+	out.Session.Updated = time.Now().Unix()
+	out.Session.Revision = digest(out.Session.Binding + "/" + q.Operation)
+	if q.Model != "" {
+		out.Session.Model = q.Model
+	}
+	for j := len(out.Messages) - 1; j >= 0; j-- {
+		m := &out.Messages[j]
+		if m.Role == "assistant" {
+			m.Usage = out.Session.Usage
+			out.Session.Summary = cleanMessageSummary(m.Blocks[0].Text)
+			break
+		}
+	}
+	return out, nil
+}

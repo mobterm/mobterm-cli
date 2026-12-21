@@ -554,6 +554,20 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 		return nil, err
 	}
 	l, err := captureHookTarget(ctx, id, source, true)
+	if err != nil && plainShellContext() && p.AgentID == "" && nativeCompletionAgent(source) {
+		kind := "approval"
+		switch {
+		case p.HookEventName == "Elicitation":
+			kind = "elicitation"
+		case p.ToolName == "AskUserQuestion":
+			kind = "question"
+		case p.Event == "form.created":
+			kind = "form"
+		}
+		if workspacePromptAudience(s, Locator{InstallationID: id}, a, kind) != nil {
+			l, err = captureNativeContext(ctx, id, source)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

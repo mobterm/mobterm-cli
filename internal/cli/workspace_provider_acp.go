@@ -1,0 +1,402 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// OpenCode ACP starts a private service. Keep its stdio connection between
+// turns of one Pair's session. Never probe a shared HTTP port or look for
+// server credentials, and never send ACP input to another user's TUI.
+type workspaceACP struct {
+	service                   *agentSessionService
+	identity, native          string
+	send                      io.WriteCloser
+	events                    chan []byte
+	dead                      chan struct{}
+	cancel                    context.CancelFunc
+	initialized               bool
+	resume                    bool
+	inputImage, inputResource bool
+	stopOnce                  sync.Once
+}
+
+type workspaceACPLease struct {
+	client  *workspaceACP
+	created time.Time
+	timer   *time.Timer
+	stop    func() bool
+}
+
+var idleWorkspaceACP = struct {
+	sync.Mutex
+	clients map[string]*workspaceACPLease
+}{clients: make(map[string]*workspaceACPLease)}
+
+func (c *workspaceACP) close() {
+	c.stopOnce.Do(func() {
+		_ = c.send.Close()
+		// Closing stdin gives the private server time to release the
+		// session and SQLite handles before the hard deadline.
+		go func() {
+			select {
+			case <-c.dead:
+			case <-time.After(2 * time.Second):
+			}
+			c.cancel()
+		}()
+	})
+}
+
+func takeWorkspaceACP(id string, expected *workspaceACPLease) *workspaceACP {
+	idleWorkspaceACP.Lock()
+	defer idleWorkspaceACP.Unlock()
+	lease := idleWorkspaceACP.clients[id]
+	if lease == nil || expected != nil && expected != lease {
+		return nil
+	}
+	delete(idleWorkspaceACP.clients, id)
+	lease.timer.Stop()
+	lease.stop()
+	return lease.client
+}
+
+func closeWorkspaceACP(session workspaceSession) {
+	if c := takeWorkspaceACP(session.ID, nil); c != nil {
+		c.close()
+	}
+}
+
+func (c *workspaceACP) park(session workspaceSession) {
+	if c.service == nil || c.service.ctx == nil || c.service.ctx.Err() != nil || c.native == "" || c.native != session.NativeID {
+		c.close()
+		return
+	}
+	id := session.ID
+	closeWorkspaceACP(session)
+	lease := &workspaceACPLease{client: c, created: time.Now()}
+	release := func() {
+		if retired := takeWorkspaceACP(id, lease); retired != nil {
+			retired.close()
+		}
+	}
+	idleWorkspaceACP.Lock()
+	if len(idleWorkspaceACP.clients) >= 8 {
+		var oldest string
+		for k, v := range idleWorkspaceACP.clients {
+			if oldest == "" || v.created.Before(idleWorkspaceACP.clients[oldest].created) {
+				oldest = k
+			}
+		}
+		old := idleWorkspaceACP.clients[oldest]
+		delete(idleWorkspaceACP.clients, oldest)
+		old.timer.Stop()
+		old.stop()
+		old.client.close()
+	}
+	lease.timer = time.AfterFunc(90*time.Second, release)
+	lease.stop = context.AfterFunc(c.service.ctx, release)
+	idleWorkspaceACP.clients[id] = lease
+	idleWorkspaceACP.Unlock()
+}
+
+func openWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspaceRequestFrame) (*workspaceACP, error) {
+	srv, _ := ctx.Value(sessionServiceKey{}).(*agentSessionService)
+	project := conversationWorkspace(w.Directory)
+	var generation string
+	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok {
+		e := g.Envelope
+		generation = runtimeWatchHash([]any{e.RuntimeID, e.CredentialGeneration, e.GrantGeneration, e.RunEpoch, e.StopGeneration, accessBinding(g.Pair)})
+	}
+	identity := runtimeWatchHash([]any{s.Dir, q.Pair, q.Installation, q.Origin, generation, w.Directory, project, os.Getenv("XDG_DATA_HOME"), os.Getenv("OPENCODE_CONFIG_DIR"), os.Getenv("OPENCODE_DB")})
+	if c := takeWorkspaceACP(w.ID, nil); c != nil {
+		if c.identity == identity && c.service == srv && w.NativeID != "" && c.native == w.NativeID && c.idle() {
+			return c, nil
+		}
+		c.close()
+	}
+	launcher, ok := conversationLauncher(ctx, "opencode")
+	if !ok {
+		return nil, errProviderUnavailable
+	}
+	owner := ctx
+	if srv != nil && srv.ctx != nil {
+		owner = srv.ctx
+	}
+	life, cancel := context.WithCancel(owner)
+	cmd := exec.CommandContext(life, launcher.executable, append(launcher.args, "acp")...)
+	cmd.Env = workspaceCLIEnvironment(s, w, launcher)
+	cmd.Dir = w.Directory
+	cmd.WaitDelay = time.Second
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		return nil, errProviderUnavailable
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		stdin.Close()
+		return nil, errProviderUnavailable
+	}
+	if err = workspaceBeforeNative(ctx); err == nil && cmd.Start() != nil {
+		err = errProviderUnavailable
+	}
+	if err != nil {
+		cancel()
+		stdin.Close()
+		stdout.Close()
+		return nil, err
+	}
+	c := &workspaceACP{service: srv, identity: identity, send: stdin, events: make(chan []byte, 4), dead: make(chan struct{}), cancel: cancel}
+	go func() {
+		defer close(c.dead)
+		defer close(c.events)
+		defer cmd.Wait()
+		defer cancel()
+		scan := bufio.NewScanner(stdout)
+		scan.Buffer(make([]byte, 64<<10), workspaceCodexFrameLimit)
+		for scan.Scan() {
+			if len(bytes.TrimSpace(scan.Bytes())) == 0 {
+				continue
+			}
+			select {
+			case c.events <- bytes.Clone(scan.Bytes()):
+			case <-life.Done():
+				return
+			}
+		}
+	}()
+	return c, nil
+}
+
+// A child session may still ask for permission after the parent prompt
+// ends. Never attach that stale request to the next user operation.
+func (c *workspaceACP) idle() bool {
+	for range 32 {
+		select {
+		case <-c.dead:
+			return false
+		case raw, ok := <-c.events:
+			var packet struct {
+				Method string
+				ID     json.RawMessage
+			}
+			if !ok || json.Unmarshal(raw, &packet) != nil || packet.Method != "session/update" || len(packet.ID) != 0 {
+				return false
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func workspaceCLIEnvironment(s Store, w workspaceSession, launcher agentLaunch) []string {
+	env := append(runtimeEnvironment(s), "PATH="+launcher.path, "PWD="+w.Directory, "NO_COLOR=1")
+	if w.Agent == "opencode" {
+		if path := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(path) {
+			env = append(env, "XDG_DATA_HOME="+path)
+		}
+		if path := workspaceOpenCodeDB(); path != "" {
+			env = append(env, "OPENCODE_DB="+path)
+		}
+	}
+	return env
+}
+
+func (c *workspaceACP) write(ctx context.Context, msg any) error {
+	body, err := json.Marshal(msg)
+	if err != nil || len(body) > 32<<20 {
+		return errProviderInvalid
+	}
+	if err := workspaceBeforeNative(ctx); err != nil {
+		return err
+	}
+	wake := context.AfterFunc(ctx, c.cancel)
+	defer wake()
+	if _, err = c.send.Write(append(body, '\n')); err != nil {
+		return errProviderUnknown
+	}
+	return nil
+}
+
+func (c *workspaceACP) call(ctx context.Context, method string, params any, turn *workspaceACPTurn) (json.RawMessage, error) {
+	id := newRuntimeUUID()
+	if err := c.write(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+		return nil, err
+	}
+	var controls <-chan workspaceDelivery
+	if turn != nil {
+		controls = turn.run.deliver
+	}
+	var stopped <-chan time.Time
+	total := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-stopped:
+			return nil, context.Canceled
+		case d := <-controls:
+			if d.frame.Pair != turn.pair {
+				d.done <- errProviderChanged
+				continue
+			}
+			if d.frame.Action == "interrupt" {
+				err := c.write(d.ctx, map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": c.native}})
+				d.done <- err
+				if err == nil {
+					stopped = time.After(4 * time.Second)
+					controls = nil
+				}
+				continue
+			}
+			if err := workspaceBeforeNative(d.ctx); err != nil {
+				d.done <- err
+				continue
+			}
+			v, err := turn.run.take(d.frame)
+			if err == nil {
+				err = c.write(d.ctx, v)
+			}
+			d.done <- err
+			if errors.Is(err, errProviderUnknown) {
+				return nil, err
+			}
+		case raw, ok := <-c.events:
+			total += len(raw)
+			if !ok || total > 64<<20 {
+				return nil, errProviderUnknown
+			}
+			var packet struct {
+				JSONRPC, Method           string
+				ID, Params, Result, Error json.RawMessage
+			}
+			if json.Unmarshal(raw, &packet) != nil || packet.JSONRPC != "2.0" {
+				return nil, errProviderUnknown
+			}
+			if packet.Method == "" {
+				var rid string
+				if json.Unmarshal(packet.ID, &rid) != nil || rid != id {
+					return nil, errProviderUnknown
+				}
+				if len(packet.Error) > 0 {
+					return nil, errors.New("turn_failed")
+				}
+				if len(packet.Result) == 0 {
+					return nil, errProviderUnknown
+				}
+				return packet.Result, nil
+			}
+			if packet.Method == "session/update" && len(packet.ID) == 0 {
+				// session/load replays the saved conversation before returning.
+				if turn != nil {
+					if err := turn.update(packet.Params); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
+			if packet.Method == "$/cancel_request" && len(packet.ID) == 0 && turn != nil {
+				var req struct{ ID json.RawMessage }
+				if json.Unmarshal(packet.Params, &req) == nil {
+					turn.run.resolved(req.ID)
+				}
+				continue
+			}
+			if len(packet.ID) == 0 {
+				continue
+			}
+			if turn == nil || stopped != nil || !uniqueJSONKeys(raw) {
+				return nil, errProviderAction
+			}
+			if err := turn.request(packet.ID, packet.Method, packet.Params); err != nil {
+				return nil, err
+			}
+		}
+	}
+}
+
+func (c *workspaceACP) init(ctx context.Context) error {
+	if c.initialized {
+		return nil
+	}
+	init, err := c.call(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}}, nil)
+	if err != nil {
+		return err
+	}
+	var ack struct {
+		ProtocolVersion   int
+		AgentCapabilities struct {
+			LoadSession         bool
+			SessionCapabilities struct{ Resume *struct{} }
+			PromptCapabilities  struct{ Image, EmbeddedContext bool }
+		}
+	}
+	if json.Unmarshal(init, &ack) != nil || ack.ProtocolVersion != 1 || !ack.AgentCapabilities.LoadSession {
+		return errProviderUnavailable
+	}
+	c.initialized, c.resume = true, ack.AgentCapabilities.SessionCapabilities.Resume != nil
+	c.inputImage = ack.AgentCapabilities.PromptCapabilities.Image
+	c.inputResource = ack.AgentCapabilities.PromptCapabilities.EmbeddedContext
+	return nil
+}
+
+func (c *workspaceACP) attach(ctx context.Context, w *workspaceSession, model string) error {
+	if c.native == "" {
+		method := "session/new"
+		params := map[string]any{"cwd": w.Directory, "mcpServers": []any{}}
+		if w.NativeID != "" {
+			method = "session/load"
+			if c.resume {
+				method = "session/resume"
+			}
+			params["sessionId"] = w.NativeID
+		}
+		result, err := c.call(ctx, method, params, nil)
+		if err != nil {
+			return err
+		}
+		var data struct {
+			SessionID     string
+			ConfigOptions []struct{ ID, CurrentValue string }
+		}
+		if json.Unmarshal(result, &data) != nil {
+			return errProviderUnknown
+		}
+		if method == "session/new" {
+			if !validConversationID("opencode", data.SessionID) {
+				return errProviderUnknown
+			}
+			w.NativeID = data.SessionID
+			if w.onBind != nil {
+				w.onBind(*w)
+			}
+		} else if data.SessionID != "" && data.SessionID != w.NativeID {
+			return errProviderChanged
+		}
+		c.native = w.NativeID
+		for _, o := range data.ConfigOptions {
+			if o.ID == "model" && o.CurrentValue != "" {
+				w.Model = providerText(o.CurrentValue, 160)
+			}
+		}
+	}
+	if model != "" && model != w.Model {
+		if _, err := c.call(ctx, "session/set_config_option", map[string]string{"sessionId": c.native, "configId": "model", "value": model}, nil); err != nil {
+			return err
+		}
+		w.Model = model
+	}
+	return nil
+}
