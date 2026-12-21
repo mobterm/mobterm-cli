@@ -20,9 +20,12 @@ const (
 )
 
 type workspaceReceipt struct {
-	LatestID     string `json:"latest_id,omitempty"`
-	LatestDigest string `json:"latest_digest,omitempty"`
-	Delta        bool   `json:"delta,omitempty"`
+	ClaimFound        bool   `json:"claim_found,omitempty"`
+	NextRequestCursor string `json:"next_request_cursor,omitempty"`
+	DirectoryDigest   string `json:"directory_digest,omitempty"`
+	LatestID          string `json:"latest_id,omitempty"`
+	LatestDigest      string `json:"latest_digest,omitempty"`
+	Delta             bool   `json:"delta,omitempty"`
 	agentSessionID
 	State        string              `json:"state"`
 	Error        string              `json:"error,omitempty"`
@@ -50,6 +53,15 @@ type workspaceProvider struct {
 
 func (q workspaceRequestFrame) result(state, reason string) workspaceReceipt {
 	return workspaceReceipt{agentSessionID: q.agentSessionID, State: state, Error: reason}
+}
+
+// A failure before finding the original claim says nothing about the
+// outcome of that operation. Older clients also retain unknown receipts.
+func (q workspaceRequestFrame) lookupFailure(op, reason string) workspaceReceipt {
+	if op == "status" {
+		return q.result("unknown", reason)
+	}
+	return q.result("failed", reason)
 }
 
 func workspaceMessageID(v string) bool {
@@ -97,6 +109,11 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 				return q, invalid
 			}
 			keys = append(keys, "query")
+		} else if _, present := fields["request_cursor"]; present {
+			if !bodyHashPattern.MatchString(q.RequestCursor) {
+				return q, invalid
+			}
+			keys = []string{"request_cursor"}
 		} else if _, present := fields["after_id"]; present || q.AfterDigest != "" {
 			if q.Cursor != "" || !workspaceMessageID(q.AfterID) || !bodyHashPattern.MatchString(q.AfterDigest) {
 				return q, invalid
@@ -204,7 +221,7 @@ func agentWorkspaceCommand(ctx context.Context, s Store, op string, in io.Reader
 	}
 	c, reason := dialAgentService(ctx, s, q.agentSessionID, workspaceGreeting)
 	if reason != "" {
-		return q.result("failed", reason), nil
+		return q.lookupFailure(op, reason), nil
 	}
 	defer c.Close()
 	if _, err = c.Write(interactionFrameBytes(workspaceIPC{op, raw})); err == nil && c.CloseWrite() == nil {
@@ -231,7 +248,7 @@ func (srv *agentSessionService) serveWorkspace(ctx context.Context, c *net.UnixC
 	ctx = context.WithValue(ctx, sessionServiceKey{}, srv)
 	out, err := runAgentWorkspace(ctx, srv.store, api, ipc.Operation, q)
 	if err != nil {
-		out = q.result("failed", safeCode(err.Error()))
+		out = q.lookupFailure(ipc.Operation, safeCode(err.Error()))
 	}
 	c.SetWriteDeadline(time.Now().Add(time.Second))
 	_ = json.NewEncoder(c).Encode(out)
@@ -252,14 +269,20 @@ func (srv *agentSessionService) localWorkspaceGate(ctx context.Context, q worksp
 
 func (srv *agentSessionService) workspaceAllowed(ctx context.Context, q workspaceRequestFrame) bool {
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-	if !ok || os.Geteuid() == 0 || srv.ctx.Err() != nil || g.Capability != runtimeAgentWorkspace || q.Pair != g.Pair.PairID ||
-		q.Installation != srv.runtime.Installation || q.Origin != srv.runtime.APIURL || g.Envelope.RunEpoch != srv.runtime.Epoch ||
-		runtimeBusinessLocalCheck(ctx, srv.store) != nil || checkUninstallFence(srv.store) != nil {
+	return ok && srv.ctx.Err() == nil && q.Installation == srv.runtime.Installation &&
+		q.Origin == srv.runtime.APIURL && g.Envelope.RunEpoch == srv.runtime.Epoch &&
+		workspaceAccessAllowed(ctx, srv.store, q.Pair, q.Installation)
+}
+
+func workspaceAccessAllowed(ctx context.Context, s Store, pair, installation string) bool {
+	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	if !ok || os.Geteuid() == 0 || g.Capability != runtimeAgentWorkspace || pair != g.Pair.PairID ||
+		runtimeBusinessLocalCheck(ctx, s) != nil || checkUninstallFence(s) != nil {
 		return false
 	}
-	access, err := readAccess(srv.store)
-	row, exists := access[q.Pair]
-	return err == nil && (!exists || row.grants(g.Pair, q.Pair, q.Installation))
+	access, err := readAccess(s)
+	row, exists := access[pair]
+	return err == nil && (!exists || row.grants(g.Pair, pair, installation))
 }
 
 func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q workspaceRequestFrame) (workspaceReceipt, error) {

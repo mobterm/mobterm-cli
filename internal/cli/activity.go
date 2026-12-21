@@ -161,6 +161,8 @@ type StoredRun struct {
 	Approval         *ApprovalHint                       `json:"approval,omitempty"`
 }
 type RunIntent struct {
+	Workspace      *workspaceNotice `json:"workspace,omitempty"`
+	RetryAt        int64            `json:"retry_at,omitempty"`
 	AppendOrigin   string           `json:"append_origin,omitempty"`
 	AppendSource   string           `json:"append_source,omitempty"`
 	LegacyAudience string           `json:"legacy_audience,omitempty"`
@@ -579,6 +581,9 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 	if a.workspaceOnly || installationOnly(l) && nativeCompletionAgent(a.Agent) && a.Reminder != "turn_completed" {
 		pairs = nil
 	}
+	// Paired devices on the same installation and origin share workspace
+	// mute state. Read its bounded index only once while holding the lock.
+	mutedOrigins := map[string]bool{}
 	for pid, pair := range pairs {
 		if pair.Status != "active" || pair.InstallationID != installation {
 			continue
@@ -601,6 +606,14 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		}
 		if kind != "state" {
 			delete(db.Intents, digest(pid+"\x00state\x00"+key))
+			origin := strings.TrimSuffix(pair.APIURL, "/")
+			if _, checked := mutedOrigins[origin]; !checked {
+				// An unreadable index keeps the intent pending for a later check.
+				mutedOrigins[origin], _ = workspaceNoticeMuted(s, pair, audienceSession(pair, r.LogicalSession), false)
+			}
+			if mutedOrigins[origin] {
+				continue
+			}
 		}
 		if _, ok := db.Intents[ik]; !ok {
 			stateCount := 0
@@ -783,15 +796,23 @@ func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent,
 	if intent.Kind == "needs_input" {
 		wire.QuestionPreview = notificationQuestionPreview(s, p, c, wire)
 	}
-	e, err := sealRun(raw, Envelope{V: 2, PairID: p.PairID, EventID: digest(intent.Occurrence + "\x00" + p.PairID), Kind: intent.Kind, StreamID: intent.Payload.StreamID, Revision: intent.Payload.Revision, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: intent.ExpiresAt}, wire, nil)
+	event := digest(intent.Occurrence + "\x00" + p.PairID)
+	if current.Workspace != nil {
+		event = current.Key
+	}
+	e, err := sealRun(raw, Envelope{V: 2, PairID: p.PairID, EventID: event, Kind: intent.Kind, StreamID: intent.Payload.StreamID, Revision: intent.Payload.Revision, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: intent.ExpiresAt}, wire, nil)
 	if err != nil {
 		return intent, err
 	}
-	if err := db.recordVisible(e, intent.Payload, time.Now().Unix()); err != nil {
-		if saveErr := saveRuns(s, db); saveErr != nil {
-			return current, saveErr
+	// A workspace completion links to its conversation and carries no
+	// authority to navigate or reply to a terminal session.
+	if current.Workspace == nil {
+		if err := db.recordVisible(e, intent.Payload, time.Now().Unix()); err != nil {
+			if saveErr := saveRuns(s, db); saveErr != nil {
+				return current, saveErr
+			}
+			return current, err
 		}
-		return current, err
 	}
 	if current.AppendSource != "" {
 		current.AppendOrigin = strings.TrimSuffix(p.APIURL, "/")
@@ -845,6 +866,7 @@ func enqueueRunReminder(ctx context.Context, s Store, intent RunIntent) (deliver
 	if intent.Payload.Source != nil {
 		d.VisibleSession = intent.Payload.Source.Session
 	}
+	d.Workspace = intent.Workspace
 	sh.Records[key] = d
 	idx, err := s.outboxLoad(true)
 	if err != nil {
@@ -852,6 +874,18 @@ func enqueueRunReminder(ctx context.Context, s Store, intent RunIntent) (deliver
 	}
 	return d, s.saveShard(idx, key, old, sh)
 }
+
+func deliverRunReminder(ctx context.Context, s Store, api API, key string, intent RunIntent) error {
+	d, err := enqueueRunReminder(ctx, s, intent)
+	if err != nil {
+		return err
+	}
+	if err = removeRunIntent(ctx, s, key, intent.Occurrence); err == nil && d.State == "pending" {
+		_, err = deliverOne(ctx, s, api, d)
+	}
+	return err
+}
+
 func flushRunSnapshots(ctx context.Context, s Store, api API) error {
 	return flushRunSnapshotsWithBudget(ctx, s, api, 0)
 }
@@ -945,6 +979,21 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			continue
 		}
 		count++
+		if intent.Workspace != nil {
+			last = flushWorkspaceCompletion(ctx, s, api, p, intent)
+			continue
+		}
+		if intent.Kind != "state" && intent.Payload.Source != nil {
+			muted, err := workspaceNoticeMuted(s, p, intent.Payload.Source.Session, false)
+			if err != nil {
+				last = err
+				continue
+			}
+			if muted {
+				last = removeRunIntent(ctx, s, key, intent.Occurrence)
+				continue
+			}
+		}
 		if hint := intent.Payload.Approval; hint != nil {
 			if err := reconcileApprovalHint(s, hint); err != nil {
 				last = err
@@ -1004,7 +1053,11 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 					continue
 				}
 				if intent.Kind == "turn_completed" || intent.Kind == "needs_input" {
-					d, e := enqueueBoundDeliveryUntil(ctx, s, p, intent.Kind, intent.Occurrence, intent.Payload.Locator, intent.Payload.Agent, intent.Payload.Summary, intent.Body, nil, intent.Reply, intent.ExpiresAt)
+					var visible string
+					if intent.Payload.Source != nil {
+						visible = intent.Payload.Source.Session
+					}
+					d, e := enqueueBoundDeliveryUntil(ctx, s, p, intent.Kind, intent.Occurrence, intent.Payload.Locator, intent.Payload.Agent, intent.Payload.Summary, intent.Body, nil, intent.Reply, intent.ExpiresAt, visible)
 					if e != nil {
 						last = e
 						continue
@@ -1066,18 +1119,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			continue
 		}
 		if intent.Kind != "state" {
-			d, e := enqueueRunReminder(ctx, s, intent)
-			if e != nil {
-				last = e
-				continue
-			}
-			if e = removeRunIntent(ctx, s, key, intent.Occurrence); e != nil {
-				last = e
-				continue
-			}
-			if d.State == "pending" {
-				_, last = deliverOne(ctx, s, api, d)
-			}
+			last = deliverRunReminder(ctx, s, api, key, intent)
 			continue
 		}
 		release, claimErr := claimStateSend(ctx, s, p.PairID)

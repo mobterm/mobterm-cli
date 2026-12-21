@@ -4,27 +4,27 @@ The [Pair remote access profile](remote-access-v1.md) lists supported actions an
 
 ## Reading scope
 
-Each Agent has one minimum stable release for its complete Mobterm integration.
+Each Agent has one minimum stable release for its complete MobTerm integration.
 The [native interaction guide](native-interactions.md) lists the actions implemented
 for each Agent and their runtime conditions.
 
 ## Integration registry
 
-The [Agent registry](../internal/cli/agent_adapters.go) defines launcher names,
-version formats, notification sources and managed components in display order.
-Discovery, Doctor, Runtime change detection and upgrade reconciliation share
-these definitions. Adding an entry cannot grant an action. The host must still
-support its wire contract, verify the original session and have local consent.
+The [MobTerm CLI registry](../internal/cli/agent_adapters.go) lists supported
+Agents in display order. Discovery, Doctor, Runtime change detection and
+upgrades use the same definitions for each Agent's launchers, version format,
+notification sources and managed components.
 
-Upgrade reconciliation compares the managed asset hashes even when the
-record format stays the same. Updating a verified template preserves its
-host credential. Edited assets require review. A `restart_required` receipt
-means the updated files are on disk and the running Agent must reload them.
+The Runtime watches launcher and integration file metadata for changes.
+The next inspection checks the installed version and integration status.
+Before delivering a reply or approval, the host also checks protocol support,
+verifies the original session and confirms local consent.
 
-This separation draws on [Orca's managed hook registry](https://github.com/stablyai/orca/blob/main/src/main/agent-hooks/installation/managed-agent-hook-registry.ts),
-[Paseo's terminal providers](https://github.com/getpaseo/paseo/blob/main/packages/server/src/terminal/agent-hooks/provider-registry.ts)
-and T3 Code's [provider compatibility checks](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/providerCompatibility.ts)
-and [launcher path updates](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/ProviderHostPathWatcher.ts).
+During an upgrade, MobTerm CLI compares the hashes of managed files even
+when the record format stays the same. It preserves the host credential
+when updating a verified template and flags local edits for review. If the
+receipt says `restart_required`, the files are already on disk. Reload the
+running Agent to apply the changes.
 
 ## Host availability
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -171,11 +172,14 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 	})
 	var rows []workspaceSession
 	byID := map[string]int{}
+	// Large inline media in a Claude header must not multiply the scan
+	// budget by the number of candidates. Reserve ordinary reads for all.
+	extra := int64(64 << 20)
 	for _, v := range files[:min(len(files), 256)] {
 		if ctx.Err() != nil {
 			break
 		}
-		row, err := inspectWorkspaceFile(agent, v.path)
+		row, err := inspectWorkspaceFileBudget(ctx, agent, v.path, &extra)
 		if err != nil {
 			continue
 		}
@@ -191,45 +195,97 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 	return rows
 }
 
-type workspaceNativeHeader struct {
-	Type, SessionID, ID, Cwd string
-	IsSidechain, IsMeta      bool
-	Message                  json.RawMessage
-	Payload                  json.RawMessage
+const (
+	workspaceHeaderBytes       = 128 << 10
+	workspaceClaudeHeaderBytes = 32 << 20
+)
+
+// A later spelling of the same field must not override the session, project
+// or sidechain flag. Do not decode media or take identity from nested fields.
+type workspaceHeaderField[T string | bool] struct {
+	value T
+	seen  bool
+}
+
+func (v *workspaceHeaderField[T]) UnmarshalJSON(raw []byte) error {
+	if v.seen || len(raw) > 6*4096+2 || bytes.Equal(raw, []byte("null")) {
+		return errProviderTarget
+	}
+	v.seen = true
+	return json.Unmarshal(raw, &v.value)
+}
+
+func workspaceClaudeHeader(row *workspaceSession, file string, line []byte) error {
+	var h struct {
+		SessionID, Cwd, Type workspaceHeaderField[string]
+		IsSidechain, IsMeta  workspaceHeaderField[bool]
+	}
+	if json.Unmarshal(line, &h) != nil || h.IsSidechain.value {
+		return errProviderTarget
+	}
+	if id := h.SessionID.value; id != "" {
+		if id+".jsonl" != file {
+			return errProviderTarget
+		}
+		if h.Cwd.value != "" && row.NativeID == "" {
+			row.NativeID, row.Directory = id, h.Cwd.value
+		}
+	}
+	if row.NativeID != "" && !h.IsMeta.value && h.Type.value == "user" && len(line) <= workspaceHeaderBytes {
+		var m struct{ Message struct{ Content string } }
+		if json.Unmarshal(line, &m) == nil {
+			row.Summary = cleanMessageSummary(m.Message.Content)
+		}
+	}
+	return nil
 }
 
 func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
+	extra := int64(workspaceClaudeHeaderBytes - workspaceHeaderBytes)
+	return inspectWorkspaceFileBudget(context.Background(), agent, path, &extra)
+}
+
+func inspectWorkspaceFileBudget(ctx context.Context, agent, path string, extra *int64) (workspaceSession, error) {
 	row := workspaceSession{Source: "external", State: "stopped", Agent: agent, Storage: path}
 	f, fi, err := workspaceNativeLog(agent, path)
 	if err != nil {
 		return row, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 128<<10))
-	if err != nil {
-		return row, errProviderTarget
+	limit := min(fi.Size(), workspaceHeaderBytes)
+	if agent == "claude" {
+		limit = min(fi.Size(), workspaceClaudeHeaderBytes, workspaceHeaderBytes+*extra)
 	}
-	for line := range bytes.Lines(data) {
-		var h workspaceNativeHeader
-		if json.Unmarshal(line, &h) != nil {
+	input := &io.LimitedReader{R: f, N: limit}
+	defer func() { *extra -= max(0, limit-input.N-workspaceHeaderBytes) }()
+	scan := bufio.NewScanner(input)
+	scan.Buffer(make([]byte, 8<<10), int(limit)+1)
+	scan.Split(func(data []byte, eof bool) (int, []byte, error) {
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		// Hitting a byte budget in the middle of a row is never an EOF.
+		return bufio.ScanLines(data, eof && limit == fi.Size())
+	})
+headers:
+	for scan.Scan() {
+		line := scan.Bytes()
+		var h struct {
+			Type, ID, Cwd    string
+			Message, Payload json.RawMessage
+		}
+		if agent != "claude" && json.Unmarshal(line, &h) != nil {
 			break
 		}
 		switch agent {
 		case "claude":
-			if h.IsSidechain {
+			if workspaceClaudeHeader(&row, fi.Name(), line) != nil {
+				// The writer may still be appending the next record.
+				// Its partial bytes cannot supply identity or a title.
+				if row.NativeID != "" && !json.Valid(line) {
+					break headers
+				}
 				return row, errProviderTarget
-			}
-			if h.SessionID != "" && h.Cwd != "" {
-				if h.SessionID+".jsonl" != fi.Name() {
-					return row, errProviderTarget
-				}
-				row.NativeID, row.Directory = h.SessionID, h.Cwd
-			}
-			if !h.IsMeta && h.Type == "user" {
-				var m struct{ Content string }
-				if json.Unmarshal(h.Message, &m) == nil {
-					row.Summary = cleanMessageSummary(m.Content)
-				}
 			}
 		case "pi":
 			if h.Type == "session" {
@@ -267,11 +323,19 @@ func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
 				}
 			}
 		}
-		if row.NativeID != "" && row.Summary != "" {
-			break
+		if row.NativeID != "" {
+			// Extra bytes serve only to establish identity. Keep title
+			// discovery inside the ordinary prefix for every provider.
+			used := limit - input.N
+			if row.Summary != "" || used >= workspaceHeaderBytes && limit > workspaceHeaderBytes {
+				break
+			}
+			if limit > workspaceHeaderBytes {
+				limit, input.N = workspaceHeaderBytes, workspaceHeaderBytes-used
+			}
 		}
 	}
-	if !validConversationID(agent, row.NativeID) || !filepath.IsAbs(row.Directory) || !sessionDirectoryValid(row.Directory) {
+	if scan.Err() != nil || !validConversationID(agent, row.NativeID) || !filepath.IsAbs(row.Directory) || !sessionDirectoryValid(row.Directory) {
 		return row, errProviderTarget
 	}
 	if dir, ok := sessionDirectory(row.Directory); ok {
@@ -281,7 +345,7 @@ func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
 	row.Updated = fi.ModTime().Unix()
 	project := conversationWorkspace(row.Directory)
 	row.Binding = workspaceProviderBinding(row, project)
-	if row.Binding == "" {
+	if current, e := os.Lstat(path); row.Binding == "" || e != nil || !os.SameFile(fi, current) {
 		return row, errProviderTarget
 	}
 	row.Revision = digest(fmt.Sprintf("%s/%d/%d", row.Binding, fi.ModTime().UnixNano(), fi.Size()))
@@ -310,8 +374,9 @@ func checkWorkspaceHistory(ctx context.Context, session workspaceSession) error 
 // Only explicit conversation records are projected. Never relay thinking,
 // system/developer instructions, synthetic tool-result text or credentials.
 func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspaceMessage, error) {
-	header, err := inspectWorkspaceFile(session.Agent, session.Storage)
-	if err != nil || header.NativeID != session.NativeID || header.Binding != session.Binding {
+	extra := int64(workspaceClaudeHeaderBytes - workspaceHeaderBytes)
+	header, err := inspectWorkspaceFileBudget(ctx, session.Agent, session.Storage, &extra)
+	if err != nil || header.NativeID != session.NativeID || header.Directory != session.Directory || header.Binding != session.Binding {
 		return nil, errProviderTarget
 	}
 	f, fi, err := workspaceNativeLog(session.Agent, session.Storage)
@@ -338,9 +403,9 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 		key := fmt.Sprintf("%s/%d", session.NativeID, start)
 		start += int64(len(line))
 		var e struct {
-			SessionID, Type, UUID, ID, Timestamp string
-			IsSidechain, IsMeta                  bool
-			Message, Payload                     json.RawMessage
+			SessionID, Type, UUID, ID, Timestamp, Cwd string
+			IsSidechain, IsMeta                       bool
+			Message, Payload                          json.RawMessage
 		}
 		if json.Unmarshal(line, &e) != nil || e.IsMeta || e.IsSidechain || e.SessionID != "" && e.SessionID != session.NativeID {
 			continue
@@ -354,6 +419,13 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 		case "claude":
 			if e.Type != "user" && e.Type != "assistant" {
 				continue
+			}
+			if session.Source == "managed" && e.Cwd != "" && e.Cwd != session.Directory {
+				// Do not splice a different project (or its later, unscoped
+				// messages) into the managed conversation.
+				if dir, ok := sessionDirectory(e.Cwd); !filepath.IsAbs(e.Cwd) || !ok || dir != session.Directory {
+					return out, nil
+				}
 			}
 			if e.UUID != "" {
 				key = session.NativeID + "/" + e.UUID

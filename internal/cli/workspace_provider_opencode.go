@@ -180,27 +180,45 @@ func readOpenCodeWorkspace(ctx context.Context, session workspaceSession) ([]wor
 	if !validConversationID("opencode", session.NativeID) || session.Storage != workspaceOpenCodeDB() || !workspaceBindingMatches(session, conversationWorkspace(session.Directory)) {
 		return nil, errProviderTarget
 	}
-	// IDs have already passed the exact ses_[a-zA-Z0-9_-]+ allowlist.
-	const v2 = `SELECT m.id AS id,m.type AS role,m.time_created AS created,
+	// One database holds multiple projects. Verify the root and project in
+	// the same read-only snapshot as the messages. Only the validated
+	// ses_[a-zA-Z0-9_-]+ ID is interpolated into these queries.
+	const v2 = `SELECT s.directory AS directory,m.id AS id,m.type AS role,m.time_created AS created,
  CASE WHEN m.type='user' THEN m.data ELSE p.data END AS part
- FROM session_message m LEFT JOIN session_part p ON m.id=p.message_id AND m.session_id=p.session_id
- WHERE m.session_id='%s' AND (m.type='user' OR (m.type='assistant' AND p.type IN ('text','tool','image','file')))
+ FROM session_message m JOIN session_v2 s ON s.id=m.session_id
+ LEFT JOIN session_part p ON m.id=p.message_id AND m.session_id=p.session_id
+ WHERE m.session_id='%s' AND s.parent_id IS NULL AND s.time_archived IS NULL
+ AND (m.type='user' OR (m.type='assistant' AND p.type IN ('text','tool','image','file')))
  ORDER BY m.seq DESC,p.ordinal DESC LIMIT 2048`
-	const old = `SELECT m.id AS id,json_extract(m.data,'$.role') AS role,m.time_created AS created,p.data AS part
- FROM message m JOIN part p ON m.id=p.message_id AND m.session_id=p.session_id
- WHERE m.session_id='%s' AND json_extract(p.data,'$.type') IN ('text','tool','image','file')
+	const old = `SELECT s.directory AS directory,m.id AS id,json_extract(m.data,'$.role') AS role,m.time_created AS created,p.data AS part
+ FROM message m JOIN session s ON s.id=m.session_id
+ JOIN part p ON m.id=p.message_id AND m.session_id=p.session_id
+ WHERE m.session_id='%s' AND s.parent_id IS NULL AND s.time_archived IS NULL
+ AND json_extract(p.data,'$.type') IN ('text','tool','image','file')
  ORDER BY m.time_created DESC,m.id DESC,p.time_created DESC,p.id DESC LIMIT 2048`
 	var records []struct {
-		ID, Role, Part string
-		Created        int64
+		ID, Role, Part, Directory string
+		Created                   int64
 	}
 	modern := queryWorkspaceOpenCode(ctx, session.Storage, fmt.Sprintf(v2, session.NativeID), &records) == nil
 	if !modern && queryWorkspaceOpenCode(ctx, session.Storage, fmt.Sprintf(old, session.NativeID), &records) != nil {
 		return nil, errProviderUnavailable
 	}
+	var directory string
+	if len(records) > 0 {
+		directory = records[0].Directory
+		if directory != session.Directory {
+			if resolved, ok := sessionDirectory(directory); !filepath.IsAbs(directory) || !ok || resolved != session.Directory {
+				return nil, errProviderChanged
+			}
+		}
+	}
 	slices.Reverse(records)
 	var out []workspaceMessage
 	for _, row := range records {
+		if row.Directory != directory {
+			return nil, errProviderChanged
+		}
 		if row.Role != "user" && row.Role != "assistant" || row.ID == "" {
 			continue
 		}

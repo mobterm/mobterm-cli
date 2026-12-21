@@ -240,24 +240,40 @@ type workspaceCLIStream struct {
 	finished  bool
 	partial   string
 	last      time.Time
+	sequence  int
+	positions map[string]int
 }
 
 func (s *workspaceCLIStream) publish(m workspaceMessage) {
-	if len(m.Blocks) == 0 || m.Role == "user" {
+	if m.ID == "" || len(m.Blocks) == 0 || m.Role == "user" {
 		return
 	}
 	if m.Usage != nil {
 		s.out.Session.Usage = m.Usage
 	}
-	if len(s.out.Messages) < 1024 {
-		s.out.Messages = upsertWorkspaceMessage(s.out.Messages, m)
+	if s.positions == nil {
+		s.positions = make(map[string]int)
+	}
+	if pos, ok := s.positions[m.ID]; ok {
+		s.out.Messages[pos] = m
+	} else {
+		s.sequence++
+		s.positions[m.ID] = len(s.out.Messages)
+		s.out.Messages = append(s.out.Messages, m)
+		if len(s.out.Messages) > workspaceTurnLimit {
+			s.out.Messages = trimWorkspaceTurn(s.out.Messages)
+			clear(s.positions)
+			for i, v := range s.out.Messages {
+				s.positions[v.ID] = i
+			}
+		}
 	}
 	if s.emit != nil {
 		s.emit(m)
 	}
 }
 func (s *workspaceCLIStream) key() string {
-	return fmt.Sprintf("%s/%d", s.operation, len(s.out.Messages))
+	return fmt.Sprintf("%s/%d", s.operation, s.sequence)
 }
 func (s *workspaceCLIStream) delta(text string) {
 	if len(s.partial)+len(text) > 512<<10 || s.emit == nil {
@@ -352,8 +368,14 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 				w.Usage = &workspaceUsage{Input: e.Usage.Input, Output: e.Usage.Output, CostUSD: e.Cost}
 			}
 			var text string
-			if len(s.out.Messages) == 0 && json.Unmarshal(e.Result, &text) == nil && text != "" {
-				s.publish(providerMsg(s.key(), "assistant", 0, providerTextBlock("assistant", text)))
+			if json.Unmarshal(e.Result, &text) == nil && text != "" {
+				// A tool-only stream can still carry its answer in the
+				// terminal result. Avoid duplicating an existing reply.
+				at, previous := latestWorkspaceReply(s.out.Messages)
+				block := providerTextBlock("assistant", text)
+				if previous == "" || at < len(s.out.Messages)-1 && previous != block.Text {
+					s.publish(providerMsg(s.key(), "assistant", 0, block))
+				}
 			}
 		}
 	case "opencode":
@@ -477,13 +499,34 @@ func finishWorkspaceCLI(out workspaceProviderResult, q workspaceRequestFrame) (w
 	if q.Model != "" {
 		out.Session.Model = q.Model
 	}
-	for j := len(out.Messages) - 1; j >= 0; j-- {
-		m := &out.Messages[j]
-		if m.Role == "assistant" {
-			m.Usage = out.Session.Usage
-			out.Session.Summary = cleanMessageSummary(m.Blocks[0].Text)
-			break
+	out.summarizeReply()
+	return out, nil
+}
+
+// Tool calls and media can appear before or after text in a single answer.
+// A media-only turn still has an assistant message for the usage footer.
+func latestWorkspaceReply(messages []workspaceMessage) (int, string) {
+	last := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "assistant" {
+			continue
+		}
+		if last == -1 {
+			last = i
+		}
+		for _, block := range messages[i].Blocks {
+			if (block.Kind == "markdown" || block.Kind == "text" || block.Kind == "code") && block.Text != "" {
+				return i, block.Text
+			}
 		}
 	}
-	return out, nil
+	return last, ""
+}
+
+func (out *workspaceProviderResult) summarizeReply() {
+	at, text := latestWorkspaceReply(out.Messages)
+	if at >= 0 {
+		out.Messages[at].Usage = out.Session.Usage
+	}
+	out.Session.Summary = cleanMessageSummary(text)
 }

@@ -43,7 +43,11 @@ Each file is limited to 16 MiB. A quoted UTF-8 document is limited to 256 KiB wi
 
 ## Read limits and validation
 
-History reads are bounded. The discovery walker inspects up to 8,192 directory entries and 256 recent transcript candidates per provider. File readers use up to the last 32 MiB. Codex App Server history reads up to 256 turns and resolves up to eight deferred images per request within a 64 MiB RPC budget. The OpenCode reader uses the [local database path](https://opencode.ai/docs/cli/#paths), [V2 tables](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/sql.ts) and [message schema](https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/session-message.ts). It also understands legacy `session`, `message` and `part` tables. Its fixed read-only queries require the system SQLite shell or isolated system Python with SQLite. No server is started by those reads.
+History reads are bounded. The discovery walker inspects up to 8,192 directory entries and 256 recent transcript candidates per provider. Each file gets a 128 KiB header scan. A Claude Code transcript can start with an inline image. To find its session ID and project, discovery reads complete records up to 32 MiB per file, with 64 MiB of additional reads shared across the scan. It skips oversized message bodies when extracting metadata. Partial records cannot establish a session.
+
+File readers use up to the last 32 MiB. When matching these records to a managed history, the host first uses shared message IDs. For streams with separate IDs, it aligns complete turns by matching the prompt and final reply in order. The host reads the original files and checks OpenCode session ownership in the same read-only query as the messages.
+
+Codex App Server history reads up to 256 turns and resolves up to eight deferred images per request within a 64 MiB RPC budget. The OpenCode reader uses the [local database path](https://opencode.ai/docs/cli/#paths), [V2 tables](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/sql.ts) and [message schema](https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/session-message.ts). It also understands legacy `session`, `message` and `part` tables. Its fixed read-only queries require the system SQLite shell or isolated system Python with SQLite. No server is started by those reads.
 
 Run the synthetic provider checks from the CLI repository.
 

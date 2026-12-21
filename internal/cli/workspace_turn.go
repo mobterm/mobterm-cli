@@ -84,7 +84,7 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 		if current := srv.board.active[w.ID]; current != job || current.op != q.Operation {
 			return
 		}
-		job.messages = upsertWorkspaceMessage(job.messages, m)
+		job.messages = trimWorkspaceTurn(upsertWorkspaceMessage(job.messages, m))
 		srv.board.generation.Add(1)
 	}
 	if w.Source == "managed" || q.Action == "resume" || q.Action == "reply" {
@@ -95,6 +95,10 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 			}
 			if saveWorkspaceHistory(srv.store, w.ID, frozen) != nil {
 				return empty, errWorkspaceStore
+			}
+		} else if input.q.Action == "reply" || input.q.Action == "resume" {
+			if err := srv.captureWorkspaceContinuation(check, q, r); err != nil {
+				return empty, err
 			}
 		}
 		emit(user)
@@ -152,29 +156,43 @@ func (srv *agentSessionService) bindWorkspaceTurn(ctx context.Context, input wor
 func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input workspaceQueued, job *workspaceJob, result workspaceProviderResult, runErr error) (workspaceQueued, bool, workspaceSession, bool) {
 	q := input.q
 	var none workspaceQueued
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	srv.board.mu.Lock()
+	if job == nil || srv.board.active[w.ID] != job || job.op != q.Operation || job.finishing {
+		srv.board.mu.Unlock()
+		return none, false, w, false
+	}
+	job.finishing = true
+	srv.board.mu.Unlock()
 	for i, m := range result.Messages {
 		result.Messages[i] = freezeWorkspaceMessage(srv.store, w, m)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var idx workspaceIndex
 	unlock, e := srv.store.lock(ctx)
-	if e != nil {
-		return none, false, w, false
+	if e == nil {
+		defer unlock()
+		idx, e = srv.loadWorkspace(q)
 	}
-	defer unlock()
 	srv.board.mu.Lock()
 	defer srv.board.mu.Unlock()
 	if srv.board.active[w.ID] != job || job.op != q.Operation {
 		return none, false, w, false
 	}
-	keep := false
+	committed := false
 	defer func() {
-		if !keep {
-			delete(srv.board.active, w.ID)
-			srv.board.generation.Add(1)
+		if !job.finishing {
+			return // The same worker took ownership of the next turn.
 		}
+		if !committed {
+			srv.board.markAbandoned(w.ID, q.Operation, false)
+			for _, queued := range job.pending {
+				srv.board.markAbandoned(w.ID, queued.q.Operation, true)
+			}
+		}
+		delete(srv.board.active, w.ID)
+		srv.board.generation.Add(1)
 	}()
-	idx, e := srv.loadWorkspace(q)
 	r := idx.Rows[w.ID]
 	a, ok := idx.Claims[q.Operation]
 	if e != nil || !ok || r == nil || r.Active != q.Operation || a.Epoch != srv.runtime.Epoch || a.Binding != accessBinding(input.gate.Pair) {
@@ -208,10 +226,7 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 		}
 		history, err := loadWorkspaceHistory(srv.store, w.ID)
 		if err == nil {
-			for _, item := range job.messages {
-				history = upsertWorkspaceMessage(history, item)
-			}
-			for _, item := range result.Messages {
+			for _, item := range mergeWorkspaceTurn(job.messages, result.Messages) {
 				history = upsertWorkspaceMessage(history, item)
 			}
 			err = saveWorkspaceHistory(srv.store, w.ID, history)
@@ -233,6 +248,8 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	}
 	if a.State == "unknown" {
 		m.State = "unknown"
+	} else if a.Error == "turn_interrupted" {
+		m.State = "stopped"
 	} else if a.State == "failed" {
 		m.State = "failed"
 	} else if m.Source == "managed" {
@@ -241,8 +258,8 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	if job.stop != "" {
 		m.State = "stopped"
 		r.Closed = job.stop == "close"
-		if errors.Is(runErr, context.Canceled) {
-			a.State, a.Error = "completed", ""
+		if errors.Is(runErr, context.Canceled) && a.Error == "outcome_unknown" {
+			a.State, a.Error = "failed", "turn_interrupted"
 		}
 	}
 	r.setNative(m)
@@ -253,12 +270,11 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	advance := len(job.pending) > 0 && job.stop == "" && a.State == "completed" && m.NativeID != "" && m.Source == "managed"
 	if advance {
 		next = job.pending[0]
-		job.pending = job.pending[1:]
 		claim := idx.Claims[next.q.Operation]
 		claim.State = "working"
 		idx.Claims[next.q.Operation] = claim
 		r.Active, r.Epoch, r.Session.State = next.q.Operation, srv.runtime.Epoch, "working"
-		r.Session.Queued = len(job.pending)
+		r.Session.Queued = len(job.pending) - 1
 	} else {
 		for _, pending := range job.pending {
 			id := pending.q.Operation
@@ -270,9 +286,11 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	if idx.save(srv.store) != nil {
 		return none, false, w, false
 	}
+	committed = true
 	if advance {
 		job.op, job.messages = next.q.Operation, nil
-		keep = true
+		job.pending = job.pending[1:]
+		job.finishing = false
 	}
 	return next, advance, m, !advance && job.stop == "" && a.State == "completed" && m.Source == "managed" && !m.Muted
 }
@@ -286,28 +304,17 @@ func (srv *agentSessionService) notifyWorkspaceTurn(api API, input workspaceQueu
 	g.Envelope.Deadline = time.Now().Unix() + 30
 	g.CloudChecked = time.Time{}
 	check := context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
-	if !srv.workspaceAllowed(check, q) || refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
+	if w.Muted || !srv.workspaceAllowed(check, q) {
 		return
 	}
 	p := g.Pair
-	c, err := runCapabilities(ctx, srv.store, api, p)
-	if err != nil || !c.Enabled || !c.States || !c.Inbox || !c.UnboundCompletions || !c.Policy.TurnCompleted || c.NotificationsEnabled == nil || !*c.NotificationsEnabled {
-		return
-	}
-	key, e := decode64(p.EncryptionKey, 32)
-	if e != nil {
-		return
-	}
 	now := time.Now().Unix()
 	stream := randomID()
 	payload := RunPayload{V: 2, InstallationID: q.Installation, Agent: w.Agent, SessionID: w.ID, RunID: q.Operation, StreamID: stream, Revision: 1, State: "turn_completed", Summary: cleanMessageSummary(w.Summary), Tools: []RunTool{}, OccurredAt: now, Source: &noticeSource{Session: audienceSession(p, w.ID), RunOrder: time.Now().UnixMicro()}}
 	event := digest(strings.Join([]string{"agent-workspace", q.Pair, q.Operation}, "\x00"))
-	sealed, e := sealRun(key, Envelope{V: 2, PairID: p.PairID, EventID: event, Kind: "turn_completed", StreamID: stream, Revision: 1, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: now + 3600}, payload, nil)
-	if e != nil || !srv.workspaceAllowed(check, q) {
-		return
-	}
-	d, e := enqueueRunReminder(ctx, srv.store, RunIntent{PairID: p.PairID, Kind: "turn_completed", Payload: payload, Envelope: &sealed})
-	if e == nil && d.State == "pending" {
-		_, _ = deliverOne(ctx, srv.store, api, d)
+	intent := RunIntent{Key: event, Occurrence: q.Operation, PairID: p.PairID, Kind: "turn_completed",
+		Payload: payload, ExpiresAt: now + 3600, Workspace: workspaceNoticeFor(g)}
+	if stored, err := storeWorkspaceCompletion(ctx, srv.store, intent); err == nil {
+		_ = flushWorkspaceCompletion(ctx, srv.store, api, p, stored)
 	}
 }

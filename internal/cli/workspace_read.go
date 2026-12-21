@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +52,9 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 				if out.Session != nil {
 					return q.result("failed", "session_ambiguous")
 				}
+				// A managed row can also match the verified native hook
+				// identity. Echo the exact validated Pair-scoped route.
+				w.NotificationSession = q.NotificationSession
 				out.Session = &w
 			}
 			if out.Session == nil {
@@ -192,6 +197,12 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 	starting := map[string]bool{}
 	for _, r := range idx.Rows {
 		if r.Session.Source == "managed" && r.NativeID != "" {
+			// Refresh the extra notification identity and search revision
+			// only with current, unambiguous native evidence.
+			r.Logical = ""
+			if r.Active == "" {
+				r.NativeRevision = ""
+			}
 			k := workspaceNativeKey(r.native())
 			managed[k] = append(managed[k], r)
 		} else if r.Session.Source == "managed" && r.Active != "" {
@@ -208,14 +219,8 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 			continue
 		}
 		k := workspaceNativeKey(w)
-		if rows := managed[k]; len(rows) == 1 && counts[k] == 1 {
-			r := rows[0]
-			if r.Storage == "" && r.Project != "" && r.Project == conversationWorkspace(w.Directory) {
-				r.Storage, r.Binding = w.Storage, w.Binding
-			}
-			if r.Storage == w.Storage && r.Binding == w.Binding {
-				continue
-			}
+		if rows := managed[k]; len(rows) == 1 && counts[k] == 1 && rows[0].matchNative(w) {
+			continue
 		}
 		id := digest(q.Origin + "\x00" + q.Installation + "\x00external\x00" + w.Binding)
 		present[id] = true
@@ -236,9 +241,7 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		w.Pinned, w.Muted, w.Archived = r.Session.Pinned, r.Session.Muted, r.Session.Archived
 		w.Unread = r.Session.Unread || r.Session.Updated > 0 && w.Updated > r.Session.Updated
 		w.ID, w.Source = id, "external"
-		if base, e := logicalSession(w.Agent, w.NativeID); e == nil {
-			r.Logical = sessionWithStorage(base, nativeStorageKey(w.Agent, w.Storage))
-		}
+		r.Logical = workspaceLogicalSession(w)
 		r.setNative(w)
 	}
 	for id, r := range idx.Rows {
@@ -274,6 +277,10 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	out := q.result("completed", "")
+	if q.Query == "" {
+		out.DirectoryDigest = runtimeWatchHash(rows)
+	}
 	if q.Cursor != "" {
 		at := slices.IndexFunc(rows, func(w workspaceSession) bool { return w.ID == q.Cursor })
 		if at < 0 {
@@ -281,7 +288,6 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 		}
 		rows = rows[at+1:]
 	}
-	out := q.result("completed", "")
 	limit := q.Limit
 	if limit == 0 {
 		limit = 50
@@ -349,6 +355,12 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 		if err != nil {
 			return nil, nil, err
 		}
+		if w.Source == "managed" && r.Active == "" {
+			history = r.reconcileHistory(ctx, history)
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+		}
 	}
 	srv.board.mu.Lock()
 	if active := srv.board.active[w.ID]; active != nil {
@@ -409,18 +421,60 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 	return result
 }
 
+// Bind each continuation to the exact ordered set, including the content
+// the user will review. A resolved or replaced request invalidates the page.
+func workspaceRequestPage(q workspaceRequestFrame, out *workspaceReceipt, requests []workspaceRequest) error {
+	if len(requests) == 0 && q.RequestCursor == "" {
+		return nil
+	}
+	snapshot := runtimeWatchHash(requests)
+	cursor := func(i int) string {
+		return digest(fmt.Sprintf("%s/%s/%s/%d", q.Pair, q.SessionID, snapshot, i))
+	}
+	start, budget := 0, 40<<10
+	if q.RequestCursor != "" {
+		for start < len(requests) && cursor(start) != q.RequestCursor {
+			start++
+		}
+		if start == len(requests) {
+			return errors.New("cursor_expired")
+		}
+		budget = workspaceFrameLimit - 512
+	}
+	for i := start; i < len(requests); i++ {
+		out.Requests = append(out.Requests, requests[i])
+		if b, err := json.Marshal(out); err != nil || len(b) > budget {
+			out.Requests = out.Requests[:len(out.Requests)-1]
+			if start == i && q.RequestCursor != "" {
+				return errors.New("request_too_large")
+			}
+			out.NextRequestCursor = cursor(i)
+			break
+		}
+	}
+	return nil
+}
+
+// The two halves of this opaque change token track the preceding history
+// and the streaming item independently. Only the latter may be replaced
+// in place by a delta. Hash the prefix incrementally to bound allocation.
+func workspaceHistoryDigest(prefix []workspaceMessage, anchor workspaceMessage) string {
+	h := sha256.New()
+	encoder := json.NewEncoder(h)
+	for i := range prefix {
+		_ = encoder.Encode(&prefix[i])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16]) + runtimeWatchHash(anchor)[:32]
+}
+
 func workspaceHistoryPage(s Store, q workspaceRequestFrame, w workspaceSession, messages []workspaceMessage, requests []workspaceRequest) workspaceReceipt {
 	out := q.result("completed", "")
 	out.Session = &w
-	for _, r := range requests {
-		out.Requests = append(out.Requests, r)
-		if b, _ := json.Marshal(out); len(b) > 40<<10 {
-			out.Requests = out.Requests[:len(out.Requests)-1]
-			if len(out.Requests) == 0 {
-				return q.result("failed", "request_too_large")
-			}
-			break
-		}
+	if err := workspaceRequestPage(q, &out, requests); err != nil {
+		return q.result("failed", err.Error())
+	}
+	if q.RequestCursor != "" {
+		return out
 	}
 	var all []workspaceMessage
 	for _, m := range messages {
@@ -435,18 +489,21 @@ func workspaceHistoryPage(s Store, q workspaceRequestFrame, w workspaceSession, 
 	} else if len(all) > 0 {
 		latest := freezeWorkspaceMessage(s, w, all[len(all)-1])
 		all[len(all)-1] = latest
-		out.LatestID, out.LatestDigest = latest.ID, runtimeWatchHash(latest)
+		out.LatestID, out.LatestDigest = latest.ID, workspaceHistoryDigest(all[:len(all)-1], latest)
 		if q.AfterID != "" {
 			at := slices.IndexFunc(all, func(m workspaceMessage) bool { return m.ID == q.AfterID })
 			if at >= 0 {
-				anchor := freezeWorkspaceMessage(s, w, all[at])
-				// A partially streamed message keeps its original ID.
-				// Re-send that one message whenever its contents changed.
-				if runtimeWatchHash(anchor) == q.AfterDigest {
-					at++
+				token := out.LatestDigest
+				if at != len(all)-1 {
+					token = workspaceHistoryDigest(all[:at], freezeWorkspaceMessage(s, w, all[at]))
 				}
-				all = all[at:]
-				out.Delta = true
+				if len(q.AfterDigest) == len(token) && token[:32] == q.AfterDigest[:32] {
+					if token == q.AfterDigest {
+						at++
+					}
+					all = all[at:]
+					out.Delta = true
+				}
 			}
 		}
 	}

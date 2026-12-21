@@ -31,12 +31,21 @@ query the same operation only. Never redispatch via a different channel.
 Only use SSH on confirmed pre-submission relay failure. The `sessions` change
 hint signals a refresh and carries no conversation data.
 
+For a failed operation, `status` includes `claim_found:true` when the journal
+entry matches the original Pair and operation. Successful receipts are unchanged.
+A failed lookup before that match returns
+`unknown`, even when it includes a storage or availability error. Keep the
+original operation ID until its outcome is known or the user explicitly
+finishes checking. Older hosts can return `failed` for a lookup error.
+Treat a failed status without a matched claim or its session as unconfirmed.
+
 ## Reads
 
 | action | Additional request fields | Receipt fields |
 | --- | --- | --- |
-| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100) | `sessions` newest first including archived items, optional `next_cursor` |
-| history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_id,after_digest` | `session`, `messages` oldest first within page, `requests`, optional `next_cursor` for **older** messages |
+| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100) | `sessions` newest first including archived items, optional `next_cursor` and `directory_digest` |
+| history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_id,after_digest` | `session`, `messages` oldest first within page, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
+| history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
 | attachment | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Data uses padded standard Base64. Bytes is total length. Stop when offset plus decoded size equals total. |
@@ -47,13 +56,41 @@ text case-insensitively. Pass the same query when following a list cursor.
 `source.session` within its Pair, installation and Agent. Images can include
 integer `width` and `height` in pixels.
 
+When a managed conversation is idle, history and search can include later
+turns from its verified native transcript. The host checks the original
+project, session and physical storage. Managed turns keep their message IDs,
+media and tool details. If the host cannot safely align the histories, the
+saved managed messages remain available. A native notification for the same
+conversation can resolve to its managed ID. The receipt returns the exact
+Pair-scoped `notification_session` that matched. Reading the transcript
+does not transfer control of a running Agent.
+
+A read leaves the saved managed history intact. When the user starts the
+next turn, the host can save the verified continuation alongside the
+existing messages so it stays visible while the new reply streams. This
+requires the same active operation, transcript revision and original
+snapshot. The combined history must fit the storage limits.
+
+The opaque `directory_digest` covers the ordered, unfiltered directory.
+On a change, rebuild the loaded range using fresh cursors. Discard a
+partial refresh if the digest changes between pages. Hosts that omit the
+digest require re-reading the range on refresh.
+
+Follow `next_request_cursor` separately from message pagination, even if
+the first page has no requests. A continuation identifies the same Pair,
+session and pending request snapshot. On `cursor_expired`, start again at
+the latest history page. Only offer decisions on a complete, current
+snapshot. Notification links select a specific request ID and confer no
+decision authority.
+
 Absent optional arrays are empty. Dates are Unix seconds. An initial history
 read with messages includes `latest_id` and `latest_digest`. On a change,
 send both values as `after_id` and `after_digest` without a paging cursor.
 When the receipt has `delta:true`, merge by message ID. A changed streaming
 message is sent again using its existing ID. An unchanged history can have
 an empty delta. Always replace the session and the request list. Save the
-new latest values. A missing anchor or a delta that will not fit returns a
+new latest values. The digest covers earlier items as well as the last
+message. A changed earlier item, a missing anchor or an oversized delta returns a
 regular newest page without `delta:true`. Replace the previous snapshot and
 load older messages on demand with `next_cursor`.
 
@@ -199,7 +236,15 @@ the next task after the user reviews the new directory.
 Managed completions and new waiting requests can notify the Pair that
 started a turn. A muted session, an absent device decoder, disabled
 notifications, a disabled event type or lost workspace authorization
-suppresses that reminder. The daemon sends one short-lived
+suppresses that reminder. Before contacting the service, the host records
+the initiating Pair, operation and original Runtime authorization generations
+in a bounded completion intent. Connectivity failures leave it eligible for
+recovery for up to one hour from completion. Retries keep the original event
+identity, verify the current workspace grant and recheck session mute. The
+same mute applies to reminders from an external Agent with a matching source.
+An unavailable workspace index defers delivery until the mute can be checked.
+
+The daemon sends one short-lived
 [encrypted request link](protocol-v2.md#workspace-request-links) per
 pending request ID while the request is still live. A tap resolves the
 session within the same Pair and reads the current history. The user must
@@ -226,14 +271,30 @@ requests apply only to that private run.
 
 A managed session can have one active turn and eight queued messages.
 The daemon runs up to eight sessions at once. A queued turn rechecks the
-original Pair and generation. Interruption, failure or an uncertain result
-cancels the remaining queue. After restart any unfinished claims become
-`unknown`. A receipt of `accepted` represents handoff to the native
+original Pair and generation. Only a confirmed completion can start the
+next turn. When Codex reports an interruption, the session is `stopped`
+and the original turn receipt is `failed` with `turn_interrupted`. The
+daemon sends no completion reminder. Interruption, failure or an uncertain
+result cancels unstarted messages with `queue_cancelled`.
+
+The daemon stops accepting queued messages while it finalizes a turn.
+If it cannot record the result, it releases the execution slot. On the
+next successful read, an unresolved turn appears as `unknown` and its
+unstarted queue is cancelled. A status query or write persists the
+recovered receipts when storage permits. A failed enqueue cancels only
+that message if its receipt was already on disk. After restart any
+unfinished claims become `unknown`.
+
+A receipt of `accepted` represents handoff to the native
 interaction or reply path. Only native history can establish subsequent
 execution or the final answer.
 
 The private host store retains up to 2,048 indexed sessions. Managed
 history keeps at most 4,096 recent messages and 12 MiB per session.
+A single managed turn keeps a rolling window of up to 1,024 events.
+When the window fills, the daemon preserves the latest text reply and
+marks omitted events with a `system` message containing a `text` block
+whose `state` is `truncated`.
 A provider can impose a smaller native history window. Finalized uploads
 can be selected for 24 hours. The shared 256 MiB media cache reclaims files
 older than seven days on subsequent writes. Operation receipts have a

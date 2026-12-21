@@ -90,6 +90,7 @@ type workspaceProviderResult struct {
 }
 
 type workspaceRequestFrame struct {
+	RequestCursor       string `json:"request_cursor,omitempty"`
 	Through             string `json:"through_message_id,omitempty"`
 	AfterID             string `json:"after_id,omitempty"`
 	AfterDigest         string `json:"after_digest,omitempty"`

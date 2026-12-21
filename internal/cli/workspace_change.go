@@ -114,7 +114,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 	p := gate.Pair
 	binding := accessBinding(p)
 	hash := runtimeWatchHash(q)
-	fail := func(reason string) workspaceReceipt { return q.result("failed", reason) }
+	fail := func(reason string) workspaceReceipt { return q.lookupFailure(op, reason) }
 	history, e := srv.workspaceContext(ctx, q, p)
 	if e != nil {
 		return fail(safeCode(e.Error()))
@@ -136,7 +136,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 	if !srv.workspaceAllowed(ctx, q) || runtimeBusinessClaim(ctx, s) != nil {
 		return fail("pair_unavailable")
 	}
-	idx, e := srv.loadWorkspace(q)
+	idx, e := srv.loadWorkspaceIndex(q, true)
 	if e != nil {
 		return fail("storage_unavailable")
 	}
@@ -144,7 +144,10 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		if binding != a.Binding || op != "status" && a.Hash != hash {
 			return fail("operation_conflict")
 		}
-		return workspaceClaimReceipt(q, idx, p, a)
+		out := workspaceClaimReceipt(q, idx, p, a)
+		// Keep a successful lookup identical to the original send receipt.
+		out.ClaimFound = op == "status" && out.State == "failed"
+		return out
 	}
 	if op == "status" {
 		return q.result("unknown", "operation_not_found")
@@ -212,7 +215,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		srv.board.mu.Lock()
 		defer srv.board.mu.Unlock()
 		job := srv.board.active[q.SessionID]
-		if job == nil || job.op != r.Active || job.stop != "" || len(job.pending) >= 8 {
+		if job == nil || job.op != r.Active || job.finishing || job.stop != "" || len(job.pending) >= 8 {
 			return fail("session_busy")
 		}
 		a.State, a.Epoch = "queued", srv.runtime.Epoch
@@ -221,6 +224,8 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		stored := save()
 		if stored.State == "queued" {
 			job.pending = append(job.pending, workspaceQueued{q, *gate})
+		} else {
+			srv.board.markAbandoned(q.SessionID, q.Operation, true)
 		}
 		return stored
 	case "create", "reply", "resume", "fork", "handoff":
@@ -275,6 +280,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		r.Session.State, r.Session.Updated, r.Session.Unread = "working", now, false
 		stored := save()
 		if stored.State != "working" {
+			srv.board.markAbandoned(a.SessionID, q.Operation, false)
 			return stored
 		}
 		if srv.board.active == nil {

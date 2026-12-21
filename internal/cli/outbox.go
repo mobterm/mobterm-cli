@@ -18,6 +18,7 @@ const outboxByteLimit = 80 * 1024 * 1024
 const outboxShardLimit = 2 * 1024 * 1024
 
 type delivery struct {
+	Workspace          *workspaceNotice `json:"workspace,omitempty"`
 	CodexQuestion      bool             `json:"codex_question,omitempty"`
 	EnvelopeDigest     string           `json:"envelope_digest,omitempty"`
 	Navigation         *navigationOwner `json:"navigation,omitempty"`
@@ -336,9 +337,9 @@ func enqueueBodyDelivery(ctx context.Context, s Store, p Pair, kind, identity st
 	return enqueueBoundDelivery(ctx, s, p, kind, identity, l, agent, summary, ref, body, nil, nativeSource...)
 }
 func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, nativeSource ...string) (delivery, error) {
-	return enqueueBoundDeliveryUntil(ctx, s, p, kind, identity, l, agent, summary, ref, body, reply, 0, nativeSource...)
+	return enqueueBoundDeliveryUntil(ctx, s, p, kind, identity, l, agent, summary, ref, body, reply, 0, "", nativeSource...)
 }
-func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, expires int64, nativeSource ...string) (delivery, error) {
+func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, expires int64, visible string, nativeSource ...string) (delivery, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return delivery{}, err
@@ -426,6 +427,7 @@ func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, ident
 		}
 	}
 	d := delivery{EnvelopeDigest: envelopeBodyDigest(e), Reply: bindReply(reply, e), Body: bindBody(ref, e), PairID: p.PairID, EventID: eventID, Kind: kind, LocatorHash: hash, Created: now, Expires: e.ExpiresAt, State: "pending", Envelope: &e}
+	d.VisibleSession = visible
 	return s.insertDeliveryLocked(ctx, key, old, sh, d)
 }
 
@@ -617,6 +619,9 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 			}
 		}
 		if err == nil {
+			err = checkNoticeDelivery(ctx, s, a, p, claimed)
+		}
+		if err == nil {
 			grantErr = checkDeliveryRequest(ctx, s, a)
 			if grantErr == nil {
 				response, err = a.request(ctx, p, "POST", path, claimed.Envelope)
@@ -656,6 +661,11 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 		}
 		current.Error = ""
 		current.Next = 0
+		if errors.Is(requestErr, errNoticeSuppressed) {
+			current.Posts--
+			current.State, current.Error, current.Envelope = "disabled", errNoticeSuppressed.Error(), nil
+			return nil
+		}
 		state, _ := response["state"].(string)
 		valid := response["event_id"] == d.EventID
 		if valid && terminalDelivery(state) {

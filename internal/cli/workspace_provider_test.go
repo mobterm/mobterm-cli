@@ -135,19 +135,23 @@ CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,time_created INTEGER,d
 INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"ask"}'),('2','a','ses_abcdef1234',3000,'{"type":"text","text":"ok"}'),('3','a','ses_abcdef1234',3001,'{"type":"tool","tool":"test","state":{"status":"completed","input":{"text":"hidden"}}}');
 `, project)
 			}
-			var cmd *exec.Cmd
-			if _, err := os.Stat("/usr/bin/sqlite3"); err == nil {
-				cmd = exec.Command("/usr/bin/sqlite3", "-batch", "-init", os.DevNull, path)
-			} else if _, err = os.Stat("/usr/bin/python3"); err == nil {
-				cmd = exec.Command("/usr/bin/python3", "-IBS", "-c", `import sqlite3,sys;sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())`, path)
-			} else {
-				t.Skip("needs SQLite or Python for the fixture")
+			fixtureSQL := func(query string) {
+				t.Helper()
+				var cmd *exec.Cmd
+				if _, err := os.Stat("/usr/bin/sqlite3"); err == nil {
+					cmd = exec.Command("/usr/bin/sqlite3", "-batch", "-init", os.DevNull, path)
+				} else if _, err = os.Stat("/usr/bin/python3"); err == nil {
+					cmd = exec.Command("/usr/bin/python3", "-IBS", "-c", `import sqlite3,sys;sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())`, path)
+				} else {
+					t.Skip("needs SQLite or Python for the fixture")
+				}
+				cmd.Env = []string{"HOME=" + root, "LANG=C.UTF-8"}
+				cmd.Stdin = strings.NewReader(query)
+				if err := cmd.Run(); err != nil {
+					t.Fatal(err)
+				}
 			}
-			cmd.Env = []string{"HOME=" + root, "LANG=C.UTF-8"}
-			cmd.Stdin = strings.NewReader(query)
-			if err := cmd.Run(); err != nil {
-				t.Fatal(err)
-			}
+			fixtureSQL(query)
 			rows := discoverOpenCodeWorkspace(t.Context())
 			if len(rows) != 1 || rows[0].Updated != 4 || !slices.Contains(rows[0].Actions, "resume") {
 				t.Fatalf("OpenCode %d rows=%d", version, len(rows))
@@ -162,6 +166,27 @@ INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"as
 			payload, _ := json.Marshal(msgs)
 			if strings.Contains(string(payload), "hidden") {
 				t.Fatal("private OpenCode payload exposed")
+			}
+			more := `INSERT INTO session_message VALUES('u2','ses_abcdef1234','user',3,4000,'{"text":"desktop"}'),('a2','ses_abcdef1234','assistant',4,5000,'{}');
+INSERT INTO session_part VALUES('a2','ses_abcdef1234',0,'text','{"type":"text","text":"next"}');`
+			table := "session_v2"
+			if version == 1 {
+				more = `INSERT INTO message VALUES('u2','ses_abcdef1234',4000,'{"role":"user"}'),('a2','ses_abcdef1234',5000,'{"role":"assistant"}');
+INSERT INTO part VALUES('4','u2','ses_abcdef1234',4000,'{"type":"text","text":"desktop"}'),('5','a2','ses_abcdef1234',5000,'{"type":"text","text":"next"}');`
+				table = "session"
+			}
+			fixtureSQL(more)
+			managed := &workspaceRow{Project: conversationWorkspace(rows[0].Directory)}
+			managed.setNative(rows[0])
+			managed.Session.Source = "managed"
+			msgs[0].ID, msgs[1].ID = newRuntimeUUID(), digest("local reply")
+			got := managed.reconcileHistory(t.Context(), msgs)
+			if len(got) != 4 || got[0].ID != msgs[0].ID || got[1].ID != msgs[1].ID || got[2].Blocks[0].Text != "desktop" || got[3].Blocks[0].Text != "next" {
+				t.Fatal("missing native continuation")
+			}
+			fixtureSQL("UPDATE " + table + " SET directory='/' WHERE id='ses_abcdef1234';")
+			if got = managed.reconcileHistory(t.Context(), msgs); len(got) != 2 {
+				t.Fatal("cross-project native continuation")
 			}
 			w := rows[0]
 			w.NativeID = "ses_abcdef' OR 1=1"

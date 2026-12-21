@@ -277,6 +277,13 @@ rejection. ACK/removal tombstones survive eight days plus cleanup lag. Local ACK
 intent and local read/delete state must persist in one transaction before UI and
 badge update. Reads, deletes and eviction do not decide an approval.
 
+An exact `dismissed` receipt cancels outstanding Agent and Quick Command
+delivery. A pending Agent event ends as `permanent_failed` with the
+`event_dismissed` error. Pre-admission dismissal returns HTTP 422 for Agent
+and HTTP 410 for Quick Command. Dismissal affects one event and leaves the
+Pair active. Read receipts still permit delivery. A foreground replay of a
+locally deleted, authenticated notification remains silent.
+
 Inbox items expose a nullable `removal_reason`. Pair revocation
 clears cloud ciphertext and operation authority, but reports `removal_reason:
 "revoked"` to semantics-2 clients. Already authenticated local history remains

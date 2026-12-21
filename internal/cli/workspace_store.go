@@ -17,6 +17,7 @@ const (
 	workspaceStoreDir     = "agent-workspace-v1"
 	workspaceIndexLimit   = 16 << 20
 	workspaceHistoryLimit = 12 << 20
+	workspaceHistoryCount = 4096
 	workspaceSessionCount = 2048
 	workspaceClaimLimit   = 8192
 )
@@ -30,18 +31,37 @@ type workspaceController struct {
 	files       []string
 	mu          sync.Mutex
 	active      map[string]*workspaceJob
+	abandoned   map[string]workspaceAbandoned
 	generation  atomic.Uint64
 	searchMu    sync.Mutex
 	search      map[string]workspaceSearchEntry
 	searchBytes int
 }
 type workspaceJob struct {
-	op       string
-	cancel   context.CancelFunc
-	messages []workspaceMessage
-	pending  []workspaceQueued
-	stop     string
+	op        string
+	cancel    context.CancelFunc
+	messages  []workspaceMessage
+	pending   []workspaceQueued
+	stop      string
+	finishing bool
 }
+
+// Only retain the identities of operations whose worker could not start
+// or commit its final state. A pending message never reached a provider.
+type workspaceAbandoned struct {
+	session string
+	queued  bool
+}
+
+// Caller holds b.mu. A failed directory sync can leave a renamed index
+// visible. Only the original operation and session may be recovered.
+func (b *workspaceController) markAbandoned(session, operation string, queued bool) {
+	if b.abandoned == nil {
+		b.abandoned = make(map[string]workspaceAbandoned)
+	}
+	b.abandoned[operation] = workspaceAbandoned{session: session, queued: queued}
+}
+
 type workspaceQueued struct {
 	q    workspaceRequestFrame
 	gate runtimeBusinessGate
@@ -57,19 +77,20 @@ type workspaceIndex struct {
 }
 
 type workspaceRow struct {
-	Session  workspaceSession `json:"session"`
-	NativeID string           `json:"native_id,omitempty"`
-	Binding  string           `json:"binding,omitempty"`
-	Storage  string           `json:"storage,omitempty"`
-	Project  string           `json:"project,omitempty"`
-	Legacy   string           `json:"legacy,omitempty"`
-	Name     string           `json:"name,omitempty"`
-	Logical  string           `json:"logical,omitempty"`
-	Stamp    string           `json:"stamp"`
-	Epoch    string           `json:"epoch,omitempty"`
-	Active   string           `json:"active,omitempty"`
-	Closed   bool             `json:"closed,omitempty"`
-	Resume   bool             `json:"resuming,omitempty"`
+	Session        workspaceSession `json:"session"`
+	NativeID       string           `json:"native_id,omitempty"`
+	NativeRevision string           `json:"native_revision,omitempty"`
+	Binding        string           `json:"binding,omitempty"`
+	Storage        string           `json:"storage,omitempty"`
+	Project        string           `json:"project,omitempty"`
+	Legacy         string           `json:"legacy,omitempty"`
+	Name           string           `json:"name,omitempty"`
+	Logical        string           `json:"logical,omitempty"`
+	Stamp          string           `json:"stamp"`
+	Epoch          string           `json:"epoch,omitempty"`
+	Active         string           `json:"active,omitempty"`
+	Closed         bool             `json:"closed,omitempty"`
+	Resume         bool             `json:"resuming,omitempty"`
 }
 
 type workspaceClaim struct {
@@ -101,6 +122,9 @@ func (r *workspaceRow) setNative(w workspaceSession) {
 func (r *workspaceRow) public(p Pair) workspaceSession {
 	w := r.native()
 	w.Revision = digest(w.ID + "\x00" + w.Revision + "\x00" + r.Stamp)
+	if r.Active == "" && r.NativeRevision != "" {
+		w.Revision = digest(w.Revision + "\x00" + r.NativeRevision)
+	}
 	w.Actions = slices.Clone(w.Actions)
 	if w.Source == "managed" {
 		w.NotificationSession = audienceSession(p, w.ID)
@@ -151,9 +175,9 @@ func (q workspaceRequestFrame) indexPath(s Store) string {
 	return filepath.Join(s.Dir, workspaceStoreDir, digest(q.Origin)+".index")
 }
 
-func (srv *agentSessionService) loadWorkspace(q workspaceRequestFrame) (workspaceIndex, error) {
+func readWorkspaceIndex(s Store, q workspaceRequestFrame) (workspaceIndex, error) {
 	idx := workspaceIndex{V: 1, Origin: q.Origin, Installation: q.Installation, Rows: map[string]*workspaceRow{}, Claims: map[string]workspaceClaim{}, Uploads: map[string]workspaceUpload{}}
-	err := doctorReadJSON(q.indexPath(srv.store), workspaceIndexLimit, &idx)
+	err := doctorReadJSON(q.indexPath(s), workspaceIndexLimit, &idx)
 	if errors.Is(err, os.ErrNotExist) {
 		return idx, nil
 	}
@@ -164,21 +188,69 @@ func (srv *agentSessionService) loadWorkspace(q workspaceRequestFrame) (workspac
 		if r == nil || !bodyHashPattern.MatchString(id) || r.Session.ID != id || !interactionAgent(r.Session.Agent) || r.NativeID != "" && !validConversationID(r.Session.Agent, r.NativeID) || r.Session.Source != "external" && r.Session.Source != "managed" {
 			return idx, errWorkspaceStore
 		}
-		if r.Active != "" && r.Epoch != srv.runtime.Epoch {
-			r.Active, r.Epoch, r.Session.State, r.Session.Queued = "", "", "unknown", 0
-			r.Resume = false
-			r.Legacy = ""
-			r.Stamp = digest(r.Stamp + "interrupted")
-		}
 	}
 	for id, a := range idx.Claims {
 		if !runtimeBusinessUUID(id) || !bodyHashPattern.MatchString(a.Hash) || !bodyHashPattern.MatchString(a.Binding) || a.Created <= 0 {
 			return idx, errWorkspaceStore
 		}
+	}
+	return idx, nil
+}
+
+func (r *workspaceRow) abandon() {
+	r.Active, r.Epoch, r.Session.State, r.Session.Queued = "", "", "unknown", 0
+	r.Resume, r.Legacy, r.Session.Actions = false, "", nil
+	r.Stamp = digest(r.Stamp + "interrupted")
+}
+
+func (srv *agentSessionService) loadWorkspace(q workspaceRequestFrame) (workspaceIndex, error) {
+	return srv.loadWorkspaceIndex(q, false)
+}
+
+// Inspections project the same recovery as writes. Only an authorized caller
+// holding the store lock can persist it and retire the in-memory markers.
+func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, persistRecovery bool) (workspaceIndex, error) {
+	idx, err := readWorkspaceIndex(srv.store, q)
+	if err != nil {
+		return idx, err
+	}
+	for _, r := range idx.Rows {
+		if r.Active != "" && r.Epoch != srv.runtime.Epoch {
+			r.abandon()
+		}
+	}
+	for id, a := range idx.Claims {
 		if a.Epoch != "" && a.Epoch != srv.runtime.Epoch {
 			a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", ""
 			idx.Claims[id] = a
 		}
+	}
+	srv.board.mu.Lock()
+	defer srv.board.mu.Unlock()
+	changed := false
+	for id, exit := range srv.board.abandoned {
+		a, ok := idx.Claims[id]
+		if !ok || a.Epoch != srv.runtime.Epoch || a.SessionID != exit.session || a.State != "working" && a.State != "queued" {
+			continue
+		}
+		if r := idx.Rows[a.SessionID]; r != nil && r.Epoch == a.Epoch {
+			if r.Active == id {
+				r.abandon()
+			} else if exit.queued && a.State == "queued" && r.Session.Queued > 0 {
+				// A failed enqueue may have incremented the durable count.
+				// Leave the actual worker and its other messages intact.
+				r.Session.Queued--
+			}
+		}
+		a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", ""
+		if exit.queued {
+			a.State, a.Error = "failed", "queue_cancelled"
+		}
+		idx.Claims[id] = a
+		changed = true
+	}
+	if persistRecovery && (!changed || idx.save(srv.store) == nil) {
+		clear(srv.board.abandoned)
 	}
 	return idx, nil
 }
@@ -222,12 +294,58 @@ func upsertWorkspaceMessage(messages []workspaceMessage, m workspaceMessage) []w
 	return append(messages, m)
 }
 
+const workspaceTurnLimit = 1024
+
+// Keep a rolling window for both the provider's final snapshot and the live
+// stream. Drop in batches, protecting the prompt and last text reply even
+// when an unusually long tail of tool updates follows that reply.
+func trimWorkspaceTurn(messages []workspaceMessage) []workspaceMessage {
+	first := 0
+	if len(messages) > 0 && messages[0].Role == "user" {
+		first++
+	}
+	if len(messages)-first <= workspaceTurnLimit {
+		return messages
+	}
+	notice := messages[first]
+	if !turnTruncationNotice(notice) {
+		notice = providerMsg(notice.ID+"\x00truncated", "system", notice.Created,
+			workspaceBlock{Kind: "text", State: "truncated", Text: "Some intermediate steps from this turn were omitted."})
+	}
+	keep, cut := first+1, first+workspaceTurnLimit/4
+	if i, _ := latestWorkspaceReply(messages); i >= first && i < cut {
+		messages[keep] = messages[i]
+		keep++
+	}
+	messages[first] = notice
+	return slices.Delete(messages, keep, cut)
+}
+
+func turnTruncationNotice(m workspaceMessage) bool {
+	return m.Role == "system" && len(m.Blocks) > 0 && m.Blocks[0].State == "truncated"
+}
+
+func mergeWorkspaceTurn(live, final []workspaceMessage) []workspaceMessage {
+	// A truncated provider snapshot supersedes earlier streamed items,
+	// including previews with provisional IDs. Keep the original prompt.
+	if len(final) > 0 && turnTruncationNotice(final[0]) {
+		if len(live) > 0 && live[0].Role == "user" {
+			return append(live[:1], final...)
+		}
+		return final
+	}
+	for _, item := range final {
+		live = trimWorkspaceTurn(upsertWorkspaceMessage(live, item))
+	}
+	return live
+}
+
 func saveWorkspaceHistory(s Store, id string, messages []workspaceMessage) error {
 	if !bodyHashPattern.MatchString(id) || checkUninstallFence(s) != nil || ensureDir(filepath.Join(s.Dir, workspaceStoreDir), true) != nil {
 		return errWorkspaceStore
 	}
-	if len(messages) > 4096 {
-		messages = messages[len(messages)-4096:]
+	if len(messages) > workspaceHistoryCount {
+		messages = messages[len(messages)-workspaceHistoryCount:]
 	}
 	raw, e := json.Marshal(messages)
 	for e == nil && len(raw) > workspaceHistoryLimit && len(messages) > 1 {

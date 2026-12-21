@@ -187,11 +187,13 @@ func TestAgentWorkspaceDeltaAndPartialFork(t *testing.T) {
 	if delta := f.relay(t, "inspect", h); !delta.Delta || len(delta.Messages) != 0 || delta.LatestDigest != h.AfterDigest || delta.Session == nil {
 		t.Fatal("unchanged snapshot retransmitted", delta.Error)
 	}
-	h.AfterDigest = digest("previous stream contents")
+	prior := slices.Clone(head.Messages)
+	prior[3].Blocks = []workspaceBlock{{Kind: "text", Text: "previous stream contents"}}
+	h.AfterDigest = workspaceHistoryPage(f.srv.store, f.frame("history", &w), w, prior, nil).LatestDigest
 	if delta := f.call(t, "inspect", h); !delta.Delta || len(delta.Messages) != 1 || delta.Messages[0].ID != head.LatestID {
 		t.Fatal("changed last message missing", delta.Error)
 	}
-	h.AfterID, h.AfterDigest = head.Messages[1].ID, runtimeWatchHash(head.Messages[1])
+	h.AfterID, h.AfterDigest = head.Messages[1].ID, workspaceHistoryPage(f.srv.store, f.frame("history", &w), w, head.Messages[:2], nil).LatestDigest
 	if delta := f.call(t, "inspect", h); !delta.Delta || len(delta.Messages) != 2 || delta.Messages[0].ID != head.Messages[2].ID {
 		t.Fatal("delta lost new messages", delta.Error)
 	}

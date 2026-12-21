@@ -181,22 +181,9 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 	}()
 	partial := map[string]string{}
 	last := map[string]time.Time{}
-	positions := map[string]int{}
+	stream := workspaceCLIStream{out: &out, emit: emit}
+	publish := stream.publish
 	var images []workspaceImageRef
-	publish := func(m workspaceMessage) {
-		if i, ok := positions[m.ID]; ok {
-			out.Messages[i] = m
-		} else {
-			if len(positions) >= 1024 {
-				return
-			}
-			positions[m.ID] = len(out.Messages)
-			out.Messages = append(out.Messages, m)
-		}
-		if emit != nil {
-			emit(m)
-		}
-	}
 	for {
 		var p workspaceCodexPacket
 		if len(c.events) > 0 {
@@ -289,6 +276,13 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			publish(providerMsg(session.NativeID+"/"+turn.ID+"/"+v.ItemID, "assistant", turn.StartedAt, providerTextBlock("assistant", partial[v.ItemID])))
 		case "item/started", "item/completed":
 			msg, refs := codexWorkspaceMessage(session.NativeID, turn.ID, v.Item, turn.StartedAt)
+			if p.Method == "item/completed" && len(partial) > 0 && msg.Role == "assistant" {
+				var item struct{ ID string }
+				if json.Unmarshal(v.Item, &item) == nil {
+					delete(partial, item.ID)
+					delete(last, item.ID)
+				}
+			}
 			if p.Method == "item/completed" && msg.Role == "assistant" && len(images) < 8 {
 				images = append(images, refs...)
 			}
@@ -313,7 +307,11 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			if v.Turn.Status == "failed" {
 				return out, errors.New("turn_failed")
 			}
-			if v.Turn.Status != "completed" && v.Turn.Status != "interrupted" {
+			if v.Turn.Status == "interrupted" {
+				out.Session.State, out.Session.Actions = "stopped", nil
+				return out, errors.New("turn_interrupted")
+			}
+			if v.Turn.Status != "completed" {
 				return out, errProviderUnknown
 			}
 			for _, ref := range images {
@@ -329,15 +327,7 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 					publish(m)
 				}
 			}
-			for i := len(out.Messages) - 1; i >= 0; i-- {
-				if m := &out.Messages[i]; m.Role == "assistant" {
-					m.Usage = out.Session.Usage
-					if m.Blocks[0].Text != "" {
-						out.Session.Summary = cleanMessageSummary(m.Blocks[0].Text)
-						break
-					}
-				}
-			}
+			out.summarizeReply()
 			out.State = "completed"
 			return out, nil
 		}
