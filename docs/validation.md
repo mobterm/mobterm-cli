@@ -22,6 +22,14 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Agent session lifecycle
+
+Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestAgentSession' -count=1`.
+The fixture uses a private installation, temporary HOME, a loopback TLS
+service, real tmux servers and synthetic Agent processes. It checks explicit
+Runtime stops, working directories, replay, daemon restart, native target
+changes and preservation of the user's shell.
+
 ## Original job and interaction history recovery
 
 Run `go test -race ./internal/cli -run 'TestInteractionStatusRebuildsDamagedExpiryCursor|TestQuickJobExpiredStatusAndCancelRequireOriginalTerminalRecord' -count=1`

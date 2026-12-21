@@ -473,6 +473,16 @@ func observe(ctx context.Context, s Store, api API, source string, raw []byte) (
 		return interactionObserve(ctx, s, api, source, raw)
 	}
 	a, input, err := parseActivity(ctx, s, source, raw)
+	if err == nil && source == "codex" && input.AgentID == "" && (input.HookEventName == "SessionStart" || input.HookEventName == "SessionEnd") {
+		// A TUI can resume another thread without a prompt, completion or
+		// change of PID. This hook can retire a binding, never grant one.
+		if id, e := s.existingInstallation(); e == nil {
+			if l, e := captureHookTarget(ctx, id, source, true); e == nil {
+				return nil, retireCodexTerminal(ctx, s, l, input.SessionID, input.HookEventName == "SessionEnd")
+			}
+		}
+		return nil, nil
+	}
 	if err != nil || a.State == "" && !childEnd {
 		return nil, err
 	}

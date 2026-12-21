@@ -130,6 +130,7 @@ type Activity struct {
 	retainedRequestState string
 }
 type StoredRun struct {
+	CodexTerminal    *sessionProcess                     `json:"codex_terminal,omitempty"`
 	RuntimeSnapshots map[string][]runtimeSnapshotBinding `json:"runtime_snapshots,omitempty"`
 	InstanceKey      string                              `json:"instance_key,omitempty"`
 	CodexRuntime     *codexRuntimeSource                 `json:"codex_runtime,omitempty"`
@@ -420,6 +421,14 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		r.ChildWait = a.ChildWait
 	}
 	r.CodexRoot = r.CodexRoot || a.CodexRoot
+	// Only a terminal-bound root notify comes directly from the original
+	// interactive process. Never retain a shared Codex server as a close target.
+	if a.Agent == "codex" && a.CodexRoot && a.Reminder == "turn_completed" && l.OccupantID != "" {
+		pid := os.Getppid()
+		if birth, e := processIdentity(pid); e == nil {
+			r.CodexTerminal = &sessionProcess{pid, birth}
+		}
+	}
 	if a.CodexRuntime != nil {
 		r.CodexRuntime = a.CodexRuntime
 	}

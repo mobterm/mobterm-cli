@@ -348,7 +348,7 @@ A supported [installation](install.md) or trusted local start can launch
 one same-account, unprivileged process for each installation, private
 configuration identity and HTTPS origin. Starting it grants no Pair access. The
 process takes a lifetime file lock, detaches from the SSH session and serves
-only its status on a private Unix socket. Both ends verify the peer UID. The
+status on a private Unix socket. Both ends verify the peer UID. The
 caller matches the socket peer PID, process birth identity, runtime ID and
 epoch. If the kernel reports a disconnect while reading peer credentials,
 the caller discards that socket and its data and tries one fresh connection.
@@ -363,6 +363,13 @@ the macOS job uses `AbandonProcessGroup` to protect other process-group members.
 An unverifiable or edited service is reported for recovery. Network outage
 does not trigger process replacement. Recovery does not replay operations or
 grant any additional capability.
+
+[Agent session management](agent-session-v1.md) requires an explicit trusted
+SSH operation and its own local IPC negotiation with the same executable.
+Start and close verify the active Pair and original account at the host.
+The relay cannot request either action. The daemon starts an interactive
+Agent in a private tmux server. A close request targets a verified process
+and leaves its native session history on disk.
 
 On Linux with systemd, local installation first checks for user boot
 startup under the existing linger policy. A positive check requires a

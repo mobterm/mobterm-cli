@@ -42,9 +42,10 @@ func noticeNavigationOwner(a Activity, l Locator) *navigationOwner {
 }
 
 type navigationChallenge struct {
-	Nonce string `json:"nonce"`
-	PID   int    `json:"pid"`
-	Until int64  `json:"until"`
+	Unbound bool   `json:"unbound,omitempty"`
+	Nonce   string `json:"nonce"`
+	PID     int    `json:"pid"`
+	Until   int64  `json:"until"`
 }
 
 type navigationObservation struct {
@@ -180,7 +181,18 @@ func observeNavigation(ctx context.Context, s Store, op string, in io.Reader) (a
 	}
 	var target Locator
 	if op == "navigation-observe" {
-		target, err = navigationTarget(ctx, s, pid)
+		if ch.Unbound {
+			id, e := s.existingInstallation()
+			if e != nil {
+				return nil, e
+			}
+			target, err = captureNativeContext(ctx, id, f.Agent)
+			if !installationOnly(target) {
+				return nil, errNavigationBinding
+			}
+		} else {
+			target, err = navigationTarget(ctx, s, pid)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -228,6 +240,10 @@ func navigationCandidate(s Store, p Pair, d delivery) (navigationOwner, error) {
 }
 
 func confirmNavigation(ctx context.Context, s Store, p Pair, d delivery, until int64) (Locator, error) {
+	return confirmNativeOwner(ctx, s, p, d, until, false)
+}
+
+func confirmNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until int64, unbound bool) (Locator, error) {
 	owner, err := navigationCandidate(s, p, d)
 	if err != nil {
 		return Locator{}, err
@@ -246,7 +262,7 @@ func confirmNavigation(ctx context.Context, s Store, p Pair, d delivery, until i
 		return Locator{}, err
 	}
 	defer unlock()
-	ch := navigationChallenge{randomID(), owner.PID, min(until, time.Now().Unix()+5)}
+	ch := navigationChallenge{Nonce: randomID(), PID: owner.PID, Until: min(until, time.Now().Unix()+5), Unbound: unbound}
 	releaseStore, err := s.lock(ctx)
 	if err != nil {
 		return Locator{}, err
@@ -276,7 +292,8 @@ func confirmNavigation(ctx context.Context, s Store, p Pair, d delivery, until i
 			err = navigationRead(s, navigationObservationFile, &observation)
 			birth, e := processIdentity(owner.PID)
 			if err != nil || e != nil || birth != owner.Birth || ch.Until <= time.Now().Unix() || observation.Nonce != nonce || observation.Agent != owner.Agent || observation.Birth != birth ||
-				audienceSession(p, observation.Logical) != d.VisibleSession || observation.Locator.validate() != nil || observation.Locator.InstallationID != p.InstallationID ||
+				audienceSession(p, observation.Logical) != d.VisibleSession || observation.Locator.InstallationID != p.InstallationID ||
+				(!unbound && observation.Locator.validate() != nil || unbound && !installationOnly(observation.Locator)) ||
 				(owner.Storage == "" && nativeTargetIdentity("", observation.Locator) != owner.Target || owner.Storage != "" && observation.Storage != owner.Storage) || !navigationForeground(ctx, owner.PID) {
 				return Locator{}, errNavigationBinding
 			}

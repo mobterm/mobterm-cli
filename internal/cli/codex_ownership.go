@@ -65,6 +65,12 @@ const (
 // Only the canonical first metadata record is inspected. No transcript path
 // supplied by a hook is opened and no message records are read.
 func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
+	return codexRolloutOrigin(ctx, thread, 0)
+}
+
+// A close request also requires the verified terminal process to still hold
+// this exact rollout. Reuse the bounded metadata scan, never a caller's path.
+func codexRolloutOrigin(ctx context.Context, thread string, owner int) codexOrigin {
 	if thread == "" || len(thread) > 256 || strings.ContainsAny(thread, "/\\\x00") {
 		return codexOriginUnknown
 	}
@@ -85,11 +91,13 @@ func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
 	deadline := time.Now().Add(codexMetadataDuration)
 	entries, candidates, total := 0, 0, 0
 	origin := codexOriginUnknown
+	var rolloutPath string
+	var rolloutInfo os.FileInfo
 	fingerprint := ""
 	failed := false
 	check := func() bool { return !failed && ctx.Err() == nil && time.Now().Before(deadline) }
-	var walk func(*os.File, int, bool)
-	walk = func(dir *os.File, depth int, archived bool) {
+	var walk func(*os.File, string, int, bool)
+	walk = func(dir *os.File, path string, depth int, archived bool) {
 		for check() {
 			list, readErr := dir.ReadDir(64)
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -135,7 +143,7 @@ func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
 					return
 				}
 				if directory {
-					walk(child, depth+1, archived)
+					walk(child, filepath.Join(path, name), depth+1, archived)
 				} else {
 					candidates++
 					if candidates > codexMetadataCandidates || !info.Mode().IsRegular() {
@@ -166,6 +174,9 @@ func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
 					if !check() || len(line) >= codexMetadataLineBytes || total >= codexMetadataTotalBytes {
 						failed = true
 					}
+					if owner != 0 {
+						rolloutPath, rolloutInfo = filepath.Join(path, name), info
+					}
 					found, identity := parseCodexMetadata(line, thread)
 					if found == codexOriginUnknown || fingerprint != "" && (identity != fingerprint || found != origin) {
 						failed = true
@@ -195,13 +206,24 @@ func codexCompletionOrigin(ctx context.Context, thread string) codexOrigin {
 			return codexOriginUnknown
 		}
 		sub := os.NewFile(uintptr(subFD), "codex-metadata-directory")
-		walk(sub, 0, name == "archived_sessions")
+		walk(sub, filepath.Join(home, name), 0, name == "archived_sessions")
 		sub.Close()
 	}
 	selected, statErr := os.Stat(home)
 	pinned, pinnedErr := root.Stat()
 	if failed || !check() || statErr != nil || pinnedErr != nil || !os.SameFile(selected, pinned) {
 		return codexOriginUnknown
+	}
+	if owner != 0 {
+		// Keep the native process query outside the hook's metadata scan
+		// budget and never choose between multiple matching rollouts.
+		if origin != codexOriginRoot || candidates != 1 || !nativeOpenDatabase(ctx, owner, rolloutPath) {
+			return codexOriginUnknown
+		}
+		current, err := os.Stat(rolloutPath)
+		if err != nil || !os.SameFile(current, rolloutInfo) {
+			return codexOriginUnknown
+		}
 	}
 	return origin
 }

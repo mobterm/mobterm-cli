@@ -70,7 +70,7 @@ func runtimeHeld(s Store, key string) (bool, error) {
 	}
 }
 
-// The only IPC input selects a status format. A pre-negotiation daemon may
+// This greeting selects a read-only status format. A pre-negotiation daemon may
 // close with an unread greeting, so retry its original passive exchange once.
 func runtimeIPC(s Store, key string, r runtimeRecord) (*runtimeLive, error) {
 	live, err := readRuntimePeer(r, true)
@@ -375,6 +375,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		notifyRuntimeManager("READY=1")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	sessions := agentSessionService{ctx: runCtx, store: s, runtime: r, slots: make(chan struct{}, 4)}
 	rotationDone := make(chan struct{})
 	rotationWake := make(chan struct{}, 1)
 	go func() {
@@ -441,7 +442,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			}
 			live.RelayReason, live.RelayConnected = reason, reason == "connected"
 			live.WorkHealth = connected.WorkHealth()
-			replyRuntimeStatus(peer, live)
+			replyRuntimeStatus(peer, live, &sessions)
 		}
 		if closeNetwork != nil && (!wanted || replace) {
 			closeNetwork()
@@ -473,7 +474,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		cancel()
 		// This loop is the daemon's process entry. A worker that cannot drain
 		// after cancellation must not keep a stuck service alive indefinitely.
-		if !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
+		if !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || closeNetwork != nil && !waitForDrain(networkDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 		if service != "" && result == nil && ctx.Err() != nil {
@@ -524,17 +525,24 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}
 }
 
-func replyRuntimeStatus(c *net.UnixConn, status runtimeLive) {
-	defer c.Close()
-	_, uid, err := codexSocketPeer(c)
+func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSessionService) {
+	pid, uid, err := codexSocketPeer(c)
 	if err != nil || uid != os.Geteuid() {
+		c.Close()
 		return
 	}
 	c.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
 	var greeting [1]byte
 	c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	if _, err := io.ReadFull(c, greeting[:]); err == nil && greeting[0] == 1 {
-		status.Business = installedRuntimeBusiness()
+	if _, err := io.ReadFull(c, greeting[:]); err == nil {
+		switch greeting[0] {
+		case 1:
+			status.Business = installedRuntimeBusiness()
+		case agentSessionGreeting:
+			sessions.accept(c, pid)
+			return
+		}
 	}
+	defer c.Close()
 	_ = json.NewEncoder(c).Encode(status)
 }

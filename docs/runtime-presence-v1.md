@@ -11,6 +11,9 @@ compatible daemon starts, its business capabilities are unknown and the CLI
 refuses additional business grants. A stopped scope advertises the installed
 CLI's next-start capabilities. Matching version strings do not establish support.
 
+The [SSH Agent session protocol](agent-session-v1.md) uses a separate local
+greeting (byte 2). It does not change presence messages or relay grants.
+
 ## Confirming enrollment
 
 When authenticated host status advertises `confirm_enrollment:true`, persist the

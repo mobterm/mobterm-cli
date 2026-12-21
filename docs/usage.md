@@ -77,6 +77,24 @@ Codex and Claude respect `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. OpenCode uses
 state under `~/.config/mobterm` unless you set `MOBTERM_CONFIG_DIR` to a
 different private directory.
 
+### Start or close an Agent session
+
+On a compatible App and CLI, open Agent sessions, choose a paired host and
+Agent, and select an existing directory. Use `~` for your account home.
+The daemon needs tmux 3.2 or newer and the Agent executable on its PATH.
+Open the returned terminal to handle project trust, login and the first
+message. Use the existing Agent integration and notification preferences
+to receive later turns. Codex starts with `--no-daemon` in this flow and
+accepts input at the terminal.
+
+Close requests may interrupt work. For a user-launched Agent, MobTerm
+needs recent notification evidence and the original live native process.
+Closing Codex ends its interactive process, including a new thread you
+may have just opened in that terminal. Shared Codex servers are excluded.
+When the target is uncertain, return to the original terminal. Verify any
+pending request before trying another action. See the
+[session contract](agent-session-v1.md) for supported targets.
+
 ### Check delivery
 
 For a test directed to one phone, enable push and server delivery, then
