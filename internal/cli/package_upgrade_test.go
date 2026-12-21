@@ -98,14 +98,20 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 	}
 	s, dest := testUninstallInstall(t)
 	t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
+	wantPolicy := "administrator"
 	if system {
+		// This fixture has no prior registration. A persistent user unit
+		// with linger can provide boot startup without administrator access.
+		if newRuntimeUserManager(t.Context()).preferBootService(t.Context(), runtimeRecord{}) {
+			wantPolicy = "install"
+		}
 		t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, upgradeOrigin) })
 	}
 	if err := upgrade(t.Context(), "", dest); err != nil {
 		t.Fatal(err)
 	}
 	if system {
-		checkSystemUpgrade(t, s, dest, version)
+		checkBootService(t, s, dest, version, wantPolicy)
 	} else if os.Geteuid() != 0 {
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -169,7 +175,7 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := checkSystemUpgrade(t, s, dest, "v0.1.42")
+			before := checkBootService(t, s, dest, "v0.1.42", "administrator")
 			if mode == "go" {
 				if err := upgrade(t.Context(), "", dest); err != nil {
 					t.Fatal(err)
@@ -181,7 +187,7 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 				}
 				upgradeViaInstaller(t, s, dest, version, candidate, before)
 			}
-			after := checkSystemUpgrade(t, s, dest, version)
+			after := checkBootService(t, s, dest, version, "administrator")
 			if after.Installation != before.Installation || after.ID != before.ID || after.Epoch == before.Epoch ||
 				after.Connector != before.Connector || after.Grants[revokedPair].Generation != 2 ||
 				after.Grants[revokedPair].Confirmed || *after.Definition != *before.Definition {
@@ -191,7 +197,7 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 	}
 }
 
-func checkSystemUpgrade(t *testing.T, s Store, dest, version string) runtimeRecord {
+func checkBootService(t *testing.T, s Store, dest, version, wantPolicy string) runtimeRecord {
 	t.Helper()
 	if _, err := verifiedUpgradeImage(dest); err != nil {
 		t.Fatal(err)
@@ -199,13 +205,15 @@ func checkSystemUpgrade(t *testing.T, s Store, dest, version string) runtimeReco
 	raw, code := installedCLI(t.Context(), dest, "daemon", "status", "--origin", upgradeOrigin, "--json")
 	var status runtimeStatus
 	if code != 0 || json.Unmarshal(raw, &status) != nil || status.State != "running" ||
-		status.InstalledVersion != version || status.RunningVersion != version || status.PolicySource != "administrator" ||
+		status.InstalledVersion != version || status.RunningVersion != version || status.PolicySource != wantPolicy ||
 		status.ServiceLevel != "boot" || status.SupervisionBackend != "systemd" {
-		t.Fatalf("expected %s system service at boot, got exit %d, state %q, level %q, running %q", version, code, status.State, status.ServiceLevel, status.RunningVersion)
+		t.Fatalf("expected %s systemd boot service with policy %q, got exit %d, state %q, policy %q, backend %q, level %q, installed %q, running %q",
+			version, wantPolicy, code, status.State, status.PolicySource, status.SupervisionBackend, status.ServiceLevel, status.InstalledVersion, status.RunningVersion)
 	}
 	r, err := readRuntimeRecord(s, digest(upgradeOrigin))
-	if err != nil || r.Definition == nil || !r.Definition.System || r.Executable != dest || r.ID != status.ID {
-		t.Fatal("missing matching system service record", err)
+	if err != nil || r.Definition == nil || r.Definition.System != (wantPolicy == "administrator") ||
+		r.PolicySource != wantPolicy || r.Executable != dest || r.ID != status.ID || r.Definition.Token != r.ServiceToken {
+		t.Fatal("missing matching boot service record", err)
 	}
 	if _, err = verifyRuntimeDefinition(r.Definition); err != nil {
 		t.Fatal(err)
@@ -263,7 +271,7 @@ func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate 
 	if err == nil || restricted.ProcessState == nil || restricted.ProcessState.ExitCode() != 1 || string(raw) != denied {
 		t.Fatalf("staged upgrade without sudo: expected explicit denial, got %v", err)
 	}
-	if unchanged := checkSystemUpgrade(t, s, dest, "v0.1.42"); unchanged.Epoch != before.Epoch || unchanged.Generation != before.Generation {
+	if unchanged := checkBootService(t, s, dest, "v0.1.42", "administrator"); unchanged.Epoch != before.Epoch || unchanged.Generation != before.Generation {
 		t.Fatal("denied upgrade disrupted the active system service")
 	}
 	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
@@ -276,18 +284,18 @@ func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate 
 	}
 }
 
-// A system unit belongs to the administrator. Only retire the exact unit
-// generated for this test's temporary binary, configuration and account.
+// Only retire the exact unit generated for this test's temporary binary,
+// configuration and account. User units never require sudo.
 func cleanupUpgradeUnit(t *testing.T, s Store, dest, origin string) {
 	t.Helper()
 	key := digest(origin)
 	r, err := readRuntimeRecord(s, key)
-	if err != nil || r.Executable != dest || r.PolicySource != "administrator" || r.Definition == nil {
+	if err != nil || r.Executable != dest || r.Definition == nil {
 		t.Fatalf("cannot identify upgraded test service: %v", err)
 	}
 	d := r.Definition
 	unit, err := serviceUnit(s, key, r)
-	if err != nil || !d.System || d.Token != r.ServiceToken || d.Path != linuxSystemUnitPath(r.ServiceToken) || d.Hash != digest(string(unit)) {
+	if err != nil || d.Token != r.ServiceToken || d.Hash != digest(string(unit)) {
 		t.Fatal("unexpected test service definition")
 	}
 	if _, err := verifyRuntimeDefinition(d); err != nil {
@@ -295,6 +303,23 @@ func cleanupUpgradeUnit(t *testing.T, s Store, dest, origin string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if !d.System {
+		if r.PolicySource != "install" {
+			t.Fatal("unexpected user service policy")
+		}
+		if _, code := installedCLI(ctx, dest, "daemon", "stop", "--origin", origin, "--json"); code != 0 {
+			t.Fatalf("retiring upgraded user service: exit %d", code)
+		}
+		for _, path := range []string{d.Path, d.enableLink()} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatal("user service file retirement unconfirmed", err)
+			}
+		}
+		return
+	}
+	if r.PolicySource != "administrator" || d.Path != linuxSystemUnitPath(r.ServiceToken) {
+		t.Fatal("unexpected administrator service definition")
+	}
 	for _, args := range [][]string{
 		{"/usr/bin/systemctl", "--system", "disable", "--now", filepath.Base(d.Path)},
 		{"/usr/bin/unlink", d.Path},
