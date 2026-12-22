@@ -96,6 +96,53 @@ class PublicBoundaryTest(unittest.TestCase):
         self.file(str(sample), source.read_text().replace('"key": "', '"key": "abcd', 1))
         self.assertIn(self.path_id(str(sample)), self.check(1))
 
+    def test_host_inputs_keep_service_code_out_of_the_distribution(self):
+        # Synthetic identifiers exercise the rule families without shipping
+        # any service address, product catalog, or credential.
+        samples = {
+            "main.go": ("if isPro { return }", "purchase-policy"),
+            "internal/cli/daemon.go": ('const path = "/v42/bi" +\n  "LLing/example"', "purchase-data"),
+            "internal/cli/widget.ts": ('const field = "signedTransactionInfo"', "purchase-data"),
+            "internal/cli/transport.go": ('const header = "Example-Relay-" + "Signature"', "service-signing"),
+            "internal/cli/data.go": ('const field = "app_transaction_id"', "purchase-data"),
+            "adapters/example.js": ("const url = '/v42/app-' + 'config'", "service-route"),
+            "adapters/features.json": ('{"subscription_tier":"sample"}', "purchase-policy"),
+            "go.mod": ("require example.invalid/store-kit v1.2.3", "purchase-data"),
+            "scripts/package.py": ("product = 'example.invalid.premium.annual'", "purchase-policy"),
+            "install.sh": ('echo "$APNS_SIGNING_\\\nKEY"', "service-signing"),
+            ".github/workflows/packages.yml": ("name: readServicePrivateKey", "service-signing"),
+        }
+        for name, (content, _) in samples.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            self.file(name, content)
+            (self.repo / name).write_text("clean working copy")
+        result = self.check(1)
+        for name, (content, rule) in samples.items():
+            line = len(content.splitlines())
+            self.assertIn(f"boundary {self.path_id(name)} {line} {rule}", result)
+        for marker in ("example.invalid", "daemon.go", "readServicePrivateKey", "isPro"):
+            self.assertNotIn(marker, result)
+
+    def test_host_protocol_terms_are_allowed_and_other_checks_remain_active(self):
+        self.file("main.go", 'subscription := watch("runtime")\n'
+                  'if isProcessAlive && hasProfile { verifyReceipt(grant, policy) }\n'
+                  'const fields = "rate_limited quota plan trial receipt subscription_id host_token"')
+        self.file("main_test.go", 'const rejected = "paywall"')
+        self.file("README.md", "Service billing stays outside the CLI.")
+        self.check(0)
+        self.file("main_test.go", TOKEN)
+        self.assertIn("github-pat", self.check(1))
+
+    def test_host_rules_cover_archive_members_in_intermediate_commits(self):
+        name = "sample/daemon.go"
+        self.binary("bundle.zip", self.make_archive("zip", [(name, b"if requirePro() { return }")]))
+        self.save("Add sample bundle")
+        self.git("rm", "bundle.zip")
+        head = self.save("Remove sample bundle")
+        self.check(0)
+        result = self.check(1, "--base", self.base, "--head", head)
+        self.assertIn(f"boundary {self.path_id('bundle.zip', name)} 1 purchase-policy", result)
+
     def test_finding_value_in_an_unrecognized_filename(self):
         value = base64.urlsafe_b64encode(bytes(range(32))).decode()
         self.file(value, json.dumps({"api_key": value}))

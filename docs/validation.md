@@ -422,6 +422,14 @@ Use full commit IDs for both revisions. The public CI repeats the check independ
 package building. The gate requires a successful scan even when no build is selected. Review the affected file locally when a rule
 reports a finding.
 
+The check also flags common service routes, signing keys, purchase data and
+paid access decisions in host code, embedded adapters, Go dependency files,
+the installer and release build inputs. These rules recognize literal markers
+and simple string concatenation. Review new dependencies and dynamically
+assembled requests for the same [security boundary](security.md). Secret
+scanning still applies to tests and documentation. Exercise the scanner with
+`python3 tests/public_boundary_test.py` using synthetic repositories.
+
 The scan includes member names and contents in ZIP (stored or deflated), tar
 and gzip-compressed tar archives. It reads members as data, including nested
 archives up to two levels. Links, unsupported encodings, invalid archives and

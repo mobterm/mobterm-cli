@@ -12,6 +12,12 @@ Instance verification belongs to the app's hosted registration and sensitive man
 actions. A CLI installation, MIT license or purchase receipt alone grants no hosted or
 remote execution rights.
 
+Keep product catalogs and purchase verification in the app and hosted service.
+Keep service signing keys on the server. The CLI and Runtime enforce
+local consent, process and target identity, Pair scope and message integrity.
+The [publication check](validation.md#check-staged-files-and-commits) flags
+common signs of service code entering the host build.
+
 A user can submit a [QuickCommand job](quick-command-job-v1.md) over their authenticated SSH account. A one-shot worker uses the real account shell, inherits the trusted session's working directory and environment, and gets the command and independent result key through a private inherited pipe. The shell gets the original command as its single `-c` operand. Its standard input is closed to interaction and it inherits neither private descriptor. The worker retains only the last 4096 combined bytes from this command's own stdout/stderr in memory. Job keys and command text never enter the outbox or a plaintext remote spool. Submit protocol 2 binds the result key into the original request digest for job queries and cancellation. Completion push requires its own Pair and policy grant. UID-level access to the target account retains normal authority over its own processes and files.
 
 A [QuickCommand result receipt](quick-command-result-v1.md) uses an independent

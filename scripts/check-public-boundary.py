@@ -33,6 +33,36 @@ CONTENT_RULES = {
     "delivery-record": re.compile(
         rb"(?:\bWF-\d+\.\d+\b|\b(?:IMP|FIX|REV)-R\d+-v\d+\.\d+\b)"),
 }
+# Only check shipping inputs for these dependencies. Event subscriptions,
+# operation receipts, host grants and installation plans are ordinary CLI data.
+HOST_RULES = {
+    "service-route": re.compile(
+        rb"""app[-_]?attest|[/"'`](?:app[-_/]?config|attested|payments?|purchases?|entitlements?)(?=[/?#"'`]|$)""", re.I),
+    "service-signing": re.compile(
+        rb"relay[-_]?(?:access|scope|signature)|"
+        rb"(?:apns|apple|app[-_]?store|service)[-_]?(?:(?:signing|private|auth|api)[-_]?key|api[-_]?secret|key[-_]?p8)", re.I),
+    "purchase-data": re.compile(
+        rb"billing|paywall|store[-_]?kit|app[-_]?store[-_]?(?:server|connect)|app[-_]?account[-_]?token|"
+        rb"app[-_]?transaction|signed[-_]?(?:transaction|renewal)|original[-_]?transaction[-_]?id|"
+        rb"purchase[-_]?(?:proof|receipt|token)", re.I),
+    "purchase-policy": re.compile(
+        rb"(?<![a-z0-9])(?:(?:is|has|requires?|check|grant)[_-]?(?:pro|premium|paid)|"
+        rb"(?:pro|premium|paid|subscription)[._-]?(?:access|plan|tier|trial|entitlements?|monthly|annual|yearly|lifetime)|"
+        rb"(?:current|verify|check)[_-]?entitlements?)(?![a-z0-9])", re.I),
+}
+LITERAL_JOIN = re.compile(rb"""["'`]\s*\+\s*["'`]""")
+
+
+def host_input(name):
+    path = Path(name.lower())
+    if path.name.endswith("_test.go"):
+        return False
+    return (path.suffix == ".go" or "internal" in path.parts or "adapters" in path.parts
+            or path.name in {"go.mod", "go.sum", "go.work", "go.work.sum", "install.sh", "mobterm-cli"}
+            or path.match("scripts/package*") or path.match(".github/workflows/packages.yml")
+            or path.match(".github/workflows/release.yml"))
+
+
 # These published protocol vectors use the bytes 0 through 31 as their key.
 # Pin exact key and derived-key lines for each reviewed file. A changed value,
 # another path, or any other detector must still fail.
@@ -325,8 +355,18 @@ def run(args):
             key = str(len(locations)) + (".txt" if is_name else suffix)
             (corpus / key).write_bytes(content)
             locations[key] = parts, oid, is_name
+            host = host_input(parts[-1])
+            carry = b""
             for i, line in enumerate(content.splitlines(), 1):
                 ids = [rule for rule, regex in CONTENT_RULES.items() if regex.search(line)]
+                if host:
+                    # Fold simple concatenated literals, including Go line breaks
+                    # after + and shell continuations. Bound the carried suffix.
+                    source = LITERAL_JOIN.sub(b"", carry + line.strip())
+                    ids.extend(rule for rule, regex in HOST_RULES.items() if regex.search(source))
+                    carry = source[-128:] if source.endswith(b"+") else b""
+                    if source.endswith(b"\\"):
+                        carry = source[-129:-1]
                 if any(marker in line for marker in markers):
                     ids.append("private-content")
                 for rule in ids:
