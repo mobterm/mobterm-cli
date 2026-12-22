@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +29,17 @@ func TestRuntimeUpgradeRejectsUnverifiedScopeIndex(t *testing.T) {
 	t.Cleanup(func() { version = previous })
 	s, bin := testUninstallInstall(t)
 	meta := installMetadataDir(bin)
+	if _, err := s.installation(); err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockImageCommand(ctx, []string{"upgrade"}, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if owners, err := readScopeOwners(meta); err != nil || len(owners) != 0 {
+		t.Fatal("worker registered an unclaimed installation", err)
+	}
 	if err := registerInstallScope(ctx, meta, s); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +110,15 @@ func configureUpgradeFixture() {
 	root := filepath.Join(os.Getenv("MOBTERM_CONFIG_DIR"), "test-release")
 	if _, err := os.Stat(filepath.Join(root, "manifest")); err != nil {
 		return
+	}
+	// Make only the worker lose sudo between a successful inspection and
+	// execution. The real system unit keeps its original account and policy.
+	if platformOS == "linux" && os.Args[2] == "maintenance-worker" && os.Getenv("MOBTERM_TEST_NO_PRIVS") == "" {
+		if _, err := os.Stat(filepath.Join(root, "no-privileges")); err == nil {
+			const setpriv = "/usr/bin/setpriv"
+			_ = syscall.Exec(setpriv, append([]string{setpriv, "--no-new-privs", "--"}, os.Args...), append(os.Environ(), "MOBTERM_TEST_NO_PRIVS=1"))
+			os.Exit(1)
+		}
 	}
 	version = "v1.0.0"
 	transport := http.DefaultTransport
@@ -187,12 +209,30 @@ func TestRuntimeUpgradeInstalledService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rollback := range []bool{false, true} {
-		t.Run(fmt.Sprintf("rollback=%t", rollback), func(t *testing.T) { testManagedUpgrade(t, target, rollback) })
+	for _, scenario := range []string{"success", "relay-unavailable"} {
+		t.Run(scenario, func(t *testing.T) { testManagedUpgrade(t, target, false, scenario) })
 	}
 }
 
-func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
+// Opt in only on a disposable Linux runner. The installed test binary uses
+// the real manager and sudo, with all release and relay traffic kept local.
+func TestRuntimeUpgradeSystemService(t *testing.T) {
+	if os.Getenv("MOBTERM_TEST_SYSTEMD_INSTALL") != "1" {
+		t.Skip("requires a disposable systemd host")
+	}
+	if platformOS != "linux" || os.Geteuid() == 0 {
+		t.Fatal("requires a non-root Linux account")
+	}
+	target, err := os.ReadFile(os.Getenv("MOBTERM_UPGRADE_TEST_BINARY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"success", "relay-unavailable", "grant-revoked"} {
+		t.Run(scenario, func(t *testing.T) { testManagedUpgrade(t, target, true, scenario) })
+	}
+}
+
+func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario string) {
 	s, bin := testUninstallInstall(t)
 	exe, err := os.Executable()
 	if err != nil {
@@ -206,6 +246,7 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 		t.Fatal(err)
 	}
 	generation := ".mobterm-cli-install.fixture1"
+	oldID := imageFileID(bin)
 	if err = atomicWrite(filepath.Join(installMetadataDir(bin), "image"), []byte(nativeDigest(old)+" "+generation+" "+imageFileID(bin)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +260,7 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 	pair := testPair(id, "")
 	caps := []string{runtimeUpgradeCapability}
 	targetHash := nativeDigest(target)
+	var deniedAfterStop atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r, err := readRuntimeRecord(s, digest("https://"+req.Host))
 		if err != nil || req.Header.Get("Authorization") != "Bearer "+r.Connector {
@@ -227,6 +269,13 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 		}
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/grants/"+pair.PairID):
+			if scenario == "grant-revoked" {
+				if held, err := runtimeHeld(s, digest("https://"+req.Host)); err == nil && !held {
+					deniedAfterStop.Store(true)
+					w.WriteHeader(403)
+					return
+				}
+			}
 			printJSON(w, map[string]any{"pair_id": pair.PairID, "runtime_id": r.ID, "installation_id": id, "credential_generation": r.CredentialGeneration, "grant_generation": 1, "enabled": true, "capabilities": caps})
 		case strings.HasSuffix(req.URL.Path, "/receipts"):
 			var receipt runtimeBusinessEnvelope
@@ -237,7 +286,7 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 			receipts <- receipt
 			w.Write([]byte("{}"))
 		default:
-			if installed, err := readInstallProvenance(bin); rollback && err == nil && installed.Hash == targetHash {
+			if installed, err := readInstallProvenance(bin); scenario == "relay-unavailable" && err == nil && installed.Hash == targetHash {
 				w.WriteHeader(503)
 				return
 			}
@@ -289,8 +338,17 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 		}
 		return status
 	}
-	before := cli("start", nil)
-	defer exec.Command(bin, "daemon", "stop", "--origin", server.URL, "--json").Run()
+	var before runtimeStatus
+	if system {
+		defer cleanupUpgradeUnit(t, s, bin, server.URL)
+		if err := startUpgradeSystemBaseline(t, bin, server.URL); err != nil {
+			t.Fatal("starting system service", err)
+		}
+		before = cli("status", nil)
+	} else {
+		before = cli("start", nil)
+		defer exec.Command(bin, "daemon", "stop", "--origin", server.URL, "--json").Run()
+	}
 	q := runtimeRequest{V: 1, APIURL: server.URL, InstallationID: id, RuntimeID: before.ID, OperationID: newRuntimeUUID(), Generation: &before.Generation, PairID: pair.PairID, GrantGeneration: 1, Capabilities: caps}
 	cli("enroll", &q)
 	unconfirmed, err := readRuntimeRecord(s, digest(server.URL))
@@ -356,8 +414,15 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 	if json.Unmarshal(exchange("inspect", lifecycleFrame{V: 1, Action: "status"}), &host) != nil || host.Status.InstalledVersion != "v1.0.0" {
 		t.Fatal("missing old installation")
 	}
+	checkBoot := func(status runtimeStatus) {
+		t.Helper()
+		if system && (status.PolicySource != "administrator" || status.ServiceLevel != "boot" || status.SupervisionBackend != "systemd" || status.State != "running") {
+			t.Fatal("missing system service identity", status.PolicySource, status.ServiceLevel, status.SupervisionBackend, status.State)
+		}
+	}
+	checkBoot(host.Status)
 	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Installation: id, Runtime: original.ID, Epoch: original.Epoch, Generation: &original.Generation, Expires: time.Now().Unix() + 29, TargetVersion: "v1.2.3", CurrentVersion: "v1.0.0", InstallGeneration: generation, ReleaseID: 74}
-	if !rollback {
+	if scenario == "success" {
 		mismatch := f
 		mismatch.ID = newRuntimeUUID()
 		mismatch.ReleaseID++
@@ -366,19 +431,37 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 			rejected.Error != "runtime_upgrade_release_unavailable" || load().Epoch != original.Epoch {
 			t.Fatal("mismatched release replaced the installation")
 		}
+		if system {
+			marker := filepath.Join(s.Dir, "test-release", "no-privileges")
+			if err := os.WriteFile(marker, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			denied := f
+			denied.ID = newRuntimeUUID()
+			var refusal lifecycleResult
+			if json.Unmarshal(exchange("send", denied), &refusal) != nil || refusal.State != "failed" ||
+				refusal.Error != errUpgradeAdministrator.Error() || load().Epoch != original.Epoch || imageFileID(bin) != oldID {
+				t.Fatal("lost sudo authorization disturbed a running service", refusal.State, refusal.Error)
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	var result lifecycleResult
 	if json.Unmarshal(exchange("send", f), &result) != nil || result.ID != f.ID {
 		t.Fatal("malformed receipt")
 	}
 	want := "v1.2.3"
-	if rollback {
+	if scenario != "success" {
 		want = "v1.0.0"
 		if result.State != "failed" || result.Error != "runtime_upgrade_rolled_back" {
 			t.Fatal("missing rollback", result.State, result.Error)
 		}
 	} else if result.State != "completed" || result.Host == nil || result.Host.Status.RunningVersion != want || result.Host.Status.InstalledVersion != want || result.Host.Generation != generation || result.IntegrationState != "complete" {
 		t.Fatal("missing upgrade", result.State, result.Error, result.IntegrationState)
+	} else {
+		checkBoot(result.Host.Status)
 	}
 	conn = next()
 	now := load()
@@ -387,6 +470,18 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 		t.Fatal("scope or enrollment changed")
 	}
 	after := cli("status", nil)
+	checkBoot(after)
+	if system {
+		if now.Definition == nil || original.Definition == nil || *now.Definition != *original.Definition || now.ServiceToken != original.ServiceToken ||
+			now.SupervisionRevision != original.SupervisionRevision || deniedAfterStop.Load() != (scenario == "grant-revoked") {
+			t.Fatal("service ownership changed or missed the post-stop grant check")
+		}
+		image, err := verifiedUpgradeImage(bin)
+		if err != nil || image.Generation != generation || !verifiedRuntimeManager(bin, image.Hash) ||
+			scenario == "success" && image.Hash != targetHash || scenario != "success" && (image.FileID != oldID || image.Hash != nativeDigest(old)) {
+			t.Fatal("unverified system service image", err)
+		}
+	}
 	if after.InstalledVersion != want || after.RunningVersion != want || !after.RelayConnected {
 		t.Fatal("wrong recovered version")
 	}

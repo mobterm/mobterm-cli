@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -54,6 +56,20 @@ func TestSystemUpgradeAuthorization(t *testing.T) {
 			t.Fatalf("denial %d: %v %v", deny, got, err)
 		}
 	}
+	for deny := 0; deny <= 2; deny++ {
+		var got []string
+		err := checkUpgradeUnitPermissions(t.Context(), func(_ context.Context, input, path string, args ...string) error {
+			got = append(got, path+" "+strings.Join(args, " "))
+			if len(got) == deny {
+				return os.ErrPermission
+			}
+			return nil
+		}, d)
+		if deny == 0 && (err != nil || !slices.Equal(got, want[2:])) ||
+			deny != 0 && (err != errUpgradeAdministrator || !slices.Equal(got, want[2:2+deny])) {
+			t.Fatalf("inspection ran an unexpected command or missed denial %d: %v %v", deny, got, err)
+		}
+	}
 	for _, action := range []string{"disable", "restart", "--help"} {
 		if upgradeUnitCommand(t.Context(), nil, d, action, false) == nil {
 			t.Fatal("unrecognized command")
@@ -62,6 +78,73 @@ func TestSystemUpgradeAuthorization(t *testing.T) {
 	d.Path = linuxSystemUnitPath(newRuntimeUUID())
 	if upgradeUnitCommand(t.Context(), nil, d, "stop", false) == nil {
 		t.Fatal("other system unit accepted")
+	}
+}
+
+func TestSystemUpgradeHandoff(t *testing.T) {
+	fields := []string{"User=" + strconv.Itoa(os.Geteuid()), "KillMode=process", "NeedDaemonReload=no", "DropInPaths="}
+	if !systemUpgradeHandoff(fields) {
+		t.Fatal("expected a same-account worker to survive unit stop")
+	}
+	for i, changed := range []string{"User=other", "KillMode=control-group", "NeedDaemonReload=yes", "DropInPaths=/override.conf"} {
+		candidate := slices.Clone(fields)
+		candidate[i] = changed
+		if systemUpgradeHandoff(candidate) || systemUpgradeHandoff(slices.Delete(candidate, i, i+1)) {
+			t.Fatal("accepted a changed or missing systemd property", changed)
+		}
+	}
+}
+
+func TestSystemUpgradeGrantRecheck(t *testing.T) {
+	fx := newReplyFixture(t)
+	p := fx.pairs[0]
+	r := businessRuntimeFixture(t, fx, []string{runtimeUpgradeCapability})
+	key := digest(r.APIURL)
+	grant := r.Grants[p.PairID]
+	grant.Confirmed = true
+	r.Grants[p.PairID] = grant
+	r.PolicySource = "administrator"
+	r.ServiceToken, r.SupervisionRevision = newRuntimeUUID(), newRuntimeUUID()
+	r.Definition = &runtimeServiceDefinition{System: true, Token: r.ServiceToken, Path: linuxSystemUnitPath(r.ServiceToken), Hash: digest("fixture")}
+	if err := saveRuntimeRecord(fx.s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtimeUpdateScope{store: fx.s, key: key, record: r}
+	frame := lifecycleFrame{V: 1, Action: "upgrade", Epoch: r.Epoch, Generation: &r.Generation}
+	envelope := watchRequest(t, r, p, runtimeUpgradeCapability, "send", frame)
+	u := managedUpgrade{key: key, api: fx.api, frame: frame, gate: runtimeBusinessGate{Key: key, Pair: p, Envelope: envelope, Capability: runtimeUpgradeCapability}}
+	unlock, err := u.lockSystemClaim(t.Context(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	for _, change := range []func(*runtimeRecord){
+		func(r *runtimeRecord) { r.ManualStop = true },
+		func(r *runtimeRecord) { r.Epoch = newRuntimeUUID() },
+		func(r *runtimeRecord) { r.Generation++ },
+		func(r *runtimeRecord) { r.SupervisionRevision = newRuntimeUUID() },
+		func(r *runtimeRecord) { r.SystemInstallPending = true },
+		func(r *runtimeRecord) { r.Grants = map[string]runtimeGrant{} },
+	} {
+		current := r
+		change(&current)
+		if err := saveRuntimeRecord(fx.s, key, current); err != nil {
+			t.Fatal(err)
+		}
+		if unlock, err := u.lockSystemClaim(t.Context(), scope); err == nil {
+			unlock()
+			t.Fatal("accepted changed grant or service during stop")
+		}
+	}
+	if err := saveRuntimeRecord(fx.s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	u.api = API{Client: &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+		return releaseResponse(403, nil), nil
+	})}}
+	if unlock, err := u.lockSystemClaim(t.Context(), scope); err == nil {
+		unlock()
+		t.Fatal("reused a cloud grant after revocation")
 	}
 }
 
@@ -98,7 +181,7 @@ func TestSystemUpgradeKeepsOperatorIntent(t *testing.T) {
 		}
 	}
 	if err = eligibleRuntimeUpgrade(t.Context(), s, key, r, "", installProvenance{}); err == nil || err.Error() != errUpgradeAdministrator.Error() {
-		t.Fatal("relay upgrade allowed", err)
+		t.Fatal("accepted an unverified administrator service", err)
 	}
 	if err = saveRuntimeRecord(s, key, r); err != nil {
 		t.Fatal(err)
@@ -116,7 +199,7 @@ func TestSystemUpgradeKeepsOperatorIntent(t *testing.T) {
 }
 
 func TestSystemUpgradeRollbackImage(t *testing.T) {
-	for _, change := range []string{"none", "old", "new", "same-bytes-new-inode"} {
+	for _, change := range []string{"none", "old", "new", "same-bytes-new-inode", "managed", "unpublished", "changed-record"} {
 		t.Run(change, func(t *testing.T) {
 			_, dest := testUninstallInstall(t)
 			prior, err := verifiedUpgradeImage(dest)
@@ -142,6 +225,11 @@ func TestSystemUpgradeRollbackImage(t *testing.T) {
 			}
 			id := imageFileID(dest)
 			switch change {
+			case "managed", "changed-record":
+				err = recordUpgradeImage(dest, prior, nativeDigest(data), id)
+				if err == nil && change == "changed-record" {
+					err = atomicWrite(filepath.Join(installMetadataDir(dest), "image"), []byte(nativeDigest(data)+" .mobterm-cli-install.other "+id+"\n"), 0600)
+				}
 			case "new":
 				err = os.WriteFile(dest, []byte("changed"), 0700)
 			case "old":
@@ -153,8 +241,12 @@ func TestSystemUpgradeRollbackImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := imageFileID(dest)
-			err = rollbackSystemImage(dest, backup, id, nativeDigest(data), prior)
-			if change != "none" {
+			if change == "managed" || change == "unpublished" || change == "changed-record" {
+				err = rollbackManagedSystemImage(dest, backup, id, nativeDigest(data), prior)
+			} else {
+				err = rollbackSystemImage(dest, backup, id, nativeDigest(data), prior)
+			}
+			if change != "none" && change != "managed" && change != "unpublished" {
 				if err == nil || imageFileID(dest) != before {
 					t.Fatal("changed image overwritten")
 				}

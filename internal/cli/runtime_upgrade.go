@@ -141,19 +141,29 @@ func runtimeBusinessUpgradeCompatible(scopes []runtimeUpdateScope, protocols []i
 // its manager and registration before fencing any epoch. Retirement repeats
 // the ownership checks immediately before removing the service.
 func runtimeUpgradeServiceReady(ctx context.Context, scope runtimeUpdateScope) bool {
+	return inspectUpgradeService(ctx, scope).exists
+}
+
+func inspectUpgradeService(ctx context.Context, scope runtimeUpdateScope) serviceInspection {
 	r := scope.record
 	files, err := verifiedRuntimeServiceFiles(scope.store, scope.key, r, r.ServiceToken)
 	if err != nil || files.marker == "" || r.Definition != nil && files.definition == "" {
-		return false
+		return serviceInspection{}
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	service, err := inspectRuntimeService(probe, scope.store, scope.key, r.ServiceToken)
 	if err != nil || !service.exists || service.pid == 0 || service.pid != files.registration.PID {
-		return false
+		return serviceInspection{}
 	}
 	live, err := observeRuntime(scope.store, scope.key, r)
-	return err == nil && live != nil && live.PID == service.pid && live.Birth == files.registration.Birth && live.Version == scope.version
+	if err != nil || live == nil || live.PID != service.pid || live.Birth != files.registration.Birth || live.Version != scope.version {
+		return serviceInspection{}
+	}
+	if scope.systemUnit() && files.registration.DefinitionHash != r.Definition.Hash {
+		return serviceInspection{}
+	}
+	return service
 }
 
 func replaceRuntimeBinary(ctx context.Context, s Store, dest string, data []byte, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance) error {
@@ -246,7 +256,7 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 						}
 						return nil
 					}
-					if !allowSystem || claim != nil || platformOS != "linux" || os.Geteuid() == 0 {
+					if (!allowSystem && claim == nil) || platformOS != "linux" || os.Geteuid() == 0 {
 						return errUpgradeAdministrator
 					}
 					if !scope.systemIntent(scope.record) || scope.record.Executable != dest || checkUninstallFence(scope.store) != nil {
@@ -288,7 +298,7 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 			running[0].version != claim.frame.CurrentVersion || !running[0].relayConnected {
 			return errors.New("runtime_shared_installation")
 		}
-		return claim.swap(ctx, s, dest, prior, running[0], data)
+		return claim.swap(ctx, s, dest, prior, running[0], data, candidate)
 	}
 	if len(system) != 0 {
 		current, e := verifiedUpgradeImage(dest)
@@ -361,7 +371,7 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 		if report == nil {
 			report = &runtimeUpdateReport{}
 		}
-		err = swapSystemUnits(ctx, s, system, dest, candidate, nativeDigest(data), mode, target, report, prior)
+		err = swapSystemUnits(ctx, s, system, dest, candidate, nativeDigest(data), mode, target, report, prior, nil)
 		return errors.Join(err, restore(report.InstalledVersion))
 	}
 	if err == nil {

@@ -612,9 +612,12 @@ grant is confirmed. Request and receipt domains are
 
 1. Send `inspect` with `{"v":1,"action":"status"}`. The reply has the same
    verified host fields as a lifecycle inspection. Require a running official
-   installation, a single registered configuration and API origin, and
-   user-managed service policy. The host rejects untracked or administrator
-   installations, and requires a stable installed version.
+   installation, a stable version, a single registered configuration and
+   one API origin. An administrator-managed installation must report Linux,
+   `supervision_backend: "systemd"`, `service_level: "boot"` and matching
+   installed and running versions. The host checks the current unit and
+   existing noninteractive sudo permissions. Show the service interruption
+   and sudo requirement when asking for confirmation.
 2. Confirm the specific newer official release. Send one `send` frame with
    `v:1`, `action:"upgrade"`, `operation_id`, `installation_id`, `runtime_id`,
    `run_epoch`, `stop_generation`, `expires_at`, `current_version`,
@@ -637,6 +640,16 @@ place. The host verifies a new epoch, higher stop generation, running
 version and relay connection. If verification fails it attempts to restore
 the original image and service. A changed owner, explicit stop or other
 conflicting change fences recovery.
+
+For a [Linux system service](install.md#system-service-upgrades) the
+worker runs under the installation account independently of a user login.
+The host checks the loaded unit, its account and `KillMode=process` before
+stopping the main process. Only the verified unit's stop and start use
+`sudo -n`. The service token stays in place and the new process receives
+its own epoch at admission. A missing permission can return
+`runtime_service_administrator_required`. A separate SSH check requires
+a fresh confirmation before any update. Always resolve a pending online
+operation first.
 
 Results carry `v:1`, the original `operation_id` and a `state` of
 `accepted`, `executing`, `not_seen`, `expired`, `failed` or `completed`.

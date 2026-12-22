@@ -174,7 +174,8 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 
 The App can [update a running official installation](runtime-business-v1.md#managed-upgrades)
 with a separate upgrade grant. This requires one registered configuration
-and API origin and a supported user-managed service. Choose a newer stable
+and API origin. Supported installations include user-managed runtimes and
+[Linux system services](#system-service-upgrades). Choose a newer stable
 release and confirm it once. The host keeps the original pairing and
 checks the replacement process and relay connection. If the check fails,
 it attempts to restore the previous binary and service. A lost connection
@@ -289,12 +290,20 @@ authorization. Keep the service enabled and use the installation account.
 Both the installer and `mobterm-cli upgrade` verify the Linux target's
 system upgrade metadata before handing off a running service.
 
-The installer and CLI use noninteractive sudo to stop and start only the
-verified units. The root-owned files and boot settings stay in place.
-The CLI checks the new running version and local process identity before
-reporting success. If the new service fails to start, it attempts to restore
-the previous executable and start the original service. A relay outage
-alone does not trigger rollback.
+The App can also request the upgrade over Runtime when the running CLI
+supports this operation. The host checks the enabled MobTerm unit and
+the installation account's existing permission to stop and start that
+unit with noninteractive `sudo`. The App shows the target release and
+warns about the brief service interruption before confirmation.
+No password is collected or stored. An older daemon that refuses this
+request needs one upgrade through SSH or the local installer first.
+
+Each path keeps the root-owned unit and boot settings in place and
+verifies the running version and process identity after startup. If
+startup fails, the CLI attempts to restore the previous executable and
+start the original service. An online upgrade also requires a restored
+relay connection. Local and installer upgrades can keep a working new
+service during a relay outage.
 
 If the App reports that administrator authorization is required, check that
 the target release supports the transition. Run `sudo -v` in an authorized
@@ -302,7 +311,7 @@ interactive terminal and run the current installer in that same terminal,
 using the registered `--runtime-origin` for a custom environment. An SSH
 management channel may have a separate sudo context. No password is read
 by the installer. The `--user-service` option cannot convert or replace a
-running system unit. A paired relay cannot authorize this operation.
+running system unit.
 
 For a manually modified unit, an unsupported replacement or uninstall,
 follow the [administrator cleanup steps](#administrator-provisioned-boot-service).

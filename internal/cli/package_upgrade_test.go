@@ -138,10 +138,10 @@ const upgradeOrigin = "https://api.mobterm.app"
 // A lingering user manager can legitimately win a fresh install. Isolate
 // only the baseline adoption from both user bus discovery routes. The
 // system manager, sudo and all subsequent upgrade checks remain real.
-func startUpgradeSystemBaseline(t *testing.T, dest string) error {
+func startUpgradeSystemBaseline(t *testing.T, dest, origin string) error {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), dest, "daemon", "adopt-install", "--origin", upgradeOrigin, "--json")
+	cmd := exec.CommandContext(t.Context(), dest, "daemon", "adopt-install", "--origin", origin, "--json")
 	cmd.Env = append(cmd.Environ(), "XDG_RUNTIME_DIR="+dir, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "bus"))
 	return cmd.Run()
 }
@@ -164,7 +164,7 @@ set -eu
 	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := startUpgradeSystemBaseline(t, probe); err != nil {
+	if err := startUpgradeSystemBaseline(t, probe, upgradeOrigin); err != nil {
 		t.Fatal("baseline inherited the runner's session", err)
 	}
 	if os.Getenv("XDG_RUNTIME_DIR") != dir || os.Getenv("DBUS_SESSION_BUS_ADDRESS") != bus {
@@ -197,7 +197,7 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, upgradeOrigin) })
-			if err := startUpgradeSystemBaseline(t, dest); err != nil {
+			if err := startUpgradeSystemBaseline(t, dest, upgradeOrigin); err != nil {
 				t.Fatal("starting baseline system service", err)
 			}
 			// Preserve an explicit revocation through a live restart without

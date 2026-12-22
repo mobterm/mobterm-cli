@@ -318,6 +318,23 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 }
 
 func admitImageCommand(ctx context.Context, s Store, args []string, bin string) (func(), error) {
+	release, err := lockImageCommand(ctx, args, bin)
+	if err != nil || filepath.Base(bin) != "mobterm-cli" {
+		return release, err
+	}
+	// Registration describes potential future cleanup. Don't let a restored
+	// store or a busy index veto a command or consume its admission budget.
+	if _, e := readInstallProvenance(bin); e == nil {
+		indexCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		_ = registerInstallScope(indexCtx, installMetadataDir(bin), s)
+		cancel()
+	}
+	return release, nil
+}
+
+// An online worker can lock an existing installation, but must never add
+// its own configuration to the ownership index it is about to verify.
+func lockImageCommand(ctx context.Context, args []string, bin string) (func(), error) {
 	nop := func() {}
 	if filepath.Base(bin) != "mobterm-cli" {
 		return nop, nil
@@ -367,13 +384,6 @@ func admitImageCommand(ctx context.Context, s Store, args []string, bin string) 
 			return deferOnError(errors.New("installation_busy"))
 		}
 		release = func() { unlock(); d.Close() }
-	}
-	// Registration describes potential future cleanup. Don't let a restored
-	// store or a busy index veto a command or consume its admission budget.
-	if _, e := readInstallProvenance(bin); e == nil {
-		indexCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-		_ = registerInstallScope(indexCtx, meta, s)
-		cancel()
 	}
 	return release, nil
 }

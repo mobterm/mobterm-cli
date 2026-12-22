@@ -417,15 +417,20 @@ For [system service upgrades](install.md#system-service-upgrades), the
 installer may select the verified Linux candidate as coordinator before
 running any update command. It pins its open descriptor and checks the
 candidate digest. The candidate checks its own version, staged executable,
-installed image and trusted manager record. Local upgrades preflight
+installed image and trusted manager record. Local and online upgrades preflight
 noninteractive sudo for the exact stop and start commands before draining
 any runtime. Only the system manager runs those commands with privileges.
 The CLI remains unprivileged. It preserves the root-owned unit, account
 and enablement, then verifies the new process and service registration.
 The Linux filesystem must support atomic name exchange for this path.
 Recovery checks both file identities and digests before restoring an old
-image. Neither a user-service update nor a paired grant can request
-privileged service changes.
+image. For an online upgrade the host requires a confirmed upgrade grant,
+one registered configuration, one origin and one running system unit. It
+checks the effective service account, unit definition and termination policy.
+Only the two fixed systemctl operations use the host's existing `sudo -n`
+authorization. The request cannot select a command, unit or password.
+Registration, removal and changes to the boot policy remain separate
+administrator operations.
 
 The CLI resolves user service directory aliases to physical paths before
 publishing a launch agent, systemd unit or enablement link. It verifies the
@@ -490,8 +495,10 @@ commands or increases in host permissions. Only an explicit
 update of an eligible installation. It accepts a newer stable release tag
 and its official numeric ID. The host chooses the repository, platform
 archive and installation path. The worker verifies the original account,
-installation and grants again before replacement. The original binary
-remains in worker memory for rollback until service verification ends.
+installation and grants again before replacement. It retains the original
+binary for rollback until service verification ends. For a Linux system
+service the old executable keeps its file identity in a private staging
+directory. Online success requires a verified relay reconnection.
 The authenticated running process advertises its supported operations through
 a versioned local status exchange before a new business grant is accepted.
 Requests and receipts use independent HKDF/AES-GCM domains; business plaintext

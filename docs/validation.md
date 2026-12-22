@@ -140,6 +140,16 @@ rm "$fixture/target"
 rmdir "$fixture"
 ```
 
+On a disposable Linux systemd runner with noninteractive sudo, set
+`MOBTERM_TEST_SYSTEMD_INSTALL=1` and use the same replacement binary for
+`TestRuntimeUpgradeSystemService`. This opt-in test registers a temporary
+system service and exercises the encrypted upgrade through its real daemon.
+It checks loss of sudo permission after inspection, a successful upgrade,
+a failed relay reconnection and revocation of the grant between stop and
+replacement. It verifies the original service
+token, boot policy, executable identity on rollback and the final receipt
+after reconnecting. Cleanup verifies the test unit before removing it.
+
 ## Release packages and installer
 
 ```sh

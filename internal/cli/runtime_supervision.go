@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,6 +271,11 @@ func runtimeManagerCommand(ctx context.Context, name string, args ...string) *ex
 	if platformOS == "linux" && len(args) > 0 && args[0] == "--user" {
 		userManagerRuntimeDir(cmd, "/run/user/"+strconv.Itoa(os.Geteuid()))
 	}
+	if platformOS == "linux" && os.Getenv("NOTIFY_SOCKET") != "" {
+		// Only the main daemon sends readiness and watchdog notifications.
+		// Manager probes must not notify systemd on the daemon's behalf.
+		cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "NOTIFY_SOCKET=") })
+	}
 	return cmd
 }
 
@@ -472,8 +478,16 @@ func notifyRuntimeManager(message string) {
 }
 
 type serviceInspection struct {
-	exists bool
-	pid    int
+	exists      bool
+	pid         int
+	processOnly bool
+}
+
+// A same-account worker stays in the system unit's cgroup. It can survive
+// stopping the main process only under the loaded, unmodified MobTerm policy.
+func systemUpgradeHandoff(fields []string) bool {
+	return slices.Contains(fields, "KillMode=process") && slices.Contains(fields, "NeedDaemonReload=no") &&
+		slices.Contains(fields, "DropInPaths=") && slices.Contains(fields, "User="+strconv.Itoa(os.Geteuid()))
 }
 
 // Check the exact manager handle before retiring it. Absence must be an
@@ -492,10 +506,12 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 	}
 	if platformOS == "linux" {
 		domain := "--user"
+		properties := "LoadState,MainPID,Transient,Description,FragmentPath"
 		if def != nil && def.System {
 			domain = "--system"
+			properties += ",KillMode,NeedDaemonReload,DropInPaths,User"
 		}
-		cmd := runtimeManagerCommand(ctx, "/usr/bin/systemctl", domain, "show", label+".service", "--property=LoadState,MainPID,Transient,Description,FragmentPath")
+		cmd := runtimeManagerCommand(ctx, "/usr/bin/systemctl", domain, "show", label+".service", "--all", "--property="+properties)
 		out := &limitBuffer{limit: 4096}
 		cmd.Stdout = out
 		err := cmd.Run()
@@ -540,6 +556,7 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 		if !result.exists || !owned || !matched || !pidKnown {
 			return result, unverified
 		}
+		result.processOnly = def != nil && def.System && systemUpgradeHandoff(fields)
 		return result, nil
 	}
 	domain := sessionDomain()

@@ -60,13 +60,20 @@ func authorizeSystemUpgrade(ctx context.Context, run systemInstallCommand, units
 		return err
 	}
 	for _, scope := range units {
-		for _, action := range []string{"stop", "start"} {
-			if upgradeUnitCommand(ctx, run, *scope.record.Definition, action, true) != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return errUpgradeAdministrator
+		if err := checkUpgradeUnitPermissions(ctx, run, *scope.record.Definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkUpgradeUnitPermissions(ctx context.Context, run systemInstallCommand, d runtimeServiceDefinition) error {
+	for _, action := range []string{"stop", "start"} {
+		if upgradeUnitCommand(ctx, run, d, action, true) != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			return errUpgradeAdministrator
 		}
 	}
 	return nil
@@ -86,7 +93,7 @@ func (scope runtimeUpdateScope) systemIntent(r runtimeRecord) bool {
 
 // Stop through the manager, never by PID. Do not retire the service token:
 // it binds the root-owned definition and the same private registration.
-func (scope runtimeUpdateScope) stopSystemUnit(ctx context.Context, rollback bool) error {
+func (scope runtimeUpdateScope) stopSystemUnit(ctx context.Context, rollback bool, claim *managedUpgrade) error {
 	r, err := readRuntimeRecord(scope.store, scope.key)
 	if err != nil || !scope.systemIntent(r) || checkUninstallFence(scope.store) != nil {
 		return errUpgradeIntent
@@ -105,6 +112,16 @@ func (scope runtimeUpdateScope) stopSystemUnit(ctx context.Context, rollback boo
 	if !rollback && (manager.pid == 0 || manager.pid != files.registration.PID) ||
 		manager.pid != 0 && !runtimeProcessImage(ctx, manager.pid, r.Executable) {
 		return errors.New("runtime_service_unverified")
+	}
+	if claim != nil {
+		if !manager.processOnly {
+			return errUpgradeAdministrator
+		}
+		unlock, err := claim.lockSystemClaim(ctx, scope)
+		if err != nil {
+			return err
+		}
+		unlock()
 	}
 	if err := upgradeUnitCommand(ctx, runSystemInstallCommand, *r.Definition, "stop", false); err != nil {
 		return errUpgradeStop
@@ -173,8 +190,39 @@ func rollbackSystemImage(dest, backup, newID, newHash string, prior installProve
 	return os.Rename(backup, dest)
 }
 
+// The old and new files are checked before and after the final cloud read.
+// Only the local claim and atomic exchange hold the store lock.
+func exchangeUpgradeImages(ctx context.Context, scope runtimeUpdateScope, claim *managedUpgrade, dest, candidate, newHash, newID string, prior installProvenance) error {
+	oldID := imageFileID(dest)
+	current, err := verifiedUpgradeImage(dest)
+	candidateHash, candidateErr := runtimeBinaryDigest(candidate)
+	if err != nil || current != prior || !sameImageNode(oldID, prior.FileID) || candidateErr != nil || candidateHash != newHash {
+		return errors.New("install_image_changed")
+	}
+	if claim != nil {
+		unlock, err := claim.lockSystemClaim(ctx, scope)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if !verifiedRuntimeManager(dest, prior.Hash) {
+			return errors.New("install_image_changed")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if imageFileID(dest) != oldID || imageFileID(candidate) != newID {
+		return errors.New("install_image_changed")
+	}
+	return exchangeSystemImage(candidate, dest)
+}
+
 // Registry and all store control locks span the whole transaction.
-func swapSystemUnits(ctx context.Context, s Store, units []runtimeUpdateScope, dest, candidate, newHash string, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance) error {
+func swapSystemUnits(ctx context.Context, s Store, units []runtimeUpdateScope, dest, candidate, newHash string, mode os.FileMode, target string, report *runtimeUpdateReport, prior installProvenance, claim *managedUpgrade) error {
+	if len(units) == 0 || claim != nil && (len(units) != 1 || units[0].key != claim.key || !units[0].systemUnit()) {
+		return errUpgradeIntent
+	}
 	if err := os.Chmod(candidate, mode); err != nil {
 		return err
 	}
@@ -189,7 +237,7 @@ func swapSystemUnits(ctx context.Context, s Store, units []runtimeUpdateScope, d
 			err = errors.New("runtime_service_unverified")
 			break
 		}
-		err = scope.stopSystemUnit(ctx, false)
+		err = scope.stopSystemUnit(ctx, false, claim)
 		if err == nil || errors.Is(err, errUpgradeStop) {
 			stopped = append(stopped, scope)
 		}
@@ -200,16 +248,7 @@ func swapSystemUnits(ctx context.Context, s Store, units []runtimeUpdateScope, d
 	// The official install record excludes transient local-upgrade fields.
 	prior.liveID, prior.liveHash = "", ""
 	if err == nil {
-		current, e := verifiedUpgradeImage(dest)
-		candidateHash, candidateErr := runtimeBinaryDigest(candidate)
-		switch {
-		case e != nil || current != prior || candidateErr != nil || candidateHash != newHash || imageFileID(candidate) != newID:
-			err = errors.New("install_image_changed")
-		case ctx.Err() != nil:
-			err = ctx.Err()
-		default:
-			err = exchangeSystemImage(candidate, dest)
-		}
+		err = exchangeUpgradeImages(ctx, units[0], claim, dest, candidate, newHash, newID, prior)
 	}
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
@@ -217,32 +256,76 @@ func swapSystemUnits(ctx context.Context, s Store, units []runtimeUpdateScope, d
 		if current, e := verifiedUpgradeImage(dest); e != nil || current != prior {
 			return errors.New("runtime_upgrade_rollback_unconfirmed")
 		}
-		return errors.Join(err, restoreSystemUnits(recovery, stopped, "", nil))
+		restored := restoreSystemUnits(recovery, stopped, "", nil)
+		if claim != nil && len(stopped) != 0 {
+			if restored != nil || !verifiedRuntimeManager(dest, prior.Hash) {
+				return errors.New("runtime_upgrade_rollback_unconfirmed")
+			}
+			return errors.New("runtime_upgrade_rolled_back")
+		}
+		return errors.Join(err, restored)
 	}
 	if imageFileID(dest) != newID || !sameImageNode(imageFileID(candidate), prior.FileID) {
 		return errors.New("runtime_upgrade_rollback_unconfirmed")
 	}
 	report.InstalledVersion, report.installedFileID = target, newID
-	err = rememberRuntimeBinary(s, dest)
+	// Local upgrades publish provenance in the calling installer. A managed
+	// upgrade must publish it here, before the replacement can advertise it.
+	if claim != nil {
+		err = recordUpgradeImage(dest, prior, newHash, newID)
+	}
+	if err == nil {
+		err = rememberRuntimeBinary(s, dest)
+	}
 	if err == nil {
 		err = restoreSystemUnits(recovery, stopped, target, report)
 	}
-	if err == nil || (errors.Is(err, errUpgradeRelay) && !errors.Is(err, errUpgradeLocal) && !errors.Is(err, errUpgradeIntent)) {
+	if err == nil && claim != nil {
+		claim.host, err = claim.verify(recovery, s, dest, units[0].record, newHash)
+	}
+	if err == nil || (claim == nil && errors.Is(err, errUpgradeRelay) && !errors.Is(err, errUpgradeLocal) && !errors.Is(err, errUpgradeIntent)) {
 		return err
 	}
 	rollback, done := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer done()
 	for _, scope := range stopped {
-		if scope.stopSystemUnit(rollback, true) != nil {
+		if scope.stopSystemUnit(rollback, true, nil) != nil {
 			return errors.New("runtime_upgrade_rollback_unconfirmed")
 		}
 	}
-	if rollbackSystemImage(dest, candidate, newID, newHash, prior) != nil {
+	if claim != nil {
+		if rollbackManagedSystemImage(dest, candidate, newID, newHash, prior) != nil {
+			return errors.New("runtime_upgrade_rollback_unconfirmed")
+		}
+	} else if rollbackSystemImage(dest, candidate, newID, newHash, prior) != nil {
 		return errors.New("runtime_upgrade_rollback_unconfirmed")
 	}
 	*report = runtimeUpdateReport{}
-	if rememberRuntimeBinary(s, dest) != nil || restoreSystemUnits(rollback, stopped, "", nil) != nil {
+	if rememberRuntimeBinary(s, dest) != nil || restoreSystemUnits(rollback, stopped, "", nil) != nil ||
+		claim != nil && !verifiedRuntimeManager(dest, prior.Hash) {
 		return errors.New("runtime_upgrade_rollback_unconfirmed")
 	}
 	return errors.New("runtime_upgrade_rolled_back")
+}
+
+// Provenance may still be the original record when publication itself failed.
+// Refuse to overwrite any record or image outside this transaction.
+func rollbackManagedSystemImage(dest, backup, newID, newHash string, prior installProvenance) error {
+	image, err := readInstallProvenance(dest)
+	installed := installProvenance{Hash: newHash, FileID: newID, Generation: prior.Generation}
+	if err != nil || image != prior && image != installed {
+		return errors.New("install_image_changed")
+	}
+	if err := rollbackSystemImage(dest, backup, newID, newHash, prior); err != nil {
+		return err
+	}
+	if image != prior {
+		if err := recordUpgradeImage(dest, image, prior.Hash, imageFileID(dest)); err != nil {
+			return err
+		}
+	}
+	if restored, err := verifiedUpgradeImage(dest); err != nil || restored.Generation != prior.Generation || restored.Hash != prior.Hash || !sameImageNode(prior.FileID, restored.FileID) {
+		return errors.New("install_image_changed")
+	}
+	return nil
 }

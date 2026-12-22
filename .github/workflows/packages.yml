@@ -139,6 +139,11 @@ jobs:
             -ldflags "-s -w -X main.version=$MOBTERM_TEST_SYSTEMD_BASELINE_VERSION -X main.commit=$MOBTERM_TEST_COMMIT" \
             -o "$MOBTERM_TEST_SYSTEMD_BASELINE" .
           go test -count=1 -v -run '^TestUpgradeDistribution(Package|Images)$' ./internal/cli
+          export MOBTERM_UPGRADE_TEST_BINARY="$RUNNER_TEMP/mobterm-cli-managed-target"
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.version=v1.2.3 -X main.commit=fixture" \
+            -o "$MOBTERM_UPGRADE_TEST_BINARY" .
+          go test -count=1 -v -run '^TestRuntimeUpgradeSystemService$' ./internal/cli
 
   guest:
     if: inputs.full

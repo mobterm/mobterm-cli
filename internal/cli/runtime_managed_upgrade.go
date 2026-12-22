@@ -12,10 +12,14 @@ import (
 // A remote Pair can change only the executable used by its own registered
 // configuration and API origin. Never adopt an unmanaged installation here.
 func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeRecord, bin string, image installProvenance) error {
-	if r.PolicySource == "administrator" || r.Definition != nil && r.Definition.System {
-		return errors.New("runtime_service_administrator_required")
+	scope := runtimeUpdateScope{store: s, key: key, record: r, version: version}
+	if r.PolicySource == "administrator" || scope.systemUnit() {
+		if platformOS != "linux" || os.Geteuid() == 0 || !scope.systemIntent(r) || r.Executable != bin ||
+			!verifiedRuntimeManager(bin, image.Hash) {
+			return errUpgradeAdministrator
+		}
 	}
-	if r.ManualStop || r.PendingRotation != nil || r.Retirement != nil || r.RetiredService != "" ||
+	if r.ManualStop || r.PendingRotation != nil || r.Retirement != nil || r.RetiredService != "" || r.SystemInstallPending ||
 		!releaseVersion.MatchString(version) || !strings.HasPrefix(image.Generation, ".mobterm-cli-install.") ||
 		!sameInstalledPath(bin, r.Executable) || !officialInstallPath(bin) || checkRuntimeInstallerGuard(bin) != nil {
 		return errors.New("runtime_upgrade_unavailable")
@@ -31,6 +35,16 @@ func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeR
 	if err != nil || len(names) != 1 || names[0] != key+".json" {
 		return errors.New("runtime_shared_installation")
 	}
+	if scope.systemUnit() {
+		// Inspect only the registered service and the two exact permissions.
+		// No credential validation, service change or command supplied by a peer.
+		enabled, err := serviceEnabled(ctx, r.Definition)
+		service := inspectUpgradeService(ctx, scope)
+		if err != nil || !enabled || !service.processOnly || !runtimeProcessImage(ctx, service.pid, bin) {
+			return errUpgradeAdministrator
+		}
+		return checkUpgradeUnitPermissions(ctx, runSystemInstallCommand, *r.Definition)
+	}
 	return nil
 }
 
@@ -45,8 +59,11 @@ type managedUpgrade struct {
 func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r runtimeRecord, p Pair, image installProvenance, work lifecycleWork) lifecycleResult {
 	f := work.Frame
 	res := lifecycleResult{V: 1, ID: f.ID, State: "failed", Error: "runtime_upgrade_unavailable"}
-	if f.CurrentVersion != version || f.InstallGeneration != image.Generation || !r.Grants[p.PairID].Confirmed ||
-		eligibleRuntimeUpgrade(ctx, s, key, r, bin, image) != nil {
+	if f.CurrentVersion != version || f.InstallGeneration != image.Generation || !r.Grants[p.PairID].Confirmed {
+		return res
+	}
+	if err := eligibleRuntimeUpgrade(ctx, s, key, r, bin, image); err != nil {
+		res.Error = safeCode(err.Error())
 		return res
 	}
 	// The logical operation has already been claimed within its signed
@@ -98,6 +115,30 @@ func (u *managedUpgrade) authorize(ctx context.Context, s Store, epoch string, g
 	return check, runtimeBusinessClaim(check, s)
 }
 
+// Unlike a user service, a system unit retains its token and original epoch
+// until the next admission. Recheck that exact grant on both sides of stop.
+// The leaf lock must never span a manager command or a network call.
+func (u *managedUpgrade) lockSystemClaim(ctx context.Context, scope runtimeUpdateScope) (func(), error) {
+	check, err := u.authorize(ctx, scope.store, u.frame.Epoch, *u.frame.Generation)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := scope.store.lock(check)
+	if err != nil {
+		return nil, err
+	}
+	r, err := readRuntimeRecord(scope.store, scope.key)
+	if err != nil || !scope.systemIntent(r) || r.PendingRotation != nil || r.Epoch != scope.record.Epoch || r.Generation != scope.record.Generation {
+		unlock()
+		return nil, errUpgradeIntent
+	}
+	if err := runtimeBusinessClaim(check, scope.store); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
 // The caller holds the registry and management locks. Fence the current
 // incarnation before waiting for exit. Recovery never restores an old epoch,
 // rolls back credentials or grants, or clears an explicit stop.
@@ -136,7 +177,11 @@ func (u *managedUpgrade) drain(ctx context.Context, s Store, prior runtimeRecord
 	return current, waitRuntimeExit(ctx, s, u.key, prior)
 }
 
-func (u *managedUpgrade) swap(ctx context.Context, s Store, bin string, prior installProvenance, scope runtimeUpdateScope, binary []byte) error {
+func (u *managedUpgrade) swap(ctx context.Context, s Store, bin string, prior installProvenance, scope runtimeUpdateScope, binary []byte, candidate string) error {
+	if scope.record.Epoch != u.frame.Epoch || scope.record.Generation != *u.frame.Generation ||
+		scope.record.ID != u.frame.Runtime || scope.record.Installation != u.frame.Installation {
+		return errUpgradeIntent
+	}
 	// Freeze the set of registered configuration owners while the registry
 	// and lifecycle control locks exclude other launches and transitions.
 	unlock, err := lockFile(ctx, filepath.Join(installMetadataDir(bin), ".scopes-lock"))
@@ -150,6 +195,15 @@ func (u *managedUpgrade) swap(ctx context.Context, s Store, bin string, prior in
 	old, mode, err := secureReadWithMode(bin, 64<<20)
 	if err != nil || nativeDigest(old) != prior.Hash || !sameImageNode(prior.FileID, imageFileID(bin)) {
 		return errors.New("install_image_changed")
+	}
+	if scope.systemUnit() {
+		// Keep the administrator-owned definition, enablement and token intact.
+		// Only the user-owned executable and installation record are exchanged.
+		units := []runtimeUpdateScope{scope}
+		if err := authorizeSystemUpgrade(ctx, runSystemInstallCommand, units); err != nil {
+			return err
+		}
+		return swapSystemUnits(ctx, s, units, bin, candidate, nativeDigest(binary), mode, u.frame.TargetVersion, &runtimeUpdateReport{}, prior, u)
 	}
 	current, err := u.drain(ctx, s, scope.record, true)
 	if err != nil {
@@ -239,7 +293,16 @@ func (u *managedUpgrade) verify(ctx context.Context, s Store, bin string, prior 
 	status := runtimeProjection(ctx, s, u.key, r, live, false)
 	status.InstalledVersion = u.frame.TargetVersion
 	setRuntimeServiceLevel(ctx, s, u.key, r, &status)
-	status.SupervisionBackend = runtimeSupervisionBackend(ctx)
+	if prior.Definition != nil && prior.Definition.System {
+		scope := runtimeUpdateScope{store: s, key: u.key, record: prior}
+		if !scope.systemIntent(r) || r.Generation <= prior.Generation || status.ServiceLevel != "boot" ||
+			!verifiedRuntimeManager(bin, hash) {
+			return nil, errUpgradeLocal
+		}
+		status.SupervisionBackend = "systemd"
+	} else {
+		status.SupervisionBackend = runtimeSupervisionBackend(ctx)
+	}
 	return &lifecycleHost{status, bin, platformOS + "/" + platformArch, image.Generation, true}, nil
 }
 

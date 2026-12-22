@@ -109,6 +109,9 @@ func inspectManagedLifecycle(ctx context.Context, s Store, g *runtimeBusinessGat
 		return nil, errors.New("runtime_installation_unverified")
 	}
 	if g.Capability == runtimeUpgradeCapability {
+		if err := runtimeBusinessClaim(ctx, s); err != nil {
+			return nil, err
+		}
 		if err := eligibleRuntimeUpgrade(ctx, s, g.Key, r, bin, prov); err != nil {
 			return nil, err
 		}
@@ -350,7 +353,14 @@ func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key,
 	if platformOS == "linux" {
 		env = append(env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Geteuid()))
 	}
-	if r.ServiceToken != "" && platformOS != "freebsd" {
+	// A boot service may have no user manager or login session. Its upgrade
+	// worker stays unprivileged, with its own session. The worker verifies
+	// the manager's effective KillMode again before stopping the service.
+	systemUpgrade := action == "upgrade" && r.Definition != nil && r.Definition.System
+	if systemUpgrade && (platformOS != "linux" || r.PolicySource != "administrator") {
+		return errUpgradeAdministrator
+	}
+	if !systemUpgrade && r.ServiceToken != "" && platformOS != "freebsd" {
 		// An independent manager job has a different service termination scope.
 		if platformOS == "linux" {
 			opts := []string{"--user", "--quiet", "--collect", "--unit=" + label, "--property=Type=exec"}
@@ -462,11 +472,17 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 		if upgrade {
 			args = []string{"upgrade"}
 		}
-		release, err := beginInstallCommand(ctx, s, args)
+		if err := checkUninstallFence(s); err != nil {
+			return err
+		}
+		release, err := lockImageCommand(ctx, args, bin)
 		if err != nil {
 			return err
 		}
 		defer release()
+		if locked, err := verifiedUpgradeImage(bin); err != nil || locked != image {
+			return errors.New("install_image_changed")
+		}
 	}
 	if work.Image != image.FileID || e.Operation != "send" || time.Now().Unix() >= min(work.Frame.Expires, e.Deadline) {
 		return errors.New("runtime_maintenance_expired")
