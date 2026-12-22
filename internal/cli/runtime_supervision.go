@@ -42,6 +42,13 @@ type runtimeRecovery struct {
 }
 
 func validRuntimeSupervision(r runtimeRecord) bool {
+	if d := r.DisabledSystem; d != nil {
+		if platformOS != "linux" || !d.System || d.Path != linuxSystemUnitPath(d.Token) || !opaqueID.MatchString(d.Token) ||
+			!bodyHashPattern.MatchString(d.Hash) || r.PolicySource != "disabled" || r.Definition != nil ||
+			r.SupervisionRevision != "" || r.ServiceToken != "" || r.RetiredService != "" || r.SystemInstallPending {
+			return false
+		}
+	}
 	if r.PolicySource != "" && r.PolicySource != "install" && r.PolicySource != "explicit" && r.PolicySource != "disabled" && r.PolicySource != "administrator" {
 		return false
 	}
@@ -479,13 +486,14 @@ func notifyRuntimeManager(message string) {
 
 type serviceInspection struct {
 	exists      bool
+	inactive    bool
 	pid         int
 	processOnly bool
 }
 
 // A same-account worker stays in the system unit's cgroup. It can survive
 // stopping the main process only under the loaded, unmodified MobTerm policy.
-func systemUpgradeHandoff(fields []string) bool {
+func systemServiceHandoff(fields []string) bool {
 	return slices.Contains(fields, "KillMode=process") && slices.Contains(fields, "NeedDaemonReload=no") &&
 		slices.Contains(fields, "DropInPaths=") && slices.Contains(fields, "User="+strconv.Itoa(os.Geteuid()))
 }
@@ -509,7 +517,7 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 		properties := "LoadState,MainPID,Transient,Description,FragmentPath"
 		if def != nil && def.System {
 			domain = "--system"
-			properties += ",KillMode,NeedDaemonReload,DropInPaths,User"
+			properties += ",KillMode,NeedDaemonReload,DropInPaths,User,ActiveState"
 		}
 		cmd := runtimeManagerCommand(ctx, "/usr/bin/systemctl", domain, "show", label+".service", "--all", "--property="+properties)
 		out := &limitBuffer{limit: 4096}
@@ -556,7 +564,8 @@ func inspectRuntimeService(ctx context.Context, s Store, key, token string) (ser
 		if !result.exists || !owned || !matched || !pidKnown {
 			return result, unverified
 		}
-		result.processOnly = def != nil && def.System && systemUpgradeHandoff(fields)
+		result.processOnly = def != nil && def.System && systemServiceHandoff(fields)
+		result.inactive = result.processOnly && result.pid == 0 && (slices.Contains(fields, "ActiveState=inactive") || slices.Contains(fields, "ActiveState=failed"))
 		return result, nil
 	}
 	domain := sessionDomain()
@@ -801,11 +810,24 @@ func stopRuntimeForMaintenance(ctx context.Context, s Store, key string, r runti
 	if err == nil && (current.ID != r.ID || current.Installation != r.Installation) {
 		err = errors.New("runtime_intent_changed")
 	}
+	if err == nil && current.DisabledSystem != nil {
+		// Only confirmed uninstall removes a parked registration. Keep its
+		// identity through marker cleanup, even when already manually stopped.
+		if _, e := os.Lstat(current.DisabledSystem.Path); !errors.Is(e, os.ErrNotExist) {
+			err = errors.New("runtime_service_removal_unconfirmed")
+		} else {
+			current.Definition, current.DisabledSystem = current.DisabledSystem, nil
+			current.ServiceToken = current.Definition.Token
+		}
+	}
 	if err == nil && (!current.ManualStop || current.ServiceToken != "" || current.SupervisionRevision != "") {
 		current.ManualStop = true
 		current.Generation++
 		current.fenceService()
 		current.SupervisionRevision = ""
+		if current.Definition != nil && current.Definition.System {
+			current.PolicySource = "disabled"
+		}
 		err = saveRuntimeRecord(s, key, current)
 	}
 	unlock()

@@ -188,7 +188,12 @@ to skip the sudo check.
 An existing or pending system registration needs administrator support.
 For `runtime_system_install_permission` check the original service before
 retrying with authorization.
-For a registered system service, use systemctl for start, stop and restart.
+For a [verified Linux system unit](install.md#system-service-controls), the
+same daemon commands can stop, restart and start it with noninteractive sudo.
+Disabling supervision preserves the original unit on disk and reports
+`system_supervision_disabled: true`, `service_level: manual`,
+`policy_source: disabled` and `supervision_backend: systemd`.
+Enabling supervision restores that registration and honors a manual stop.
 A manually stopped scope can request an administrator-owned definition through
 `daemon prepare-system --origin HTTPS_ORIGIN --json`. The plan contains
 `system_service.path`, `definition`, `uid` and `sha256`. Administrator registration

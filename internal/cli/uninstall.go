@@ -172,6 +172,9 @@ func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 			fmt.Fprintf(out, "%s: %s\n", v.label, terminalText(strings.Join(v.values, ", ")))
 		}
 	}
+	if p.RequiresSystemRemoval {
+		fmt.Fprintln(out, "This plan uses sudo -n to stop, disable and remove the listed systemd system services, including disabled registrations.")
+	}
 	if len(p.Retirements) > 0 {
 		fmt.Fprintln(out, "Removing this installation withdraws remote management for all Pairs on these runtime routes. A retained installation keeps its routes. Notification pairing stays in place.")
 		for _, route := range p.Retirements {
@@ -295,6 +298,15 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 			return reject("blocked", "runtime_capability_not_authorized")
 		}
 	}
+	// A rejected privilege check must leave the installation usable. Do this
+	// only after verifying the confirmation and any online grant.
+	if p.purge == nil {
+		for _, r := range p.runtimes {
+			if err := r.removeSystemRegistration(ctx, p.versions, true); err != nil {
+				return reject("blocked", safeCode(err.Error()))
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return reject("blocked", "cancelled")
 	}
@@ -329,8 +341,11 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 			return fail("receipt_unavailable")
 		}
 		for _, r := range p.runtimes {
-			if r.record.ManualStop && r.record.RetiredService == "" && r.record.ServiceToken == "" && r.record.SupervisionRevision == "" && !slices.Contains(p.Running, r.record.ID) {
+			if r.record.ManualStop && r.record.RetiredService == "" && r.record.ServiceToken == "" && r.record.DisabledSystem == nil && r.record.SupervisionRevision == "" && !slices.Contains(p.Running, r.record.ID) {
 				continue
+			}
+			if err := r.removeSystemRegistration(ctx, p.versions, false); err != nil {
+				return fail("runtime_service_removal_unconfirmed")
 			}
 			if err := stopRuntimeForMaintenance(ctx, r.s, r.key, r.record); err != nil {
 				return fail("runtime_stop_unconfirmed")

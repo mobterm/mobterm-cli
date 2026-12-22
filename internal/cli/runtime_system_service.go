@@ -49,7 +49,7 @@ func prepareSystemRuntime(ctx context.Context, s Store, key string, r runtimeRec
 	if replay && (r.PolicySource != "administrator" || r.Executable != bin) {
 		return status, errors.New("runtime_service_definition_changed")
 	}
-	if !replay && (!r.ManualStop || r.Definition != nil || r.RetiredService != "" || r.ServiceToken != "") {
+	if !replay && (!r.ManualStop || r.Definition != nil || r.DisabledSystem != nil || r.RetiredService != "" || r.ServiceToken != "") {
 		return status, errors.New("runtime_stop_first")
 	}
 	if r.Retirement != nil || os.Geteuid() == 0 || !replay && !opaqueID.MatchString(token) {

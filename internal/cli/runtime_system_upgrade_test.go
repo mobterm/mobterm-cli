@@ -41,7 +41,7 @@ func TestSystemUpgradeAuthorization(t *testing.T) {
 				t.Fatalf("preflight %v: %v", got, err)
 			}
 			for _, action := range []string{"stop", "start"} {
-				if upgradeUnitCommand(t.Context(), run, d, action, false) != nil ||
+				if systemUnitCommand(t.Context(), run, d, action, false) != nil ||
 					got[len(got)-1] != "/usr/bin/sudo -n -- /usr/bin/systemctl --system "+action+" "+unit {
 					t.Fatalf("unexpected action %v", got)
 				}
@@ -70,26 +70,82 @@ func TestSystemUpgradeAuthorization(t *testing.T) {
 			t.Fatalf("inspection ran an unexpected command or missed denial %d: %v %v", deny, got, err)
 		}
 	}
-	for _, action := range []string{"disable", "restart", "--help"} {
-		if upgradeUnitCommand(t.Context(), nil, d, action, false) == nil {
+	for _, action := range []string{"mask", "restart", "--help", "disable other.service"} {
+		if systemUnitCommand(t.Context(), nil, d, action, false) == nil {
 			t.Fatal("unrecognized command")
 		}
 	}
 	d.Path = linuxSystemUnitPath(newRuntimeUUID())
-	if upgradeUnitCommand(t.Context(), nil, d, "stop", false) == nil {
+	if systemUnitCommand(t.Context(), nil, d, "stop", false) == nil {
 		t.Fatal("other system unit accepted")
+	}
+}
+
+func TestSystemLifecyclePermissions(t *testing.T) {
+	token := newRuntimeUUID()
+	d := runtimeServiceDefinition{System: true, Token: token, Path: linuxSystemUnitPath(token)}
+	unit := filepath.Base(d.Path)
+	const prefix = "/usr/bin/sudo -n -l -- "
+	const ctl = prefix + "/usr/bin/systemctl --system "
+	for _, tc := range []struct {
+		op   string
+		live bool
+		want []string
+	}{
+		{"start", false, []string{ctl + "start " + unit}},
+		{"stop", true, []string{ctl + "stop " + unit}},
+		{"restart", true, []string{ctl + "stop " + unit, ctl + "start " + unit}},
+		{"disable-supervision", true, []string{ctl + "disable --now " + unit}},
+		{"enable-supervision", false, []string{ctl + "enable " + unit}},
+		{"enable-supervision", true, []string{ctl + "enable " + unit, ctl + "start " + unit}},
+		{"uninstall", true, []string{ctl + "disable --now " + unit, prefix + "/usr/bin/unlink " + d.Path, ctl + "daemon-reload"}},
+	} {
+		for deny := 0; deny <= len(tc.want); deny++ {
+			var listed []string
+			run := func(_ context.Context, input, path string, args ...string) error {
+				cmd := path + " " + strings.Join(args, " ")
+				if input != "" {
+					t.Fatal("privileged input")
+				}
+				if cmd == "/usr/bin/systemctl --system show --property=Version" || cmd == "/usr/bin/sudo -n -v" {
+					return nil
+				}
+				listed = append(listed, cmd)
+				if len(listed) == deny {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			var err error
+			if tc.op == "uninstall" {
+				err = (uninstallRuntime{}).systemRemovalCommands(t.Context(), run, d, "", true)
+			} else {
+				err = authorizeSystemLifecycle(t.Context(), run, d, systemLifecycleCommands(tc.op, tc.live))
+			}
+			if deny == 0 && (err != nil || !slices.Equal(tc.want, listed)) ||
+				deny != 0 && (err == nil || !slices.Equal(tc.want[:deny], listed)) {
+				t.Fatalf("%s denial %d: %v %v", tc.op, deny, listed, err)
+			}
+		}
+	}
+	for _, action := range []string{"disable", "enable"} {
+		other := d
+		other.Path = linuxSystemUnitPath(newRuntimeUUID())
+		if systemUnitCommand(t.Context(), nil, other, action, false) == nil {
+			t.Fatal("accepted substituted unit")
+		}
 	}
 }
 
 func TestSystemUpgradeHandoff(t *testing.T) {
 	fields := []string{"User=" + strconv.Itoa(os.Geteuid()), "KillMode=process", "NeedDaemonReload=no", "DropInPaths="}
-	if !systemUpgradeHandoff(fields) {
+	if !systemServiceHandoff(fields) {
 		t.Fatal("expected a same-account worker to survive unit stop")
 	}
 	for i, changed := range []string{"User=other", "KillMode=control-group", "NeedDaemonReload=yes", "DropInPaths=/override.conf"} {
 		candidate := slices.Clone(fields)
 		candidate[i] = changed
-		if systemUpgradeHandoff(candidate) || systemUpgradeHandoff(slices.Delete(candidate, i, i+1)) {
+		if systemServiceHandoff(candidate) || systemServiceHandoff(slices.Delete(candidate, i, i+1)) {
 			t.Fatal("accepted a changed or missing systemd property", changed)
 		}
 	}

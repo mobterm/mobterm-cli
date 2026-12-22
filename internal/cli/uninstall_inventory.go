@@ -16,28 +16,29 @@ import (
 // This projection is the complete machine receipt. Local secrets, notification
 // content, commands, process environments and Agent documents stay off the wire.
 type uninstallPlan struct {
-	V                 int      `json:"v"`
-	AllowPartial      bool     `json:"allow_partial,omitempty"`
-	State             string   `json:"state"`
-	Mode              string   `json:"mode"`
-	Operation         string   `json:"operation_id"`
-	Digest            string   `json:"plan_digest"`
-	Binary            string   `json:"binary_path"`
-	Receipt           string   `json:"receipt_path"`
-	InstallGeneration string   `json:"install_generation"`
-	Image             string   `json:"binary_identity"`
-	Installations     []string `json:"installation_ids"`
-	Configs           []string `json:"config_paths"`
-	Pairs             []string `json:"pair_ids"`
-	Origins           []string `json:"origins"`
-	Hooks             []string `json:"hooks"`
-	Runtimes          []string `json:"runtimes"`
-	Running           []string `json:"running_runtimes"`
-	ActiveJobs        []string `json:"active_jobs"`
-	Services          []string `json:"services"`
-	Blockers          []string `json:"blockers"`
-	Retained          []string `json:"retained"`
-	Steps             []string `json:"steps"`
+	V                     int      `json:"v"`
+	AllowPartial          bool     `json:"allow_partial,omitempty"`
+	State                 string   `json:"state"`
+	Mode                  string   `json:"mode"`
+	Operation             string   `json:"operation_id"`
+	Digest                string   `json:"plan_digest"`
+	Binary                string   `json:"binary_path"`
+	Receipt               string   `json:"receipt_path"`
+	InstallGeneration     string   `json:"install_generation"`
+	Image                 string   `json:"binary_identity"`
+	Installations         []string `json:"installation_ids"`
+	Configs               []string `json:"config_paths"`
+	Pairs                 []string `json:"pair_ids"`
+	Origins               []string `json:"origins"`
+	Hooks                 []string `json:"hooks"`
+	Runtimes              []string `json:"runtimes"`
+	Running               []string `json:"running_runtimes"`
+	ActiveJobs            []string `json:"active_jobs"`
+	Services              []string `json:"services"`
+	RequiresSystemRemoval bool     `json:"requires_system_service_removal,omitempty"`
+	Blockers              []string `json:"blockers"`
+	Retained              []string `json:"retained"`
+	Steps                 []string `json:"steps"`
 
 	RetireRoutes bool             `json:"retire_routes,omitempty"`
 	Retirements  []uninstallRoute `json:"route_retirements,omitempty"`
@@ -810,10 +811,14 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		}
 		p.Origins = append(p.Origins, r.APIURL)
 		p.versions = append(p.versions, fmt.Sprintf("%s:%d:%s", r.ID, r.Generation, r.Epoch))
-		if r.ServiceToken != "" || r.RetiredService != "" || r.SupervisionRevision != "" {
+		if r.ServiceToken != "" || r.RetiredService != "" || r.SupervisionRevision != "" || r.DisabledSystem != nil {
 			p.Services = append(p.Services, r.ID)
 		}
-		for _, token := range []string{r.ServiceToken, r.RetiredService} {
+		tokens := []string{r.ServiceToken, r.RetiredService}
+		if r.DisabledSystem != nil {
+			tokens = append(tokens, r.DisabledSystem.Token)
+		}
+		for _, token := range tokens {
 			if token == "" {
 				continue
 			}
@@ -826,6 +831,13 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 				p.versions = append(p.versions, files.marker+"="+files.markerStamp)
 			}
 			if files.definition != "" {
+				if d := serviceDefinition(r, token); d != nil && d.System {
+					if platformOS == "linux" {
+						p.RequiresSystemRemoval = true
+					} else {
+						p.block("runtime_service_administrator_required")
+					}
+				}
 				p.versions = append(p.versions, files.definition+"="+files.definitionStamp)
 			}
 		}

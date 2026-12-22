@@ -12,11 +12,11 @@ read history and work with an Agent directly from the Agent page.
 - **Follow progress.** Read streamed updates and media in the App. Completion
   notifications are optional. A verified live adapter can accept a follow-up
   in the original session. Historical sessions show available recovery actions.
-- **Run a Quick Command.** Foreground commands use plain SSH. With the MobTerm
-  daemon running on the host, submit a background job, disconnect and check
+- **Run a Quick Command.** Foreground commands use plain SSH. With the CLI
+  installed and verified, submit a background job, disconnect and check
   its result later. Completion notifications are optional.
-- **Find a workspace.** A running daemon lets the App browse tmux and Herdr
-  directories over trusted SSH or an authorized relay. Attach using the
+- **Find a workspace.** Browse tmux and Herdr directories over trusted
+  SSH with a verified CLI, or through a running daemon on an authorized relay. Attach using the
   original terminal connection.
 
 This source tree targets **Linux** (amd64, arm64, ARMv7 with VFPv3),

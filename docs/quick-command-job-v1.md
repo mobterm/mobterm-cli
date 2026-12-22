@@ -4,10 +4,11 @@ An explicit user activation opens one authenticated SSH control session. The
 App freezes the command, original target and optional jump, owner, name, job ID,
 command ID and any eligible completion notification destination. Before a new
 background submission, the current App checks the CLI and verifies the
-[running daemon](cli-reference.md#local-remote-runtime-management) against the
-same installation and API origin on this SSH connection. A missing CLI or
-stopped daemon prevents submission. The App never switches the request to
-foreground execution. Completion pushes are optional.
+[local status](cli-reference.md#local-remote-runtime-management) against the
+same installation and API origin on this SSH connection. A confirmed stop
+allows submission to the independent worker. Missing, mismatched or uncertain
+installation state blocks submission. The App leaves the daemon stopped
+and keeps the selected execution mode. Completion pushes are optional.
 
 ## Preparation and submission
 

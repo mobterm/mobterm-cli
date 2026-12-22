@@ -102,8 +102,8 @@ func TestRuntimeSnapshotLocalAuthority(t *testing.T) {
 		}
 		r.Grants[id] = g
 	}
-	if full, minimal := snapshotRecipients(r); !slices.Equal(full, []string{first.PairID}) || len(minimal) != 0 {
-		t.Fatal("inventory grant selected")
+	if full, minimal := snapshotRecipients(r); !slices.Equal(full, []string{first.PairID}) || !slices.Equal(minimal, []string{second.PairID}) {
+		t.Fatal("inventory permission suppressed status")
 	}
 	save := func(row runtimeRecord) {
 		t.Helper()
@@ -122,6 +122,13 @@ func TestRuntimeSnapshotLocalAuthority(t *testing.T) {
 	}
 	if _, err := seal(second.PairID); err == nil {
 		t.Fatal("inventory grant leaked lifecycle")
+	}
+	minimal, err := sealRuntimeSnapshot(t.Context(), fx.s, key, r, second.PairID, nil, time.Now().Unix())
+	if err != nil || minimal.Capability != runtimeStatusCapability || minimal.Operation != "status" {
+		t.Fatal("missing minimal status alongside inventory", err)
+	}
+	if snapshotCapability(runtimeGrant{Confirmed: true, KeyDigest: "confirmed", Capabilities: []string{runtimeInventoryCapability}}) != "" {
+		t.Fatal("inventory alone enabled unsolicited status")
 	}
 	g := r.Grants[second.PairID]
 	g.Capabilities = []string{runtimeStatusCapability}

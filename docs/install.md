@@ -277,11 +277,26 @@ sudo -v
 Check for `state=running` and `service_level=boot`. A system service reports
 `policy_source=administrator`. An automatically selected user service with
 linger reports `policy_source=install`.
-When an administrator manages the service, use systemctl to stop, start or
-restart it. To identify the exact unit, run `daemon prepare-system` with
-the same origin and environment for the registered scope and read
-`system_service.path`. Reinstalling the identical release can reuse a live
-system service.
+
+#### System service controls
+
+Run `daemon stop`, `daemon start` or `daemon restart` for the same origin as
+the installation account. These commands verify the registered Linux system
+unit and check the account's existing `sudo -n` permissions for the exact
+systemctl commands. Restart requires stop and start. No password is requested.
+A manual stop persists through an automatic startup attempt.
+
+Use `daemon disable-supervision` to disable and stop the verified unit with
+`systemctl --system disable --now`. A running daemon continues in a new
+detached process. The root-owned unit remains available for
+`daemon enable-supervision`, which enables the same unit and starts it only
+if the daemon was running. Changing policy leaves a manual stop in effect.
+
+The App can request these changes through trusted SSH. With an authorized
+lifecycle connection it can also stop, restart, disable supervision or
+restore the retained system unit while the daemon is running. Each change
+requires confirmation. Start a stopped instance through SSH or locally.
+Reinstalling the identical release can reuse a live system service.
 
 #### System service upgrades
 
@@ -313,7 +328,7 @@ management channel may have a separate sudo context. No password is read
 by the installer. The `--user-service` option cannot convert or replace a
 running system unit.
 
-For a manually modified unit, an unsupported replacement or uninstall,
+For a manually modified unit or unsupported replacement,
 follow the [administrator cleanup steps](#administrator-provisioned-boot-service).
 
 #### User services
@@ -397,13 +412,16 @@ For maintenance use `service "$name" stop` and `sysrc -x "${name}_enable"`
 before removing the verified script. After an upgrade, repeat the explicit
 preparation and administrator registration to restore boot startup.
 
-The CLI keeps the root-owned definition under administrator control. Outside
-the [Linux system service upgrade](#system-service-upgrades) flow, persist
-a stop before replacing its executable or removing the installation. The
-administrator then unloads/disables the service and removes the exact definition.
-Retry the local stop or uninstall to finish pending cleanup. Manual stops fence
-previous definitions even when the administrator is unavailable. A stopped
-scope can select normal user supervision again with `enable-supervision`.
+An uninstall preview covering a Linux system unit sets
+`requires_system_service_removal` even if supervision is disabled.
+Confirmation authorizes disabling and stopping that unit, unlinking its
+verified definition and reloading the manager. The account must already have
+noninteractive sudo permission for those commands. Preflight runs before
+the installation enters maintenance.
+
+For other administrator-managed services or a unit the CLI cannot verify,
+have the administrator stop and unload the service and remove the exact
+definition. Retry the local stop or uninstall to finish pending cleanup.
 
 See the [management commands](cli-reference.md#local-remote-runtime-management).
 

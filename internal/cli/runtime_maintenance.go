@@ -66,7 +66,7 @@ func parseMaintenanceFrame(capability, op string, raw []byte) (*lifecycleFrame, 
 			return nil, invalid
 		}
 	} else if f.TargetVersion != "" || f.CurrentVersion != "" || f.InstallGeneration != "" || f.ReleaseID != 0 ||
-		!(((f.Action == "restart" || f.Action == "stop" || f.Action == "disable-supervision") && f.PlanDigest == "") ||
+		!(((f.Action == "restart" || f.Action == "stop" || f.Action == "disable-supervision" || f.Action == "enable-supervision") && f.PlanDigest == "") ||
 			f.Action == "uninstall" && bodyHashPattern.MatchString(f.PlanDigest)) {
 		return nil, invalid
 	}
@@ -236,6 +236,10 @@ func handleManagedLifecycle(ctx context.Context, s Store, api API, p Pair, op st
 			unlock()
 			return nil, errors.New("runtime_lifecycle_scope_changed")
 		}
+		if f.Action == "enable-supervision" && (current.DisabledSystem == nil || current.ManualStop) {
+			unlock()
+			return nil, errors.New("runtime_lifecycle_scope_changed")
+		}
 		if g.Capability == runtimeUpgradeCapability && (f.Action != "upgrade" || f.CurrentVersion != version || image.Generation != f.InstallGeneration || !current.Grants[p.PairID].Confirmed) {
 			unlock()
 			return nil, errors.New("runtime_upgrade_unavailable")
@@ -297,7 +301,8 @@ func inspectLifecycleOperation(ctx context.Context, s Store, key string, work li
 	}
 	replacedRun := found.State == "running" && !found.ManualStop && found.Epoch != work.Frame.Epoch
 	if work.Frame.Action == "stop" && found.State == "stopped" && found.ManualStop ||
-		work.Frame.Action == "restart" && replacedRun || work.Frame.Action == "disable-supervision" && replacedRun && found.SupervisionMode == "detached" && found.PolicySource == "disabled" {
+		work.Frame.Action == "restart" && replacedRun || work.Frame.Action == "disable-supervision" && replacedRun && found.SupervisionMode == "detached" && found.PolicySource == "disabled" ||
+		work.Frame.Action == "enable-supervision" && replacedRun && found.PolicySource == "administrator" && found.SupervisionBackend == "systemd" && found.ServiceLevel == "boot" {
 		out.State = "completed"
 		out.Status = &found
 	}
@@ -353,14 +358,11 @@ func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key,
 	if platformOS == "linux" {
 		env = append(env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Geteuid()))
 	}
-	// A boot service may have no user manager or login session. Its upgrade
+	// A boot service may have no user manager or login session. Its maintenance
 	// worker stays unprivileged, with its own session. The worker verifies
 	// the manager's effective KillMode again before stopping the service.
-	systemUpgrade := action == "upgrade" && r.Definition != nil && r.Definition.System
-	if systemUpgrade && (platformOS != "linux" || r.PolicySource != "administrator") {
-		return errUpgradeAdministrator
-	}
-	if !systemUpgrade && r.ServiceToken != "" && platformOS != "freebsd" {
+	systemWorker := platformOS == "linux" && r.Definition != nil && r.Definition.System && r.PolicySource == "administrator"
+	if !systemWorker && r.ServiceToken != "" && platformOS != "freebsd" {
 		// An independent manager job has a different service termination scope.
 		if platformOS == "linux" {
 			opts := []string{"--user", "--quiet", "--collect", "--unit=" + label, "--property=Type=exec"}
@@ -547,7 +549,7 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 		} else {
 			res.State = "failed"
 			res.Error = safeCode(err.Error())
-			if observed, e := manageRuntime(ctx, s, "status", runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}, false); e == nil && (observed.Generation > *work.Frame.Generation || observed.ManualStop || res.Error == "runtime_service_administrator_required") {
+			if observed, e := manageRuntime(ctx, s, "status", runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation}, false); e == nil && (observed.Generation > *work.Frame.Generation || observed.ManualStop) {
 				res.State = "partial"
 				res.Status = &observed
 			}

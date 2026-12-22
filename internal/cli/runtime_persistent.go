@@ -299,6 +299,9 @@ func (manager runtimeUserManager) installRuntimeDefinition(ctx context.Context, 
 
 // A code path may receive an old transient token during migration or upgrade.
 func serviceDefinition(r runtimeRecord, token string) *runtimeServiceDefinition {
+	if r.DisabledSystem != nil && r.DisabledSystem.Token == token {
+		return r.DisabledSystem
+	}
 	if r.Definition != nil && r.Definition.Token == token {
 		return r.Definition
 	}

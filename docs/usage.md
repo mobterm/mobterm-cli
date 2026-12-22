@@ -4,8 +4,8 @@
 
 [Install the CLI](install.md) on the remote host under the same account that
 runs your Agent. Open **Manage MobTerm CLI** for the saved connection and
-check that the daemon is running. You can start a user-managed daemon there.
-For a stopped system service, contact its administrator. Pair from that page
+check that the daemon is running. Start a stopped daemon through trusted SSH.
+A registered Linux system service needs permission to start its exact unit. Pair from that page
 or **Agent Notifications**. Pairing requires the local daemon and trusted
 SSH. The daemon can connect to the relay after enrollment.
 
@@ -344,8 +344,8 @@ registration and the fallback when a user service manager is unavailable.
 On Linux the installer prefers a systemd user service if linger already
 allows boot startup. Otherwise installation tries an authorized system
 service under the installation account, then falls back to user startup.
-Manage a system service through systemctl. The CLI's user service controls
-below apply to user-managed processes.
+The service controls below also apply to [verified systemd system services](install.md#system-service-controls)
+when the account has the required noninteractive sudo permissions.
 FreeBSD starts the account's process in manual mode. An administrator can
 [register rc.d](install.md#administrator-provisioned-boot-service) for boot.
 A detached process can be lost when the host ends a session or container.
@@ -395,11 +395,11 @@ actions depend on the installed version, current grants and account permissions.
 | Task | Connection |
 | --- | --- |
 | Inspect status, manage integrations, run Doctor or recover existing jobs | Authorized Runtime, with trusted SSH available for recovery |
-| Browse the workspace directory | Running daemon, via trusted SSH or an authorized relay |
-| Confirm a restart, stop, disable user service recovery or preview and confirm standard removal | Authorized Runtime on an eligible running installation |
+| Browse the workspace directory | Trusted SSH with a verified CLI or an authorized live relay |
+| Confirm a restart, stop, change recovery or preview and confirm standard removal | Trusted SSH or authorized Runtime on an eligible running installation |
 | Update an eligible official CLI to a newer stable release | Authorized Runtime with a separate upgrade grant |
-| Install the CLI, recover an incompatible update path, start a stopped service, enable supervision or expand access | Trusted SSH or local host administration |
-| Submit a new background Quick Command | Trusted SSH with a running daemon on the host |
+| Install the CLI, recover an incompatible update path, start a stopped service, register a new service or expand access | Trusted SSH or local host administration |
+| Submit a new background Quick Command | Trusted SSH with a verified CLI, including a confirmed stopped daemon |
 | Run a foreground Quick Command or open an ordinary terminal | SSH for foreground commands, direct SSH or Mosh for the terminal |
 
 With the default status grant, compatible daemons can publish their

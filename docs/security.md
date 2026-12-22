@@ -429,8 +429,14 @@ one registered configuration, one origin and one running system unit. It
 checks the effective service account, unit definition and termination policy.
 Only the two fixed systemctl operations use the host's existing `sudo -n`
 authorization. The request cannot select a command, unit or password.
-Registration, removal and changes to the boot policy remain separate
-administrator operations.
+Each service change requires its own authorization. A lifecycle grant
+can stop or restart a verified Linux system service, disable supervision
+or restore the retained unit while the daemon is running. The host binds
+the original account, configuration, executable, service definition,
+effective manager settings and process registration. Only a confirmed
+uninstall plan covering the unit may remove its root-owned file. It checks
+permission for `disable --now`, unlinking that exact path and reloading systemd
+before admission is fenced. Registering a new unit remains a host action.
 
 The CLI resolves user service directory aliases to physical paths before
 publishing a launch agent, systemd unit or enablement link. It verifies the

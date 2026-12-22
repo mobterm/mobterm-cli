@@ -150,6 +150,12 @@ replacement. It verifies the original service
 token, boot policy, executable identity on rollback and the final receipt
 after reconnecting. Cleanup verifies the test unit before removing it.
 
+On the same disposable runner, `TestRuntimeMaintenanceSystemService` verifies
+encrypted restart, supervision changes, stop and confirmed removal. It also
+checks explicit local restart after an external stop, manual stop persistence,
+duplicate and stale frames, active and disabled unit cleanup and denial with
+`setpriv --no-new-privs` before any maintenance fence.
+
 ## Release packages and installer
 
 ```sh

@@ -571,15 +571,16 @@ one of the two forms below.
 | Local grant | Capability and operation | HKDF info and first AAD field | Encrypted result |
 | --- | --- | --- | --- |
 | Lifecycle, including grants that also have status or inventory | `management.lifecycle/v1` and `inspect` | `mobterm/runtime/lifecycle/1/snapshot` | [Lifecycle status](../testdata/runtime-snapshot-v1.json) from a verified installation |
-| Status without lifecycle or inventory | `runtime.status/v1` and `status` | `mobterm/runtime/status/1/snapshot` | [Running version](../testdata/runtime-status-snapshot-v1.json) with only `v:1`, `state:"running"` and `running_version` |
+| Status without lifecycle, with or without inventory | `runtime.status/v1` and `status` | `mobterm/runtime/status/1/snapshot` | [Running version](../testdata/runtime-status-snapshot-v1.json) with only `v:1`, `state:"running"` and `running_version` |
 
 One verified inspection supplies lifecycle recipients. A replacement
 process reports its installed version after the official installer has
 updated the image record. An untracked installation or a changed executable
 cannot produce a verified installation snapshot. Status-only reports
 read the version of the running process without checking the installed
-image or service configuration. Inventory grants without lifecycle
-continue using explicit inspection.
+image or service configuration. Inventory details require explicit inspection. An inventory-only
+grant receives no snapshot. Adding inventory access to an existing status
+grant preserves the minimal running version report.
 
 Use the [encrypted envelope](#strict-encrypted-envelope) with
 `type: "runtime_snapshot"`, a fresh UUID in `request_id`, a fresh nonce
@@ -666,11 +667,30 @@ operation unresolved. Recover through trusted host access if necessary.
 
 A separate `management.lifecycle/v1` grant binds the same Pair, installation, credential generation and active run to service operations. Request and receipt domains use `mobterm/runtime/lifecycle/1/{request,receipt}`. An `inspect` frame has `v:1` and an `action` of `status` or `uninstall`. Status returns the verified official executable, platform, installation generation and local runtime projection. Uninstall returns the existing standard removal plan, including its native digest and route-retirement scope. A shared multi-configuration installation requires the trusted local management path.
 
-After explicit confirmation, submit `send` once with `v:1`, `action` of `stop`, `restart`, `disable-supervision` or `uninstall`, `operation_id`, `installation_id`, `runtime_id`, `run_epoch`, `stop_generation` and Unix `expires_at` within 30 seconds. Uninstall also requires the preview's original operation ID and `plan_digest`. A fixed-purpose same-account worker rechecks the installed image, native state and live grant before taking the original claim. On macOS it uses a temporary one-shot launchd job. On Linux a supervised instance uses a separate transient user unit. On FreeBSD the worker runs independently under the installation account. Administrator-managed service changes require local administrator action. The worker either verifies the resulting local process state or reports the unconfirmed stage.
+After explicit confirmation, submit `send` once with `v:1`, the selected
+`action`, `operation_id`, `installation_id`, `runtime_id`, `run_epoch`,
+`stop_generation` and Unix `expires_at` within 30 seconds. The following
+actions operate only on the verified running installation.
 
-Hosts that advertise `supports_disable_supervision: true` in the authenticated lifecycle inspection accept `disable-supervision` for a running user-supervised instance. The original operation retires its user service and verifies a running detached process with a new epoch. On Linux this one-shot worker uses `KillMode=process` so its exit leaves that detached process running. The host retains the process lifetime lock and manual-stop checks. An administrator-owned definition requires administrator action. A manually stopped runtime can have its recovery policy disabled through trusted SSH while it remains stopped. Enabling or registering supervision requires the existing trusted host action.
+| Action | Effect |
+| --- | --- |
+| `stop` | Persist a manual stop. Starting later requires trusted SSH or local host access. |
+| `restart` | Replace the running process and verify its new epoch. |
+| `disable-supervision` | Require `supports_disable_supervision: true`. Retire the user service or disable the verified systemd system unit. Confirm a new detached process. |
+| `enable-supervision` | Restore the same systemd system unit only if `system_supervision_disabled: true` on a running detached process with disabled policy. Verify boot startup, administrator policy and a new epoch. A new registration requires trusted host access. |
+| `uninstall` | Confirm the preview's original operation ID and `plan_digest`. A plan with `requires_system_service_removal: true` includes removal of its verified Linux system unit even if disabled. |
 
-After a stop, restart or `disable-supervision`, the worker caches the final
+A same-account worker rechecks the installed image, local intent and live
+grant. A macOS worker uses a one-shot launchd job. A Linux user unit uses
+a transient user job. A Linux system service needs a verified effective
+`KillMode=process` for its independent worker to survive the operation.
+On FreeBSD the worker runs independently under the installation account.
+[System service controls](install.md#system-service-controls) require the
+account's existing command-specific noninteractive sudo permissions.
+Requests contain no system command, unit path or credentials. Changing
+supervision through trusted SSH respects an existing manual stop.
+
+After a stop, restart or change in supervision, the worker caches the final
 encrypted receipt and submits it with the connector credential to
 `POST /runtime/v1/connect/:runtime/receipts`. The relay verifies the
 original `send` tuple, current grant, connection fence and ten-minute

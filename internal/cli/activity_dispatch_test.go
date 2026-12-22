@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "interaction" && os.Args[2] == "codex-followup" {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	if len(os.Args) >= 2 && (os.Args[1] == "job" || os.Args[1] == "daemon" || os.Args[1] == "outbox") {
+	if len(os.Args) >= 2 && (os.Args[1] == "job" || os.Args[1] == "daemon" || os.Args[1] == "uninstall" || os.Args[1] == "outbox") {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) == 3 && os.Args[1] == "activity" && os.Args[2] == "dispatch" {

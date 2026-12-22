@@ -300,6 +300,8 @@ func (u *managedUpgrade) verify(ctx context.Context, s Store, bin string, prior 
 			return nil, errUpgradeLocal
 		}
 		status.SupervisionBackend = "systemd"
+	} else if r.DisabledSystem != nil {
+		status.SupervisionBackend = "systemd"
 	} else {
 		status.SupervisionBackend = runtimeSupervisionBackend(ctx)
 	}

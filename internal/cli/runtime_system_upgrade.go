@@ -33,19 +33,26 @@ func verifiedRuntimeManager(dest, hash string) bool {
 	return err == nil && bodyHashPattern.MatchString(hash) && string(data) == hash+"\n"
 }
 
-// Do not accept a unit name, path or command from the installer. Keep the
-// root-owned unit and its enablement intact, including the original service
-// environment which can differ from the current SSH environment.
-func upgradeUnitCommand(ctx context.Context, run systemInstallCommand, d runtimeServiceDefinition, action string, check bool) error {
-	if !d.System || !opaqueID.MatchString(d.Token) || d.Path != linuxSystemUnitPath(d.Token) ||
-		(action != "stop" && action != "start") {
+// The host selects the operation and the unit. Upgrade authorization only
+// requests stop and start. Changing boot policy is a separate lifecycle action.
+func systemUnitCommand(ctx context.Context, run systemInstallCommand, d runtimeServiceDefinition, action string, check bool) error {
+	if !d.System || !opaqueID.MatchString(d.Token) || d.Path != linuxSystemUnitPath(d.Token) {
 		return errors.New("runtime_service_definition_changed")
 	}
 	args := []string{"-n"}
 	if check {
 		args = append(args, "-l")
 	}
-	args = append(args, "--", "/usr/bin/systemctl", "--system", action, filepath.Base(d.Path))
+	args = append(args, "--", "/usr/bin/systemctl", "--system")
+	switch action {
+	case "stop", "start", "enable":
+		args = append(args, action)
+	case "disable":
+		args = append(args, "disable", "--now")
+	default:
+		return errors.New("invalid_runtime_operation")
+	}
+	args = append(args, filepath.Base(d.Path))
 	return run(ctx, "", "/usr/bin/sudo", args...)
 }
 
@@ -69,7 +76,7 @@ func authorizeSystemUpgrade(ctx context.Context, run systemInstallCommand, units
 
 func checkUpgradeUnitPermissions(ctx context.Context, run systemInstallCommand, d runtimeServiceDefinition) error {
 	for _, action := range []string{"stop", "start"} {
-		if upgradeUnitCommand(ctx, run, d, action, true) != nil {
+		if systemUnitCommand(ctx, run, d, action, true) != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -123,7 +130,7 @@ func (scope runtimeUpdateScope) stopSystemUnit(ctx context.Context, rollback boo
 		}
 		unlock()
 	}
-	if err := upgradeUnitCommand(ctx, runSystemInstallCommand, *r.Definition, "stop", false); err != nil {
+	if err := systemUnitCommand(ctx, runSystemInstallCommand, *r.Definition, "stop", false); err != nil {
 		return errUpgradeStop
 	}
 	if waitRuntimeExit(ctx, scope.store, scope.key, r) != nil {
@@ -160,7 +167,7 @@ func (scope *runtimeUpdateScope) startSystemUnit(ctx context.Context) (*runtimeL
 	if err != nil {
 		return nil, err
 	}
-	if err = upgradeUnitCommand(ctx, runSystemInstallCommand, *r.Definition, "start", false); err != nil {
+	if err = systemUnitCommand(ctx, runSystemInstallCommand, *r.Definition, "start", false); err != nil {
 		return nil, errors.New("runtime_service_start_unconfirmed")
 	}
 	live, err := waitForRuntimeService(ctx, s, key, &r)

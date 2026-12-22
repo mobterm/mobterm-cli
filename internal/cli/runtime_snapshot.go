@@ -25,7 +25,7 @@ func snapshotCapability(grant runtimeGrant) string {
 	if slices.Contains(grant.Capabilities, runtimeLifecycleCapability) {
 		return runtimeLifecycleCapability
 	}
-	if slices.Contains(grant.Capabilities, runtimeStatusCapability) && !slices.Contains(grant.Capabilities, runtimeInventoryCapability) {
+	if slices.Contains(grant.Capabilities, runtimeStatusCapability) {
 		return runtimeStatusCapability
 	}
 	return ""

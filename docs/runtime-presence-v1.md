@@ -108,7 +108,7 @@ The host checks the locally granted Pair and its current key, runtime identity a
 
 An independent [runtime snapshot extension](runtime-business-v1.md#proactive-runtime-snapshots)
 lets the connector publish encrypted installation and service status for
-confirmed lifecycle grants. A status grant without lifecycle or inventory
+confirmed lifecycle grants. A status grant without lifecycle
 receives only the running version. Only opted-in device batch reads can include
 these frames. The presence challenge and proof schemas stay unchanged.
 

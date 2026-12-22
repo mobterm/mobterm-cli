@@ -40,7 +40,7 @@ func TestManagedDisableSupervisionRespectsAdministratorAndStoppedScopes(t *testi
 	}
 	q.OperationID, q.Generation = newRuntimeUUID(), &status.Generation
 	frame := lifecycleFrame{V: 1, ID: q.OperationID, Installation: q.InstallationID, Runtime: q.RuntimeID, Epoch: newRuntimeUUID(), Generation: q.Generation, Expires: time.Now().Unix() + 25}
-	for _, action := range []string{"start", "enable-supervision", "prepare-system", "adopt-install"} {
+	for _, action := range []string{"start", "prepare-system", "adopt-install"} {
 		frame.Action = action
 		raw, err := json.Marshal(frame)
 		if err != nil {
@@ -51,6 +51,9 @@ func TestManagedDisableSupervisionRespectsAdministratorAndStoppedScopes(t *testi
 		}
 	}
 	managed := context.WithValue(t.Context(), runtimeBusinessContextKey{}, &runtimeBusinessGate{})
+	if _, err := manageRuntime(managed, s, "enable-supervision", q, false); err == nil || err.Error() != "runtime_lifecycle_scope_changed" {
+		t.Fatalf("online registration without a retained unit: %v", err)
+	}
 	if _, err := manageRuntime(managed, s, "disable-supervision", q, false); err == nil || err.Error() != "runtime_service_administrator_required" {
 		t.Fatalf("administrator policy: %v", err)
 	}
@@ -72,6 +75,24 @@ func TestManagedDisableSupervisionRespectsAdministratorAndStoppedScopes(t *testi
 }
 
 func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
+	testRuntimeMaintenance(t, "")
+}
+
+// Only a disposable Linux runner may install a real system unit.
+func TestRuntimeMaintenanceSystemService(t *testing.T) {
+	if os.Getenv("MOBTERM_TEST_SYSTEMD_INSTALL") != "1" {
+		t.Skip("requires a disposable systemd host")
+	}
+	if platformOS != "linux" || os.Geteuid() == 0 {
+		t.Fatal("requires a non-root Linux account")
+	}
+	for _, variant := range []string{"enabled", "disabled"} {
+		t.Run(variant, func(t *testing.T) { testRuntimeMaintenance(t, variant) })
+	}
+}
+
+func testRuntimeMaintenance(t *testing.T, systemState string) {
+	system := systemState != ""
 	if os.Geteuid() == 0 {
 		t.Skip("requires non-root installation account")
 	}
@@ -202,20 +223,33 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	// Simulate the on-disk policy of an installation originally admitted
 	// without its session manager. A later explicit adoption promotes the live
 	// fallback without granting any capability or changing installation identity.
-	detached := cli("start")
-	record, err := readRuntimeRecord(s, key)
-	if err != nil || record.ServiceToken != "" {
-		t.Fatal("detached fixture", err)
+	var initial runtimeStatus
+	if system {
+		defer func() {
+			if _, err := os.Stat(bin); err == nil {
+				cleanupUpgradeUnit(t, s, bin, srv.URL)
+			}
+		}()
+		if err := startUpgradeSystemBaseline(t, bin, srv.URL); err != nil {
+			t.Fatal("starting system service", err)
+		}
+		initial = cli("status")
+	} else {
+		detached := cli("start")
+		record, err := readRuntimeRecord(s, key)
+		if err != nil || record.ServiceToken != "" {
+			t.Fatal("detached fixture", err)
+		}
+		record.PolicySource = "install"
+		if err = saveRuntimeRecord(s, key, record); err != nil {
+			t.Fatal(err)
+		}
+		initial = cli("adopt-install")
+		if initial.SupervisionBackend != "unavailable" && (initial.Epoch == detached.Epoch || initial.SupervisionMode != "user_session") {
+			t.Fatal("active install did not promote fallback")
+		}
+		t.Cleanup(func() { _ = exec.Command(bin, "daemon", "stop", "--origin", pair.APIURL, "--json").Run() })
 	}
-	record.PolicySource = "install"
-	if err = saveRuntimeRecord(s, key, record); err != nil {
-		t.Fatal(err)
-	}
-	initial := cli("adopt-install")
-	if initial.SupervisionBackend != "unavailable" && (initial.Epoch == detached.Epoch || initial.SupervisionMode != "user_session") {
-		t.Fatal("active install did not promote fallback")
-	}
-	t.Cleanup(func() { _ = exec.Command(bin, "daemon", "stop", "--origin", pair.APIURL, "--json").Run() })
 	r, err := readRuntimeRecord(s, key)
 	if err != nil {
 		t.Fatal(err)
@@ -281,6 +315,157 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 			t.Fatalf("%s request failed: %s", f.Action, plain)
 		}
 		return wrapped.Result
+	}
+	uninstall := func(started runtimeStatus) {
+		t.Helper()
+		conn := nextConnection()
+		// Installation-level retirement at the same origin can include a second
+		// Pair, while its identity remains private in the first Pair's preview.
+		other := pair
+		other.PairID = newRuntimeUUID()
+		if err := s.savePair(t.Context(), other); err != nil {
+			t.Fatal(err)
+		}
+		var plan uninstallPlan
+		preview := exchange(conn, started, "inspect", lifecycleFrame{V: 1, Action: "uninstall"})
+		var impact struct {
+			Count int `json:"affected_pair_count"`
+		}
+		if json.Unmarshal(preview, &impact) != nil || impact.Count != 2 || bytes.Contains(preview, []byte(other.PairID)) {
+			t.Fatal("shared Pair exposure", impact.Count)
+		}
+		if err := json.Unmarshal(preview, &plan); err != nil || plan.State != "preview" || len(plan.Blockers) > 0 || !plan.RetireRoutes || len(plan.Retirements) != 1 {
+			t.Fatal("preview", string(preview), err)
+		}
+		if plan.RequiresSystemRemoval != system || system && !slices.Contains(plan.Services, r.ID) {
+			t.Fatal("service missing from confirmed plan")
+		}
+		if system {
+			denied := exec.CommandContext(t.Context(), "/usr/bin/setpriv", "--no-new-privs", "--", bin, "uninstall", "--stdin-frame", "--json")
+			denied.Stdin = bytes.NewReader(interactionFrameBytes(uninstallConfirm{V: 1, Mode: "standard", Operation: plan.Operation, Digest: plan.Digest, Confirm: true, AllowPartial: true, RetireRoutes: true}))
+			raw, err := denied.CombinedOutput()
+			var blocked uninstallPlan
+			if err == nil || json.Unmarshal(raw, &blocked) != nil || blocked.State != "blocked" || !slices.Contains(blocked.Blockers, "runtime_service_administrator_required") {
+				t.Fatalf("unexpected privilege preflight: %v %s", err, raw)
+			}
+			if _, err := os.Lstat(filepath.Join(installMetadataDir(bin), "maintenance")); !os.IsNotExist(err) || checkUninstallFence(s) != nil || cli("status").Epoch != started.Epoch {
+				t.Fatal("denial changed service or blocked installation")
+			}
+		}
+		f := lifecycleFrame{V: 1, Action: "uninstall", ID: plan.Operation, PlanDigest: plan.Digest, Installation: id, Runtime: r.ID, Epoch: started.Epoch, Generation: &started.Generation, Expires: time.Now().Unix() + 29}
+		accepted := exchange(conn, started, "send", f)
+		var received lifecycleResult
+		if json.Unmarshal(accepted, &received) != nil || received.State != "accepted" || received.ID != f.ID {
+			t.Fatal("handoff", string(accepted))
+		}
+		deadline := time.Now().Add(29 * time.Second)
+		var final uninstallPlan
+		for time.Now().Before(deadline) {
+			body, _ := os.ReadFile(plan.Receipt)
+			if json.Unmarshal(body, &final) == nil && final.State == "standard_removed" {
+				j, _ := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
+				op := newManagementClaim[lifecycleWork](s, API{}, pair, lifecycleJournalKind, f.ID, f.Expires, f)
+				if last := j.Entries[op.id].Receipt; last != nil && last.Result.State == "completed" {
+					break
+				}
+			}
+			time.Sleep(80 * time.Millisecond)
+		}
+		if _, err := os.Lstat(bin); !os.IsNotExist(err) || final.State != "standard_removed" || final.Operation != f.ID || !slices.Contains(final.Steps, "runtime_routes_retired") || retirements.Load() != 1 {
+			j, _ := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
+			for _, a := range j.Entries {
+				if a.Receipt != nil && a.Receipt.Frame.ID == f.ID {
+					t.Log("worker", a.Receipt.Result.State, a.Receipt.Result.Error)
+				}
+			}
+			t.Fatal("uninstall proof", final.State, final.Blockers, final.Steps, err)
+		}
+		if retained, err := replyPair(s, pair.PairID); err != nil || retained.EncryptionKey != pair.EncryptionKey {
+			t.Fatal("notification pair not retained", err)
+		}
+		t.Log("standard uninstall verified", final.State)
+		if system {
+			if _, err := os.Lstat(r.Definition.Path); !os.IsNotExist(err) || !final.RequiresSystemRemoval {
+				t.Fatal("registration not removed or receipt missing impact", err)
+			}
+		}
+	}
+	if system {
+		check := func(expected string, stopped, disabled bool) runtimeStatus {
+			t.Helper()
+			current := cli("status")
+			after, err := readRuntimeRecord(s, key)
+			if err != nil || current.State != expected || current.ManualStop != stopped || current.SupervisionBackend != "systemd" ||
+				current.SystemSupervisionDisabled != disabled || after.ID != r.ID || r.Definition == nil ||
+				!disabled && (current.ServiceLevel != "boot" || current.PolicySource != "administrator" || after.Definition == nil || *after.Definition != *r.Definition) ||
+				disabled && (current.ServiceLevel != "manual" || current.PolicySource != "disabled" || current.SupervisionMode != "detached" || after.DisabledSystem == nil || *after.DisabledSystem != *r.Definition) {
+				t.Fatal(expected, "status", current.State, current.PolicySource, current.ServiceLevel, current.SupervisionBackend, current.ManualStop, current.SystemSupervisionDisabled, err)
+			}
+			return current
+		}
+		if systemState == "disabled" {
+			_ = nextConnection()
+			cli("disable-supervision")
+			uninstall(check("running", false, true))
+			return
+		}
+		orig := check("running", false, false)
+		denied := exec.CommandContext(t.Context(), "/usr/bin/setpriv", "--no-new-privs", "--", bin, "daemon", "restart", "--origin", pair.APIURL, "--json")
+		if raw, err := denied.CombinedOutput(); err == nil || !bytes.Contains(raw, []byte("runtime_service_administrator_required")) {
+			t.Fatalf("unexpected privilege preflight: %v %s", err, raw)
+		}
+		if current := check("running", false, false); orig.Generation != current.Generation || orig.Epoch != current.Epoch {
+			t.Fatal("denied restart changed service")
+		}
+		_ = nextConnection()
+		if err := systemUnitCommand(t.Context(), runSystemInstallCommand, *r.Definition, "stop", false); err != nil {
+			t.Fatal(err)
+		}
+		check("stopped", false, false)
+		cli("start")
+		for _, action := range []string{"restart", "disable-supervision", "enable-supervision", "stop"} {
+			before := check("running", false, action == "enable-supervision")
+			f := lifecycleFrame{V: 1, Action: action, ID: newRuntimeUUID(), Installation: id, Runtime: r.ID, Epoch: before.Epoch, Generation: &before.Generation, Expires: time.Now().Unix() + 29}
+			result := exchange(nextConnection(), before, "send", f)
+			var res lifecycleResult
+			if json.Unmarshal(result, &res) != nil || res.State != "completed" || res.ID != f.ID || res.Status == nil || res.Status.Generation <= before.Generation {
+				t.Fatal(action, "receipt", string(result))
+			}
+			t.Log(action, "completed")
+			if action == "stop" {
+				break
+			}
+			after := check("running", false, action == "disable-supervision")
+			if after.Epoch == before.Epoch || after.Epoch != res.Status.Epoch {
+				t.Fatal("stale service receipt")
+			}
+		}
+		check("stopped", true, false)
+		cli("disable-supervision")
+		check("stopped", true, true)
+		cli("enable-supervision")
+		cli("ensure")
+		stopped := check("stopped", true, false)
+		request := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation, RuntimeID: r.ID, OperationID: newRuntimeUUID(), Generation: &stopped.Generation}
+		start := func(reject bool) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), bin, "daemon", "start", "--stdin-frame", "--json")
+			cmd.Stdin = strings.NewReader(string(interactionFrameBytes(request)))
+			raw, err := cmd.CombinedOutput()
+			if (err != nil) != reject || reject && !strings.Contains(string(raw), "runtime_generation_changed") {
+				t.Fatalf("framed start: %s %v", raw, err)
+			}
+		}
+		start(false)
+		restarted := check("running", false, false)
+		start(false)
+		request.OperationID = newRuntimeUUID()
+		start(true)
+		if current := check("running", false, false); current.Generation <= stopped.Generation || current.Generation != restarted.Generation || restarted.Epoch != current.Epoch || current.Epoch == stopped.Epoch {
+			t.Fatal("start, replay or stale operation changed identity")
+		}
+		uninstall(restarted)
+		return
 	}
 	// An independently submitted job waits for this fixture to release it,
 	// across managed service exits. No Runtime operation submits it.
@@ -438,58 +623,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 		t.Fatal("missing original job output", err)
 	}
 	t.Log("same locally admitted job continued across managed service exits and returned its encrypted output")
-	started := cli("start")
-	conn := nextConnection()
-	// Installation-level retirement at the same origin can include a second
-	// Pair, while its identity remains private in the first Pair's preview.
-	other := pair
-	other.PairID = newRuntimeUUID()
-	if err := s.savePair(t.Context(), other); err != nil {
-		t.Fatal(err)
-	}
-	var plan uninstallPlan
-	preview := exchange(conn, started, "inspect", lifecycleFrame{V: 1, Action: "uninstall"})
-	var impact struct {
-		Count int `json:"affected_pair_count"`
-	}
-	if json.Unmarshal(preview, &impact) != nil || impact.Count != 2 || bytes.Contains(preview, []byte(other.PairID)) {
-		t.Fatal("shared Pair exposure", impact.Count)
-	}
-	if err := json.Unmarshal(preview, &plan); err != nil || plan.State != "preview" || len(plan.Blockers) > 0 || !plan.RetireRoutes || len(plan.Retirements) != 1 {
-		t.Fatal("preview", string(preview), err)
-	}
-	f := lifecycleFrame{V: 1, Action: "uninstall", ID: plan.Operation, PlanDigest: plan.Digest, Installation: id, Runtime: r.ID, Epoch: started.Epoch, Generation: &started.Generation, Expires: time.Now().Unix() + 29}
-	accepted := exchange(conn, started, "send", f)
-	var received lifecycleResult
-	if json.Unmarshal(accepted, &received) != nil || received.State != "accepted" || received.ID != f.ID {
-		t.Fatal("handoff", string(accepted))
-	}
-	deadline := time.Now().Add(29 * time.Second)
-	var final uninstallPlan
-	for time.Now().Before(deadline) {
-		body, _ := os.ReadFile(plan.Receipt)
-		if json.Unmarshal(body, &final) == nil && final.State == "standard_removed" {
-			j, _ := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
-			op := newManagementClaim[lifecycleWork](s, API{}, pair, lifecycleJournalKind, f.ID, f.Expires, f)
-			if last := j.Entries[op.id].Receipt; last != nil && last.Result.State == "completed" {
-				break
-			}
-		}
-		time.Sleep(80 * time.Millisecond)
-	}
-	if _, err := os.Lstat(bin); !os.IsNotExist(err) || final.State != "standard_removed" || final.Operation != f.ID || !slices.Contains(final.Steps, "runtime_routes_retired") || retirements.Load() != 1 {
-		j, _ := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
-		for _, a := range j.Entries {
-			if a.Receipt != nil && a.Receipt.Frame.ID == f.ID {
-				t.Log("worker", a.Receipt.Result.State, a.Receipt.Result.Error)
-			}
-		}
-		t.Fatal("uninstall proof", final.State, final.Blockers, final.Steps, err)
-	}
-	if retained, err := replyPair(s, pair.PairID); err != nil || retained.EncryptionKey != pair.EncryptionKey {
-		t.Fatal("notification pair not retained", err)
-	}
-	t.Log("standard uninstall verified", final.State)
+	uninstall(cli("start"))
 }
 
 func TestManagedUninstallScopeRejectsOtherOriginsAndInstallations(t *testing.T) {
