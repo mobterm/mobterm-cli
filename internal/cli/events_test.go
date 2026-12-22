@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,17 @@ import (
 	"testing"
 	"time"
 )
+
+func eventEnvelope(ctx context.Context, s Store, p Pair, kind, identity string, l Locator) (Envelope, error) {
+	d, err := enqueueDelivery(ctx, s, p, kind, identity, l, "")
+	if err != nil {
+		return Envelope{}, err
+	}
+	if d.Envelope == nil {
+		return Envelope{}, errors.New("source_event_already_processed")
+	}
+	return *d.Envelope, nil
+}
 
 const waitSession = "session-with-private-content"
 const waitTranscript = "/PRIVATE_TRANSCRIPT/not-readable"
@@ -60,7 +72,8 @@ func TestClaudeWaitWithoutCompletionAssociation(t *testing.T) {
 				before, _ := os.ReadFile(filepath.Join(s.Dir, "claude-cycles.json"))
 				seen := map[string]bool{}
 				for i := 0; i < 2; i++ {
-					kind, identity, err := parseEvent(context.Background(), s, "claude", claudeWaitPayload(notification))
+					a, _, err := parseActivity(context.Background(), s, "claude", claudeWaitPayload(notification))
+					kind, identity := a.Reminder, a.Occurrence
 					if err != nil || kind != "needs_input" || len(identity) != 64 || seen[identity] {
 						t.Fatalf("wait %d: kind=%q identity length=%d unique=%v err=%v", i, kind, len(identity), !seen[identity], err)
 					}
@@ -70,16 +83,9 @@ func TestClaudeWaitWithoutCompletionAssociation(t *testing.T) {
 				if !bytes.Equal(before, after) {
 					t.Fatal("human wait changed or renewed completion association")
 				}
-				kind, identity, err := parseEvent(context.Background(), s, "claude", claudeWaitPayload("idle_prompt"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if state == "valid" {
-					if kind != "turn_completed" || identity == "" {
-						t.Fatal("valid completion association lost")
-					}
-				} else if kind != "" || identity != "" {
-					t.Fatal("human wait fabricated a completion association")
+				a, _, err := parseActivity(context.Background(), s, "claude", claudeWaitPayload("idle_prompt"))
+				if err != nil || a.Reminder != "" {
+					t.Fatal("wait fabricated a completion", err)
 				}
 			})
 		}
@@ -123,11 +129,21 @@ func TestClaudeWaitNotifyEncryptedRetries(t *testing.T) {
 				var mu sync.Mutex
 				var bodies [][]byte
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "capabilities") {
+						c := activityCaps(testPair(id, ""))
+						c["policy"].(map[string]any)["needs_input"] = true
+						printJSON(w, c)
+						return
+					}
+					if r.Method == "PUT" {
+						printJSON(w, map[string]any{"v": 2})
+						return
+					}
 					b, err := io.ReadAll(r.Body)
 					if err != nil {
 						t.Error(err)
 					}
-					if r.Method != "POST" || r.URL.Path != "/v1/pairs/pair_fixture_000000000000000001/events" {
+					if r.Method != "POST" || r.URL.Path != "/v2/pairs/pair_fixture_000000000000000001/events" {
 						t.Error("wrong notify request")
 					}
 					mu.Lock()
@@ -143,7 +159,7 @@ func TestClaudeWaitNotifyEncryptedRetries(t *testing.T) {
 					}
 					var e Envelope
 					_ = json.Unmarshal(b, &e)
-					printJSON(w, map[string]string{"event_id": e.EventID, "state": "apns_accepted"})
+					printJSON(w, map[string]any{"event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
 				}))
 				defer server.Close()
 				p := testPair(id, server.URL)
@@ -189,7 +205,12 @@ func TestClaudeWaitNotifyEncryptedRetries(t *testing.T) {
 					if err := json.Unmarshal(bodies[index], &envelope); err != nil {
 						t.Fatal(err)
 					}
-					locator, err := openEnvelope(key, envelope, time.Now())
+					plain, err := authenticatePayload(key, envelope)
+					var payload RunPayload
+					if err != nil || json.Unmarshal(plain, &payload) != nil || envelope.V != 2 {
+						t.Fatal("invalid activity", err)
+					}
+					locator := payload.Locator
 					want := Locator{V: 1, InstallationID: id, Backend: "tmux", Namespace: "/fixture/tmux.sock", ServerIdentity: "123:456:789", WorkspaceID: "$1", ViewID: "@2", PaneID: "%3"}
 					want.OccupantID, _ = processIdentity(os.Getpid())
 					if err != nil || locator != want || envelope.Kind != "needs_input" {
@@ -206,8 +227,13 @@ func TestClaudeWaitNotifyEncryptedRetries(t *testing.T) {
 						}
 					}
 				}
-				for _, name := range []string{"events.json", "claude-cycles.json"} {
-					data, err := os.ReadFile(filepath.Join(s.Dir, name))
+				records, err := outboxRecords(t.Context(), s, "", false)
+				if err != nil || len(records) == 0 {
+					t.Fatal("outbox not persisted", err)
+				}
+				cache, _ := json.Marshal(records)
+				cycles, err := os.ReadFile(filepath.Join(s.Dir, "claude-cycles.json"))
+				for _, data := range [][]byte{cache, cycles} {
 					if err != nil && !os.IsNotExist(err) {
 						t.Fatal(err)
 					}
@@ -247,6 +273,7 @@ func TestClaudeWaitRetainsVersionSessionAndTargetGuards(t *testing.T) {
 				t.Setenv("FIXTURE_CLAUDE_VERSION", "unsupported")
 				wantCode = "agent_host_version_unconfirmed"
 			case "session":
+				wantCode = "invalid_session"
 				payload = bytes.Replace(payload, []byte(waitSession), nil, 1)
 			case "target":
 				t.Setenv("TMUX_PANE", "%99")
@@ -273,7 +300,8 @@ func TestClaudeWaitEnvelopeCacheBounded(t *testing.T) {
 	l.InstallationID = id
 	ctx := context.Background()
 	seedOutbox(t, s, p, 511, "pending", time.Now().Unix())
-	kind, identity, err := parseEvent(ctx, s, "claude", claudeWaitPayload("permission_prompt"))
+	a, _, err := parseActivity(ctx, s, "claude", claudeWaitPayload("permission_prompt"))
+	kind, identity := a.Reminder, a.Occurrence
 	if err != nil {
 		t.Fatal(err)
 	}

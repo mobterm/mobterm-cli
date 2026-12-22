@@ -22,7 +22,6 @@ import (
 type ApprovalRequest struct {
 	Workspace          *workspacePrompt       `json:"workspace,omitempty"`
 	RuntimeSource      *runtimeDecisionSource `json:"runtime_source,omitempty"`
-	SharedInteraction  bool                   `json:"-"`
 	DecisionGeneration int64                  `json:"decision_generation,omitempty"`
 	LogicalSession     string                 `json:"logical_session,omitempty"`
 	Session            string                 `json:"session,omitempty"`
@@ -81,13 +80,7 @@ func approvalRead(s Store, id string) (ApprovalRequest, error) {
 		return r, errors.New("invalid_request")
 	}
 	err := s.readJSON("approval-"+id+".json", &r)
-	if errors.Is(err, os.ErrNotExist) {
-		shared, readErr := interactionRead(s, id)
-		if readErr == nil && shared.LegacyApproval != nil {
-			return shared.legacyApprovalView()
-		}
-	}
-	if err == nil && ((r.V != 2 && r.V != 3) || r.RequestID != id || r.OperationJSON != "" && digest(r.OperationJSON) != r.Digest || (r.State == "pending" || r.State == "decision_recorded") && r.OperationJSON == "" || len(r.OperationJSON) > 8192) {
+	if err == nil && (r.V != 3 || r.Agent != "codex" && r.Agent != "claude" || r.RequestID != id || r.OperationJSON != "" && digest(r.OperationJSON) != r.Digest || (r.State == "pending" || r.State == "decision_recorded") && r.OperationJSON == "" || len(r.OperationJSON) > 8192) {
 		err = errors.New("invalid_request")
 	}
 	return r, err
@@ -131,7 +124,7 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 		if err := readFrameContext(ctx, in, &f); err != nil {
 			return nil, err
 		}
-		if f.V != 2 || !opaqueID.MatchString(f.PairID) || (f.Agent != "codex" && f.Agent != "claude" && f.Agent != "opencode") {
+		if f.V != 2 || !opaqueID.MatchString(f.PairID) || (f.Agent != "codex" && f.Agent != "claude") {
 			return nil, errors.New("invalid_approval_config")
 		}
 		pairs, err := s.pairs()
@@ -206,9 +199,6 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	if err != nil {
 		return nil, err
 	}
-	if r.V != 3 {
-		return nil, errors.New("approval_context_upgrade_required")
-	}
 	if command == "status" {
 		return approvalStatus(ctx, s, api, p, r, f)
 	}
@@ -217,9 +207,6 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 		return nil, errors.New("request_pair_mismatch")
 	}
 	if command != "inspect" {
-		if r.Agent == "opencode" && f.Action == "deny" {
-			return nil, errors.New("approval_batch_scope_requires_interaction")
-		}
 		if !opaqueID.MatchString(f.DecisionID) || f.Digest != r.Digest || f.ExpiresAt != r.ExpiresAt || f.PolicyGeneration != generation || ((command == "release") != (f.Action == "release")) || (f.Action != "release" && f.Action != "allow_once" && f.Action != "deny") {
 			return nil, errors.New("approval_proof_mismatch")
 		}
@@ -283,9 +270,6 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 		return nil, errors.New("approval_source_changed")
 	}
 	r.RuntimeSource = eventClaim(ctx, p.PairID)
-	if r.SharedInteraction {
-		return recordLegacyInteractionLocked(s, r, f)
-	}
 	r.DecisionGeneration = generation
 	r.DecisionID = f.DecisionID
 	r.Action = f.Action
@@ -301,17 +285,14 @@ func approvalCommand(ctx context.Context, s Store, api API, command string, in i
 	}
 	return approvalResult(r, f.PairID, generation, false), err
 }
-func approvalDecisions(agent string) []string {
-	if agent == "opencode" {
-		return []string{"allow_once"}
-	}
+func approvalDecisions() []string {
 	return []string{"allow_once", "deny"}
 }
 func approvalResult(r ApprovalRequest, pair string, generation int64, inspect bool) map[string]any {
 	v := map[string]any{"v": 3, "pair_id": pair, "request_id": r.RequestID, "digest": r.Digest, "expires_at": r.ExpiresAt, "policy_generation": generation, "state": r.State, "agent": r.Agent}
 	if inspect {
 		v["operation_json"] = r.OperationJSON
-		v["allowed_decisions"] = approvalDecisions(r.Agent)
+		v["allowed_decisions"] = approvalDecisions()
 	}
 	return v
 }
@@ -322,7 +303,7 @@ func approvalCwdValid(cwd string) bool {
 	return strings.HasPrefix(cwd, "/") && len(cwd) <= 4096 && strings.IndexFunc(cwd, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) < 0
 }
 func approvalInputSupported(agent string, p activityInput) bool {
-	if (agent == "codex" || agent == "claude") && !approvalCwdValid(p.Cwd) {
+	if (agent != "codex" && agent != "claude") || !approvalCwdValid(p.Cwd) {
 		return false
 	}
 	if len(p.ToolInput) == 0 || len(p.ToolInput) > 6144 {
@@ -334,23 +315,6 @@ func approvalInputSupported(agent string, p activityInput) bool {
 	}
 	required := []string{}
 	switch p.ToolName {
-	case "permission":
-		if agent != "opencode" {
-			return false
-		}
-		if _, ok := input["action"].(string); !ok {
-			return false
-		}
-		resources, ok := input["resources"].([]any)
-		if !ok {
-			return false
-		}
-		for _, resource := range resources {
-			if _, ok := resource.(string); !ok {
-				return false
-			}
-		}
-		return true
 	case "Bash":
 		required = []string{"command"}
 	case "apply_patch":
@@ -386,10 +350,8 @@ func approvalOperation(l Locator, a Activity, input activityInput, id string, cr
 	if decoder.Decode(&semanticInput) != nil {
 		return nil, errors.New("invalid_approval_context")
 	}
-	operation := map[string]any{"context_version": 3, "agent": a.Agent, "session_id": a.Session, "run_id": a.Run, "request_id": id, "native_request_id": input.ToolUseID, "locator": l, "tool_name": input.ToolName, "tool_input": semanticInput, "allowed_decisions": approvalDecisions(a.Agent), "created_at": created, "expires_at": expires}
-	if a.Agent == "codex" || a.Agent == "claude" {
-		operation["cwd"] = input.Cwd
-	}
+	operation := map[string]any{"context_version": 3, "agent": a.Agent, "session_id": a.Session, "run_id": a.Run, "request_id": id, "native_request_id": input.ToolUseID, "locator": l, "tool_name": input.ToolName, "tool_input": semanticInput, "allowed_decisions": approvalDecisions(), "created_at": created, "expires_at": expires}
+	operation["cwd"] = input.Cwd
 	raw, err := json.Marshal(operation)
 	if err != nil || len(raw) > 8192 {
 		return nil, errors.New("invalid_approval_context")
@@ -666,11 +628,6 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			behavior = "allow"
 		}
 		result := map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PermissionRequest", "decision": map[string]any{"behavior": behavior}}}
-		if a.Agent == "opencode" {
-			result["expires_at"] = expires
-			result["request_id"] = id
-			result["digest"] = r.Digest
-		}
 		return result, nil
 	}
 }
@@ -690,17 +647,6 @@ func finishApproval(s Store, id, state string) error {
 	if err != nil {
 		return err
 	}
-	if r.SharedInteraction {
-		shared, err := interactionRead(s, id)
-		if err != nil {
-			return err
-		}
-		if shared.State != "pending" && shared.State != "decision_recorded" {
-			return nil
-		}
-		shared.State, shared.RequestJSON = "native_cancelled", ""
-		return saveInteractionTransitionLocked(s, shared)
-	}
 	if r.State == "pending" || r.State == "decision_recorded" {
 		r.State = state
 		r.OperationJSON = ""
@@ -711,8 +657,7 @@ func finishApproval(s Store, id, state string) error {
 	return resolveApprovalActivityLocked(s, r)
 }
 
-// New requests carry exact run attribution. Legacy records without it cannot
-// safely identify a pending request and are deliberately left untouched.
+// Resolve only the specific native run that created the request.
 func resolveApprovalActivityLocked(s Store, r ApprovalRequest) error {
 	if r.Session == "" || r.Run == "" || r.Instance == "" {
 		return nil
@@ -735,11 +680,8 @@ func approvalNotificationValid(s Store, hint *ApprovalHint, pair string) bool {
 func reconcileApprovalHint(s Store, hint *ApprovalHint) error {
 	r, err := approvalRead(s, hint.RequestID)
 	if err != nil {
-		return nil // Unknown legacy provenance is not permission to rewrite runs.
+		return nil // An unknown request cannot identify a run to rewrite.
 	}
-	if r.SharedInteraction {
-		return nil
-	} // The single native waiter owns reconciliation.
 	if r.State != "pending" && r.State != "decision_recorded" {
 		return finishApproval(s, r.RequestID, r.State)
 	}
@@ -775,9 +717,6 @@ func revokeApprovalPair(s Store, id, pair string) error {
 	if err != nil {
 		return err
 	}
-	if r.SharedInteraction {
-		return nil
-	} // The waiter rechecks both audiences before dispatch.
 	if r.State != "pending" && r.State != "decision_recorded" {
 		return resolveApprovalActivityLocked(s, r)
 	}
@@ -795,12 +734,8 @@ func revokeApprovalPair(s Store, id, pair string) error {
 }
 
 func approvalRunWaiting(s Store, r ApprovalRequest) bool {
-	if r.SharedInteraction {
-		shared, err := interactionRead(s, r.RequestID)
-		return err == nil && shared.State == r.State && interactionSourceCurrent(s, shared)
-	}
 	if r.Session == "" || r.Run == "" || r.Instance == "" {
-		return true // Historical records lack sufficient attribution to guess.
+		return false
 	}
 	db, err := loadRuns(s)
 	if err != nil {

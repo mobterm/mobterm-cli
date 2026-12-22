@@ -122,7 +122,7 @@ var accessCatalog = []accessCapability{
 	{"claude.question", "claude", "", "question", "", false},
 	{"claude.elicitation", "claude", "", "elicitation", "", false},
 	{"claude.reply", "claude", "", "", "claude", false},
-	{"opencode.approval", "opencode", "opencode", "approval", "", false},
+	{"opencode.approval", "opencode", "", "approval", "", false},
 	{"opencode.form", "opencode", "", "form", "", false},
 	{"opencode.reply", "opencode", "", "", "opencode", false},
 	{"pi.reply", "pi", "", "", "pi", false},

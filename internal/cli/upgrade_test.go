@@ -17,6 +17,23 @@ import (
 	"testing"
 )
 
+func buildInfoFixture(t *testing.T) []byte {
+	t.Helper()
+	info := map[string]any{"version": "v1.2.3", "os": platformOS, "arch": platformArch, "install_index": 1, "runtime_install": 1}
+	if platformOS == "linux" {
+		info["runtime_system_upgrade"] = 1
+	}
+	if platformArch == "armv7" {
+		info["goarch"] = "arm"
+		info["goarm"] = "7"
+	}
+	raw, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func archiveFixture(t *testing.T, name string, content []byte) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -29,6 +46,11 @@ func archiveFixture(t *testing.T, name string, content []byte) []byte {
 		t.Fatal(err)
 	}
 	_, _ = w.Write(content)
+	info := buildInfoFixture(t)
+	if err := w.WriteHeader(&tar.Header{Name: "build-info.json", Mode: 0644, Size: int64(len(info)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write(info)
 	_ = w.Close()
 	_ = g.Close()
 	return b.Bytes()
@@ -46,33 +68,21 @@ func releaseFixture(t *testing.T, filename string) string {
 	return string(data)
 }
 
-// Retain the original historical Release fixture, including number and key
-// spellings used by the malformed metadata tests, and append current targets.
-func distributionFixture(t *testing.T) string {
-	t.Helper()
-	raw := releaseFixture(t, "release-stable.json")
-	close := strings.LastIndex(raw, "]")
-	extra := ""
-	for i, target := range distributionTargets() {
-		if !target.Legacy {
-			extra += fmt.Sprintf(`,{"id": %d, "name": "%s", "url": "https://api.github.com/repos/example-org/renamed-cli/releases/assets/%d"}`, 200+i, target.archive("v1.2.3"), 200+i)
-		}
-	}
-	return raw[:close] + extra + raw[close:]
-}
-
-func TestDistributionLegacyRelease(t *testing.T) {
+func TestDistributionRequiresCompleteRelease(t *testing.T) {
 	var release map[string]any
 	if err := interactionJSON([]byte(releaseFixture(t, "release-stable.json")), &release); err != nil {
 		t.Fatal(err)
 	}
-	target, ok := releaseTarget(platformOS, platformArch)
-	if !ok {
-		t.Fatal("unsupported test platform")
+	const base = repositoryAPI + "example-org/renamed-cli/releases/"
+	if _, err := parseReleaseAssets(release, base, "v1.2.3"); err != nil {
+		t.Fatal(err)
 	}
-	_, err := parseReleaseAssets(release, repositoryAPI+"example-org/renamed-cli/releases/", "v1.2.3")
-	if (err == nil) != target.Legacy {
-		t.Fatalf("unexpected legacy selection on %s/%s: %v", platformOS, platformArch, err)
+	all := release["assets"].([]any)
+	for i := range all {
+		release["assets"] = append(all[:i:i], all[i+1:]...)
+		if _, err := parseReleaseAssets(release, base, "v1.2.3"); err == nil {
+			t.Fatal("accepted incomplete release", i)
+		}
 	}
 	for _, arch := range []string{"arm", "armv6", "386", "mips"} {
 		if _, ok := releaseTarget("linux", arch); ok {
@@ -132,7 +142,7 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 	const cdn = "https://release-assets.githubusercontent.com:443/fixture"
 
 	repo := releaseFixture(t, "release-repository.json")
-	manifest := distributionFixture(t)
+	manifest := releaseFixture(t, "release-stable.json")
 	platformAsset := "mobterm-cli_" + version + "_" + platformOS + "_" + platformArch + ".tar.gz"
 	executable, err := os.Executable()
 	if err != nil {
@@ -182,7 +192,7 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 		status                     int
 	}{
 		{name: "asset-digests", route: releaseURL, body: string(withDigest)},
-		{name: "legacy-checksums"},
+		{name: "checksums-only"},
 		{name: "latest", route: latestURL, body: string(withDigest)},
 		{name: "latest-draft", route: latestURL, body: replace(manifest, `"draft": false`, `"draft": true`), failure: "requested stable release unavailable"},
 		{name: "latest-prerelease", route: latestURL, body: replace(manifest, `"prerelease": false`, `"prerelease": true`), failure: "requested stable release unavailable"},
@@ -216,9 +226,14 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 		{name: "wrong-platform", route: cdn, body: string(invalidArchive), failure: "invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, dest := testUninstallInstall(t)
-			if test.failure == "" {
-				sharedInstallPermissions(t, dest)
+			// Exercise download and replacement in a manual installation.
+			// The package workflow separately exercises daemon adoption.
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("MOBTERM_CONFIG_DIR", filepath.Join(home, ".config", "mobterm"))
+			dest := filepath.Join(home, "mobterm-cli")
+			if err := os.WriteFile(dest, []byte("manual image"), 0555); err != nil {
+				t.Fatal(err)
 			}
 			old, err := os.ReadFile(dest)
 			if err != nil {
@@ -280,7 +295,7 @@ func TestUpgradeLatestKeepsCurrentOrNewerRelease(t *testing.T) {
 	http.DefaultTransport = releaseRoutes{
 		repositoryAPI + releaseRepo: {body: repo},
 		base:                        {body: repo},
-		base + "/releases/latest":   {body: []byte(distributionFixture(t))},
+		base + "/releases/latest":   {body: []byte(releaseFixture(t, "release-stable.json"))},
 	}.transport(t)
 	for _, current := range []string{"v1.2.3", "v1.2.10", "v1.10.0", "v2.0.0"} {
 		_, dest := testUninstallInstall(t)
@@ -412,52 +427,69 @@ func TestReleaseVerification(t *testing.T) {
 	if err := verifyChecksum(append(data, 1), line, "package.tar.gz"); err == nil {
 		t.Fatal("corrupt archive accepted")
 	}
-	if _, err := extractBinary(archiveFixture(t, "../mobterm-cli", []byte("binary"))); err == nil {
+	if _, err := extractInstallPackage(archiveFixture(t, "../mobterm-cli", []byte("binary")), "v1.2.3", distributionTarget{platformOS, platformArch}); err == nil {
 		t.Fatal("unsafe archive accepted")
 	}
-	b, err := extractBinary(data)
+	b, err := extractInstallPackage(data, "v1.2.3", distributionTarget{platformOS, platformArch})
 	if err != nil || string(b) != "binary" {
 		t.Fatal("binary extraction failed")
 	}
 }
 
-func TestUpgradePackageFeatures(t *testing.T) {
-	var f packageRuntimeFeatures
-	for _, bad := range []string{`{"schema":2}`, `{"version":"v2.0.0"}`, `{"arch":"unknown"}`, `{"goarm":"6"}`, `{"os":"other"}`, `{"runtime_install":1,"runtime_install":0}`} {
-		if err := f.read([]byte(bad), "v1.0.0"); err == nil {
-			t.Errorf("invalid package metadata accepted: %s", bad)
+func TestUpgradePackageRequiresCurrentMetadata(t *testing.T) {
+	platform := distributionTarget{platformOS, platformArch}
+	raw := buildInfoFixture(t)
+	if err := verifyPackageMetadata(raw, "v1.2.3", platform); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"version", "os", "arch", "install_index", "runtime_install", "runtime_system_upgrade", "goarch", "goarm"} {
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields[name]; ok {
+			delete(fields, name)
+			bad, _ := json.Marshal(fields)
+			if verifyPackageMetadata(bad, "v1.2.3", platform) == nil {
+				t.Fatal("accepted missing package field", name)
+			}
+		}
+		fields[name] = "mismatch"
+		bad, _ := json.Marshal(fields)
+		if verifyPackageMetadata(bad, "v1.2.3", platform) == nil {
+			t.Fatal("accepted wrong package field", name)
 		}
 	}
-	if err := f.read([]byte(`{"install_index":1,"future":{"runtime_install":1}}`), "v1.0.0"); err != nil || !f.Index || f.RuntimeInstall {
-		t.Fatalf("legacy features: %+v, %v", f, err)
+	for _, bad := range []string{`{"runtime_install":1,"runtime_install":0}`, `{"install_index":1,"future":{"runtime_install":1}}`} {
+		if verifyPackageMetadata([]byte(bad), "v1.2.3", platform) == nil {
+			t.Fatal("accepted invalid package fields", bad)
+		}
 	}
 }
 
 func TestUpgradeRecordAfterFailedRuntimeRestore(t *testing.T) {
-	for _, indexed := range []bool{true, false} {
-		_, bin := testUninstallInstall(t)
-		prior, err := verifiedUpgradeImage(bin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		next := []byte("installed before restore failed")
-		if err = atomicWrite(bin, next, 0755); err != nil {
-			t.Fatal(err)
-		}
-		id, hash := imageFileID(bin), nativeDigest(next)
-		if recordUpgradeImage(bin, prior, hash, prior.FileID, indexed) == nil ||
-			recordUpgradeImage(bin, prior, prior.Hash, id, indexed) == nil {
-			t.Fatal("claimed a different file or digest")
-		}
-		if err = recordUpgradeImage(bin, prior, hash, id, indexed); err != nil {
-			t.Fatal(err)
-		}
-		got, err := verifiedUpgradeImage(bin)
-		if err != nil || got.FileID != id || got.Hash != hash || (got.Generation == prior.Generation) != indexed {
-			t.Fatalf("unrecoverable install: %+v, %v", got, err)
-		}
-		if recordUpgradeImage(bin, prior, hash, id, indexed) == nil {
-			t.Fatal("overwrote newer metadata")
-		}
+	_, bin := testUninstallInstall(t)
+	prior, err := verifiedUpgradeImage(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := []byte("installed before restore failed")
+	if err = atomicWrite(bin, next, 0755); err != nil {
+		t.Fatal(err)
+	}
+	id, hash := imageFileID(bin), nativeDigest(next)
+	if recordUpgradeImage(bin, prior, hash, prior.FileID) == nil ||
+		recordUpgradeImage(bin, prior, prior.Hash, id) == nil {
+		t.Fatal("claimed a different file or digest")
+	}
+	if err = recordUpgradeImage(bin, prior, hash, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := verifiedUpgradeImage(bin)
+	if err != nil || got.FileID != id || got.Hash != hash || got.Generation != prior.Generation {
+		t.Fatalf("unrecoverable install: %+v, %v", got, err)
+	}
+	if recordUpgradeImage(bin, prior, hash, id) == nil {
+		t.Fatal("overwrote newer metadata")
 	}
 }

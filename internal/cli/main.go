@@ -155,7 +155,7 @@ func allPairStatus(ctx context.Context, s Store, a API, installation string, pai
 			} else if firstErr == nil {
 				firstErr = e
 			}
-		} else if current && p.Status == "active" && v["pair_id"] == id && activePairResponse(p, v, false) {
+		} else if current && p.Status == "active" && activePairResponse(p, v) {
 			verified[origin] = true
 		}
 		v["local_saved"] = true
@@ -404,8 +404,6 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		switch args[1] {
 		case "submit":
 			value, err = submitQuickJob(ctx, s, in, out)
-		case "foreground":
-			err = foregroundQuickJob(base, in, out)
 		case "status", "cancel":
 			var id quickResultIdentity
 			var raw json.RawMessage
@@ -657,7 +655,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			err = errors.New("invalid test arguments")
 		} else {
 			var results []map[string]any
-			results, err = notify(ctx, s, a, "", nil, pair, true)
+			results, err = notifyTest(ctx, s, a, pair)
 			if pair != "" && len(results) == 1 {
 				value = results[0]
 			} else {
@@ -723,15 +721,12 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		} else if source == "codex" && f.NArg() == 1 {
 			payload = []byte(f.Arg(0))
 		} else if (source == "claude" || source == "opencode" || source == "pi") && f.NArg() == 0 {
-			if (source == "pi" || source == "opencode") && os.Getenv("MOBTERM_NATIVE_COMPLETION") == "1" {
-				fmt.Fprintln(out, bodyPurpose)
-			}
 			payload, err = readHook(in)
 		} else {
 			err = errors.New("invalid hook invocation")
 		}
 		if err == nil {
-			_, err = notify(ctx, s, a, source, payload, "", false)
+			err = notify(ctx, s, a, source, payload)
 		}
 		if errors.Is(err, errCodexPaneOwner) && source == "codex" {
 			s.noteCodexTargetRefusal(ctx)

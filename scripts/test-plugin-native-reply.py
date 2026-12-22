@@ -116,8 +116,6 @@ def publish(name,value):
     tmp.write_text(value)
     tmp.replace(root/name)
 args=sys.argv[1:]
-if {agent!r}=="pi" and args[0]=="notify" and os.getenv("MOBTERM_NATIVE_COMPLETION")=="1":
-    print("mobterm/message-body/1",flush=True)
 raw=sys.stdin.buffer.read()
 if args[:2]==["reply","wait"]:
     source=json.loads(raw)

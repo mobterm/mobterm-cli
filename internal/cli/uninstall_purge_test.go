@@ -25,7 +25,7 @@ func purgeTestCheckpoint(t *testing.T) (Store, string, *purgeRecovery) {
 	if e := s.prepareOutbox(); e != nil {
 		t.Fatal(e)
 	}
-	idx := outboxIndex{V: 1, Pairs: map[string]outboxCount{}, Legacy: map[string]string{}, Shards: map[string]int{"ab": 0}}
+	idx := outboxIndex{V: 1, Pairs: map[string]outboxCount{}, Shards: map[string]int{"ab": 0}}
 	if e := s.outboxWrite("index.json", idx, 1<<20); e != nil {
 		t.Fatal(e)
 	}

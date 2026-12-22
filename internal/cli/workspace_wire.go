@@ -56,7 +56,7 @@ func (q workspaceRequestFrame) result(state, reason string) workspaceReceipt {
 }
 
 // A failure before finding the original claim says nothing about the
-// outcome of that operation. Older clients also retain unknown receipts.
+// outcome of that operation.
 func (q workspaceRequestFrame) lookupFailure(op, reason string) workspaceReceipt {
 	if op == "status" {
 		return q.result("unknown", reason)

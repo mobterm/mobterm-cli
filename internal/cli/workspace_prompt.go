@@ -200,7 +200,7 @@ func currentWorkspacePrompt(s Store, p Pair, w workspaceSession, head replyHead)
 		return &workspaceHeldPrompt{request: request, proof: r.Workspace, interaction: &r, spec: spec}
 	}
 	r, err := approvalRead(s, id)
-	if err != nil || r.SharedInteraction || r.Agent != w.Agent || r.Session != w.NativeID || r.LogicalSession != logical ||
+	if err != nil || r.Agent != w.Agent || r.Session != w.NativeID || r.LogicalSession != logical ||
 		r.State != "pending" || r.DecisionID != "" || r.ExpiresAt <= time.Now().Unix() || r.Locator.InstallationID != p.InstallationID ||
 		!valid(r.Workspace) || !approvalAlive(r) || !approvalRunWaiting(s, r) {
 		return nil
@@ -217,7 +217,7 @@ func currentWorkspacePrompt(s Store, p Pair, w workspaceSession, head replyHead)
 	if cleanTerminalText(detail) != detail || cleanTerminalText(op.Name) != op.Name {
 		return nil
 	}
-	return &workspaceHeldPrompt{request: workspaceRequest{ID: id, Kind: "approval", Title: op.Name, Detail: detail, Expires: r.ExpiresAt, Actions: approvalDecisions(r.Agent)}, proof: r.Workspace, approval: &r}
+	return &workspaceHeldPrompt{request: workspaceRequest{ID: id, Kind: "approval", Title: op.Name, Detail: detail, Expires: r.ExpiresAt, Actions: approvalDecisions()}, proof: r.Workspace, approval: &r}
 }
 
 func workspaceInteractionRequest(spec InteractionSpec) (workspaceRequest, bool) {

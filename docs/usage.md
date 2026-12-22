@@ -31,8 +31,7 @@ out of command lines, environment variables, URLs, terminals and logs. Each
 phone pairs separately. Use the App to revoke a Pair when you want to stop its
 access. Removing an Agent integration leaves the Pair in place.
 
-Older clients may offer separate enrollment and interaction choices. After
-an upgrade, reconnect over SSH or open the CLI management page to let the
+After an upgrade, reconnect over SSH or open the CLI management page to let the
 App verify the host and complete any pending setup. Opening a reply editor
 can also trigger this check. A failed enrollment leaves the Pair intact.
 The App preserves existing grants and respects previous withdrawals.
@@ -99,10 +98,10 @@ and project before sharing that context. Closing a managed chat retires it in th
 preserves the chat and changes its visibility across paired devices.
 
 Encrypted HTTPS/WSS is the primary route. Trusted SSH can reach the same
-daemon if submission has not started. Older clients retain the
+daemon if submission has not started. See the
 [managed conversation contract](agent-session-v2.md).
 
-The older session controls can interrupt work. To close a user-launched Agent, MobTerm
+Session controls can interrupt work. To close a user-launched Agent, MobTerm
 needs recent notification evidence and the original live native process.
 Closing Codex ends its interactive process, including a new thread you
 may have just opened in that terminal. Shared Codex servers are excluded.
@@ -266,13 +265,13 @@ attempt, use `mobterm-cli pairs abandon --pair PENDING_PAIR_ID --json`.
 This discards its local secrets. Revoke an active Pair in the App. After
 confirmed cloud cancellation, reconnect over trusted SSH so the App can
 finish cleanup on the original installation. This also withdraws that Pair's
-Runtime grant. A Pair whose relay grant was withdrawn by an older client
-can still receive notifications.
+Runtime grant. Withdrawing relay access alone leaves a Pair eligible
+for notifications.
 After a reinstall you can pair the newly verified server separately. The old
 cleanup still belongs to the original installation.
 
-Older CLIs could leave a Runtime grant after removing the last Pair.
-Update the CLI on the original host and run `mobterm-cli pairs reconcile --json`
+If a Runtime grant remains after Pair removal, run
+`mobterm-cli pairs reconcile --json` on the original host
 as the original user with the same configuration. It can clear a leftover
 grant when the saved retirement record identifies that Pair, API origin and
 installation. If the [purge preview](install.md#uninstall) still requires
@@ -380,7 +379,7 @@ If stop reports a service cleanup error, check local status for the process
 state and retry stop once the session service can be verified.
 Without a session manager, start an exited daemon explicitly. During pairing
 and reconnection the App checks the daemon and leaves startup to the installer
-or your explicit action. Local scripts and older clients can still call
+or your explicit action. Local scripts can call
 `daemon ensure`.
 See [local runtime management](cli-reference.md#local-remote-runtime-management).
 

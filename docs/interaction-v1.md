@@ -80,30 +80,21 @@ TUI for its open database. Server identity and the authoritative affected set
 are verified before the single native reject. The set can still change during
 the non-atomic native call. See [audited versions and scope](native-interactions.md).
 
-Only the inner immutable request changes version. The encrypted hint, SSH
-commands, outer inspection, receipt, HMAC and byte budgets retain their
-versions. Older Apps reject the versioned request. A new App receiving an old
-OpenCode v1 request excludes deny even if its advertised actions include it.
-A new CLI refuses fresh denies against such stored requests. A current CLI requires the full integration minimum on both the TUI and the
-serving process before accepting a new request. With both versions verified,
-missing deny-scope evidence can still leave allow-once and release available
-under their independent prerequisites. The plugin
-requires the helper’s local `request_version:2` acknowledgment before deny; an
-old helper cannot dispatch by returning the old bare deny action. Status and
-idempotent queries of existing decisions remain available.
+The inner immutable request uses `v:2` for a verified deny scope.
+The encrypted hint, SSH commands, outer inspection, receipt, HMAC and
+byte budgets retain their versions. When scope evidence is unavailable or
+would exceed the request limit, the CLI creates a `v:1` request limited
+to allow-once and release. Neither action can be converted to a deny.
+The CLI checks the integration minimum on both the TUI and the serving
+process. Before deny, the plugin requires the helper’s local
+`request_version:2` acknowledgment and rechecks the original scope.
+Status and idempotent queries of existing decisions remain available.
 
-Upgrade the CLI, then the App, refresh the owned OpenCode hook via
-`mobterm-cli hooks install --agent opencode`, then reload the plugin through
-OpenCode. The installer checks existing file fingerprints and config ownership.
-An installed adapter can coexist with a session still running the older code.
-After a CLI rollback, a loaded current OpenCode plugin may retry its local host
-registration once using the older frame at the same activation epoch, after
-checking the original route and server PID/version. This preserves ordinary
-host registration with the older helper and removes batch deny for that
-registration. Between registrations, the adapter uses the existing local
-`pending_permissions` metadata slot to carry scope, which old wait helpers
-can read. A legacy array in this slot supplies no deny proof to a new helper.
-Host registration retries never submit a decision.
+Deploy the CLI and App together, refresh the owned OpenCode hook with
+`mobterm-cli hooks install --agent opencode`, then reload OpenCode.
+The installer checks the fingerprints and ownership of existing files.
+A running plugin must supply its current server proof. An unverified
+pending permission list cannot authorize a batch deny.
 
 ## Authentication vector
 
@@ -227,10 +218,9 @@ expires_at,unavailable_reason?}` with no question text or answers. An optional
 [question excerpt](protocol-v2.md#question-excerpts) travels separately inside
 the same encrypted reminder. It cannot supply a response or replace inspection.
 Each reminder freezes its own hint instead of selecting the run's newest request.
-Ciphertext/APNs limits and AAD stay unchanged. Old clients ignore the optional
-hint and retain Jump to; new clients against an old API/CLI keep old functionality
-and cannot enable new actions. On legacy Pairs, old policy writes preserve the new matrix but
-advance shared generation. Read-only unsupported hints never bypass the ordinary
+Ciphertext/APNs limits and AAD stay unchanged. On independently authorized
+Pairs, interaction policy updates advance the shared policy generation.
+Read-only unsupported hints never bypass the ordinary
 needs_input notification policy. Revocation/disable invalidates not-yet-delivered
 actions; already delivered actions cannot be recalled.
 
@@ -249,11 +239,8 @@ after their final awaited native GET and before native reply. It cannot allocate
 another dispatch, and a later policy change still cannot atomically recall native
 I/O. All unavailable reasons are informational and confer no interaction grant.
 
-The legacy OpenCode adapter uses owner-bound `interaction authorize-approval`
-with `{v:1,request_id,digest}` after refreshing the native request. It checks the
-original parent incarnation, consumed allow-once receipt, fresh legacy grant,
-expiry and target without granting another send. New batch denial refreshes the
-native permission list before final authorization. A change to the verified
+OpenCode permissions use the interaction request and owner token. Batch denial
+refreshes the native permission list before final authorization. A change to the verified
 affected set invalidates the frozen decision. Fresh decisions still require
 the current source. A recorded deny may pass intervening permission reminders
 in the same run and activation while all native and policy checks hold.

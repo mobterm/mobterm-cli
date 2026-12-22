@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
@@ -22,7 +21,7 @@ import (
 )
 
 func quickTestStart(p Pair, n int, command string) quickStart {
-	q := quickStart{quickResultIdentity: quickResultIdentity{V: 1, InstallationID: p.InstallationID, JobID: fmt.Sprintf("11111111-1111-4111-8111-%012d", n), CommandID: "22222222-2222-4222-8222-222222222222"},
+	q := quickStart{SubmitProtocol: 2, NotificationAuthority: &quickNotificationAuthority{strings.TrimSuffix(p.APIURL, "/"), 1, 1}, quickResultIdentity: quickResultIdentity{V: 1, InstallationID: p.InstallationID, JobID: fmt.Sprintf("11111111-1111-4111-8111-%012d", n), CommandID: "22222222-2222-4222-8222-222222222222"},
 		PairID: p.PairID, EventID: randomID(), CommandName: "回归 Shell", CommandB64: base64.StdEncoding.EncodeToString([]byte(command)), ResultKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
 		TimeoutSeconds: 10, SubmitUntil: time.Now().Unix() + 120}
 	q.RequestDigest = q.digest()
@@ -78,7 +77,10 @@ func TestQuickWorkerRunsOriginalCommand(t *testing.T) {
 	// request or key cannot consume it.
 	for _, alter := range []func(*quickStart){
 		func(q *quickStart) { q.CommandName = "changed"; q.RequestDigest = q.digest() },
-		func(q *quickStart) { q.ResultKey = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
+		func(q *quickStart) {
+			q.ResultKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+			q.RequestDigest = q.digest()
+		},
 	} {
 		other := q
 		alter(&other)
@@ -147,6 +149,7 @@ func TestQuickSubmitDisconnectLosesOnlyAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	var prepared struct {
+		Protocols    []int  `json:"quick_command_submit_protocols"`
 		V            int    `json:"v"`
 		State        string `json:"state"`
 		Installation string `json:"installation_id"`
@@ -154,7 +157,7 @@ func TestQuickSubmitDisconnectLosesOnlyAck(t *testing.T) {
 		Expires      int64  `json:"submit_until"`
 	}
 	line, err := bufio.NewReader(output).ReadBytes('\n')
-	if err != nil || json.Unmarshal(line, &prepared) != nil || prepared.V != 1 || prepared.State != "prepared" || prepared.Installation != p.InstallationID {
+	if err != nil || json.Unmarshal(line, &prepared) != nil || prepared.V != 1 || prepared.State != "prepared" || prepared.Installation != p.InstallationID || len(prepared.Protocols) != 1 || prepared.Protocols[0] != 2 {
 		t.Fatal("prepare", err)
 	}
 	q := quickTestStart(p, 30, "sleep .5; printf once >> product")
@@ -245,11 +248,10 @@ func TestQuickSubmitV2WithoutNotificationTarget(t *testing.T) {
 	}
 	for i, bound := range []bool{false, true} {
 		q := quickTestStart(p, 41+i, "printf offline")
-		q.SubmitProtocol = 2
 		if bound {
 			q.NotificationAuthority = &quickNotificationAuthority{Origin: p.APIURL, CapabilityGeneration: 2, PolicyGeneration: 3}
 		} else {
-			q.PairID, q.EventID = "", ""
+			q.PairID, q.EventID, q.NotificationAuthority = "", "", nil
 		}
 		q.RequestDigest = q.digest()
 		forged := q
@@ -275,6 +277,40 @@ func TestQuickSubmitV2WithoutNotificationTarget(t *testing.T) {
 		if err != nil || string(openQuickTestResult(t, q, receipt).Output) != "offline" {
 			t.Fatal("unpaired result unavailable", err)
 		}
+	}
+}
+
+func TestQuickSubmitRequiresExistingInstallation(t *testing.T) {
+	s := testStore(t)
+	var out bytes.Buffer
+	if _, err := submitQuickJob(t.Context(), s, strings.NewReader(""), &out); err == nil || err.Error() != "installation_unavailable" || out.Len() != 0 {
+		t.Fatal("prepared submission without an installation", err)
+	}
+	if _, err := s.existingInstallation(); !os.IsNotExist(err) {
+		t.Fatal("submission initialized a new installation", err)
+	}
+}
+
+func TestQuickSubmitRequiresCurrentProtocol(t *testing.T) {
+	s, p := quickTestPair(t)
+	q := quickTestStart(p, 210, "true")
+	for _, mutate := range []func(*quickStart){
+		func(q *quickStart) { q.SubmitProtocol = 0 },
+		func(q *quickStart) { q.SubmitProtocol = 1 },
+		func(q *quickStart) { q.SubmitProtocol = 3 },
+		func(q *quickStart) { q.NotificationAuthority = nil },
+		func(q *quickStart) { q.EventID = "" },
+		func(q *quickStart) { q.PairID = "" },
+	} {
+		bad := q
+		mutate(&bad)
+		bad.RequestDigest = bad.digest()
+		if bad.validate() == nil {
+			t.Fatal("accepted unsupported submission or partial notification target")
+		}
+	}
+	if _, err := getQuickJob(s, q.quickResultIdentity); !os.IsNotExist(err) {
+		t.Fatal("invalid submission created a job")
 	}
 }
 
@@ -388,45 +424,16 @@ func TestQuickExplicitBashStartup(t *testing.T) {
 	}
 }
 
-func TestQuickForegroundEntrypoint(t *testing.T) {
-	exe, _ := os.Executable()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "job", "foreground", "--stdin-frame")
-	cmd.Stdin = bytes.NewReader(interactionFrameBytes(map[string]any{"v": 1, "command_b64": base64.StdEncoding.EncodeToString([]byte("printf good; printf bad >&2; exit 7"))}))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil || stderr.Len() != 0 {
-		t.Fatal("foreground transport", err)
+func TestQuickForegroundRejected(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	decoder := json.NewDecoder(&stdout)
-	var e quickForegroundEvent
-	if err := decoder.Decode(&e); err != nil || e.V != 1 || e.State != "accepted" {
-		t.Fatal("missing exec acknowledgement")
+	cmd := exec.CommandContext(t.Context(), exe, "job", "foreground", "--stdin-frame")
+	cmd.Stdin = bytes.NewReader(interactionFrameBytes(map[string]any{"v": 1, "command_b64": base64.StdEncoding.EncodeToString([]byte("true"))}))
+	if err := cmd.Run(); err == nil {
+		t.Fatal("accepted removed foreground job protocol")
 	}
-	streams := map[string]string{}
-	for {
-		var event quickForegroundEvent
-		if err := decoder.Decode(&event); err != nil {
-			t.Fatal("missing foreground terminal", err)
-		}
-		if event.State == "stdout" || event.State == "stderr" {
-			if len(event.Data) > 16<<10 {
-				t.Fatal("unbounded foreground chunk")
-			}
-			streams[event.State] += string(event.Data)
-			continue
-		}
-		if event.State != "failed" || event.ExitCode == nil || *event.ExitCode != 7 {
-			t.Fatal("incorrect foreground terminal status")
-		}
-		break
-	}
-	if streams["stdout"] != "good" || streams["stderr"] != "bad" {
-		t.Fatal("incorrect foreground output")
-	}
-
 }
 
 func TestQuickJobExpiredStatusAndCancelRequireOriginalTerminalRecord(t *testing.T) {

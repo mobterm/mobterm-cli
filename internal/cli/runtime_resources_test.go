@@ -255,6 +255,7 @@ func TestRuntimeReconnectDrainsSocketAndBusinessWorkers(t *testing.T) {
 	}
 	var rounds atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		echoRelayProtocols(t, w, req)
 		ws, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)

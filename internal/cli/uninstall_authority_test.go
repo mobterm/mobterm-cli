@@ -27,8 +27,12 @@ func TestUninstallRejectsChangedRuntimeServiceFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runtimeRecord{V: 1, APIURL: origin, Installation: id, Owner: owner, ID: newRuntimeUUID(), Connector: randomID(),
+	r := runtimeRecord{V: 1, APIURL: origin, Installation: id, Owner: owner, ID: newRuntimeUUID(), Connector: randomID(), ConnectorIssuedAt: time.Now().Unix(), CredentialGeneration: 1,
 		Grants: map[string]runtimeGrant{}, Executable: bin, SupervisionRevision: newRuntimeUUID(), ServiceToken: newRuntimeUUID()}
+	r.Binding, err = runtimeBinding(s, r)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Dir(runtimeStateFile(s, key)), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +164,55 @@ func TestUninstallRejectsReplacedIdentitiesBeforePreview(t *testing.T) {
 			if _, e := os.Stat(bin); e != nil {
 				t.Fatal(e)
 			}
-			if kind == "directory" || kind == "installation" {
+			if kind == "directory" || kind == "installation" || kind == "legacy" {
 				if e := registerInstallScope(ctx, meta, s); e == nil {
 					t.Fatal("reassigned existing scope")
 				}
 			}
+			if kind == "legacy" {
+				if _, e := os.Lstat(filepath.Join(meta, "scopes-v2.json")); !os.IsNotExist(e) {
+					t.Fatal("converted a path into ownership", e)
+				}
+			}
 		})
+	}
+}
+
+func TestUninstallRejectsMixedScopeIndexes(t *testing.T) {
+	ctx := t.Context()
+	s, bin := testUninstallInstall(t)
+	meta := installMetadataDir(bin)
+	if err := registerInstallScope(ctx, meta, s); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(meta, "scopes-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamp, err := purgeIndexStamp(meta); err != nil || stamp != digest("absent/"+nativeDigest(raw)) {
+		t.Fatal("changed the index fingerprint of an in-progress purge", err)
+	}
+	other := Store{filepath.Join(t.TempDir(), "untrusted")}
+	if err := (Store{meta}).writeJSON("scopes.json", []string{other.Dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerInstallScope(ctx, meta, other); err == nil {
+		t.Fatal("registered an unverified directory")
+	}
+	for _, mode := range []string{"standard", "purge"} {
+		p := inventoryUninstallPlan(ctx, s, bin, mode, newRuntimeUUID(), true)
+		if !slices.Contains(p.Blockers, "scope_ownership_unverified") || slices.Contains(p.Configs, other.Dir) {
+			t.Fatal("path-only entry reached the cleanup inventory", mode, p.Blockers)
+		}
+		if r := executeUninstall(ctx, s, bin, confirmUninstall(p)); r.State != "blocked" {
+			t.Fatal("partial cleanup bypassed the ownership check", mode, r.State)
+		}
+	}
+	if _, err := os.Lstat(other.Dir); !os.IsNotExist(err) {
+		t.Fatal("initialized an unverified scope", err)
+	}
+	if _, err := purgeIndexStamp(meta); err == nil {
+		t.Fatal("accepted a changed index during purge recovery")
 	}
 }
 
@@ -275,7 +322,7 @@ func TestUninstallStandardRetainsHandedOffAndBlocksPending(t *testing.T) {
 		if e := registerInstallScope(ctx, installMetadataDir(bin), s); e != nil {
 			t.Fatal(e)
 		}
-		if e := s.migrateOutbox(); e != nil {
+		if e := s.prepareOutbox(); e != nil {
 			t.Fatal(e)
 		}
 		states := []string{"handed_off"}

@@ -16,7 +16,7 @@ import (
 )
 
 func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
-	for _, trigger := range []string{"flush", "runtime", "reopened", "legacy_submit_reopened"} {
+	for _, trigger := range []string{"flush", "runtime", "reopened"} {
 		t.Run(trigger, func(t *testing.T) {
 			s := testStore(t)
 			t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
@@ -31,16 +31,13 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == "GET" && r.URL.Path == "/v2/pairs/"+pair.PairID+"/capabilities":
-					first := checks.Add(1) == 1
-					// An older submitter supplies no generations. Its compatible
-					// worker snapshots the active policy before admitting the job.
-					submitting := trigger == "legacy_submit_reopened" && first
-					if !submitting && !online.Load() {
+					checks.Add(1)
+					if !online.Load() {
 						http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
 						return
 					}
 					policy := quickCommandTestPolicy(QuickCommandCompletion{InstallationID: id, OccurredAt: time.Now().Unix()}, pair.PairID)
-					if online.Load() && strings.HasSuffix(trigger, "reopened") {
+					if online.Load() && trigger == "reopened" {
 						policy.PolicyGeneration++
 					}
 					printJSON(w, policy)
@@ -67,13 +64,7 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 			}
 			t.Chdir(t.TempDir())
 			q := quickTestStart(pair, 302, "printf x >> count; printf original")
-			startupReads := int32(1)
-			if trigger == "legacy_submit_reopened" {
-				startupReads++ // One verified submission read, then the completion timeout.
-			} else {
-				q.NotificationAuthority = &quickNotificationAuthority{api.URL, 1, 1}
-				q.RequestDigest = q.digest()
-			}
+			const startupReads = 1
 			exe, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -100,7 +91,7 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 					t.Fatalf("outbox %v: %v: %.500s", args, err, raw)
 				}
 			}
-			if strings.HasSuffix(trigger, "reopened") {
+			if trigger == "reopened" {
 				outboxCommand("flush", "--json", "--pair", pair.PairID)
 				r, err := getQuickJob(s, q.quickResultIdentity)
 				records, boxErr := outboxRecords(t.Context(), s, pair.PairID, false)
@@ -165,7 +156,7 @@ func TestQuickJobRecoversUnqueuedCompletion(t *testing.T) {
 }
 
 func TestQuickCompletionBindsOriginalAuthorization(t *testing.T) {
-	for _, mode := range []string{"disabled", "generation", "revoked", "expired", "missing_submission", "wrong_origin", "old_record"} {
+	for _, mode := range []string{"disabled", "generation", "revoked", "expired", "missing_submission", "wrong_origin"} {
 		t.Run(mode, func(t *testing.T) {
 			s := testStore(t)
 			id, err := s.installation()
@@ -190,7 +181,7 @@ func TestQuickCompletionBindsOriginalAuthorization(t *testing.T) {
 				policy := quickCommandTestPolicy(QuickCommandCompletion{InstallationID: id, OccurredAt: time.Now().Unix()}, p.PairID)
 				if !restore.Load() {
 					switch mode {
-					case "disabled", "missing_submission":
+					case "disabled":
 						policy.Completed = false
 					case "generation":
 						policy.CapabilityGeneration++
@@ -205,16 +196,12 @@ func TestQuickCompletionBindsOriginalAuthorization(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := quickTestStart(p, 401, "echo hello")
-			if mode != "missing_submission" {
-				q.NotificationAuthority = &quickNotificationAuthority{p.APIURL, 1, 1}
-				if mode == "wrong_origin" {
-					q.NotificationAuthority.Origin = "https://other.invalid"
-				}
-				q.RequestDigest = q.digest()
-			}
-			n := submissionNotification(t.Context(), s, api, q)
-			if mode == "old_record" {
+			n := q.NotificationAuthority
+			switch mode {
+			case "missing_submission":
 				n = nil
+			case "wrong_origin":
+				n.Origin = "https://other.invalid"
 			}
 			code := 0
 			r := quickJobRecord{Notification: n, PairID: p.PairID, EventID: q.EventID, Owner: os.Getuid(), CommandName: q.CommandName, Delivery: "pending",
@@ -274,7 +261,7 @@ func TestQuickRuntimeRecoversFrozenEnvelopeAfterCrash(t *testing.T) {
 	q := quickTestStart(p, 450, "printf once")
 	now := time.Now().Unix()
 	zero := 0
-	r := quickJobRecord{PairID: p.PairID, EventID: q.EventID, Owner: os.Getuid(), CommandName: q.CommandName, Delivery: "pending", DeliveryCheck: now + 40,
+	r := quickJobRecord{Notification: q.NotificationAuthority, PairID: p.PairID, EventID: q.EventID, Owner: os.Getuid(), CommandName: q.CommandName, Delivery: "pending", DeliveryCheck: now + 40,
 		quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "succeeded", OccurredAt: now, ExitCode: &zero}}
 	if err := r.save(s); err != nil {
 		t.Fatal(err)
@@ -289,8 +276,7 @@ func TestQuickRuntimeRecoversFrozenEnvelopeAfterCrash(t *testing.T) {
 	if err := recoverQuickJobs(t.Context(), s, api, "", &scope); err != nil || len(received) != 0 {
 		t.Fatal("took over live lease", err)
 	}
-	// A previous binary may have frozen an envelope and crashed before
-	// settling its terminal job. No new submission grant can be inferred.
+	// A worker may have frozen an envelope and crashed before settling the job.
 	r.DeliveryCheck = now - 1
 	if err := r.save(s); err != nil {
 		t.Fatal(err)

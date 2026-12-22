@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -158,37 +157,42 @@ func downloadAttempt(ctx context.Context, transport http.RoundTripper, raw, medi
 	return b, false, nil
 }
 
-func extractBinary(archive []byte) ([]byte, error) { return extractInstallPackage(archive, "", nil) }
-
-type packageRuntimeFeatures struct {
-	Index, RuntimeInstall bool
-}
-
-// Build information is part of the checked archive. Older packages may
-// lack individual fields or the whole file. Do not infer capabilities from
-// unrelated keys, nor silently pick the last value of a duplicate key.
-func (features *packageRuntimeFeatures) read(raw []byte, version string) error {
+// The verified package layout is identical for installer and updater.
+// Only top-level fields in the verified archive establish the contract.
+func verifyPackageMetadata(raw []byte, version string, target distributionTarget) error {
 	var fields map[string]any
 	if interactionJSON(raw, &fields) != nil || fields == nil {
 		return errors.New("invalid package metadata")
 	}
-	expected := map[string]any{"schema": json.Number("1"), "version": version, "os": platformOS, "arch": platformArch, "goarch": runtime.GOARCH}
-	if platformArch == "armv7" {
+	expected := map[string]any{"version": version, "os": target.OS, "arch": target.Arch, "install_index": json.Number("1"), "runtime_install": json.Number("1")}
+	if _, ok := fields["schema"]; ok {
+		expected["schema"] = json.Number("1")
+	}
+	if target.OS == "linux" {
+		expected["runtime_system_upgrade"] = json.Number("1")
+	} else if _, ok := fields["runtime_system_upgrade"]; ok {
+		return errors.New("unexpected system service protocol")
+	}
+	if target.Arch == "armv7" {
+		expected["goarch"] = "arm"
 		expected["goarm"] = "7"
-	} else if _, ok := fields["goarm"]; ok {
-		return errors.New("unexpected package ARM variant")
+	} else {
+		if _, ok := fields["goarm"]; ok {
+			return errors.New("unexpected package ARM variant")
+		}
+		if _, ok := fields["goarch"]; ok {
+			expected["goarch"] = target.Arch
+		}
 	}
 	for key, value := range expected {
-		if reported, ok := fields[key]; ok && reported != value {
+		if fields[key] != value {
 			return errors.New("release package metadata mismatch")
 		}
 	}
-	features.Index = fields["install_index"] == json.Number("1")
-	features.RuntimeInstall = fields["runtime_install"] == json.Number("1")
 	return nil
 }
 
-func extractInstallPackage(archive []byte, version string, features *packageRuntimeFeatures) ([]byte, error) {
+func extractInstallPackage(archive []byte, version string, target distributionTarget) ([]byte, error) {
 	g, e := gzip.NewReader(bytes.NewReader(archive))
 	if e != nil {
 		return nil, e
@@ -219,25 +223,23 @@ func extractInstallPackage(archive []byte, version string, features *packageRunt
 				return nil, e
 			}
 		case "build-info.json":
-			if features != nil {
-				if h.Size > 4096 {
-					return nil, errors.New("invalid package metadata")
-				}
-				raw, e := io.ReadAll(t)
-				if e != nil {
-					return nil, e
-				}
-				if e = features.read(raw, version); e != nil {
-					return nil, e
-				}
+			if h.Size > 4096 {
+				return nil, errors.New("invalid package metadata")
+			}
+			raw, e := io.ReadAll(t)
+			if e != nil {
+				return nil, e
+			}
+			if e = verifyPackageMetadata(raw, version, target); e != nil {
+				return nil, e
 			}
 		case "LICENSE", "README.md", "THIRD_PARTY.md":
 		default:
 			return nil, errors.New("unexpected release entry")
 		}
 	}
-	if len(binary) == 0 {
-		return nil, errors.New("release lacks executable")
+	if len(binary) == 0 || !seen["build-info.json"] {
+		return nil, errors.New("release lacks executable or build information")
 	}
 	return binary, nil
 }
@@ -379,39 +381,38 @@ func upgradeWithProgress(ctx context.Context, requested, destination string, pro
 	return release.version, release.install(ctx, destination, target.archive(release.version), prior, progress, report)
 }
 
-func (release *selectedRelease) verifiedPackage(ctx context.Context, name string, progress *upgradeProgress) ([]byte, packageRuntimeFeatures, error) {
-	var features packageRuntimeFeatures
+func (release *selectedRelease) verifiedPackage(ctx context.Context, name string, progress *upgradeProgress) ([]byte, error) {
 	progress.begin("Downloading checksums", "Checksums")
 	checks, e := release.assets["checksums.txt"].download(ctx, 16384, progress)
 	if e != nil {
-		return nil, features, e
+		return nil, e
 	}
 	progress.begin("Downloading package", "Package")
 	archive, e := release.assets[name].download(ctx, 64*1024*1024, progress)
 	if e != nil {
-		return nil, features, e
+		return nil, e
 	}
 	progress.begin("Verifying SHA-256", "SHA-256")
 	if e = verifyChecksum(archive, checks, name); e != nil {
-		return nil, features, e
+		return nil, e
 	}
 	progress.begin("Extracting executable", "Extract")
-	binary, e := extractInstallPackage(archive, release.version, &features)
+	binary, e := extractInstallPackage(archive, release.version, distributionTarget{platformOS, platformArch})
 	if e != nil {
-		return nil, features, e
+		return nil, e
 	}
 	progress.begin("Checking executable platform", "Platform")
 	if e = verifyExecutable(binary, platformOS, platformArch); e != nil {
-		return nil, features, e
+		return nil, e
 	}
 	if e := ctx.Err(); e != nil {
-		return nil, features, e
+		return nil, e
 	}
-	return binary, features, nil
+	return binary, nil
 }
 
 func (release *selectedRelease) install(ctx context.Context, destination, name string, prior installProvenance, progress *upgradeProgress, report *runtimeUpdateReport) error {
-	binary, features, e := release.verifiedPackage(ctx, name, progress)
+	binary, e := release.verifiedPackage(ctx, name, progress)
 	if e != nil {
 		return e
 	}
@@ -427,15 +428,15 @@ func (release *selectedRelease) install(ctx context.Context, destination, name s
 	replaceErr := replaceRuntimeBinary(ctx, s, destination, binary, info.Mode().Perm(), release.version, report, prior)
 	// A lifecycle transition may report a failed restore after swapping.
 	if report.installedFileID != "" || replaceErr == nil {
-		replaceErr = errors.Join(replaceErr, recordUpgradeImage(destination, prior, nativeDigest(binary), report.installedFileID, features.Index))
+		replaceErr = errors.Join(replaceErr, recordUpgradeImage(destination, prior, nativeDigest(binary), report.installedFileID))
 	}
-	if replaceErr == nil && features.RuntimeInstall && prior.Generation != "" && officialInstallPath(destination) {
+	if replaceErr == nil && prior.Generation != "" && officialInstallPath(destination) {
 		return adoptUpgradedScopes(ctx, s, destination)
 	}
 	return replaceErr
 }
 
-func recordUpgradeImage(dest string, prior installProvenance, hash, installedID string, indexed bool) error {
+func recordUpgradeImage(dest string, prior installProvenance, hash, installedID string) error {
 	if installedID == "" {
 		return errors.New("install_image_changed")
 	}
@@ -460,9 +461,6 @@ func recordUpgradeImage(dest string, prior installProvenance, hash, installedID 
 		}
 	} else if err != nil || current != prior {
 		return errors.New("install_image_changed")
-	}
-	if !indexed {
-		prior.Generation = "untracked"
 	}
 	return atomicWrite(filepath.Join(installMetadataDir(dest), "image"), []byte(hash+" "+prior.Generation+" "+installedID+"\n"), 0600)
 }

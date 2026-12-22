@@ -52,9 +52,8 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string, candida
 	}
 	other := args[0]
 	if candidate {
-		// The existing manager may predate system service upgrades. In this
-		// mode the installer invokes the verified release itself. Neither
-		// the target nor the proposed replacement may be an arbitrary file.
+		// The verified Linux release coordinates system service updates.
+		// Bind both executable paths before admitting the handoff.
 		if platformOS != "linux" || version != args[1] {
 			return nil, errors.New("runtime_install_arguments")
 		}
@@ -92,8 +91,7 @@ func runtimeInstallerUpdate(ctx context.Context, s Store, args []string, candida
 		// The installer stops on error. A failed restore after a successful
 		// swap must still leave the verified installation recoverable.
 		if report.installedFileID != "" {
-			indexed := os.Getenv("MOBTERM_INSTALL_INDEX") == "1"
-			err = errors.Join(err, recordUpgradeImage(dest, prior, args[2], report.installedFileID, indexed))
+			err = errors.Join(err, recordUpgradeImage(dest, prior, args[2], report.installedFileID))
 		}
 		if err != errUpgradeAdministrator && err.Error() == errUpgradeAdministrator.Error() {
 			return nil, errors.New("runtime_transition_unconfirmed")

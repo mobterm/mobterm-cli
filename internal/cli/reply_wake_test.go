@@ -186,7 +186,7 @@ func TestClaudePromptCycleStaysInOriginatingNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err = parseEvent(ctx, s, "claude", input); err != nil {
+		if _, _, err = parseActivity(ctx, s, "claude", input); err != nil {
 			t.Fatal(err)
 		}
 		cycle, _, _, err := claudeCycleEvent(ctx, s, session, "", "stop", "", "same-prompt")

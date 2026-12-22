@@ -54,8 +54,29 @@ func bindRuntimeInteraction(t *testing.T, s Store, p Pair, record InteractionRec
 	return env, original
 }
 
+func TestRuntimeReminderRequiresStoredEvidence(t *testing.T) {
+	s, api, pairs, question := interactionTestSetupWithServer(t, true)
+	p := pairs[0]
+	env, original := bindRuntimeInteraction(t, s, p, question)
+	d, err := updateDelivery(t.Context(), s, p.PairID, env.EventID, func(current *delivery) error {
+		current.EnvelopeDigest = ""
+		current.Interaction, current.InteractionChecked = nil, false
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := boundRuntimeEvent(s, p, env.EventID, original.EnvelopeDigest); err != errEventBinding {
+		t.Fatal("restored a missing event binding from ciphertext", err)
+	}
+	result, err := deliverOne(t.Context(), s, api, d)
+	if err != nil || result["state"] != "disabled" || result["error"] != "interaction_unverified" {
+		t.Fatal("reminder without interaction evidence was not suppressed", result, err)
+	}
+}
+
 func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
-	s, api, pairs, question := interactionTestSetupWithServer(t, false, true)
+	s, api, pairs, question := interactionTestSetupWithServer(t, true)
 	p := pairs[0]
 	fx := replyFixture{s: s, api: api, pairs: pairs}
 	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeSourceCapability})
@@ -163,7 +184,7 @@ func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
 		{"opencode", "approval", "deny", "{}"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			s, api, pairs, record := interactionTestSetupWithServer(t, true, true)
+			s, api, pairs, record := interactionTestSetupWithServer(t, true)
 			p := pairs[0]
 			key, _ := decode64(p.EncryptionKey, 32)
 			record.Agent, record.Kind = tc.agent, tc.kind

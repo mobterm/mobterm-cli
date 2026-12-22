@@ -53,8 +53,7 @@ func readCapabilities(s Store) (map[string]any, error) {
 	result["hooks_reconcile_path"] = reconcileInvocationPath(executable, os.Args[0])
 	if _, err := quickAccountShell(context.Background()); err == nil {
 		result["execution_backends"] = []string{quickNativeBackend}
-		result["quick_command_submit_protocols"] = []int{1, 2}
-		result["quick_command_foreground_protocols"] = []int{1}
+		result["quick_command_submit_protocols"] = []int{2}
 	}
 	id, err := s.existingInstallation()
 	if err == nil {

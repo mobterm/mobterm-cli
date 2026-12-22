@@ -75,7 +75,7 @@ func TestRichNotifyRecoversDurableOutbox(t *testing.T) {
 				b, _ := json.Marshal(map[string]any{"type": "agent-turn-complete", "thread-id": "s", "turn-id": run})
 				return b
 			}
-			_, err := notify(context.Background(), s, api, "codex", input("agent_settled", "r1", "done"), "", false)
+			err := notify(context.Background(), s, api, "codex", input("agent_settled", "r1", "done"))
 			if err == nil && failure != "lost_receipt" {
 				t.Fatal("failure hidden")
 			}
@@ -87,7 +87,7 @@ func TestRichNotifyRecoversDurableOutbox(t *testing.T) {
 			if failure == "429" && next < time.Now().Unix()+85 {
 				t.Fatal("Retry-After ignored")
 			}
-			notify(context.Background(), s, api, "codex", input("agent_settled", "r1", "same"), "", false)
+			notify(context.Background(), s, api, "codex", input("agent_settled", "r1", "same"))
 			if len(posts) != 1 {
 				t.Fatal("retry before due")
 			}
@@ -95,7 +95,7 @@ func TestRichNotifyRecoversDurableOutbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = notify(context.Background(), s, api, "codex", input("agent_settled", "r1", "same"), "", false)
+			err = notify(context.Background(), s, api, "codex", input("agent_settled", "r1", "same"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +110,7 @@ func TestRichNotifyRecoversDurableOutbox(t *testing.T) {
 	}
 }
 
-func TestRunStorageOversizeLegacyRecoveryAndAtomicBudget(t *testing.T) {
+func TestRunStorageAtomicBudget(t *testing.T) {
 	s := testStore(t)
 	s.installation()
 	db := RunStore{Runs: map[string]StoredRun{}, Current: map[string]string{}, Intents: map[string]RunIntent{}}
@@ -130,7 +130,7 @@ func TestRunStorageOversizeLegacyRecoveryAndAtomicBudget(t *testing.T) {
 	}
 	loaded, err := loadRuns(s)
 	if err != nil || len(loaded.Runs) != 128 {
-		t.Fatal("legacy responsibilities lost", err)
+		t.Fatal("run ledger lost", err)
 	}
 	if err = saveRuns(s, loaded); err != nil {
 		t.Fatal(err)
@@ -147,16 +147,12 @@ func TestRunStorageOversizeLegacyRecoveryAndAtomicBudget(t *testing.T) {
 	if _, err = loadRuns(s); err != nil {
 		t.Fatal(err)
 	}
-	legacy := append([]byte(strings.Repeat(" ", runStoreLimit)), []byte(`{"runs":{},"current":{},"intents":{}}`)...)
-	if err := atomicWrite(filepath.Join(s.Dir, "runs-v2.json"), legacy, 0600); err != nil {
+	oversized := append([]byte(strings.Repeat(" ", runStoreLimit)), []byte(`{"runs":{},"current":{},"intents":{}}`)...)
+	if err := atomicWrite(filepath.Join(s.Dir, "runs-v2.json"), oversized, 0600); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := loadRuns(s)
-	if err != nil {
-		t.Fatal("bounded legacy recovery", err)
-	}
-	if err := saveRuns(s, recovered); err != nil {
-		t.Fatal("legacy compaction", err)
+	if _, err := loadRuns(s); err == nil {
+		t.Fatal("oversized ledger accepted")
 	}
 	if s.writeJSON("bounded.json", strings.Repeat("x", 2*1024*1024)) == nil {
 		t.Fatal("generic writer exceeded generic reader")
@@ -680,7 +676,7 @@ func TestLegacyPiClosesOnlyItsExistingUIAndTurn(t *testing.T) {
 					_, err = observe(ctx, s, api, "pi", raw)
 					return err
 				}
-				_, err = notify(ctx, s, api, "pi", raw, "", false)
+				err = notify(ctx, s, api, "pi", raw)
 				return err
 			}
 			check := func(event, occurrence string) {
@@ -878,7 +874,7 @@ func TestLegacyPiClosePreservesGateAndNewerRun(t *testing.T) {
 		p.Event, p.EventID, p.RunID, p.RequestID, p.RuntimeVersion = event, event+"-"+run+"-"+request, run, request, version
 		raw, err := json.Marshal(p)
 		if err == nil {
-			_, err = notify(ctx, s, API{}, "pi", raw, "", false)
+			err = notify(ctx, s, API{}, "pi", raw)
 		}
 		if err != nil {
 			t.Fatal(event, err)

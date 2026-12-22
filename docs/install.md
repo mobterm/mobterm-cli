@@ -5,10 +5,12 @@ for installation, the Agent and the saved SSH connection in Mobterm.
 
 ## Host requirements
 
-Choose the [archive](#manual-installation) for the remote host. Each tag has
-its own asset list. Earlier tags with four archives can still be installed
-on their original platforms. FreeBSD and Linux ARMv7 need a release that
-includes the corresponding package and an installer that recognizes the host.
+The installer and `upgrade` require a release containing all seven
+[platform archives](#manual-installation) and `checksums.txt`. They verify
+the target archive and its `build-info.json`, including the version, OS,
+architecture, `install_index: 1` and `runtime_install: 1`. Linux also
+requires `runtime_system_upgrade: 1`. ARMv7 requires the matching Go ARM
+target. Missing or inconsistent metadata stops replacement.
 
 - Linux amd64 and arm64 use the baseline Go CPU targets. Linux ARMv7 uses
   32-bit little-endian ARM with VFPv3 (`GOARCH=arm GOARM=7`). The installer
@@ -193,7 +195,7 @@ mobterm-cli upgrade
 If the installed stable version is already current or newer, the command
 leaves the binary and running services in place. To select a specific
 stable release, including a reinstall or downgrade, replace `vX.Y.Z` with
-its tag. Older CLIs that require a version also accept this form.
+its tag. The target must satisfy the same package checks.
 
 ```sh
 mobterm-cli upgrade --version vX.Y.Z
@@ -204,10 +206,6 @@ CLI's executable. A download, checksum, extraction or pre-replacement write
 failure leaves the old executable in place. Upgrade executes no remote
 scripts and preserves pairing, configuration and hooks.
 For progress and JSON output see [Terminal output](cli-reference.md#terminal-output).
-
-If an older CLI rejects the release URL after a repository transfer, use the
-current installer with an explicit tag, then verify the version at the absolute
-path. An older App with a bundled installer needs a separate App update.
 
 When this account has started runtimes for the installed executable, upgrade
 checks live registrations for the executable across this account’s config stores. It verifies support
@@ -221,18 +219,15 @@ service, see [system service upgrades](#system-service-upgrades). A version or
 transition error requires checking both the installed CLI and each scope's
 running version with `daemon status`. A private kernel-locked registration identifies each live scope. A stale
 registration from a dead process cannot block replacement. Unverifiable live
-registrations require checking and stopping the owning process before replacement. Before downgrading
-to a version without runtime support, stop each active scope explicitly.
+registrations require checking and stopping the owning process before replacement.
 
 <a name="session-recovery"></a>
 
 ### Runtime startup and service registration
 
-Packages declaring `runtime_install: 1` in their verified release metadata apply
-local runtime policy after installation. The default origin is
+The installer applies local runtime policy after installation. The default origin is
 `https://api.mobterm.app`. Use `--runtime-origin HTTPS_ORIGIN` when installing
-for a different environment. The unpaired runtime stays local. Older packages keep
-their original startup behavior. A new installation or user-initiated install/update
+for a different environment. The unpaired runtime stays local. A new installation or user-initiated install/update
 adopts eligible local state. Status queries leave the policy alone. Explicit stop,
 recorded supervision opt-outs, maintenance fences and revoked grants survive adoption.
 
@@ -291,12 +286,8 @@ system service.
 
 A running Linux system service can upgrade in place with administrator
 authorization. Keep the service enabled and use the installation account.
-The current installer can upgrade the system service installed by v0.1.42
-or v0.1.43 when the **target** Linux package declares
-`runtime_system_upgrade: 1`. For this first upgrade, use the current
-[installer](#install-a-release) or an App that includes it. Those older
-CLIs cannot perform this transition with their own `upgrade` command.
-Once updated, `mobterm-cli upgrade` also supports the same service handoff.
+Both the installer and `mobterm-cli upgrade` verify the Linux target's
+system upgrade metadata before handing off a running service.
 
 The installer and CLI use noninteractive sudo to stop and start only the
 verified units. The root-owned files and boot settings stay in place.
@@ -409,8 +400,8 @@ See the [management commands](cli-reference.md#local-remote-runtime-management).
 
 ## Updating existing Agent integrations
 
-On a CLI supporting integration migration, opt in to updating existing owned
-components along with the binary:
+To update existing owned
+components along with the binary, run the following command.
 
 ```sh
 mobterm-cli upgrade --with-integrations
@@ -419,14 +410,7 @@ mobterm-cli upgrade --with-integrations
 This also checks and updates integrations when the installed stable CLI is
 already current or newer. Add `--version vX.Y.Z` to choose a specific release.
 The CLI runs the installed executable at its verified absolute path, checking
-its version and migration capability before updating integrations. If the old CLI
-predates this flag, select a published stable tag with migration support and
-use the actual installation path for both commands:
-
-```sh
-"$HOME/.local/bin/mobterm-cli" upgrade --version vX.Y.Z && \
-  "$HOME/.local/bin/mobterm-cli" hooks reconcile
-```
+its version and migration capability before updating integrations.
 
 After replacing the binary manually or updating an Agent, run
 `mobterm-cli hooks reconcile --check` to preview changes. It reads the
@@ -486,7 +470,10 @@ and installation ID. A restored directory can still be used for ordinary
 commands, including Agent integration. A new standard uninstall preview can
 include the selected restored directory with the same installation ID and skip
 missing directories. Purge still requires the original directory identity.
-A path-only historical registration cannot authorize automated removal.
+Only `scopes-v2.json` supplies registered owners. If `scopes.json` is present
+beside it or on its own, the CLI refuses registration, paired upgrades and
+automated removal with unverified ownership. It never reads the paths in that
+file. See [switching from a path-only index](#switching-from-a-path-only-index).
 Standard keeps receipts already handed off to the service.
 Deliveries still waiting for a local submission block removal.
 
@@ -546,7 +533,25 @@ new file. The old receipt grants no authority to delete the replacement.
 For a previously managed installation, use the current installer with
 `--adopt` to replace the copy with an indexed release.
 
-### Manual uninstall for older or unmanaged versions
+### Switching from a path-only index
+
+Before replacing the CLI, check the installation metadata next to the binary.
+The default directory is `$HOME/.local/bin/.mobterm-install-v1`. If it contains
+`scopes.json`, use the original CLI and account to verify the installation,
+finish pending operations and review its uninstall preview. Keep a protected
+backup of the metadata, `$HOME/.config/mobterm` and each separate directory
+selected through `MOBTERM_CONFIG_DIR`. These stores can contain credentials.
+Verify each directory independently against the original host configuration.
+
+Complete standard removal with the original CLI if it can verify ownership.
+Otherwise follow the [manual cleanup steps](#manual-uninstall-for-unmanaged-versions)
+for each confirmed configuration before switching. Once the old installation
+has been removed and all recovery work is complete, archive its entire
+metadata directory with the protected backup. The official installer can
+then create fresh metadata in the default location. Never delete the index
+to bypass an ownership check or copy paths into the current index.
+
+### Manual uninstall for unmanaged versions
 
 Stop the runtime for each managed API origin before removing its executable.
 Use the same account and configuration directory as the running installation.

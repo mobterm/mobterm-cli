@@ -228,9 +228,9 @@ preservation of an explicit stop across reinstall. It checks the observed
 service level, the unpaired daemon and a user-level upgrade.
 
 The Ubuntu 24.04 amd64 upgrader step sets `MOBTERM_TEST_SYSTEMD_INSTALL=1`
-on a disposable runner with passwordless sudo. It sets
-`MOBTERM_TEST_SYSTEMD_BASELINE` to a CLI built from the pinned v0.1.42
-commit. Tests upgrade a live system service via the Go upgrader and the
+on a disposable runner with passwordless sudo. It builds
+`MOBTERM_TEST_SYSTEMD_BASELINE` from the same source with a distinct
+`MOBTERM_TEST_SYSTEMD_BASELINE_VERSION`. Tests upgrade a live system service via the Go upgrader and the
 installer's verified candidate with its guard and directory lock held.
 The installer test uses `setpriv --no-new-privs` to check that an authorization
 denial preserves the original service. Successful upgrades must retain the

@@ -112,13 +112,10 @@ func (manager runtimeUserManager) preferBootService(ctx context.Context, r runti
 	}
 	if r.ServiceToken != "" {
 		existing := serviceDefinition(r, r.ServiceToken)
-		if existing == nil || volatileUnitPath(existing.Path) || volatileUnitPath(existing.enableLink()) {
+		if existing == nil || existing.ConfigHome == "" || volatileUnitPath(existing.Path) || volatileUnitPath(existing.enableLink()) {
 			return false
 		}
-		unitDir := filepath.Dir(existing.Path)
-		if existing.ConfigHome != "" {
-			unitDir = filepath.Join(existing.ConfigHome, "systemd", "user")
-		}
+		unitDir := filepath.Join(existing.ConfigHome, "systemd", "user")
 		if !slices.Contains(paths, unitDir) {
 			return false
 		}

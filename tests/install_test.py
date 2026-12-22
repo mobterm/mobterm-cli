@@ -75,10 +75,6 @@ destination = pathlib.Path(args[args.index("-o") + 1])
 headers.write_text("")
 version = env["FIXTURE_VERSION"]
 release["tag_name"] = version
-legacy = {a["name"].replace("v1.2.3", version) for a in release["assets"]}
-for i, path in enumerate(sorted(assets.glob(f"mobterm-cli_{version}_*.tar.gz")), 200):
-    if path.name not in legacy:
-        release["assets"].append(dict(name=path.name, id=i, url=canonical+"/releases/assets/"+str(i)))
 for item in release["assets"]:
     item["name"] = item["name"].replace("v1.2.3", version)
     path = assets / item["name"]
@@ -169,6 +165,12 @@ class InstallerTests(unittest.TestCase):
             path.chmod(0o640)
         self.destination = self.home / ".local/bin/mobterm-cli"
         self.make_archive()
+        # Header fixtures and foreign images cannot run on this host. Stub only
+        # the final daemon command. Native service tests use the full installer.
+        source = self.installer.read_text()
+        self.assertEqual(source.count('"$destination" daemon adopt-'), 3)
+        self.installer = self.root / "install.sh"
+        self.installer.write_text(source.replace('"$destination" daemon adopt-', 'true daemon adopt-'))
 
     def write_tool(self, name, code):
         path = self.bin / name
@@ -179,9 +181,17 @@ class InstallerTests(unittest.TestCase):
 
     def make_archive(self, entries=None, system="linux", arch="amd64"):
         name = f"mobterm-cli_{VERSION}_{system}_{arch}.tar.gz"
+        if entries is None:
+            info = dict(version=VERSION, os=system, arch=arch, install_index=1, runtime_install=1)
+            if system == "linux":
+                info["runtime_system_upgrade"] = 1
+            if arch == "armv7":
+                info.update(goarch="arm", goarm="7")
+            entries = [("mobterm-cli", tarfile.REGTYPE, executable_header(system, arch)),
+                       ("LICENSE", tarfile.REGTYPE, b"license"),
+                       ("build-info.json", tarfile.REGTYPE, json.dumps(info).encode())]
         with tarfile.open(self.assets / name, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
-            for filename, kind, data in entries or [("mobterm-cli", tarfile.REGTYPE, executable_header(system, arch)),
-                                                    ("LICENSE", tarfile.REGTYPE, b"license")]:
+            for filename, kind, data in entries:
                 entry = tarfile.TarInfo(filename)
                 entry.type, entry.mode = kind, 0o755
                 if kind in (tarfile.SYMTYPE, tarfile.LNKTYPE):
@@ -292,8 +302,7 @@ other::r-x}"
     def arm_cpu_fixture(self):
         # These tests replace uname. Supply the matching kernel evidence
         # without a production environment override for either /proc file.
-        self.installer = self.root / "fixture.sh"
-        self.installer.write_text((ROOT / "install.sh").read_text()
+        self.installer.write_text(self.installer.read_text()
                                   .replace("/proc/self/auxv", '"$ASSETS/auxv"')
                                   .replace("/proc/cpuinfo", '"$ASSETS/cpuinfo"'))
         (self.assets / "cpuinfo").write_text("Features : half vfp vfpv3\n")
@@ -346,8 +355,14 @@ other::r-x}"
         self.arm_cpu_fixture()
         self.old_binary()
         self.freebsd_tools()
+        doc = json.loads((ROOT / "testdata/release-stable.json").read_text())
+        doc["assets"] = [a for a in doc["assets"] if "_armv7." not in a["name"]]
+        self.override("release", doc)
+        # Missing archives invalidate the release even for other targets.
+        self.assert_marker("before_replace", "release_unavailable")
         self.env.update(SYSTEM="Linux", ARCH="armv7l")
         self.assert_marker("before_replace", "release_unavailable")
+        del self.env["OVERRIDE_KIND"], self.env["OVERRIDE_BODY"]
         arm = executable_header("linux", "armv7")
         for data in (arm.replace(b"GOARM=7", b"GOARM=6"), arm[:39]+b"\x04"+arm[40:], executable_header("linux", "arm64")):
             self.make_archive([("mobterm-cli", tarfile.REGTYPE, data)], arch="armv7")
@@ -372,10 +387,14 @@ other::r-x}"
             self.assert_marker("before_replace", "integrity")
         self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
                            ("build-info.json", tarfile.REGTYPE, b'{"other":{"runtime_install":1,"runtime_system_upgrade":1}}')])
+        self.assert_marker("before_replace", "integrity")
+        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD)])
+        self.assert_marker("before_replace", "integrity")
+        self.make_archive()
         self.run_install("--version", VERSION)
 
     def test_system_upgrade_requires_exact_manager_refusal(self):
-        # Exercise the legacy protocol without accessing any real daemon.
+        # An explicit user-service install cannot invoke a system manager.
         self.old_binary()
         self.destination.write_text("""#!/bin/sh
 [ "$1 $2" = "daemon install-update" ] || exit 2
@@ -402,15 +421,8 @@ exit 1
         for reply in (denial, denial + "\nextra", denial.replace("administrator_required", "unverified")):
             with self.subTest(reply=reply):
                 self.env["REPLY"] = reply
-                result = self.run_install("--request-id", REQUEST_ID, success=False)
+                result = self.run_install("--user-service", "--request-id", REQUEST_ID, success=False)
                 self.assertEqual(b"before_replace administrator_required" in result.stderr, reply == denial)
-        # Explicit user-service mode must never hand off to a system coordinator.
-        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
-                           ("build-info.json", tarfile.REGTYPE,
-                            b'{"install_index":1,"runtime_install":1,"runtime_system_upgrade":1}')])
-        self.env["REPLY"] = denial
-        result = self.run_install("--user-service", "--request-id", REQUEST_ID, success=False)
-        self.assertIn(b"before_replace administrator_required", result.stderr)
 
     def test_bsd_sha256_fallback(self):
         for name in ("sha256sum", "shasum"):
@@ -717,8 +729,6 @@ destination.write_bytes(body)
         self.destination.unlink()
 
     def test_confirmation_binds_installation_across_download(self):
-        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
-                           ("build-info.json", tarfile.REGTYPE, b'{"install_index": 1}')])
         local = self.home / ".local"
         record = self.destination.parent / ".mobterm-install-v1/image"
         # The second install has the same version and bytes, and a different
@@ -912,8 +922,6 @@ record.write_bytes(record.read_bytes().replace(b"install.fixture", b"install.upd
         self.assertEqual(self.destination.read_bytes(), PAYLOAD)
 
     def test_adoption_rotates_managed_generation(self):
-        self.make_archive([("mobterm-cli", tarfile.REGTYPE, PAYLOAD),
-                           ("build-info.json", tarfile.REGTYPE, b'{"install_index": 1}')])
         self.old_binary()
         self.destination.write_bytes(b"external build")
         self.run_install("--adopt")
@@ -1215,21 +1223,6 @@ if kind.endswith(".tar.gz"):
         self.assertEqual(self.destination.read_bytes(), PAYLOAD)
         self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
 
-    def legacy_package(self, package):
-        # Exercise upgrade from packages predating install-time service setup.
-        # Their binaries still support explicit local lifecycle commands.
-        with tarfile.open(package, "r:gz") as source, tarfile.open(self.assets / package.name, "w:gz") as target:
-            for member in source:
-                data = source.extractfile(member).read()
-                if member.name == "build-info.json":
-                    info = json.loads(data)
-                    del info["runtime_install"]
-                    info.pop("runtime_system_upgrade", None)
-                    data = json.dumps(info, sort_keys=True).encode()
-                    member.size = len(data)
-                target.addfile(member, io.BytesIO(data))
-        self.update_checksums()
-
     def test_runtime_reinstall(self):
         if DIST is None or os.geteuid() == 0:
             self.skipTest("requires a native package and an unprivileged runtime")
@@ -1237,7 +1230,8 @@ if kind.endswith(".tar.gz"):
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
                         ARCH=platform.machine())
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
-        self.legacy_package(archive)
+        shutil.copyfile(archive, self.assets / archive.name)
+        self.update_checksums()
         self.run_install("--version", DIST_VERSION)
         Path(self.env["MOBTERM_CONFIG_DIR"]).chmod(0o700)
 
@@ -1260,7 +1254,7 @@ if kind.endswith(".tar.gz"):
 """)
         self.env.update(FIRST_TARGET=str(self.destination), FIRST_OBSERVATION=str(observation))
         try:
-            raced = subprocess.run([shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION],
+            raced = subprocess.run([shutil.which("sh"), self.installer, "--version", DIST_VERSION],
                                    env=self.env, capture_output=True, timeout=30)
         finally:
             self.restore_tool("mv")
@@ -1297,7 +1291,7 @@ if kind.endswith(".tar.gz"):
         registry = Path("/tmp") / f"mobterm-runtime-{os.geteuid()}"
         with (store / "runtime-v1/.control").open("rb") as scope_lock:
             fcntl.flock(scope_lock, fcntl.LOCK_EX)
-            with subprocess.Popen([shutil.which("sh"), ROOT / "install.sh", "--version", DIST_VERSION],
+            with subprocess.Popen([shutil.which("sh"), self.installer, "--version", DIST_VERSION],
                                   env=third_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as installer:
                 stop = None
                 try:
@@ -1378,7 +1372,8 @@ if kind.endswith(".tar.gz"):
             self.skipTest("requires native package and unprivileged runtime")
         system, arch = native_target()
         archive = DIST / f"mobterm-cli_{DIST_VERSION}_{system}_{arch}.tar.gz"
-        self.legacy_package(archive)
+        shutil.copyfile(archive, self.assets / archive.name)
+        self.update_checksums()
         self.env.update(FIXTURE_VERSION=DIST_VERSION, INCLUDE_DIGEST="1", SYSTEM=platform.system(),
                         ARCH=platform.machine(), MOBTERM_CONFIG_DIR=str(self.root / "alias-store"))
         target = self.root / "managed bin"
@@ -1561,7 +1556,7 @@ if kind.endswith(".tar.gz"):
 
         self.addCleanup(lambda: daemon("stop") if self.destination.exists() else None)
         result = subprocess.run([shutil.which("sh"), "-s", "--", "--user-service", "--version", DIST_VERSION, "--runtime-origin", origin],
-                                env=self.env, input=self.installer.read_bytes(), capture_output=True, timeout=30)
+                                env=self.env, input=(ROOT / "install.sh").read_bytes(), capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         status = daemon("status")
         self.assertEqual((status["state"], status["service_level"], status["supervision_mode"]),
@@ -1616,10 +1611,6 @@ if kind.endswith(".tar.gz"):
                     if arch == "armv7":
                         expected.update(goarch="arm", goarm="7")
                     self.assertEqual(metadata, expected)
-                # A foreign image cannot be launched by this host. Exercise
-                # archive placement with a legacy package and check launch
-                # with the native, unchanged release archive below.
-                self.legacy_package(path)
                 self.run_install("--version", DIST_VERSION)
                 self.assertEqual(self.destination.read_bytes(), binary)
                 self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)

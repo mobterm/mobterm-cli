@@ -22,33 +22,6 @@ func (a quickNotificationAuthority) valid() bool {
 	return a.Origin != "" && len(a.Origin) <= 512 && !strings.ContainsAny(a.Origin, "\r\n") && a.CapabilityGeneration > 0 && a.CapabilityGeneration <= max && a.PolicyGeneration > 0 && a.PolicyGeneration <= max
 }
 
-// The authenticated SSH submitter may bind its verified generations. Older
-// submitters have no such fields: snapshot the sender's receipt before exec.
-// Failure to establish a notification grant never changes command execution.
-func submissionNotification(ctx context.Context, s Store, api API, q quickStart) *quickNotificationAuthority {
-	if a := q.NotificationAuthority; a != nil {
-		binding := *a
-		binding.Origin = strings.TrimSuffix(binding.Origin, "/")
-		return &binding
-	}
-	if q.SubmitProtocol == 2 {
-		return nil
-	}
-	if _, err := getQuickJob(s, q.quickResultIdentity); !errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	pairs, err := s.pairs()
-	p, ok := pairs[q.PairID]
-	if err != nil || !ok || p.Status != "active" || p.InstallationID != q.InstallationID {
-		return nil
-	}
-	policy, stage := quickCompletionPolicy(ctx, s, api, p)
-	if stage != "" {
-		return nil
-	}
-	return &quickNotificationAuthority{strings.TrimSuffix(p.APIURL, "/"), policy.CapabilityGeneration, policy.PolicyGeneration}
-}
-
 func quickCompletionPolicy(ctx context.Context, s Store, api API, pair Pair) (quickCommandPolicy, string) {
 	var policy quickCommandPolicy
 	response, err := api.pairQuery(ctx, s, pair, "GET", "/v2/pairs/"+pair.PairID+"/capabilities", nil)
@@ -86,11 +59,7 @@ func (r quickJobRecord) recoverable(send bool, now int64) bool {
 	if r.DeliveryCheck > now || !r.completion().valid() {
 		return false
 	}
-	// Pre-upgrade jobs can only resume an existing frozen envelope.
-	if r.Notification == nil {
-		return send && (r.Delivery == "pending" || r.Delivery == "outbox_unconfirmed" || r.Delivery == "outbox_saved")
-	}
-	if !r.Notification.valid() {
+	if r.Notification == nil || !r.Notification.valid() {
 		return false
 	}
 	switch r.Delivery {
@@ -159,9 +128,6 @@ func attemptQuickCompletion(ctx context.Context, s Store, api API, r quickJobRec
 		if r.Delivery == "outbox_saved" {
 			return "permanent_failed"
 		}
-		if r.Notification == nil {
-			return "policy_unavailable"
-		}
 		if r.OccurredAt <= time.Now().Unix()-3600 {
 			return "permanent_failed"
 		}
@@ -210,7 +176,7 @@ func (s Store) existingQuickCompletion(ctx context.Context, r quickJobRecord) (d
 		return delivery{}, err
 	}
 	defer unlock()
-	if err := s.migrateOutbox(); err != nil {
+	if err := s.prepareOutbox(); err != nil {
 		return delivery{}, err
 	}
 	key := deliveryKey(r.PairID, r.EventID)
@@ -235,13 +201,6 @@ func recoverQuickJobs(ctx context.Context, s Store, api API, pair string, scope 
 	if err != nil {
 		return err
 	}
-	var pairs map[string]Pair
-	if scope != nil {
-		pairs, err = s.pairs()
-		if err != nil {
-			return err
-		}
-	}
 	var jobs []quickJobRecord
 	now := time.Now().Unix()
 	for _, f := range files {
@@ -257,14 +216,8 @@ func recoverQuickJobs(ctx context.Context, s Store, api API, pair string, scope 
 			!r.quickResultIdentity.valid() || !r.recoverable(scope != nil, now) || pair != "" && r.PairID != pair {
 			continue
 		}
-		if scope != nil {
-			origin := strings.TrimSuffix(pairs[r.PairID].APIURL, "/")
-			if r.Notification != nil {
-				origin = r.Notification.Origin
-			}
-			if r.InstallationID != scope.Installation || origin != scope.APIURL {
-				continue
-			}
+		if scope != nil && (r.InstallationID != scope.Installation || r.Notification.Origin != scope.APIURL) {
+			continue
 		}
 		jobs = append(jobs, r)
 	}
@@ -300,7 +253,7 @@ func (s Store) queueQuickJobCompletion(ctx context.Context, pair Pair, eventID s
 	if err != nil || pairs[pair.PairID] != pair {
 		return delivery{}, errors.New("quick_command_notification_unavailable")
 	}
-	if err := s.migrateOutbox(); err != nil {
+	if err := s.prepareOutbox(); err != nil {
 		return delivery{}, err
 	}
 	key := deliveryKey(pair.PairID, eventID)

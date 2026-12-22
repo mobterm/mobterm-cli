@@ -37,7 +37,7 @@ func TestApprovalContextBindsNativeDirectory(t *testing.T) {
 	if !approvalInputSupported("claude", p) {
 		t.Fatal("valid Claude request refused")
 	}
-	if !approvalInputSupported("opencode", activityInput{ToolName: "permission", ToolInput: json.RawMessage(`{"action":"read","resources":["/work/file"]}`)}) {
+	if !validOpenCodePermission(activityInput{ToolName: "permission", ToolInput: json.RawMessage(`{"action":"read","resources":["/work/file"]}`)}) {
 		t.Fatal("complete OpenCode request refused")
 	}
 	input := activityInput{Cwd: "/" + strings.Repeat("d", 4095), ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"` + strings.Repeat("x", 5000) + `"}`)}
@@ -67,7 +67,7 @@ func TestApprovalOldRequestAndTamperedContextCannotApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := approvalCommand(context.Background(), s, API{}, "inspect", bytes.NewReader(framed(ApprovalFrame{V: 3, PairID: pair.PairID, RequestID: request.RequestID})))
-	if err == nil || err.Error() != "approval_context_upgrade_required" {
+	if err == nil || err.Error() != "invalid_request" {
 		t.Fatal("old incomplete operation accepted", err)
 	}
 	raw, err := approvalOperation(fixtureLocator(), Activity{Agent: "codex", Session: "session", Run: "run"}, activityInput{Cwd: "/work/one", ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"pwd"}`)}, request.RequestID, time.Now().Unix(), time.Now().Unix()+120)

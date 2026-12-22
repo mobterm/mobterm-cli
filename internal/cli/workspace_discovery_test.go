@@ -30,6 +30,14 @@ func TestWorkspaceCapabilitiesNoInitialization(t *testing.T) {
 	if backends, ok := v["execution_backends"].([]any); !ok || (len(backends) > 1 || len(backends) == 1 && backends[0] != quickNativeBackend) {
 		t.Fatal("unexpected execution backend")
 	}
+	if len(v["execution_backends"].([]any)) == 1 {
+		if protocols, ok := v["quick_command_submit_protocols"].([]any); !ok || len(protocols) != 1 || protocols[0] != float64(2) {
+			t.Fatal("unexpected Quick Command submission protocols")
+		}
+	}
+	if _, advertised := v["quick_command_foreground_protocols"]; advertised {
+		t.Fatal("advertised removed foreground protocol")
+	}
 	if protocols, ok := v["quick_command_result_protocols"].([]any); !ok || len(protocols) != 1 || protocols[0] != float64(1) {
 		t.Fatal("missing read-only result protocol")
 	}

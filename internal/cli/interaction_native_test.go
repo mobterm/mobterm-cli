@@ -150,7 +150,7 @@ func TestClaudeInteractionHookMigration(t *testing.T) {
 		t.Fatal("uninstall ownership", err)
 	}
 }
-func TestCodexMCPApprovalAndOpenCodeLegacyScope(t *testing.T) {
+func TestCodexMCPApprovalAndOpenCodeInteractionOnly(t *testing.T) {
 	p := activityInput{Cwd: "/fixture", ToolName: "mcp__filesystem__read_file", ToolInput: json.RawMessage(`{"path":"/fixture/完整","nested":{"all":true}}`)}
 	if !approvalInputSupported("codex", p) {
 		t.Fatal("complete MCP rejected")
@@ -164,16 +164,9 @@ func TestCodexMCPApprovalAndOpenCodeLegacyScope(t *testing.T) {
 	if approvalInputSupported("codex", p) {
 		t.Fatal("ambiguous MCP input accepted")
 	}
-	raw, e := approvalOperation(fixtureLocator(), Activity{Agent: "opencode"}, activityInput{ToolName: "permission", ToolInput: json.RawMessage(`{"action":"bash","resources":["echo fixture"]}`)}, "id", 1, 121)
-	if e != nil {
-		t.Fatal(e)
-	}
-	var operation struct {
-		Allowed []string `json:"allowed_decisions"`
-	}
-	_ = json.Unmarshal(raw, &operation)
-	if len(operation.Allowed) != 1 || operation.Allowed[0] != "allow_once" {
-		t.Fatal("legacy batch deny lacks scope")
+	permission := activityInput{ToolName: "permission", ToolInput: json.RawMessage(`{"action":"bash","resources":["echo fixture"]}`)}
+	if !validOpenCodePermission(permission) || approvalInputSupported("opencode", permission) {
+		t.Fatal("OpenCode permission must use the native interaction")
 	}
 }
 

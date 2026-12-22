@@ -13,7 +13,7 @@ for that same Pair. Eligibility requires `notifications_enabled`, `enabled`,
 `inbox`, `quick_command_v3` and `quick_command_completed`. The receipt
 must match the original installation, Pair and both positive, JSON-safe
 QuickCommand generations. An explicit denial, retirement or
-different generation ends that intent. A compatible service advances the
+different generation ends that intent. The service advances the
 QC policy generation when the shared Pair gate reopens with QC enabled.
 A job captured before the mute cannot deliver under the reopened grant,
 including from an envelope frozen before the mute. Failed reads leave the original
@@ -65,5 +65,4 @@ dismissed event, and reports durable ownership in its event receipt. Accept a
 matching `event_id` and `outbox_handoff:true` in an accepted, sending or
 retryable state, including on a non-200 response. Terminal receipts settle
 the delivery. An interrupted request leaves the original outbox record for
-an eligible retry. Older Workers and older receiving Apps require keeping
-QuickCommand notifications off. Agent notifications retain their v1/v2 routes.
+an eligible retry. Agent activity uses v2. The notification test uses v1.

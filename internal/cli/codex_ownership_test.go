@@ -249,7 +249,7 @@ func TestClaudeSummaryBelongsToStoppedPrompt(t *testing.T) {
 
 func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 	for _, rich := range []bool{false, true} {
-		t.Run(map[bool]string{false: "legacy", true: "rich"}[rich], func(t *testing.T) {
+		t.Run(map[bool]string{false: "metadata", true: "retained-native-hook"}[rich], func(t *testing.T) {
 			claudeNotifyEnvironment(t)
 			executable := t.TempDir()
 			if err := os.WriteFile(filepath.Join(executable, "codex"), []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'codex-cli 0.171.0\\n'\n"), 0700); err != nil {
@@ -285,11 +285,10 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 					t.Error("invalid envelope")
 				}
 				events = append(events, e)
-				if e.V == 2 {
-					printJSON(w, map[string]any{"v": 2, "event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
-				} else {
-					printJSON(w, map[string]any{"event_id": e.EventID, "state": "apns_accepted"})
+				if e.V != 2 {
+					t.Error("unexpected envelope version")
 				}
+				printJSON(w, map[string]any{"v": 2, "event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
 			}))
 			defer server.Close()
 			pair.APIURL = server.URL
@@ -314,7 +313,7 @@ func TestCodexOwnershipThroughDurableNotification(t *testing.T) {
 			}
 			complete := func(thread, turn, summary string) error {
 				raw, _ := json.Marshal(map[string]string{"type": "agent-turn-complete", "thread-id": thread, "turn-id": turn, "last-assistant-message": summary, "tool_name": "request_user_input_async", "hook_event_name": "PostToolUse"})
-				_, err := notify(ctx, s, api, "codex", raw, "", false)
+				err := notify(ctx, s, api, "codex", raw)
 				return err
 			}
 			// Stale tool fields in a native completion must never grant root provenance.
@@ -442,9 +441,6 @@ func TestCodexConflictingCompletionIdentities(t *testing.T) {
 			raw[k] = v
 		}
 		b, _ := json.Marshal(raw)
-		if kind, _, _ := parseEvent(ctx, s, "codex", b); kind != "" {
-			t.Fatal("legacy accepted contradictory provenance", fields)
-		}
 		a, _, _ := parseActivity(ctx, s, "codex", b)
 		if a.State != "" || a.Reminder != "" {
 			t.Fatal("rich accepted contradictory provenance", fields)

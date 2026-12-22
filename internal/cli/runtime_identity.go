@@ -13,7 +13,7 @@ import (
 )
 
 // The machine identifier never leaves the local process. The fallback keeps
-// minimal systems without a machine ID usable, with the legacy rename limit.
+// minimal systems without a machine ID usable, until the next hostname change.
 var runtimeMachine = sync.OnceValue(func() string {
 	if id := localRuntimeMachineID(); id != "" {
 		return digest("mobterm.runtime.host.v1\n" + id)
@@ -41,28 +41,6 @@ func runtimeBinding(s Store, r runtimeRecord) (string, error) {
 }
 
 var errRuntimeOwnerChanged = errors.New("runtime_identity_changed")
-
-// Upgrade verified legacy records under the store lock. A pre-existing
-// mismatch is not proof that the old grants belong to this machine.
-func migrateRuntimeBinding(ctx context.Context, s Store, key string) (runtimeRecord, error) {
-	unlock, err := s.lock(ctx)
-	if err != nil {
-		return runtimeRecord{}, err
-	}
-	defer unlock()
-	r, err := readRuntimeRecord(s, key)
-	if err != nil || r.Binding != "" {
-		return r, err
-	}
-	r.Binding, err = runtimeBinding(s, r)
-	if err == nil {
-		if owner, e := runtimeOwner(s); e != nil || owner != r.Owner {
-			return r, errors.New("runtime_generation_changed")
-		}
-		err = saveRuntimeRecord(s, key, r)
-	}
-	return r, err
-}
 
 // A trusted local command or direct SSH request can inspect a stale private
 // record or persist an explicit stop. It cannot use the old connector, act

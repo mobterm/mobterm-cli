@@ -631,7 +631,7 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 		if p.Event == "form.created" {
 			spec, err = openCodeFormSpec(object["native_form"], p.SessionID)
 		} else if p.Event == "permission.asked" {
-			if !approvalInputSupported("opencode", p) {
+			if !validOpenCodePermission(p) {
 				return nil, nil
 			}
 			spec.Kind = "approval"
@@ -750,4 +750,29 @@ func interactionObserve(ctx context.Context, s Store, api API, source string, ra
 		return nil, err
 	}
 	return InteractionOutput{Value: output, RequestID: decision.RequestID}, nil
+}
+
+// Keep permission events on the interaction path. A deny additionally
+// requires a verified OpenCode server scope.
+func validOpenCodePermission(p activityInput) bool {
+	if p.ToolName != "permission" || len(p.ToolInput) == 0 || len(p.ToolInput) > 6144 {
+		return false
+	}
+	var input map[string]any
+	if interactionJSON(p.ToolInput, &input) != nil {
+		return false
+	}
+	if _, ok := input["action"].(string); !ok {
+		return false
+	}
+	resources, ok := input["resources"].([]any)
+	if !ok {
+		return false
+	}
+	for _, resource := range resources {
+		if _, ok := resource.(string); !ok {
+			return false
+		}
+	}
+	return true
 }

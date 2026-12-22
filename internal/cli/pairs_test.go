@@ -66,7 +66,7 @@ func TestPairReconciliationTrustAndLostClaim(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch scenario {
 				case "active":
-					printJSON(w, map[string]string{"status": "active", "installation_id": id})
+					printJSON(w, map[string]string{"status": "active", "installation_id": id, "pair_id": testPair(id, "").PairID})
 				case "revoked", "expired":
 					w.WriteHeader(410)
 					printJSON(w, map[string]string{"error": "pair_" + scenario})
@@ -130,7 +130,7 @@ func TestSetupLostReplyAndConfirmedExpiry(t *testing.T) {
 					printJSON(w, map[string]string{"error": "not_found"})
 					return
 				}
-				printJSON(w, map[string]string{"status": "active", "installation_id": id})
+				printJSON(w, map[string]string{"status": "active", "installation_id": id, "pair_id": testPair(id, "").PairID})
 			}))
 			defer server.Close()
 			p := testPair(id, server.URL)

@@ -150,12 +150,8 @@ func confirmedPairRetirement(p Pair, result map[string]any, err error) string {
 	return ""
 }
 
-func activePairResponse(p Pair, result map[string]any, claim bool) bool {
-	// Older claims returned only status. Readback always needs the installation.
-	id, hasID := result["pair_id"]
-	installation, hasInstallation := result["installation_id"]
-	return result["status"] == "active" && (!hasID || id == p.PairID) &&
-		(claim && !hasInstallation || installation == p.InstallationID)
+func activePairResponse(p Pair, result map[string]any) bool {
+	return result["status"] == "active" && result["pair_id"] == p.PairID && result["installation_id"] == p.InstallationID
 }
 
 // Pair-scoped reads can be the first place this installation learns that
@@ -186,42 +182,6 @@ func (a API) pairQuery(ctx context.Context, s Store, p Pair, method, path string
 	return result, err
 }
 
-func (a API) send(ctx context.Context, p Pair, e Envelope) (map[string]any, error) {
-	var v map[string]any
-	var err error
-	for attempt := 0; attempt < 2; attempt++ {
-		v, err = a.request(ctx, p, "POST", "/v1/pairs/"+p.PairID+"/events", e)
-		state, _ := v["state"].(string)
-		if v["event_id"] == e.EventID && (terminalDelivery(state) || v["outbox_handoff"] == true && (state == "accepted" || state == "sending" || state == "retryable_failed")) {
-			return v, nil
-		}
-		if err == nil {
-			return v, nil
-		}
-		var ae *APIError
-		if errors.As(err, &ae) && ae.Status != 429 && ae.Status < 500 {
-			return v, err
-		}
-		if ctx.Err() != nil {
-			return v, err
-		}
-		if attempt == 0 {
-			delay := 100 * time.Millisecond
-			if ae != nil && ae.RetryAfter > delay {
-				delay = ae.RetryAfter
-			}
-			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay+time.Second {
-				return v, err
-			}
-			select {
-			case <-ctx.Done():
-				return v, err
-			case <-time.After(delay):
-			}
-		}
-	}
-	return v, err
-}
 func setup(ctx context.Context, s Store, a API, in io.Reader) (map[string]any, error) {
 	var p SetupPacket
 	if err := readFrameContext(ctx, in, &p); err != nil {
@@ -260,7 +220,7 @@ func setup(ctx context.Context, s Store, a API, in io.Reader) (map[string]any, e
 			var queryErr error
 			v, queryErr = a.request(ctx, pair, "GET", "/v1/pairs/"+p.PairID, nil)
 			reason = confirmedPairRetirement(pair, v, queryErr)
-			if reason == "" && (queryErr != nil || !activePairResponse(pair, v, false)) {
+			if reason == "" && (queryErr != nil || !activePairResponse(pair, v)) {
 				return nil, pairingFailure("claim", "unknown", err)
 			}
 		}
@@ -270,7 +230,7 @@ func setup(ctx context.Context, s Store, a API, in io.Reader) (map[string]any, e
 			}
 			return nil, pairingFailure("claim", "unknown", err)
 		}
-	} else if !activePairResponse(pair, v, true) {
+	} else if !activePairResponse(pair, v) {
 		return nil, pairingFailure("claim", "pair_status_failed", errors.New("API has not activated pair"))
 	}
 	if err = s.transitionPair(ctx, pair, "active"); err != nil {

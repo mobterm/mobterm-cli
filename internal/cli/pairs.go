@@ -71,7 +71,7 @@ func reconcilePairs(ctx context.Context, s Store, a API, id string) (map[string]
 		if reason := confirmedPairRetirement(p, remote, e); reason != "" {
 			state = reason
 			e = s.retirePairIfCurrent(ctx, pid, state, false, &p)
-		} else if e == nil && activePairResponse(p, remote, false) {
+		} else if e == nil && activePairResponse(p, remote) {
 			e = s.transitionPair(ctx, p, "active")
 		} else if e == nil && state == "pending" {
 			state = p.Status

@@ -56,38 +56,37 @@ type InteractionOutput struct {
 	RequestID string
 }
 type InteractionRecord struct {
-	Workspace            *workspacePrompt        `json:"workspace,omitempty"`
-	CodexReadOnlyDigest  string                  `json:"codex_read_only_digest,omitempty"`
-	CodexRuntime         *codexRuntimeSource     `json:"codex_runtime,omitempty"`
-	RuntimeSource        *runtimeDecisionSource  `json:"runtime_source,omitempty"`
-	LegacyApproval       *openCodeLegacyApproval `json:"legacy_approval,omitempty"`
-	PermissionGroup      string                  `json:"permission_group,omitempty"`
-	LogicalSession       string                  `json:"logical_session,omitempty"`
-	ChildRunKey          string                  `json:"claude_child_run_key,omitempty"`
-	ExpectedNativeID     string                  `json:"expected_native_id,omitempty"`
-	ExpectedSession      string                  `json:"expected_session,omitempty"`
-	ExpectedAnswerDigest string                  `json:"expected_answer_digest,omitempty"`
-	UnavailableReason    string                  `json:"unavailable_reason,omitempty"`
-	V                    int                     `json:"v"`
-	RequestID            string                  `json:"request_id"`
-	Digest               string                  `json:"digest"`
-	Kind                 string                  `json:"kind"`
-	Agent                string                  `json:"agent"`
-	RequestJSON          string                  `json:"request_json,omitempty"`
-	Locator              Locator                 `json:"locator"`
-	NativeIdentity       string                  `json:"native_identity"`
-	PID                  int                     `json:"pid"`
-	Birth                string                  `json:"birth"`
-	ParentPID            int                     `json:"parent_pid"`
-	ParentBirth          string                  `json:"parent_birth"`
-	ExpiresAt            int64                   `json:"expires_at"`
-	CreatedAt            int64                   `json:"created_at"`
-	Revision             int64                   `json:"request_revision"`
-	State                string                  `json:"state"`
-	Pairs                map[string]int64        `json:"pairs"`
-	Frame                *InteractionFrame       `json:"frame,omitempty"`
-	OwnerToken           string                  `json:"owner_token"`
-	Evidence             string                  `json:"evidence,omitempty"`
+	Workspace            *workspacePrompt       `json:"workspace,omitempty"`
+	CodexReadOnlyDigest  string                 `json:"codex_read_only_digest,omitempty"`
+	CodexRuntime         *codexRuntimeSource    `json:"codex_runtime,omitempty"`
+	RuntimeSource        *runtimeDecisionSource `json:"runtime_source,omitempty"`
+	PermissionGroup      string                 `json:"permission_group,omitempty"`
+	LogicalSession       string                 `json:"logical_session,omitempty"`
+	ChildRunKey          string                 `json:"claude_child_run_key,omitempty"`
+	ExpectedNativeID     string                 `json:"expected_native_id,omitempty"`
+	ExpectedSession      string                 `json:"expected_session,omitempty"`
+	ExpectedAnswerDigest string                 `json:"expected_answer_digest,omitempty"`
+	UnavailableReason    string                 `json:"unavailable_reason,omitempty"`
+	V                    int                    `json:"v"`
+	RequestID            string                 `json:"request_id"`
+	Digest               string                 `json:"digest"`
+	Kind                 string                 `json:"kind"`
+	Agent                string                 `json:"agent"`
+	RequestJSON          string                 `json:"request_json,omitempty"`
+	Locator              Locator                `json:"locator"`
+	NativeIdentity       string                 `json:"native_identity"`
+	PID                  int                    `json:"pid"`
+	Birth                string                 `json:"birth"`
+	ParentPID            int                    `json:"parent_pid"`
+	ParentBirth          string                 `json:"parent_birth"`
+	ExpiresAt            int64                  `json:"expires_at"`
+	CreatedAt            int64                  `json:"created_at"`
+	Revision             int64                  `json:"request_revision"`
+	State                string                 `json:"state"`
+	Pairs                map[string]int64       `json:"pairs"`
+	Frame                *InteractionFrame      `json:"frame,omitempty"`
+	OwnerToken           string                 `json:"owner_token"`
+	Evidence             string                 `json:"evidence,omitempty"`
 }
 type InteractionCapabilities struct {
 	V                    int                        `json:"v"`
@@ -354,9 +353,6 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if command == "receipt" {
 		return interactionReceipt(ctx, s, in)
 	}
-	if command == "authorize-approval" {
-		return interactionAuthorizeApproval(ctx, s, api, in)
-	}
 	if command == "authorize" {
 		return interactionAuthorize(ctx, s, api, in)
 	}
@@ -431,7 +427,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 				}
 				return interactionResult(r, f.PairID, false), nil
 			}
-			if r.Frame.DecisionID == f.DecisionID || command != "release" || r.State != "decision_recorded" || r.LegacyApproval != nil {
+			if r.Frame.DecisionID == f.DecisionID || command != "release" || r.State != "decision_recorded" {
 				return nil, errors.New("interaction_conflict")
 			}
 		}
@@ -466,7 +462,7 @@ func interactionCommand(ctx context.Context, s Store, api API, command string, i
 	if mutation && r.Frame != nil && r.Frame.DecisionID == f.DecisionID {
 		return nil, errors.New("interaction_conflict")
 	}
-	if r.State != "pending" && !(command == "release" && r.State == "decision_recorded" && r.LegacyApproval == nil) {
+	if r.State != "pending" && !(command == "release" && r.State == "decision_recorded") {
 		return nil, errors.New("interaction_conflict")
 	}
 	if time.Now().Unix() >= r.ExpiresAt || !interactionAlive(r) {
@@ -603,6 +599,35 @@ func nativeInteractionIdentity(a Activity, id string, l Locator, owner string) s
 	return digest(string(identity))
 }
 
+func interactionDispatchEligible(ctx context.Context, s Store, api API, p Pair, r InteractionRecord) error {
+	if r.Workspace != nil && r.Workspace.Claim != "" {
+		if r.Frame == nil || r.Frame.PairID != p.PairID {
+			return errors.New("authorization_changed")
+		}
+		return r.Workspace.authorize(ctx, s, api, p)
+	}
+	return interactionEligible(ctx, s, api, p, r, r.Pairs[p.PairID])
+}
+
+func (r InteractionRecord) locallyAllowed(s Store, m InteractionPolicy, id string) bool {
+	if r.Workspace != nil && r.Workspace.Claim != "" {
+		return r.Frame != nil && r.Frame.PairID == id && r.Workspace.eligible(s, id)
+	}
+	return r.Pairs[id] > 0 && m[id][r.Agent][r.Kind] > 0 && accessGenerationCurrent(s, id, r.Pairs[id])
+}
+
+func (r InteractionRecord) hasLocalParticipant(s Store, m InteractionPolicy) bool {
+	if r.Workspace.active(s) {
+		return true
+	}
+	for id := range r.Pairs {
+		if r.locallyAllowed(s, m, id) {
+			return true
+		}
+	}
+	return false
+}
+
 func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a Activity, spec InteractionSpec) (*InteractionDecision, error) {
 	if !interactionKind(spec.Kind) || !interactionAgent(a.Agent) || interactionSchema(spec.Fields) != nil {
 		return nil, errors.New("unsupported_interaction_schema")
@@ -622,15 +647,6 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 	enabled := workspace != nil
 	for _, agents := range configured {
 		enabled = enabled || agents[a.Agent][spec.Kind] > 0
-	}
-	if !enabled && a.Agent == "opencode" && spec.Kind == "approval" {
-		legacy, err := localApprovals(s, "")
-		if err != nil && len(legacy) == 0 {
-			return nil, err
-		}
-		for _, agents := range legacy {
-			enabled = enabled || agents["opencode"] > 0
-		}
 	}
 	if !enabled {
 		if a.CodexRuntime != nil {
@@ -750,12 +766,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 			r.Pairs[id] = c.PolicyGeneration
 		}
 	}
-	if !unbound {
-		if e := r.addLegacyApprovalAudience(ctx, s, api, spec, pairs); e != nil {
-			return nil, e
-		}
-	}
-	if len(r.Pairs) == 0 && r.LegacyApproval == nil && !r.Workspace.active(s) {
+	if len(r.Pairs) == 0 && !r.Workspace.active(s) {
 		if a.CodexRuntime != nil {
 			return nil, interactionUnavailable(ctx, s, api, l, a, spec, "interaction_disabled")
 		}
@@ -1136,7 +1147,7 @@ func interactionUnavailable(ctx context.Context, s Store, api API, l Locator, a 
 // A waiter, its reminder intent and the current source share one writer lock.
 // A delayed network sender only flushes the durable event and cannot advance the head.
 func registerInteractionWaitLocked(s Store, r InteractionRecord, a Activity) (bool, error) {
-	a.workspaceOnly = r.Workspace != nil && len(r.Pairs) == 0 && r.LegacyApproval == nil
+	a.workspaceOnly = r.Workspace != nil && len(r.Pairs) == 0
 	if r.CodexRuntime != nil {
 		// A detached worker can outlive removal or replacement of this store.
 		id, err := s.existingInstallation()
@@ -1414,49 +1425,6 @@ func interactionAuthorize(ctx context.Context, s Store, api API, in io.Reader) (
 
 // Legacy OpenCode allow-once also performs the final native-side policy check.
 // Its original held parent is the authority; this never reclaims consumed state.
-func interactionAuthorizeApproval(ctx context.Context, s Store, api API, in io.Reader) (any, error) {
-	var f struct {
-		V         int    `json:"v"`
-		RequestID string `json:"request_id"`
-		Digest    string `json:"digest"`
-	}
-	if e := readInteractionFrame(ctx, in, &f); e != nil {
-		return nil, e
-	}
-	r, e := approvalRead(s, f.RequestID)
-	if e != nil {
-		return nil, e
-	}
-	birth, e := processIdentity(os.Getppid())
-	if e != nil || f.V != 1 || r.Agent != "opencode" || r.ParentPID != os.Getppid() || r.ParentBirth != birth || r.Digest != f.Digest {
-		return nil, errors.New("interaction_owner_mismatch")
-	}
-	allowed := r.State == "consumed" && r.Action == "allow_once" && time.Now().Unix() < r.ExpiresAt
-	if allowed {
-		pairs, err := s.pairs()
-		if err != nil {
-			return nil, err
-		}
-		p, ok := pairs[r.DecidingPair]
-		if !ok {
-			allowed = false
-		} else {
-			check, cancel := context.WithTimeout(ctx, 2*time.Second)
-			e = approvalEligible(check, s, api, p, r, r.Pairs[r.DecidingPair])
-			if e == nil {
-				e = approvalTarget(check, s, r.Locator)
-			}
-			cancel()
-			allowed = e == nil
-		}
-	}
-	if allowed {
-		policy, e := localApprovals(s, r.DecidingPair)
-		allowed = e == nil && policy[r.DecidingPair][r.Agent] > 0 && accessGenerationCurrent(s, r.DecidingPair, r.Pairs[r.DecidingPair]) && time.Now().Unix() < r.ExpiresAt && nativeRequestCurrent(s, r.Agent, r.Session, r.RequestID, r.Locator, r.LogicalSession)
-	}
-	return map[string]any{"v": 1, "allowed": allowed}, nil
-}
-
 func interactionCurrentPair(s Store, expected Pair) bool {
 	pairs, e := s.pairs()
 	if e != nil {

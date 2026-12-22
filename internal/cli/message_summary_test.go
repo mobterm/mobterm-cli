@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,101 +36,110 @@ func summaryPlaintext(t *testing.T, p Pair, e Envelope) map[string]any {
 }
 
 func TestMessageSummaryNativeNegotiationAndRetry(t *testing.T) {
-	for _, v := range []int{1, 2} {
-		t.Run(fmt.Sprint(v), func(t *testing.T) {
-			claudeNotifyEnvironment(t)
-			ctx := context.Background()
-			s := testStore(t)
-			id, _ := s.installation()
-			pair := testPair(id, "")
-			var mu sync.Mutex
-			var posted []Envelope
-			fail := true
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "capabilities") {
-					if v == 1 {
-						w.WriteHeader(404)
-						printJSON(w, map[string]any{"error": "not_found"})
-					} else {
-						printJSON(w, activityCaps(pair))
-					}
-					return
-				}
-				if r.Method == "GET" {
-					w.WriteHeader(404)
-					printJSON(w, map[string]any{"error": "not_found"})
-					return
-				}
-				var e Envelope
-				if json.NewDecoder(r.Body).Decode(&e) != nil {
-					t.Error("bad envelope")
-				}
-				mu.Lock()
-				posted = append(posted, e)
-				failed := fail
-				mu.Unlock()
-				if failed {
-					w.WriteHeader(503)
-					printJSON(w, map[string]any{"error": "try_later"})
-					return
-				}
-				printJSON(w, map[string]any{"event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
-			}))
-			defer server.Close()
-			pair.APIURL = server.URL
-			if err := s.savePair(ctx, pair); err != nil {
-				t.Fatal(err)
-			}
-			input := func(run, summary string) []byte {
-				raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "1.5.1", "event": "agent_settled", "session_id": "session", "run_id": run, "event_id": run, "instance_id": "instance", "aborted": false, "summary": summary, "completion_body_base64": base64.StdEncoding.EncodeToString([]byte(summary + "\n\n  🐱"))})
-				return raw
-			}
-			api := API{server.Client()}
-			// Exercise the native observer and explicit dispatch with its network
-			// command budget. The notify wrapper has a separate short Hook deadline;
-			// it promises durable reception, not HTTP completion in that interval.
-			if _, err := observe(ctx, s, api, "pi", input("first", "本次回复摘要")); err == nil {
-				t.Fatal("network failure hidden")
+	claudeNotifyEnvironment(t)
+	ctx := context.Background()
+	s := testStore(t)
+	id, _ := s.installation()
+	pair := testPair(id, "")
+	var mu sync.Mutex
+	var posted []Envelope
+	fail, missingCaps := true, true
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "capabilities") {
+			mu.Lock()
+			missing := missingCaps
+			mu.Unlock()
+			if missing {
+				w.WriteHeader(404)
+				printJSON(w, map[string]any{"error": "not_found"})
 			} else {
-				var failure *APIError
-				if !errors.As(err, &failure) || failure.Status != 503 {
-					t.Fatalf("expected simulated HTTP failure, got %v", err)
-				}
+				printJSON(w, activityCaps(pair))
 			}
-			records, err := outboxRecords(ctx, s, "", false)
-			if err != nil || len(records) != 1 {
-				t.Fatal("missing durable delivery", err)
-			}
-			first := *records[0].Envelope
-			if first.V != v || summaryPlaintext(t, pair, first)["summary"] != "本次回复摘要" {
-				t.Fatal("negotiation lost message")
-			}
-			mu.Lock()
-			fail = false
-			mu.Unlock()
-			if _, err = updateDelivery(ctx, s, pair.PairID, first.EventID, func(d *delivery) error { d.Next = time.Now().Unix() - 1; return nil }); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = observe(ctx, Store{s.Dir}, api, "pi", input("first", "重复回调不能替换")); err != nil {
-				t.Fatal(err)
-			}
-			mu.Lock()
-			copies := append([]Envelope(nil), posted...)
-			mu.Unlock()
-			if len(copies) != 2 || copies[0] != copies[1] {
-				t.Fatal("recovery changed ciphertext or double-sent", len(copies))
-			}
-			checkTestBody(t, Store{s.Dir}, pair, first, "本次回复摘要\n\n  🐱")
-			if _, err = observe(ctx, s, api, "pi", input("second", "")); err != nil {
-				t.Fatal(err)
-			}
-			mu.Lock()
-			last := posted[len(posted)-1]
-			mu.Unlock()
-			if last.EventID == first.EventID || summaryPlaintext(t, pair, last)["summary"] != nil {
-				t.Fatal("new round reused old summary or identity")
-			}
-		})
+			return
+		}
+		if r.Method == "GET" {
+			w.WriteHeader(404)
+			printJSON(w, map[string]any{"error": "not_found"})
+			return
+		}
+		var e Envelope
+		if json.NewDecoder(r.Body).Decode(&e) != nil {
+			t.Error("bad envelope")
+		}
+		mu.Lock()
+		posted = append(posted, e)
+		failed := fail
+		mu.Unlock()
+		if failed {
+			w.WriteHeader(503)
+			printJSON(w, map[string]any{"error": "try_later"})
+			return
+		}
+		printJSON(w, map[string]any{"event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
+	}))
+	defer server.Close()
+	pair.APIURL = server.URL
+	if err := s.savePair(ctx, pair); err != nil {
+		t.Fatal(err)
+	}
+	input := func(run, summary string) []byte {
+		raw, _ := json.Marshal(map[string]any{"adapter_revision": 2, "runtime_version": "1.5.1", "event": "agent_settled", "session_id": "session", "run_id": run, "event_id": run, "instance_id": "instance", "aborted": false, "summary": summary, "completion_body_base64": base64.StdEncoding.EncodeToString([]byte(summary + "\n\n  🐱"))})
+		return raw
+	}
+	api := API{server.Client()}
+	if _, err := observe(ctx, s, api, "pi", input("first", "本次回复摘要")); err == nil {
+		t.Fatal("missing v2 capabilities accepted")
+	}
+	mu.Lock()
+	posts := len(posted)
+	missingCaps = false
+	mu.Unlock()
+	if posts != 0 {
+		t.Fatal("v2 intent posted without capabilities")
+	}
+	// Exercise the native observer and explicit dispatch with its network
+	// command budget. The notify wrapper has a separate short Hook deadline;
+	// it promises durable reception, not HTTP completion in that interval.
+	if _, err := observe(ctx, s, api, "pi", input("first", "本次回复摘要")); err == nil {
+		t.Fatal("network failure hidden")
+	} else {
+		var failure *APIError
+		if !errors.As(err, &failure) || failure.Status != 503 {
+			t.Fatalf("expected simulated HTTP failure, got %v", err)
+		}
+	}
+	records, err := outboxRecords(ctx, s, "", false)
+	if err != nil || len(records) != 1 {
+		t.Fatal("missing durable delivery", err)
+	}
+	first := *records[0].Envelope
+	if first.V != 2 || summaryPlaintext(t, pair, first)["summary"] != "本次回复摘要" {
+		t.Fatal("negotiation lost message")
+	}
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	if _, err = updateDelivery(ctx, s, pair.PairID, first.EventID, func(d *delivery) error { d.Next = time.Now().Unix() - 1; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = observe(ctx, Store{s.Dir}, api, "pi", input("first", "重复回调不能替换")); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	copies := append([]Envelope(nil), posted...)
+	mu.Unlock()
+	if len(copies) != 2 || copies[0] != copies[1] {
+		t.Fatal("recovery changed ciphertext or double-sent", len(copies))
+	}
+	checkTestBody(t, Store{s.Dir}, pair, first, "本次回复摘要\n\n  🐱")
+	if _, err = observe(ctx, s, api, "pi", input("second", "")); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	last := posted[len(posted)-1]
+	mu.Unlock()
+	if last.EventID == first.EventID || summaryPlaintext(t, pair, last)["summary"] != nil {
+		t.Fatal("new round reused old summary or identity")
 	}
 }
 
@@ -231,7 +239,7 @@ func TestMessageSummaryBudgetRetainsCoreIdentity(t *testing.T) {
 	if len(raw) > maxCiphertext || notificationPayloadSize(sealed) > 4096 {
 		t.Fatal("v1 budget exceeded")
 	}
-	opened, err := authenticateEnvelope(key, sealed)
+	opened, err := openEnvelope(key, sealed, time.Unix(sealed.ExpiresAt-1, 0))
 	if err != nil || opened != l {
 		t.Fatal("identity damaged", err)
 	}

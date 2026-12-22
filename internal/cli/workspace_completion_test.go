@@ -59,7 +59,7 @@ func (f *workspaceFixture) interceptNotices(t *testing.T) *workspaceNoticeAPI {
 			if status == 503 {
 				value = map[string]any{"error": "unavailable"}
 			}
-			if status == 422 {
+			if status == 410 {
 				value = map[string]any{"event_id": e.EventID, "state": "permanent_failed", "error": "event_dismissed"}
 			}
 		default:
@@ -198,7 +198,7 @@ func TestAgentWorkspaceCompletionRechecksBeforeOutboxRetry(t *testing.T) {
 			case "grant-lost":
 				f.denied.Store(true)
 			case "dismissed":
-				api.eventStatus = 422
+				api.eventStatus = 410
 			}
 			if _, err := updateDelivery(f.ctx, f.srv.store, e.PairID, e.EventID, func(d *delivery) error {
 				d.Next = 0
@@ -234,7 +234,7 @@ func TestAgentWorkspaceCompletionRechecksBeforeOutboxRetry(t *testing.T) {
 }
 
 func TestAgentWorkspaceExternalSessionMute(t *testing.T) {
-	for _, phase := range []string{"admission", "sealed", "legacy-sealed"} {
+	for _, phase := range []string{"admission", "sealed", "capabilities-unavailable"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newWorkspaceFixture(t)
 			id := newRuntimeUUID()
@@ -253,13 +253,25 @@ func TestAgentWorkspaceExternalSessionMute(t *testing.T) {
 			} else {
 				api.eventStatus = 503
 			}
-			if phase == "legacy-sealed" {
+			if phase == "capabilities-unavailable" {
 				api.capabilityStatus = 404
 			}
 			err := publishActivity(f.ctx, f.srv.store, f.api, l, a)
 			if phase == "admission" {
 				if err != nil || len(api.posts) != 0 || api.queries != 0 {
 					t.Fatal("admitted a muted event", err)
+				}
+				return
+			}
+			if phase == "capabilities-unavailable" {
+				if err == nil || len(api.posts) != 0 {
+					t.Fatal("sent without v2 capabilities", err)
+				}
+				f.muteSession(t, list.Sessions[0])
+				api.capabilityStatus, api.eventStatus = 200, 200
+				recoverAgentNotifications(f.ctx, f.srv.store, f.srv.runtime, f.api)
+				if len(api.posts) != 0 {
+					t.Fatal("sent a muted hook after capabilities recovered")
 				}
 				return
 			}

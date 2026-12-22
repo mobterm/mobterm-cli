@@ -108,30 +108,23 @@ func readInstallProvenance(bin string) (installProvenance, error) {
 	return p, nil
 }
 
-func installScopes(meta string) ([]string, error) {
-	var dirs []string
-	err := readInstallJSON(filepath.Join(meta, "scopes.json"), 32<<10, &dirs)
-	if errors.Is(err, os.ErrNotExist) {
-		return []string{}, nil
-	}
-	if err != nil || len(dirs) > 32 {
-		return nil, errors.New("scope_index_unverified")
-	}
-	for _, dir := range dirs {
-		if !safeUninstallPath(dir) {
-			return nil, errors.New("scope_index_unverified")
-		}
-	}
-	return dirs, nil
-}
-
 func safeUninstallPath(path string) bool {
 	return len(path) <= 1024 && filepath.IsAbs(path) && path == filepath.Clean(path) && !strings.ContainsAny(path, "\x00\r\n") && path != "/"
 }
 
-// The path-only list from older versions cannot establish ownership of the
-// directory currently at that address. Keep it readable without upgrading
-// its authority just because a new executable was invoked there.
+const scopeOwnerFile = "scopes-v2.json"
+
+// A path-only index cannot establish ownership or prove an installation
+// is exclusive. Refuse it without opening it, even beside a current index.
+func scopeOwnerPath(meta string) (string, error) {
+	if _, err := os.Lstat(filepath.Join(meta, "scopes.json")); err == nil {
+		return "", errors.New("scope_ownership_unverified")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("scope_index_unverified")
+	}
+	return filepath.Join(meta, scopeOwnerFile), nil
+}
+
 type installScopeOwner struct {
 	Directory    string `json:"directory_id"`
 	Installation string `json:"installation_id"`
@@ -139,8 +132,12 @@ type installScopeOwner struct {
 }
 
 func readScopeOwners(meta string) (map[string]installScopeOwner, error) {
+	path, err := scopeOwnerPath(meta)
+	if err != nil {
+		return nil, err
+	}
 	owners := map[string]installScopeOwner{}
-	err := readInstallJSON(filepath.Join(meta, "scopes-v2.json"), 64<<10, &owners)
+	err = readInstallJSON(path, 64<<10, &owners)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]installScopeOwner{}, nil
 	}
@@ -209,17 +206,8 @@ func registerInstallScope(ctx context.Context, meta string, s Store) error {
 			prior.InstallGeneration == image.Generation || !slices.Contains(prior.Installations, owner.Installation) || !slices.Contains(prior.Configs, s.Dir) {
 			return errors.New("scope_identity_changed")
 		}
-	} else {
-		old, err := installScopes(meta)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(old, s.Dir) {
-			return nil
-		}
-		if len(owners) >= 32 || !safeUninstallPath(s.Dir) {
-			return errors.New("scope_index_capacity")
-		}
+	} else if len(owners) >= 32 || !safeUninstallPath(s.Dir) {
+		return errors.New("scope_index_capacity")
 	}
 	id, err := s.installation()
 	if err != nil {
@@ -234,7 +222,7 @@ func registerInstallScope(ctx context.Context, meta string, s Store) error {
 		return errors.New("scope_identity_changed")
 	}
 	owners[s.Dir] = owner
-	return (Store{meta}).writeJSON("scopes-v2.json", owners)
+	return (Store{meta}).writeJSON(scopeOwnerFile, owners)
 }
 
 type maintenanceFence struct {
@@ -294,7 +282,7 @@ func uninstallAdmissionRequired(args []string) bool {
 	case "doctor":
 		return slices.Contains(args, "--fix")
 	case "job":
-		return len(args) > 1 && (args[1] == "submit" || args[1] == "foreground")
+		return len(args) > 1 && args[1] == "submit"
 	case "daemon":
 		return len(args) > 1 && !slices.Contains([]string{"status", "stop", "revoke", "serve", "supervised", "disable-supervision", "install-update", "install-system-update"}, args[1])
 	case "access":

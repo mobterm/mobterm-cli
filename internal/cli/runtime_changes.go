@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -17,14 +16,6 @@ const (
 	runtimeWatchLease = 90 * time.Second
 )
 
-func runtimeEventsAccepted(r *http.Response) bool {
-	return r != nil && r.StatusCode == http.StatusSwitchingProtocols && slices.Equal(r.Header.Values("X-Mobterm-Events"), []string{"2"})
-}
-
-func runtimeHostWatchAccepted(r *http.Response) bool {
-	return runtimeEventsAccepted(r) && slices.Equal(r.Header.Values("X-Mobterm-Runtime-Watch"), []string{"1"})
-}
-
 // The only public shape. A hint has no authority, payload or object identity.
 type runtimeChange struct {
 	V          int    `json:"v"`
@@ -36,10 +27,7 @@ type runtimeChange struct {
 
 type runtimeWatchContextKey struct{}
 
-type runtimeWatchSink struct {
-	in   chan<- runtimeWatch
-	host bool
-}
+type runtimeWatchSink chan<- runtimeWatch
 
 type runtimeWatchID struct {
 	pair, topic, capability, agent string
@@ -68,7 +56,7 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	switch {
 	case q.agentWorkspace != nil && q.Operation == "inspect" && g.watchDigest != "":
 		w.topic, w.digest = "sessions", g.watchDigest
-	case sink.host && q.Operation == "inspect" && g.watchDigest != "" &&
+	case q.Operation == "inspect" && g.watchDigest != "" &&
 		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):
 		w.topic, w.digest = "runtime", g.watchDigest
 	case q.workspace != nil && q.Operation == "read" && g.watchDigest != "":
@@ -100,7 +88,7 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	}
 	w.expires = time.Now().Add(runtimeWatchLease)
 	select {
-	case sink.in <- w:
+	case sink <- w:
 	default: // Optional hints must never hold up a receipt.
 	}
 }

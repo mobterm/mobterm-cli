@@ -292,11 +292,6 @@ func TestRemoteAccessFrozenNotificationRevalidatesBeforePOST(t *testing.T) {
 	if d.Interaction == nil || !d.InteractionChecked {
 		t.Fatal("frozen locally actionable hint missing")
 	}
-	// Simulate a queued record written by a pre-upgrade CLI.
-	d, err = updateDelivery(t.Context(), s, p.PairID, e.EventID, func(d *delivery) error { d.Interaction = nil; d.InteractionChecked = false; return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
 	res, _ := deliverAttempt(t.Context(), s, API{server.Client()}, d)
 	if res["state"] != "disabled" || posts != 0 || grants != 1 {
 		t.Fatalf("stale interaction posted: %v, posts %d, grants %d", res, posts, grants)

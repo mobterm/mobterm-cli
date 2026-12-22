@@ -150,11 +150,8 @@ func quickWorker(s Store, api API) error {
 	if err != nil || len(raw) > quickJobFrameLimit || interactionJSON(raw, &q) != nil || q.validate() != nil {
 		return errors.New("invalid_request")
 	}
-	check, end := context.WithTimeout(context.Background(), 2*time.Second)
-	notification := submissionNotification(check, s, api, q)
-	end()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	r, child, state, code := admitQuickJob(ctx, s, q, notification)
+	r, child, state, code := admitQuickJob(ctx, s, q)
 	cancel()
 	_ = json.NewEncoder(ready).Encode(quickJobReply{quickResultIdentity: q.quickResultIdentity, State: state, Error: code})
 	ready.Close()
@@ -202,7 +199,7 @@ func quickWorker(s Store, api API) error {
 			current.Delivery = "policy_unavailable"
 			if current.Notification != nil {
 				current.Delivery = "pending"
-			} else if current.SubmitProtocol == 2 && current.PairID == "" {
+			} else if current.PairID == "" {
 				current.Delivery = "not_requested"
 			}
 			err = current.save(s)
@@ -221,7 +218,7 @@ func quickWorker(s Store, api API) error {
 
 // Reserve the identity durably before starting the shell. The global lock
 // covers just the transaction and exec acknowledgement, never the execution.
-func admitQuickJob(ctx context.Context, s Store, q quickStart, notification *quickNotificationAuthority) (quickJobRecord, *quickChild, string, string) {
+func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, *quickChild, string, string) {
 	shell, shellErr := quickAccountShell(ctx)
 	birth, birthErr := processIdentity(os.Getpid())
 	command, _ := quickScript(q.CommandB64)
@@ -260,16 +257,16 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart, notification *qui
 	if now >= q.SubmitUntil || q.SubmitUntil > now+120 {
 		return r, nil, "not_started", "expired"
 	}
-	if q.SubmitProtocol != 2 || notification != nil {
+	// Completion pushes require the original submission grant. Losing a
+	// notification destination cannot prevent local execution.
+	var notification *quickNotificationAuthority
+	if q.NotificationAuthority != nil {
 		pairs, err := s.pairs()
-		p, ok := pairs[q.PairID]
-		if err != nil || !ok || p.Status != "active" || p.InstallationID != q.InstallationID || p.PairID != q.PairID {
-			if q.SubmitProtocol != 2 {
-				return r, nil, "not_started", "notification_unavailable"
-			}
-			notification = nil
-		} else if notification != nil && notification.Origin != strings.TrimSuffix(p.APIURL, "/") {
-			notification = nil
+		p := pairs[q.PairID]
+		binding := *q.NotificationAuthority
+		binding.Origin = strings.TrimSuffix(binding.Origin, "/")
+		if err == nil && p.Status == "active" && p.InstallationID == q.InstallationID && p.PairID == q.PairID && binding.Origin == strings.TrimSuffix(p.APIURL, "/") {
+			notification = &binding
 		}
 	}
 	if err := makeQuickJobRoom(s, q.InstallationID, now); err != nil {

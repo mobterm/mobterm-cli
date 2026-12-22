@@ -37,7 +37,7 @@ func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQu
 	}
 	c, err := runCapabilities(ctx, srv.store, api, p)
 	if err != nil || !c.Enabled || !c.States || !c.Inbox || !c.WorkspaceRequests || !c.Policy.NeedsInput ||
-		c.NotificationsEnabled == nil || !*c.NotificationsEnabled {
+		!c.NotificationsEnabled {
 		return
 	}
 	key, err := decode64(p.EncryptionKey, 32)

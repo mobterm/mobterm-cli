@@ -31,8 +31,7 @@ func (g requestGrants) hasParticipant(audience map[string]int64, winner, install
 	return false
 }
 
-// Caller owns Store.lock and has committed the legacy write. A shared
-// OpenCode permission can have two disjoint audiences for one native claim.
+// Caller holds Store.lock and has committed the per-scope write.
 func settleDisabledRequestsLocked(s Store, pair, agent, kind string) error {
 	var g requestGrants
 	var err error
@@ -42,13 +41,11 @@ func settleDisabledRequestsLocked(s Store, pair, agent, kind string) error {
 	if g.unified, err = readAccess(s); err != nil {
 		return err
 	}
-	shared := agent == "opencode" && (kind == "" || kind == "approval")
-	if kind == "" || shared {
+	if kind == "" {
 		if g.approvals, err = localApprovals(s, ""); err != nil {
 			return err
 		}
-	}
-	if kind != "" || shared {
+	} else {
 		if g.interactions, err = localInteractions(s, ""); err != nil {
 			return err
 		}
@@ -61,7 +58,7 @@ func settleDisabledRequestsLocked(s Store, pair, agent, kind string) error {
 		name := entry.Name()
 		if kind == "" && stringsHasApproval(name) {
 			err = g.releaseApproval(s, name, pair, agent)
-		} else if id, ok := interactionFileID(name); ok && (kind != "" || shared) {
+		} else if id, ok := interactionFileID(name); ok && kind != "" {
 			err = g.cancelInteraction(s, id, pair, agent, kind)
 		}
 		if err != nil {
@@ -97,19 +94,14 @@ func (g requestGrants) cancelInteraction(s Store, id, pair, agent, kind string) 
 	if r.Agent != agent || r.State != "pending" && r.State != "decision_recorded" {
 		return nil
 	}
-	legacy := r.LegacyApproval
-	if kind == "" {
-		if r.Kind != "approval" || legacy == nil || legacy.Pairs[pair] <= 0 {
-			return nil
-		}
-	} else if r.Kind != kind || r.Pairs[pair] <= 0 {
+	if r.Kind != kind || r.Pairs[pair] <= 0 {
 		return nil
 	}
 	winner := ""
 	if r.Frame != nil {
 		winner = r.Frame.PairID
 	}
-	if g.hasParticipant(r.Pairs, winner, r.installationID(), agent, r.Kind) || legacy != nil && g.hasParticipant(legacy.Pairs, winner, r.Locator.InstallationID, agent, "") {
+	if g.hasParticipant(r.Pairs, winner, r.installationID(), agent, r.Kind) {
 		return nil
 	}
 	r.State, r.RequestJSON = "native_cancelled", ""

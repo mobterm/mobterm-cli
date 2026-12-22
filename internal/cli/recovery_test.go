@@ -452,7 +452,7 @@ func TestExactRetirementFencesLateClaim(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
 		<-release
-		printJSON(w, map[string]any{"status": "active", "installation_id": installation})
+		printJSON(w, map[string]any{"status": "active", "installation_id": installation, "pair_id": testPair(installation, "").PairID})
 	}))
 	defer server.Close()
 	p := testPair(installation, server.URL)

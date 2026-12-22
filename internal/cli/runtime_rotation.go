@@ -31,7 +31,7 @@ func rotateConnector(ctx context.Context, s Store, key string, r *runtimeRecord,
 		return err == nil && decodeQuickResultObject(raw, &v) == nil && v.ID == r.ID && v.Generation == generation
 	}
 	if pending == nil {
-		// Do not create an unresolved local intent for an unavailable or legacy API.
+		// Verify the active credential before starting an automatic rotation.
 		if automatic && !check(r.Connector, r.CredentialGeneration) {
 			return errors.New("runtime_credential_unconfirmed")
 		}
@@ -92,12 +92,15 @@ func (e *runtimeReadFailure) Error() string { return e.code }
 
 // A proxy can answer an upgrade or a grant check with an HTML challenge.
 // Such a response grants nothing, but does not establish a relay rejection.
-func runtimeExplicitRefusal(body io.Reader) bool {
+func runtimeRefusalCode(body io.Reader) string {
 	var rejection struct {
 		Error string `json:"error"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(body, 1024))
-	return err == nil && json.Unmarshal(raw, &rejection) == nil && rejection.Error != ""
+	if err != nil || json.Unmarshal(raw, &rejection) != nil {
+		return ""
+	}
+	return rejection.Error
 }
 
 func runtimeCredentialRequest(ctx context.Context, client *http.Client, method, url, token string, body []byte) ([]byte, error) {
@@ -120,7 +123,7 @@ func runtimeCredentialRequest(ctx context.Context, client *http.Client, method, 
 	if resp.StatusCode != http.StatusOK {
 		if method == http.MethodGet {
 			status := resp.StatusCode
-			opaque := (status == http.StatusUnauthorized || status == http.StatusForbidden) && !runtimeExplicitRefusal(resp.Body)
+			opaque := (status == http.StatusUnauthorized || status == http.StatusForbidden) && runtimeRefusalCode(resp.Body) == ""
 			if opaque || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 {
 				return nil, &runtimeReadFailure{code: "runtime_credential_unconfirmed", opaqueAuth: opaque,
 					after: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
@@ -199,12 +202,6 @@ func renewRuntimeConnector(ctx context.Context, s Store, key string, started run
 		return errors.New("runtime_generation_changed")
 	}
 	if current.PendingRotation == nil {
-		if current.ConnectorIssuedAt <= 0 {
-			current.ConnectorIssuedAt = time.Now().Unix()
-			err = saveRuntimeRecord(s, key, current)
-			unlock()
-			return err
-		}
 		if time.Since(time.Unix(current.ConnectorIssuedAt, 0)) < connectorLifetime {
 			unlock()
 			return nil
@@ -262,14 +259,14 @@ func maintainRuntimeConnector(ctx context.Context, s Store, key string, started 
 				idle = false
 			}
 		}
-		if current.PendingRotation != nil || current.ConnectorIssuedAt <= 0 || idle {
+		if current.PendingRotation != nil || idle {
 			attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
 			err := renewRuntimeConnector(attempt, s, key, started, client)
 			cancel()
 			if err == nil {
 				if next, e := readRuntimeRecord(s, key); e == nil && next.Connector != current.Connector {
 					// Wake the control loop, which drains the old connector before dialing.
-					_, _ = runtimeIPC(s, key, next)
+					_, _ = runtimeIPC(next)
 				}
 				retry = 30 * time.Second
 				continue

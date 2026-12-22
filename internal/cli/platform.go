@@ -30,7 +30,6 @@ var targetData []byte
 
 type distributionTarget struct {
 	OS, Arch string
-	Legacy   bool
 }
 
 func (t distributionTarget) archive(version string) string {

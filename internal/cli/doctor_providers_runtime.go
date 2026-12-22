@@ -61,17 +61,15 @@ func doctorJobShell(ctx context.Context, offline bool) doctor.Result {
 	if offline {
 		// NSS and Directory Services can consult a network directory for this UID.
 		r := doctorFact("skipped", "offline", "configuration")
-		r.Features = []doctor.Feature{doctorFeature("job.foreground_backend", doctorHost, "unknown"), doctorFeature("job.worker_backend", doctorHost, "unknown")}
+		r.Features = []doctor.Feature{doctorFeature("job.worker_backend", doctorHost, "unknown")}
 		return r
 	}
 	r := doctorFact("pass", "job_backend_supported", "account")
 	shell, err := quickAccountShell(ctx)
-	r.Features = []doctor.Feature{doctorFeature("job.foreground_backend", doctorHost, "ready"), doctorFeature("job.worker_backend", doctorHost, "ready")}
+	r.Features = []doctor.Feature{doctorFeature("job.worker_backend", doctorHost, "ready")}
 	if err != nil {
 		r.Status, r.Reason = "warn", "job_backend_unsupported"
-		for i := range r.Features {
-			r.Features[i].Status = "unavailable"
-		}
+		r.Features[0].Status = "unavailable"
 		return r
 	}
 	r.Details = map[string]string{"shell": filepath.Base(shell), "backend": quickNativeBackend}
@@ -264,13 +262,8 @@ func doctorInteractions(ctx context.Context, s Store, p Pair, o doctorOptions) d
 
 func doctorOutbox(ctx context.Context, s Store, o doctorOptions, catalog doctorCatalog) (result doctor.Result) {
 	dir := filepath.Join(s.Dir, "outbox-v1")
-	_, legacyErr := os.Lstat(filepath.Join(s.Dir, "events.json"))
-	legacy := legacyErr == nil
 	if err := doctorDirectory(dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if legacy {
-				return doctorFact("warn", "legacy_outbox_present", "filesystem")
-			}
 			return doctorFact("skipped", "outbox_not_configured", "filesystem")
 		}
 		return doctorFact("fail", "outbox_directory_invalid", "filesystem")
@@ -316,12 +309,9 @@ func doctorOutbox(ctx context.Context, s Store, o doctorOptions, catalog doctorC
 		if err != nil || len(names) > 0 {
 			return doctorFact("fail", "outbox_index_missing", "filesystem")
 		}
-		if legacy {
-			return doctorFact("warn", "legacy_outbox_present", "filesystem")
-		}
 		return doctorFact("skipped", "outbox_empty", "filesystem")
 	}
-	if err != nil || idx.V != 1 || len(idx.Shards) > 256 || idx.Pairs == nil || idx.Shards == nil || idx.Legacy == nil || len(idx.Legacy) > 512 {
+	if err != nil || idx.V != 1 || len(idx.Shards) > 256 || idx.Pairs == nil || idx.Shards == nil {
 		return doctorFact("fail", "outbox_index_invalid", "filesystem")
 	}
 	c := idx.Total
@@ -335,9 +325,6 @@ func doctorOutbox(ctx context.Context, s Store, o doctorOptions, catalog doctorC
 	r.Counts = map[string]int{"records": c.Records, "pending": c.Pending, "handed_off": c.HandedOff, "terminated": c.Terminated}
 	if c.Pending > 0 {
 		r.Status, r.Reason = "warn", "outbox_pending"
-	}
-	if !idx.Migrated && legacy {
-		r.Status, r.Reason = "warn", "legacy_outbox_present"
 	}
 	if !o.Deep && idx.Total.Records > 128 {
 		if c.Records > 0 {
@@ -518,7 +505,7 @@ func doctorRuntime(ctx context.Context, s Store) doctor.Result {
 		if !errors.Is(e, syscall.EWOULDBLOCK) {
 			return doctorFact("unknown", "runtime_lock_unverified", "filesystem")
 		}
-		live, e := runtimeIPC(s, key, record)
+		live, e := runtimeIPC(record)
 		if e != nil || live == nil {
 			return doctorFact("unknown", "runtime_process_unverified", "local_process")
 		}

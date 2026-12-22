@@ -84,7 +84,7 @@ func TestDoctorJobWorkerStageIsHistoricalAndOfflineSkipsDirectoryLookup(t *testi
 		t.Fatal(shell)
 	}
 	for _, f := range r.Features {
-		if (f.ID == "job.foreground_backend" || f.ID == "job.worker_backend") && f.Status != "unknown" {
+		if f.ID == "job.foreground_backend" || (f.ID == "job.worker_backend" && f.Status != "unknown") {
 			t.Fatal(f)
 		}
 	}

@@ -36,8 +36,8 @@ entry matches the original Pair and operation. Successful receipts are unchanged
 A failed lookup before that match returns
 `unknown`, even when it includes a storage or availability error. Keep the
 original operation ID until its outcome is known or the user explicitly
-finishes checking. Older hosts can return `failed` for a lookup error.
-Treat a failed status without a matched claim or its session as unconfirmed.
+finishes checking. A failed status must include `claim_found:true` to
+resolve the operation. A session alone cannot establish that match.
 
 ## Reads
 

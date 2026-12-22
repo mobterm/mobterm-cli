@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -13,7 +12,9 @@ import (
 
 func TestSendDailyRetryAfterExitsWithinCommandBudget(t *testing.T) {
 	var calls atomic.Int32
-	e := Envelope{V: 1, EventID: "event_fixture00000000000", Nonce: "unchanged-nonce", Ciphertext: "unchanged-ciphertext"}
+	s := testStore(t)
+	id, _ := s.installation()
+	var e Envelope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var got Envelope
@@ -27,11 +28,19 @@ func TestSendDailyRetryAfterExitsWithinCommandBudget(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	p := testPair(id, server.URL)
+	if err := s.savePair(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	d, err := enqueueDelivery(ctx, s, p, "test", randomID(), Locator{V: 1, InstallationID: id, Backend: "test"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = *d.Envelope
 	started := time.Now()
-	_, err := (API{server.Client()}).send(ctx, testPair("install_fixture000000000000", server.URL), e)
-	var apiError *APIError
-	if !errors.As(err, &apiError) || apiError.RetryAfter != 24*time.Hour || apiError.Code != "notification_global_daily_limit" {
-		t.Fatal("daily response lost", err)
+	result, err := deliverOne(ctx, s, API{server.Client()}, d)
+	if err != nil || result["error"] != "retry_after_expiry" || result["state"] != "permanent_failed" {
+		t.Fatal("outbox retained a retry beyond expiry", result, err)
 	}
 	if calls.Load() != 1 {
 		t.Fatal("daily limit retried", calls.Load())

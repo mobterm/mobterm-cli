@@ -140,8 +140,7 @@ inputs on hosts that lack an expected-source precondition.
   changed original request, target set, server, route, user input or grant
   cancels the held decision. Other steps can continue independently. The
   native API receives one `decision: "reject"` and can also reject concurrent
-  arrivals within the same scope at execution time. Legacy approval v3
-  continues to offer only allow-once. See [request compatibility](interaction-v1.md#opencode-approval-request-contents).
+  arrivals within the same scope at execution time. All OpenCode permissions use the interaction wire. See [request compatibility](interaction-v1.md#opencode-approval-request-contents).
 - Pi adds its own tool_call gate only after explicit local and remote opt-in.
   The installed extension asks the CLI for effective local grants on each built-in
   bash/read/write/edit/grep/find/ls call. A migrated Pair uses its bound unified
@@ -230,7 +229,7 @@ These runs used no hosted model account, production relay, APNs or phone.
 
 The controlled Node harness exercises form false/zero/custom/multiselect values,
 precise question consumer receipts, lifecycle cancellation, Pi disabled/enabled
-and explicit local release, OpenCode legacy revocation and authoritative batch
+and explicit local release, OpenCode permission revocation and authoritative batch
 scope changes. It also reproduces the shared Go/Swift request/response digests,
 UTF-8 length-prefixed signature input and HKDF/HMAC proof from
 `testdata/interaction-v1.json`. These are E1 contracts, not a real model session.

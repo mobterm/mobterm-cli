@@ -218,16 +218,32 @@ func waitRuntimeReconnect(ctx context.Context, delay time.Duration, addrs func()
 	}
 }
 
+// A connector carries all four protocols on one authenticated stream.
+// Check the complete response before announcing presence or starting workers.
+var runtimeRelayProtocols = http.Header{
+	"X-Mobterm-Events":           {"2"},
+	"X-Mobterm-Runtime-Watch":    {"1"},
+	"X-Mobterm-Runtime-Snapshot": {"1"},
+	"X-Mobterm-Heartbeat":        {"1"},
+}
+
+func runtimeRelayAccepted(resp *http.Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		return false
+	}
+	for key, values := range runtimeRelayProtocols {
+		if !slices.Equal(resp.Header.Values(key), values) {
+			return false
+		}
+	}
+	return true
+}
+
 func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, r runtimeRecord, client *http.Client, seen map[string]int64, health *runtimeRelayHealth, api API) runtimeRelayRetry {
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
-	headers := http.Header{
-		"Authorization":           {"Bearer " + r.Connector},
-		"X-Mobterm-Events":        {"2"},
-		"X-Mobterm-Runtime-Watch": {"1"},
-		runtimeSnapshotHeader:     {"1"},
-		"X-Mobterm-Heartbeat":     {"1"},
-	}
+	headers := runtimeRelayProtocols.Clone()
+	headers.Set("Authorization", "Bearer "+r.Connector)
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
 	if err != nil {
@@ -237,7 +253,11 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			switch resp.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden:
 				retry.refusal = "authorization_required"
-				retry.opaqueAuth = !runtimeExplicitRefusal(resp.Body)
+				retry.opaqueAuth = runtimeRefusalCode(resp.Body) == ""
+			case http.StatusBadRequest:
+				if runtimeRefusalCode(resp.Body) == "unsupported_version" {
+					retry.refusal = "protocol_rejected"
+				}
 			case http.StatusUpgradeRequired:
 				retry.refusal = "protocol_rejected"
 			}
@@ -245,12 +265,15 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		}
 		return runtimeRelayRetry{}
 	}
+	defer c.CloseNow()
+	if !runtimeRelayAccepted(resp) {
+		return runtimeRelayRetry{refusal: "protocol_rejected"}
+	}
 	health.connected.Store(true)
 	select {
 	case health.deliveryWake <- struct{}{}:
 	default:
 	}
-	defer c.CloseNow()
 	c.SetReadLimit(runtimeBusinessLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -261,18 +284,11 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	}
 	rejectSlot := make(chan struct{}, 1)
 	defer func() { health.connected.Store(false); cancel(); workers.Wait() }()
-	if runtimeEventsAccepted(resp) {
-		watches := make(chan runtimeWatch, runtimeWatchLimit)
-		stream = context.WithValue(stream, runtimeWatchContextKey{}, runtimeWatchSink{in: watches, host: runtimeHostWatchAccepted(resp)})
-		workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })
-	}
-	if runtimeSnapshotAccepted(resp) {
-		workers.Go(func() { publishRuntimeSnapshots(stream, s, key, r, health.snapshotWake, c) })
-	}
-	var pong chan struct{}
-	if slices.Equal(resp.Header.Values("X-Mobterm-Heartbeat"), []string{"1"}) {
-		pong = make(chan struct{}, 1)
-	}
+	watches := make(chan runtimeWatch, runtimeWatchLimit)
+	stream = context.WithValue(stream, runtimeWatchContextKey{}, runtimeWatchSink(watches))
+	workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })
+	workers.Go(func() { publishRuntimeSnapshots(stream, s, key, r, health.snapshotWake, c) })
+	pong := make(chan struct{}, 1)
 	workers.Go(func() {
 		defer cancel()
 		runtimeKeepAlive(stream, c, pong)
@@ -292,8 +308,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		frames++
 		kind, raw, err := c.Read(stream)
 		if err != nil {
-			// A v1 policy close can also mean overload or an older relay's
-			// storage error. Neither 1008 nor 1011 withdraws local grants.
+			// A policy close can signal overload. It does not withdraw local grants.
 			if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
 				return runtimeRelayRetry{after: time.Minute}
 			}
@@ -302,7 +317,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		if kind != websocket.MessageText {
 			continue
 		}
-		if pong != nil && string(raw) == `{"type":"pong"}` {
+		if string(raw) == `{"type":"pong"}` {
 			select {
 			case pong <- struct{}{}:
 			default:
@@ -375,15 +390,11 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	return runtimeRelayRetry{}
 }
 
-// A negotiated text heartbeat lets the relay notice a lost connector even
+// A text heartbeat lets the relay notice a lost connector even
 // when its platform still answers protocol pings. Only the socket reader
 // consumes replies. A timeout cancels this stream and drains its workers.
 func runtimeKeepAlive(ctx context.Context, c *websocket.Conn, pong <-chan struct{}) {
-	interval, timeout := time.Minute, 5*time.Second
-	if pong != nil {
-		interval, timeout = 30*time.Second, 8*time.Second
-	}
-	tick := time.NewTicker(interval)
+	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
@@ -391,22 +402,18 @@ func runtimeKeepAlive(ctx context.Context, c *websocket.Conn, pong <-chan struct
 			return
 		case <-tick.C:
 		}
-		ping, done := context.WithTimeout(ctx, timeout)
-		var err error
-		if pong == nil {
-			err = c.Ping(ping)
-		} else {
-			// Discard a duplicate left over from the previous interval.
+		ping, done := context.WithTimeout(ctx, 8*time.Second)
+		// Discard a duplicate left over from the previous interval.
+		select {
+		case <-pong:
+		default:
+		}
+		err := c.Write(ping, websocket.MessageText, []byte(`{"type":"ping"}`))
+		if err == nil {
 			select {
 			case <-pong:
-			default:
-			}
-			if err = c.Write(ping, websocket.MessageText, []byte(`{"type":"ping"}`)); err == nil {
-				select {
-				case <-pong:
-				case <-ping.Done():
-					err = ping.Err()
-				}
+			case <-ping.Done():
+				err = ping.Err()
 			}
 		}
 		done()

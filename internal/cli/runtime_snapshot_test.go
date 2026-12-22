@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,17 +74,7 @@ func checkRuntimeSnapshotVector(t *testing.T, name, wantDomain string) {
 	}
 }
 
-func TestRuntimeSnapshotNegotiationAndRecipients(t *testing.T) {
-	for _, values := range [][]string{nil, {"1"}, {"1", "1"}, {"1, 2"}, {"2"}} {
-		r := &http.Response{Header: http.Header{runtimeSnapshotHeader: values}, StatusCode: 101}
-		if runtimeSnapshotAccepted(r) != slices.Equal(values, []string{"1"}) {
-			t.Fatal("snapshot negotiation", values)
-		}
-		r.StatusCode = 200
-		if runtimeSnapshotAccepted(r) {
-			t.Fatal("non-upgrade negotiation")
-		}
-	}
+func TestRuntimeSnapshotRecipients(t *testing.T) {
 	r := runtimeRecord{Grants: map[string]runtimeGrant{}}
 	for range 34 {
 		r.Grants[newRuntimeUUID()] = runtimeGrant{Confirmed: true, Generation: 1, KeyDigest: "set", Capabilities: []string{runtimeLifecycleCapability}}

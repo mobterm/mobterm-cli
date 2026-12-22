@@ -132,7 +132,7 @@ func TestRuntimeDeliverySlowRequestsAndGrantChanges(t *testing.T) {
 }
 
 func TestRuntimeDeliveryChecksGrantAfterNativeEligibility(t *testing.T) {
-	s, api, pairs, question := interactionTestSetupWithServer(t, false, true)
+	s, api, pairs, question := interactionTestSetupWithServer(t, true)
 	p := pairs[0]
 	fx := replyFixture{s: s, pairs: pairs, api: api}
 	businessRuntimeFixture(t, fx, []string{runtimeDeliveryCapability})

@@ -277,17 +277,16 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 			a.Occurrence = claudeCompletionOccurrence(p.SessionID, cycle)
 			break
 		}
-		kind, id, err := parseEvent(ctx, s, source, raw)
+		if source != "claude" || p.NotificationType != "permission_prompt" && p.NotificationType != "elicitation_dialog" {
+			return a, p, nil
+		}
+		key, err := claudeCycleKey(p.SessionID, p.TranscriptPath)
 		if err != nil {
 			return a, p, err
 		}
-		a.Reminder = kind
-		a.Occurrence = id
-		if kind == "turn_completed" {
-			a.State = "turn_completed"
-		} else if kind == "needs_input" {
-			a.State = "waiting_input"
-		}
+		// Each invocation is a distinct wait. Claude supplies no occurrence ID.
+		a.Reminder, a.State = "needs_input", "waiting_input"
+		a.Occurrence = digest("claude\x00" + key + "\x00input\x00" + randomID())
 	case "Stop":
 		if source != "claude" {
 			return a, p, nil
@@ -312,7 +311,7 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 		return a, p, nil
 	}
 	if source == "claude" && p.HookEventName == "UserPromptSubmit" {
-		if _, _, err := parseEvent(ctx, s, source, raw); err != nil {
+		if err := startClaudeCycle(ctx, s, p); err != nil {
 			return a, p, err
 		}
 	}

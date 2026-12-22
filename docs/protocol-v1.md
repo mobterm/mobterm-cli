@@ -7,9 +7,11 @@ and structured tmux/Herdr queries. [Ordinary replies](reply-v1.md) and
 carry these operations over the [encrypted Runtime](runtime-business-v1.md#capabilities-and-operations)
 under separate grants. Pair setup still uses trusted SSH.
 
-The optional negotiated [v2 contract](protocol-v2.md) adds run state, inbox/badge
-and native approval. This v1 envelope, AAD, target/setup frames and vectors remain
-unchanged; unknown peers receive only a meaningful supported v1 reminder.
+The CLI uses [v2](protocol-v2.md) for new Agent activity and reminders,
+[v3](notification-v3.md) for QuickCommand completion, and v1 for test
+notifications. Pending deliveries keep their original encrypted bytes.
+The v1 target, setup and Pair sender formats remain in use. Upgrade the App,
+CLI, installed Agent adapters and service together.
 
 This is the public, implementation-independent wire contract. The normative
 cross-language fixture is [protocol-v1.json](../testdata/protocol-v1.json).
@@ -100,17 +102,10 @@ identified by `version_role: "validation_reference"`; it is not a version gate.
 `actual_version` is bounded to 100 bytes (empty for failed/oversized probes), and
 `installed` retains its successful-probe meaning. These optional diagnostics do
 not change v1 installation/pair fields or their types. Installation-only status
-does not probe Agents. Consumers may ignore added fields; no App/API upgrade,
-data migration or credential/config format change is required. An older CLI still
-reads the same state and restores its old exact Agent gate on rollback.
-
-New sources also report `managed_hooks:true`, `adapter_revision:1`, and
-`validation_reference`. Management support is independent of `supported`:
-uninstall works without a supported runtime. Existing `hooks` values remain
-booleans describing disk ownership, never live activation. Hook receipts retain
-`v/agent/action/ok`; new-source successful install adds
-`activation:"restart_required"`. An old App can consume new-source v1 events
-without knowing the source. A new App facing an old CLI asks for a CLI update before new integration or native writes.
+does not probe Agents. OpenCode and Pi report `managed_hooks:true` and
+`adapter_revision:2`. Uninstall remains available without a supported Agent.
+The `hooks` booleans indicate disk ownership. A successful adapter install
+returns `activation:"restart_required"` with `v/agent/action/ok`.
 Existing ownership inspection, removal, history and decision recovery stay available. Public envelope fields, AAD,
 locator types, policies and token generations are unchanged.
 
@@ -163,8 +158,7 @@ installation identity or capabilities requires no Agent scans. Clients requiring
 this policy prompt for a CLI update when it is absent or unrecognized. Keep
 historical reads, configuration inspection, uninstall, release and receipt
 lookup available. Upgrade the CLI first for new installs, repairs and native
-writes. Older clients can ignore the additive field and consume the tightened
-`supported` and `minimum_version` as before.
+writes.
 
 Only a recognized policy, `ok`, `installed:true`, `supported:true` and the applicable integration
 capabilities permit configuration. OpenCode/Pi additionally require
@@ -184,20 +178,13 @@ record alone does not establish an installation. Once all managed components
 are gone, `configuration_state` returns to `not_configured`. Missing components
 alongside surviving ones yield `partial` and allow explicit installation.
 A live interrupted transaction still supplies its own recovery action.
-This uses the existing discovery v1 fields. Older CLIs can still report
-removed native groups as conflicts, so update the CLI to get this behavior.
-
 One Agent failure/timeout does not discard the other results. An overall command
 cancellation/deadline returns a nonzero generic error instead of a discovery
 snapshot. Callers must validate exit status, scope/version and required structure;
 missing fields or unknown enum values do not mean no Agent was found.
 
-An old CLI rejects this unknown flag. A new App must retain existing pairings and
-show discovery unavailable/failed, never automatically fall back to full status,
-setup or an install command. Explicit advanced diagnostics/maintenance may still
-use the original full status, but must not promote it into a discovery snapshot.
-An old App can ignore the added status fields on a new CLI. There is no migration,
-API change, release or remote upgrade implied by this source change.
+An unavailable discovery response leaves existing Pairs intact. Never use
+full status, setup or install as a substitute for a discovery snapshot.
 
 For Claude, complete configuration requires both the managed classic hooks and
 the matching reply Mod. An old, partial or missing component remains visible
@@ -224,8 +211,7 @@ On a version refusal the receipt can also include optional `actual_version` and
 
 `capabilities --json` advertises top-level `"hooks_reconcile": 1`.
 For version 1, compare `hooks_reconcile_path` to the verified executable path before writing.
-No version-1 declaration means leave migration to Agent management.
-Existing `status --agents-json` values are unchanged.
+Only a verified version-1 declaration permits automatic reconciliation.
 
 `hooks reconcile [--check] --json` returns at most 32 KiB. Version 1 includes
 `v`, `operation` (check or reconcile), `cli_version`, `cli_path`, `overall`,
@@ -371,7 +357,7 @@ own pair; installation/pair IDs alone grant no authority. Requests are at most
 
 | Request | Body / result |
 | --- | --- |
-| `POST /v1/pairs/{pair}/claim` | `{installation_id,claim_id}`; returns active pair |
+| `POST /v1/pairs/{pair}/claim` | `{installation_id,claim_id}`; returns the matching `pair_id`, `installation_id` and active status |
 | `GET /v1/pairs/{pair}` | `{pair_id,installation_id,status,policy,policy_generation,notifications_enabled,expires_at}` |
 | `POST /v1/pairs/{pair}/events` | encrypted envelope; `{event_id,state,retry_after?,error?}` |
 | `GET /v1/pairs/{pair}/events/{event}` | limited status of that pair's event |
@@ -394,19 +380,22 @@ routes below. Management requests use the same ID grammar and JSON conventions:
 | Request | Body / observable contract |
 | --- | --- |
 | `POST /v1/devices` | `{device_id}` with optional `apns_token` and `environment` supplied together. A matching owner retry keeps the existing token. |
-| `GET /v1/devices/{device}` | `{device_id,environment,token_generation,sendable,push_registered,attest_state}`. The last two fields may be absent on earlier services. |
+| `GET /v1/devices/{device}` | `{device_id,environment,token_generation,sendable,push_registered}`. |
 | `PUT /v1/devices/{device}/token` | `{apns_token,environment,token_generation}`. The expected generation advances on success, including a same-token registration. |
 | `DELETE /v1/devices/{device}` | No body; HTTP 200 JSON `{device_id,environment,status:"revoked"}`; permanently revokes this device and all its pairs; matching retries return the same terminal state |
 | `POST /v1/devices/{device}/pairs` | `{pair_id,installation_id,send_token_hash,policy}`; pending claim expires after 600 seconds; same binding/credential retry returns current state |
 | `DELETE /v1/devices/{device}/pairs/{pair}` | Device-authenticated exact cancellation; `{device_id,pair_id,status:"revoked"}`, including an admitted never-created Pair |
-| `DELETE /v1/pairs/{pair}` | Returns `{pair_id,status:"revoked"}` for this owner's pair |
-| `PATCH /v1/pairs/{pair}/policy` | `{turn_completed:boolean,needs_input:boolean,notifications_enabled?:boolean,policy_generation?:integer}`; conditional policy commit, including same-value commits; disables subsequent authorization for disabled event types |
+| `PATCH /v1/pairs/{pair}/policy` | `{turn_completed:boolean,needs_input:boolean,notifications_enabled?:boolean,policy_generation:integer}`; conditional policy commit, including same-value commits; disables subsequent authorization for disabled event types |
 
-The table gives logical paths. The official service uses App Attest for a
-new device, a new Pair, expanded permissions and adding or changing an
-attested device’s token. A proof-bearing management write prefixes the
-original path with `/v1/attested`. The assertion covers the exact request.
-The CLI uses its own sender credential and never handles device proofs.
+The table gives logical paths. The App sends device creation and deletion,
+token and capability updates, Pair creation, policy changes and Runtime
+binding PUT/PATCH to `/v1/attested` followed by the complete logical path.
+For example, register with `POST /v1/attested/v1/devices`. The same prefix
+applies to retries and restrictions. Use the exact path and body in the
+proof whenever App Attest is required. Device-scoped Pair cancellation,
+reads, inbox ACKs and local-history offsets use the original routes.
+The CLI uses the original sender routes for claim, event delivery and
+snapshots. It never handles device proofs.
 
 A management-only registration omits both push fields. The response gives
 the service environment, `push_registered:false` and `sendable:false`.
@@ -444,7 +433,7 @@ expired by its former pending-claim deadline.
 
 `environment` is exactly `sandbox` or `production`, matching the service's APNs
 configuration. The service selects the provider topic and host. The
-[APNs builder](#api-apns-and-rollout-compatibility) wraps the v1 envelope
+[APNs builder](#api-and-apns-delivery) wraps the v1 envelope
 with `aps.alert.title`, `aps.alert.loc-key`, `sound` and `mutable-content`.
 The v1 localization keys are `agentNotificationAlert` and `agentNotificationTestAlert`.
 They contain generic copy without terminal/project details. Neither management
@@ -482,11 +471,11 @@ cannot be rebound. Existing authenticated devices and matching tombstone retries
 retain ordinary management rate limits but are not blocked by live capacity or
 new-identity daily admission exhaustion.
 
-Sender compatibility is unchanged: after sender authentication, a device-revoked
+After sender authentication, a device-revoked
 pair GET returns its original `pair_id`, `installation_id` and `status:"revoked"`,
 or HTTP 410 `pair_revoked`; claim/send/event-state routes also preserve the existing
-Pair terminal contract, never `device_revoked`. Pair DELETE remains management
-authenticated and idempotent. This lets old CLI versions retire local credentials
+Pair terminal contract, never `device_revoked`. Device-scoped cancellation remains management
+authenticated and idempotent. Hosts retire local credentials
 on their next reconcile/setup/send interaction. The CLI has no device management
 bearer, device DELETE command or automatic re-pair action. Revocation blocks
 relay access but leaves disconnected hosts responsible for local cleanup. An unconfirmed
@@ -494,9 +483,9 @@ relay access but leaves disconnected hosts responsible for local cleanup. An unc
 and retirement of one device's pairs must not affect another device's pairs.
 
 The App first persists revocation intent and disables local pairing, decryption
-and navigation for the device's entire origin scope. Failed/cancelled DELETE or
-an old API's 404/405 retains pending intent and the management credential, never
-claims success or silently creates a new identity. A validated terminal receipt
+and navigation for the device's entire origin scope. When DELETE fails or is cancelled,
+the App retains pending intent and the management credential without claiming
+success or silently creating a new identity. A validated terminal receipt
 is persisted before local cleanup, whose failures remain resumable. A normal
 identity reset requires this remote confirmation and local cleanup before saving
 a new random ID/bearer; old pairs remain retired and must be explicitly paired
@@ -507,7 +496,7 @@ credentials do not. That exceptional rebuild retains a non-secret record that th
 old cloud identity could not be revoked; it cannot promise that old generic pushes
 or duplicate notifications will stop. Original origins are never silently migrated.
 
-### Retention, capacity and mixed versions
+### Retention and capacity
 
 Device revocation is permanent. The original credentials and environment still
 identify the revoked device, even after the ordinary Pair cleanup window. The
@@ -518,9 +507,8 @@ After ordinary Pair revocation or expiry, the original sender can still
 authenticate its terminal status, installation/owner binding and policy
 generation. Event ciphertext and retry history expire. Management retries still
 use the original owner. Token invalidity or an old device timestamp alone does
-not retire an active Pair. Where an older service has already discarded sender
-identity, device-authenticated cancellation can end cloud responsibility;
-explicit trusted SSH retirement ends local responsibility independently.
+not retire an active Pair. Use device-authenticated cancellation to end cloud
+responsibility and trusted SSH retirement to end local responsibility.
 
 A new unknown cancellation identity shares the per-device daily pair-create
 allowance (default 40). Each device has a permanent limit of 1024 unknown
@@ -540,10 +528,7 @@ response is the exact committed Pair snapshot. A stale value returns
 `400 invalid_policy_generation` (integer >= 0 and < MAX_SAFE_INTEGER required).
 Only explicit conflict warrants bounded GET/retry with the latest persisted local
 intent; an equal-value GET is never commit evidence. The policy update and
-retirement of affected events are atomic. Old generation-less PATCH
-remains accepted and increments generation, but old clients do not gain ordering
-guarantees. New App/old API retains unconfirmed local disabled intent when version
-capability is absent. Compatible services must continue to honor terminal states and generation checks across upgrades and rollbacks.
+retirement of affected events are atomic. A missing generation is rejected.
 
 #### Pair notification switch
 
@@ -558,37 +543,26 @@ completions off for a new Pair. It chooses the delivery gate separately
 based on push readiness. A replacement carries the saved preferences.
 Before SSH claim the App conditionally writes the desired gate and both
 base preferences on the pending Pair and verifies the committed receipt.
-A missing gate on an older service permits only an enabled legacy pairing
-with migration pending. A Pair intended to start muted requires a verified
-closed gate before claim.
+A missing gate leaves the operation unconfirmed. A Pair intended to start
+muted requires a verified closed gate before claim.
 
-For legacy Pairs, a v1 policy PATCH that includes `notifications_enabled`
-requires `policy_generation`. Omitting the gate preserves it. A migrated
-Pair uses [unified notification preferences](remote-access-v1.md) with an
+For Pairs with separate permissions, every v1 policy PATCH requires
+`policy_generation`. Omitting `notifications_enabled` preserves its value.
+A unified Pair uses [unified notification preferences](remote-access-v1.md) with an
 independent notification revision. Each Pair has its own conditional receipt.
 
 Closing rejects new reminders with `policy_disabled` and retires unfinished
 deliveries for this Pair atomically. Requests already outbound,
 notifications accepted by APNs and alerts already displayed cannot be recalled.
-Existing history and unread counts remain available. The App requires an API
-that enforces the new switch. Existing CLI versions can send their original
-envelopes. Delivery must stop before reverting to a service that ignores the gate.
+Existing history and unread counts remain available.
 
 The service supports 10,000 unrevoked live devices. Revoked identities remain
 permanently retired and do not consume live capacity. New identities remain
 subject to ordinary admission limits.
 
-| Version combination | Behavior |
-| --- | --- |
-| New API + old App/CLI | Unrevoked registration/pairing/events continue; old writes cannot resurrect a revoked device; old CLI understands Pair terminal responses. |
-| New App + old API | Same-identity POST/PUT recovery continues; unsupported DELETE stays locally disabled and pending with credentials retained, without automatic identity replacement. |
-| New App/API + old CLI | Whole-device revocation works; the CLI converges on its next existing terminal-state interaction without a mandatory CLI upgrade. |
-| Different signing environment or historical origin | New registration uses the current official origin; old identity revocation uses its exact original origin; no cross-environment rebinding. |
-
-Device revocation requires a compatible API before a client can rely on it.
-All subsequent service versions must continue rejecting token and Pair writes
-for revoked identities. The v1 envelope, AAD, cryptography and golden vectors
-are unchanged.
+Device revocation uses the exact original origin and signing environment.
+Revoked identities cannot be reused. Never rebind an existing Pair to a new
+origin or environment.
 
 ## Retry identity
 
@@ -672,11 +646,8 @@ The CLI preserves one initial POST plus at most one retry, a 60-second HTTP
 timeout and the API command's 125-second context. A next-day Retry-After exits promptly
 without a second POST; it never rotates event ID/nonce/ciphertext to evade a quota.
 The 512-entry replay cache is not a daemon, spool or scheduled retry queue. App
-clients do not automatically poll or re-pair on 429. Old App versions show a generic
-failure with the new API; old CLI versions already exit within their command
-budget. New clients retain generic fallback for older API errors. No encryption,
-AAD, target, APNs payload or credential authority changes require simultaneous
-upgrades. API/APNs acceptance still does not establish phone delivery/navigation.
+clients do not automatically poll or re-pair on 429. API/APNs acceptance
+does not establish phone delivery or navigation.
 
 ## Reliability and strong target additions
 
@@ -744,9 +715,8 @@ action independently of remote `status`.
   their first frozen envelope. The outbox counts above describe frozen events.
 - `outbox refresh --json [--pair ID]`: at most 32 receipt GETs, never a POST.
 - `pairs reconcile --json [--pair ID]`: authenticate original credentials and
-  persist active status or retire explicitly revoked/expired records. For
-  credentials already removed by an older CLI, reconcile can also withdraw
-  a leftover local Runtime grant. This requires a matching retirement record
+  persist active status or retire explicitly revoked/expired records. If credentials
+  are already absent, reconcile can also withdraw a leftover local Runtime grant. This requires a matching retirement record
   for the Pair, API origin and current installation. The optional Pair filter
   applies to both paths. The response lists only queried Pairs.
 - `pairs abandon --pair ID --json`: only a pending/pending_review attempt; removes
@@ -766,8 +736,7 @@ action independently of remote `status`.
   repeated lost-receipt recovery is idempotent. This is local SSH management intent,
   **not** independent CLI proof of API revocation. Use authenticated
   `pairs reconcile --json --pair ID` first where sender terminal proof is available.
-  An old CLI without this command leaves the App cleanup obligation visible with
-  explicit update/maintenance guidance; never guess-delete unknown 401/404 rows.
+  Unknown 401/404 responses cannot authorize local cleanup.
 
 All local Pair retirement paths commit the marker before withdrawing that
 Pair's [Runtime grant](runtime-presence-v1.md#pair-retirement) and removing
@@ -801,15 +770,14 @@ locks, honor cancellation, and only wait when at least five seconds remain after
 the delay. Other callers retain single-attempt behavior. Subsequent invocations
 or explicit flush recover remaining persisted work. Flush selects
 at most 32 records with at most 4 concurrent requests and pair round-robin.
-The v1 notify/outbox path installs no daemon, cron or listener.
+Notification delivery installs no daemon, cron or listener.
 A running Runtime also checks locally admitted Agent events at startup,
 after relay connections and at 30-second intervals. It uses the same
 per-event due time, lease, attempt ceiling and handoff rules. A pass
 handles up to 32 due events across active Pairs for the same installation
 and HTTPS origin, with up to four concurrent requests. No relay connection
 is required. Manual test sends are excluded, and QuickCommand completion
-recovery remains separate. The `waiting_for` field retains its original
-fallback value for clients that do not know the Runtime's status.
+recovery remains separate. The `waiting_for` field describes CLI recovery independently of Runtime status.
 
 Current native observation/approval paths may launch a short-lived
 `activity dispatch` child: 12 seconds total, at most 5 seconds of network draining,
@@ -850,7 +818,7 @@ and neither causes a new event or re-POST. Service recovery continues independen
 of the CLI after handoff. APNs acceptance, local receipt and user viewing are
 separate stages; no phone delivery or exactly-once guarantee follows.
 
-### Versioned local storage and migration
+### Local outbox storage
 
 `outbox-v1/` uses 256 digest-prefix shards, each bounded to 2 MiB; this does not
 increase Store.readJSON's 2 MiB limit for other configuration. A dedicated bounded
@@ -868,16 +836,8 @@ reconciliation, or an explicit flush. Source identity is an irreversible digest;
 raw hook input, terminal output, directories, prompts and conversations are not
 persisted. Seven days at 500 events/day for 32 devices fits the metadata budget.
 
-Legacy events.json migrates idempotently to `legacy_unknown`, never an automatic
-send queue. Its existing identity/envelope/expiry is preserved; no new expiry or occupant
-proof is synthesized. At most 512 legacy unknown envelopes remain under the
-same byte budget for their seven-day deduplication window. They are not known
-terminal deliveries and are never dispatched. Authentication-only inspection
-recognizes legacy native source hashes even after a location move or expiry;
-it does not authorize navigation or extend expiry. The obsolete events.json is
-removed only after the replacement store commits. Corruption is an error, never an
-empty replacement database. A rollback must not replay the new outbox through an
-old CLI. Seven-day source replay protection requires a recognizable upstream
+Delivery reads only the sharded outbox. It leaves an unrelated or obsolete
+`events.json` untouched. A corrupt outbox is an error. Seven-day source replay protection requires a recognizable upstream
 identity. Claude human-wait callbacks have no authoritative occurrence ID and
 cannot be recognized as arbitrary raw replays; unrelated waits are not merged
 by timing. Nothing promises permanent recognition of arbitrary callbacks beyond
@@ -909,17 +869,13 @@ Herdr resolve checks the same installation, namespace and socket incarnation
 before/after one structured snapshot, then uniquely finds terminal_id==occupant_id
 across workspace/tab/pane. Duplicate terminal IDs or pane slots, restart, restore
 with new terminal ID and namespace change fail. It does not consult shared focus.
-Old tmux locators without a strong occupant are available as history/manual-open
-only in the new App; no live proof can be added retroactively. Old Herdr locators
-with valid existing socket/terminal/occupant proof can resolve. The new guarantee
-requires both CLI and App: an old App retains only its original navigation checks.
+A tmux locator without a strong occupant does not authorize navigation.
+A Herdr locator requires matching socket, terminal and occupant proof.
 
-### API, APNs and rollout compatibility
+### API and APNs delivery
 
 The API announces per-event handoff only after it durably holds the original
-envelope. A legacy event missing that envelope cannot claim handoff or recover
-automatically. A same-content retry of a nonterminal event can restore it with
-the original state, attempt count and expiry. After handoff the service resumes
+envelope. After handoff the service resumes
 eligible deliveries independently, subject to the same quotas and authorization.
 Terminal metadata remains until original expiry plus 24 hours. Recoverable
 ciphertext is cleared. Clients need no new envelope or access permission.
@@ -944,12 +900,9 @@ limit, omit `thread-id` and keep the entire base payload unchanged.
 and `sound:"default"`. `apns-priority:10` sets transport priority. The service
 omits `interruption-level`. Devices enrolled in the [v2 ledger](protocol-v2.md)
 receive the current absolute `aps.badge` even for a v1 envelope. A test adds
-no unread item. Legacy devices receive no badge.
+no unread item.
 
-A new API keeps the original envelope/loc-keys for old App/NSE consumers, and
-recovered old queue envelopes use the same optional grouping builder. An old App
-ignores extension flags; an old API still provides generic ungrouped notifications
-but cannot guarantee NSE spool/preview invocation. The NSE decrypts details on the device.
+The NSE decrypts details on the device.
 Agent preview can include a separately permitted local connection name.
 [Message excerpts](security.md#message-summaries-and-preview-consent) have
 an independent preview setting. When permitted, a locked extension may
@@ -957,12 +910,8 @@ use its separate key after first unlock to display only the excerpt and
 generic event type. Missing keys, unavailable storage, timeout or error
 fall back to original safe content while retaining the system thread ID.
 
-Optional grouping requires no CLI update, re-pairing or coordinated upgrade.
-New App settings work with an old API; system grouping requires an API that
-supplies the group. A client can transfer responsibility only to a service that
-supports durable handoff. To withdraw that support, stop accepting new handoffs
-and drain or explicitly terminate outstanding deliveries, or continue recovery
-until those obligations end.
+A client can transfer delivery responsibility only after the service
+confirms durable handoff for the exact event.
 
 Target commands on failure return nonzero with
 `{v:1,ok:false,error:CODE}`. Codes are `target_upgrade_required` (old tmux proof),
@@ -974,10 +923,10 @@ proof). Temporary inability to query does not prove the terminal was replaced.
 Foreground availability clients negotiate `read_only_target_protocols: [1]`
 using `status --installation-json --read-only`, then send
 `target resolve --stdin-frame --read-only` to the same executable. Both only
-inspect an existing private installation. An empty/unreadable store or an old
-CLI rejecting the flags leaves availability unconfirmed. The caller never
-retries through an initializing status/resolve command. Explicit setup and
-legacy installation status retain their initialization behavior.
+inspect an existing private installation. A missing or unreadable store
+leaves availability unconfirmed. The caller never retries through an
+initializing status or resolve command. Explicit setup can create a new
+installation.
 
 A complete snapshot without the expected target, a confirmed absent/replaced
 socket, a changed process birth or the disappearance of the original tmux
@@ -1000,8 +949,7 @@ pairing, revocation and target resolution retain their existing contracts.
 `summary` is an optional string in the same **top-level** v1 plaintext as the
 Locator and optional `agent`; it is never a nested Locator or an outer envelope
 field. The new [summary vector](../testdata/protocol-v1-summary.json) supplements,
-and does not replace, the original vectors. Old consumers ignore it; missing or
-invalid optional text in the new App degrades to the authenticated status. Core
+and does not replace, the original vectors. Missing or invalid optional text leaves the authenticated status visible. Core
 identity/authentication failure still rejects the event.
 
 The sender selects the first natural-language paragraph of the current attributed
@@ -1015,16 +963,8 @@ The 2800-byte ciphertext/tag and whole 4096-byte APNs/Foundation budgets remain.
 The sender shortens or omits optional summary before rejecting required identity;
 any changed plaintext after an encryption attempt uses a fresh nonce. The first
 durable delivery freezes event ID, expiry, nonce and ciphertext, including summary.
-Re-entry with different assistant text does not reseal it. Negotiated v2 downgrade
-uses the same frozen message summary and existing single-delivery path; unsupported
-failed/interrupted states never become fictitious v1 completions.
-
-New CLI + old App/NSE/current API keeps notification and navigation semantics.
-Old CLI + new App/NSE has state-only rendering and cannot gain the new sender-side
-Codex attribution protection. No API runtime change, migration or deployment is
-needed for this optional ciphertext extension. Upgrade affected owned adapters
-alongside CLI; old strict adapters/CLI combinations and activation requirements
-are documented in [compatibility](compatibility.md).
+Re-entry with different assistant text does not reseal it. New activity
+uses [v2](protocol-v2.md) and never changes format when delivery fails.
 
 ## Local SSH message body protocol 1
 

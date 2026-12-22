@@ -48,8 +48,7 @@ func boundRuntimeSnapshot(s Store, p Pair, event, envelope string) (delivery, er
 	return delivery{}, errEventBinding
 }
 
-// For older records, recover the authenticated envelope identity from whichever
-// original binding survived delivery. Never accept a caller-supplied locator alone.
+// The durable envelope fingerprint survives ciphertext cleanup.
 func boundRuntimeEvent(s Store, p Pair, event, envelope string) (delivery, error) {
 	k := deliveryKey(p.PairID, event)
 	sh, err := s.loadShard(k)
@@ -60,15 +59,10 @@ func boundRuntimeEvent(s Store, p Pair, event, envelope string) (delivery, error
 	if !ok {
 		return boundRuntimeSnapshot(s, p, event, envelope)
 	}
-	if d.PairID != p.PairID || d.EventID != event || !bodyHashPattern.MatchString(envelope) {
+	if d.PairID != p.PairID || d.EventID != event || !bodyHashPattern.MatchString(envelope) || d.EnvelopeDigest != envelope {
 		return delivery{}, errEventBinding
 	}
-	if d.EnvelopeDigest == envelope || d.Envelope != nil && envelopeBodyDigest(*d.Envelope) == envelope ||
-		d.Body != nil && d.Body.EnvelopeDigest == envelope || d.Reply != nil && d.Reply.Envelope == envelope ||
-		visibleSourceCurrent(s, bodyIdentity{Pair: p.PairID, Event: event, Envelope: envelope}, d.VisibleSession) {
-		return d, nil
-	}
-	return delivery{}, errEventBinding
+	return d, nil
 }
 
 type runtimeDecisionSource struct {

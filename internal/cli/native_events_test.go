@@ -8,15 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
-func nativePayload(source string) nativeEvent {
-	p := nativeEvent{AdapterRevision: 1, RuntimeVersion: agentCompatibilities[source].reference, Event: "session.execution.succeeded", SessionID: "private-session", EventID: "private-event", InstanceID: "private-instance"}
+func nativePayload(source string) activityInput {
+	p := activityInput{AdapterRevision: 2, RunID: "private-turn", RuntimeVersion: agentCompatibilities[source].reference, Event: "session.execution.succeeded", SessionID: "private-session", EventID: "private-event", InstanceID: "private-instance"}
 	if source == "opencode" {
 		p.ServerVersion = p.RuntimeVersion
 	}
@@ -50,7 +48,7 @@ func TestNativeEventContract(t *testing.T) {
 					p.RuntimeVersion = ""
 					invalid = true
 				case "wrong_revision":
-					p.AdapterRevision = 2
+					p.AdapterRevision = 1
 					invalid = true
 				case "missing_session":
 					p.SessionID = ""
@@ -67,8 +65,9 @@ func TestNativeEventContract(t *testing.T) {
 				case "aborted":
 					yes := true
 					p.Aborted = &yes
-					want = ""
-					invalid = source == "opencode"
+					if source == "pi" {
+						want = "interrupted"
+					}
 				case "no_aborted":
 					p.Aborted = nil
 					invalid = source == "pi"
@@ -82,7 +81,11 @@ func TestNativeEventContract(t *testing.T) {
 				if sample == "extra" {
 					data = append(data[:len(data)-1], []byte(`,"prompt":"PRIVATE"}`)...)
 				}
-				kind, id, err := parseNativeEvent(source, data)
+				a, _, err := parseActivity(t.Context(), testStore(t), source, data)
+				kind, id := a.Reminder, a.Occurrence
+				if a.retainedOnly && a.Reminder == "" {
+					return
+				}
 				if invalid {
 					if err == nil {
 						t.Fatal("invalid metadata accepted")
@@ -99,13 +102,13 @@ func TestNativeEventContract(t *testing.T) {
 		p := nativePayload("opencode")
 		p.Event = event
 		b, _ := json.Marshal(p)
-		if kind, _, err := parseNativeEvent("opencode", b); kind != "needs_input" || err != nil {
+		if a, _, err := parseActivity(t.Context(), testStore(t), "opencode", b); a.Reminder != "needs_input" || err != nil {
 			t.Fatal("native wait mapping", err)
 		}
 	}
 }
 
-func TestRejectedLegacyNotifyLeavesUninstalledStoreAbsent(t *testing.T) {
+func TestRejectedNativeNotifyLeavesUninstalledStoreAbsent(t *testing.T) {
 	for _, tc := range []struct{ agent, runtime, server, reason string }{
 		{"pi", "1.5.0", "", "agent_host_version_below_minimum"},
 		{"opencode", "2.3.2", "", "opencode_server_version_unconfirmed"},
@@ -115,6 +118,9 @@ func TestRejectedLegacyNotifyLeavesUninstalledStoreAbsent(t *testing.T) {
 			t.Setenv("MOBTERM_CONFIG_DIR", s.Dir)
 			p := nativePayload(tc.agent)
 			p.RuntimeVersion, p.ServerVersion = tc.runtime, tc.server
+			if tc.agent == "pi" {
+				p.Event = "agent_start"
+			}
 			raw, err := json.Marshal(p)
 			if err != nil {
 				t.Fatal(err)
@@ -143,6 +149,14 @@ func TestNativeNotifyRetryAndTerminalScope(t *testing.T) {
 			var mu sync.Mutex
 			var bodies [][]byte
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "capabilities") {
+					printJSON(w, activityCaps(testPair(id, "")))
+					return
+				}
+				if r.Method == "PUT" {
+					printJSON(w, map[string]any{"v": 2})
+					return
+				}
 				b, _ := io.ReadAll(r.Body)
 				mu.Lock()
 				bodies = append(bodies, b)
@@ -154,7 +168,7 @@ func TestNativeNotifyRetryAndTerminalScope(t *testing.T) {
 				}
 				var e Envelope
 				_ = json.Unmarshal(b, &e)
-				printJSON(w, map[string]string{"event_id": e.EventID, "state": "apns_accepted"})
+				printJSON(w, map[string]any{"event_id": e.EventID, "state": "accepted", "outbox_handoff": true})
 			}))
 			defer server.Close()
 			p := testPair(id, server.URL)
@@ -167,7 +181,7 @@ func TestNativeNotifyRetryAndTerminalScope(t *testing.T) {
 					event.InstanceID = "another-tui"
 				}
 				b, _ := json.Marshal(event)
-				_, _ = notify(context.Background(), s, newAPI(), source, b, "", false)
+				_ = notify(context.Background(), s, newAPI(), source, b)
 				records, e := outboxRecords(context.Background(), s, "", false)
 				if e != nil {
 					t.Fatal(e)
@@ -190,23 +204,23 @@ func TestNativeNotifyRetryAndTerminalScope(t *testing.T) {
 				t.Fatal("reentry/retry/instance scope mismatch")
 			}
 			for _, body := range bodies {
-				var fields map[string]any
-				_ = json.Unmarshal(body, &fields)
-				if len(fields) != 7 {
-					t.Fatal("public envelope changed")
-				}
 				var e Envelope
 				_ = json.Unmarshal(body, &e)
 				key, _ := decode64(p.EncryptionKey, 32)
-				l, err := openEnvelope(key, e, time.Now())
-				if err != nil || l.PaneID != "%3" {
+				plain, err := authenticatePayload(key, e)
+				var payload RunPayload
+				if err != nil || json.Unmarshal(plain, &payload) != nil || e.V != 2 || payload.Locator.PaneID != "%3" {
 					t.Fatal("wrong target", err)
 				}
 				if bytes.Contains(body, []byte("private-")) {
 					t.Fatal("source metadata exposed")
 				}
 			}
-			cache, _ := os.ReadFile(filepath.Join(s.Dir, "events.json"))
+			records, err := outboxRecords(t.Context(), s, "", false)
+			if err != nil || len(records) == 0 {
+				t.Fatal("outbox not persisted", err)
+			}
+			cache, _ := json.Marshal(records)
 			if bytes.Contains(cache, []byte("private-")) {
 				t.Fatal("raw metadata persisted")
 			}
@@ -218,7 +232,7 @@ func TestNativeNotifyRetryAndTerminalScope(t *testing.T) {
 			}
 			t.Setenv("HERDR_PANE_ID", "w:p")
 			data, _ := json.Marshal(event)
-			if _, err := notify(context.Background(), s, newAPI(), source, data, "", false); err == nil {
+			if err := notify(context.Background(), s, newAPI(), source, data); err == nil {
 				t.Fatal("ambiguous multiplexer accepted")
 			}
 		})

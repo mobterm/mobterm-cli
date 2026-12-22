@@ -249,15 +249,14 @@ func TestRuntimeDisableSupervisionKeepsExitedRuntimeStopped(t *testing.T) {
 	}
 }
 
-func TestRuntimeLegacyManualStopSurvivesDisableSupervision(t *testing.T) {
-	s, q, _ := runtimeFixture(t, "https://legacy.invalid")
+func TestRuntimeManualStopSurvivesDisableSupervision(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://stopped.invalid")
 	key := digest(q.APIURL)
 	record, err := readRuntimeRecord(s, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Records written before rotation and supervision had neither field.
-	record.CredentialGeneration, record.ManualStop = 0, true
+	record.ManualStop = true
 	if err := saveRuntimeRecord(s, key, record); err != nil {
 		t.Fatal(err)
 	}
@@ -265,6 +264,37 @@ func TestRuntimeLegacyManualStopSurvivesDisableSupervision(t *testing.T) {
 		got, err := manageRuntime(t.Context(), s, op, q, true)
 		if err != nil || !got.ManualStop || got.State != "stopped" || got.SupervisionMode != "detached" || got.CredentialGeneration != 1 {
 			t.Fatal(op, got, err)
+		}
+	}
+}
+
+func TestRuntimeRequiresPersistedCredentialIdentity(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://stopped.invalid")
+	key := digest(q.APIURL)
+	current, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, missing := range []string{"generation", "issued_at"} {
+		record := current
+		record.ManualStop = true
+		if missing == "generation" {
+			record.CredentialGeneration = 0
+		} else {
+			record.ConnectorIssuedAt = 0
+		}
+		if err := saveRuntimeRecord(s, key, record); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(runtimeStateFile(s, key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manageRuntime(t.Context(), s, "ensure", q, true); err == nil || err.Error() != "runtime_identity_changed" {
+			t.Fatal("accepted incomplete identity", missing, err)
+		}
+		if after, err := os.ReadFile(runtimeStateFile(s, key)); err != nil || string(before) != string(after) {
+			t.Fatal("rewrote unverified identity", missing, err)
 		}
 	}
 }
@@ -588,19 +618,16 @@ func TestRuntimeServicePiPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		legacy := strings.Replace(string(prev), "After=remote-fs.target network.target\n", "", 1)
 		pkg := filepath.Join(t.TempDir(), "pi package")
 		t.Setenv("PI_PACKAGE_DIR", pkg)
 		current, err := render(s, key, r)
 		if err != nil || !strings.Contains(string(current), "PI_PACKAGE_DIR") || !strings.Contains(string(current), pkg) {
 			t.Fatal("lost Pi package selection", err)
 		}
-		for _, want := range []string{legacy, string(current)} {
-			r.Definition = &runtimeServiceDefinition{System: true, Hash: digest(want)}
-			got, err := render(s, key, r)
-			if err != nil || string(got) != want {
-				t.Fatal("changed a previously generated administrator plan", err)
-			}
+		r.Definition = &runtimeServiceDefinition{System: true, Hash: digest(string(prev))}
+		got, err := render(s, key, r)
+		if err != nil || string(got) != string(current) || digest(string(got)) == r.Definition.Hash {
+			t.Fatal("reconstructed a stale environment from an administrator plan", err)
 		}
 	}
 }

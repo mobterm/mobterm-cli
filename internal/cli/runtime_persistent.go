@@ -65,18 +65,7 @@ func (d runtimeServiceDefinition) userPath() (string, error) {
 		return runtimeServiceSlot(filepath.Join(home, "Library", "LaunchAgents", label+".plist"))
 	}
 	config := d.ConfigHome
-	if config == "" {
-		// Older records derived the unit path from the caller's environment.
-		config, err = os.UserConfigDir()
-		// The standard path is independently derivable when a later SSH
-		// shell supplies a different XDG_CONFIG_HOME. Never guess a previous
-		// custom destination or follow a retargeted alias.
-		standard := filepath.Join(home, ".config", "systemd", "user", label+".service")
-		if d.Path != "" && d.Path == standard {
-			return runtimeServiceSlot(standard)
-		}
-	}
-	if err != nil || !filepath.IsAbs(config) || d.ConfigHome != "" && !safeUninstallPath(config) {
+	if !safeUninstallPath(config) {
 		return "", errors.New("runtime_service_path_invalid")
 	}
 	return runtimeServiceSlot(filepath.Join(config, "systemd", "user", label+".service"))
@@ -122,13 +111,10 @@ func unitWord(word string, command bool) (string, error) {
 }
 
 func serviceUnit(s Store, key string, r runtimeRecord) ([]byte, error) {
-	return serviceBytes(s, key, r, systemdUnit)
-}
-
-func systemdUnit(key string, r runtimeRecord, env []string, legacy bool) ([]byte, error) {
+	env := runtimeEnvironment(s)
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Unit]\nDescription=%s\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n", runtimeServiceLabel(r.ServiceToken))
-	if r.PolicySource == "administrator" && !legacy {
+	if r.PolicySource == "administrator" {
 		// Wait for scheduled remote mounts without pulling in extra mounts
 		// or blocking local readiness on a reachable relay.
 		b.WriteString("After=remote-fs.target network.target\n")

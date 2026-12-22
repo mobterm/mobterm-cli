@@ -692,6 +692,14 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 				var mu sync.Mutex
 				var bodies [][]byte
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if allowed && strings.HasSuffix(r.URL.Path, "/capabilities") {
+						printJSON(w, activityCaps(testPair(id, "")))
+						return
+					}
+					if allowed && r.Method == "PUT" {
+						printJSON(w, map[string]any{"v": 2})
+						return
+					}
 					body, _ := io.ReadAll(r.Body)
 					if !allowed || r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/events") {
 						t.Error("unexpected API request")
@@ -708,7 +716,7 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 					}
 					var event Envelope
 					_ = json.Unmarshal(body, &event)
-					printJSON(w, map[string]string{"event_id": event.EventID, "state": "apns_accepted"})
+					printJSON(w, map[string]any{"event_id": event.EventID, "state": "accepted", "outbox_handoff": true})
 				}))
 				defer server.Close()
 				p := testPair(id, server.URL)
@@ -725,11 +733,17 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 					input := ""
 					if agent == "claude" {
 						// Create the actual completion association through the production entrypoint.
-						if invocation != 1 {
+						if invocation != 1 && sample != "invalid_event" {
 							var out, diag bytes.Buffer
 							code := run([]string{"notify", "--source", agent}, strings.NewReader(`{"session_id":"session","hook_event_name":"UserPromptSubmit"}`), &out, &diag)
 							if code != 0 || out.Len() != 0 || (allowed && diag.Len() != 0) {
-								t.Fatal("prompt association failed")
+								t.Fatal("prompt association failed", code, diag.String())
+							}
+							if allowed {
+								code = run([]string{"observe", "--source", agent}, strings.NewReader(`{"session_id":"session","hook_event_name":"Stop"}`), &out, &diag)
+								if code != 0 || out.Len() != 0 || diag.Len() != 0 {
+									t.Fatal("Stop association failed", code, diag.String())
+								}
 							}
 						}
 						args = args[:3]
@@ -786,7 +800,12 @@ func TestRangeNotifyEncryptedIdentity(t *testing.T) {
 					if err := json.Unmarshal(bodies[index], &envelope); err != nil {
 						t.Fatal(err)
 					}
-					l, err := openEnvelope(key, envelope, time.Now())
+					plain, err := authenticatePayload(key, envelope)
+					var payload RunPayload
+					if err != nil || json.Unmarshal(plain, &payload) != nil || envelope.V != 2 {
+						t.Fatal("invalid activity", err)
+					}
+					l := payload.Locator
 					want := Locator{V: 1, InstallationID: id, Backend: "tmux", Namespace: "/fixture/tmux.sock", ServerIdentity: "123:456:789", WorkspaceID: "$1", ViewID: "@2", PaneID: "%3"}
 					want.OccupantID, _ = processIdentity(os.Getpid())
 					if err != nil || l != want || envelope.Kind != "turn_completed" {
@@ -828,7 +847,7 @@ func TestRichHooksRejectOldRunningHostBeforeTakingWork(t *testing.T) {
 			var err error
 			switch command {
 			case "notify":
-				_, err = notify(t.Context(), s, API{}, agent, raw, "", false)
+				err = notify(t.Context(), s, API{}, agent, raw)
 			case "observe":
 				_, err = observe(t.Context(), s, API{}, agent, raw)
 			case "approval":

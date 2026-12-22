@@ -152,19 +152,11 @@ func inventoryUninstallPlan(ctx context.Context, s Store, bin, mode, id string, 
 			p.block("binary_changed")
 		}
 	}
-	dirs, err := installScopes(meta)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		p.block("scope_index_unverified")
+	owners, err := readScopeOwners(meta)
+	if err != nil {
+		p.block(err.Error())
 	}
-	owners, ownerErr := readScopeOwners(meta)
-	if ownerErr != nil {
-		p.block("scope_index_unverified")
-	}
-	for _, old := range dirs {
-		if _, ok := owners[old]; !ok {
-			p.block("scope_ownership_unverified")
-		}
-	}
+	dirs := make([]string, 0, len(owners)+1)
 	for path, owner := range owners {
 		dirs = append(dirs, path)
 		cfg := Store{path}
@@ -528,9 +520,6 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			if err := p.scanHook(s, name); err != nil {
 				return err
 			}
-			continue
-		case name == "events.json":
-			p.block("legacy_deliveries")
 			continue
 		default:
 			// Preserve unrecognized/private user additions. Purge must never

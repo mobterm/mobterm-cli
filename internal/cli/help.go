@@ -91,7 +91,6 @@ var helpGroups = []helpGroup{
 			framedHelp("status", "Read a job's state."),
 			framedHelp("output", "Read a job's result."),
 			framedHelp("cancel", "Cancel a background job."),
-			framedHelp("foreground", "Run a foreground job over SSH."),
 			{name: "worker", summary: "Internal worker started by the CLI."},
 		}},
 		{name: "discovery", summary: "Discover tmux and Herdr workspaces.", children: []helpTopic{
@@ -142,7 +141,6 @@ var helpGroups = []helpGroup{
 			framedHelp("status", "Read the interaction state."),
 			framedHelp("release", "Release the interaction."),
 			framedHelp("authorize", "Authorize a native action."),
-			framedHelp("authorize-approval", "Authorize a native approval."),
 			framedHelp("receipt", "Record a native interaction receipt."),
 			{name: "wait", summary: "Wait in an installed Agent hook.", usage: "--source NAME"},
 			{name: "codex-followup", summary: "Handle an installed Codex follow-up hook."},

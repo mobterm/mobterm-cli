@@ -82,13 +82,12 @@ PATH setup, see the [installation guide](docs/install.md).
    any required native hook trust review.
 
 With server delivery on, the App can also activate supported replies and
-Codex appends from verified completion notifications. Older clients may ask
-you to enable these features separately. See
+Codex appends from verified completion notifications. See
 [pairing and permissions](docs/usage.md#pair-a-saved-connection) for how
 existing grants and withdrawals are handled.
 
 Launch Codex with `codex` as usual. Compatible shared daemons can expose
-pending questions in the workspace. The older notification inbox also
+pending questions in the workspace. The notification inbox also
 supports verified questions and completions without a known terminal.
 See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).

@@ -372,10 +372,6 @@ func doctorCapabilities(ctx context.Context, s Store, a API, p Pair, check, sele
 		return doctorFact("unknown", "pair_changed", "configuration")
 	}
 	if err != nil {
-		var remote *APIError
-		if errors.As(err, &remote) && remote.Status == 404 {
-			return doctorFact("skipped", "capabilities_not_supported", "service")
-		}
 		return doctorNetworkFailure(err)
 	}
 	scope := doctorPairScope(p.PairID)

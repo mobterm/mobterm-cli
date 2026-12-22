@@ -84,17 +84,21 @@ function bridge(source, warn, storage, serverProof) {
         const {summary, ...required} = payload; body = JSON.stringify(required);
       }
       if (Buffer.byteLength(body) > 4096) { diagnostic(); return; }
+      if (job.extension) {
+        const candidate = JSON.stringify({...JSON.parse(body), ...job.extension});
+        if (Buffer.byteLength(candidate) <= 1024 * 1024) body = candidate;
+      }
       const child = spawn(executable, ["notify", "--source", source], {
-        env: { ...process.env, MOBTERM_CONFIG_DIR: store, MOBTERM_NATIVE_COMPLETION: job.extension ? "1" : "0" },
-        stdio: ["pipe", job.extension ? "pipe" : "ignore", "ignore"], shell: false,
+        env: { ...process.env, MOBTERM_CONFIG_DIR: store },
+        stdio: ["pipe", "ignore", "ignore"], shell: false,
       });
       const running = { child, cancelled: false };
       active = running;
       const timer = running.timer = setTimeout(() => { diagnostic(); child.kill("SIGKILL"); }, 10000);
-      let finished = false, handshake;
+      let finished = false;
       const finish = (failed) => {
         if (finished) return;
-        finished = true; clearTimeout(timer); clearTimeout(handshake);
+        finished = true; clearTimeout(timer);
         if (failed && !running.cancelled) diagnostic();
         if (active === running) active = undefined;
         queueMicrotask(drain);
@@ -102,34 +106,7 @@ function bridge(source, warn, storage, serverProof) {
       child.once("error", () => finish(true));
       child.once("close", (code) => finish(code !== 0));
       child.stdin.on("error", () => { if (!running.cancelled) diagnostic(); child.kill("SIGKILL"); });
-      if (!job.extension) {
-        child.stdin.end(body);
-      } else {
-        // Negotiate with this exact child. A binary replaced between events
-        // cannot receive fields its strict parser rejects. Write stdin once.
-        let sent = false, reply = "";
-        const send = async (extended) => {
-          if (sent || finished || running.cancelled) return;
-          sent = true;
-          clearTimeout(handshake);
-          if (!await serverProof(job.server) || !job.valid() || running.cancelled || finished) {
-            running.cancelled = true; child.kill("SIGKILL"); return;
-          }
-          if (extended) {
-            try {
-              const candidate = JSON.stringify({...JSON.parse(body), ...job.extension});
-              if (Buffer.byteLength(candidate) <= 1024 * 1024) body = candidate;
-            } catch { /* Keep the bounded old-shape event. */ }
-          }
-          child.stdin.end(body);
-        };
-        handshake = setTimeout(() => send(false), 500);
-        child.stdout.on("data", chunk => {
-          if (sent || chunk.length + reply.length > 64) { send(false); return; }
-          reply += chunk.toString("ascii");
-          if (reply.includes("\n")) send(reply === "mobterm/message-body/1\n");
-        });
-      }
+      child.stdin.end(body);
     } catch { diagnostic(); }
     finally { if (preparing === job) preparing = undefined; queueMicrotask(drain); }
   };
@@ -321,11 +298,11 @@ export default Plugin.define({
         child.once("error",()=>{clearTimeout(timer);resolve();});child.once("close",()=>{clearTimeout(timer);resolve();});child.stdin.on("error",()=>child.kill("SIGKILL"));child.stdin.end(Buffer.concat([header,body]));
       } catch {resolve();}
     });
-    const authorize = (result, legacy = false) => new Promise(resolve=>{
-      if(!result?.request_id||!(legacy?result.digest:result.owner_token)){resolve(false);return;}
+    const authorize = result => new Promise(resolve=>{
+      if(!result?.request_id||!result.owner_token){resolve(false);return;}
       let child,done=false,timer;const finish=value=>{if(done)return;done=true;clearTimeout(timer);child?.kill("SIGKILL");resolve(value);};
-      try {const body=Buffer.from(JSON.stringify({v:1,request_id:result.request_id,...(legacy?{digest:result.digest}:{owner_token:result.owner_token})})),header=Buffer.alloc(4);header.writeUInt32BE(body.length);
-        child=spawn(executable,["interaction",legacy?"authorize-approval":"authorize","--stdin-frame"],{env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","pipe","ignore"],shell:false});let output="";
+      try {const body=Buffer.from(JSON.stringify({v:1,request_id:result.request_id,owner_token:result.owner_token})),header=Buffer.alloc(4);header.writeUInt32BE(body.length);
+        child=spawn(executable,["interaction","authorize","--stdin-frame"],{env:{...process.env,MOBTERM_CONFIG_DIR:store},stdio:["pipe","pipe","ignore"],shell:false});let output="";
         timer=setTimeout(()=>finish(false),5000);child.stdout.on("data",bytes=>{output+=bytes;if(Buffer.byteLength(output)>4096)finish(false);});
         child.once("error",()=>finish(false));child.stdin.on("error",()=>finish(false));child.once("close",code=>{try{finish(code===0&&JSON.parse(output).allowed===true);}catch{finish(false);}});child.stdin.end(Buffer.concat([header,body]));
       }catch{finish(false);}
@@ -392,8 +369,7 @@ export default Plugin.define({
         const input = {...payload,server_version:server.version,native_storage:hostStorage,cwd:nativeLocation?.directory,
           tool_name:isForm?"form":"permission",tool_use_id:requestID,
           ...(isForm?{native_form:pending}:{tool_input:pending})};
-        // Older CLI parsers accept this metadata key. Only a v2 decision
-        // acknowledgment from a new helper can dispatch a scoped reject.
+        // A scoped reject requires a v2 decision acknowledging this snapshot.
         let body = JSON.stringify({...input, pending_permissions: denyScope});
         if (denyScope && Buffer.byteLength(body) > 24576) {
           denyScope = undefined;
@@ -409,13 +385,6 @@ export default Plugin.define({
           clearTimeout(timer);if(approvalChildren.get(key)===child)approvalChildren.delete(key);
           if(code!==0||overflow)return;
           let result;try {result=JSON.parse(output);}catch{return;}
-          if(result?.legacy_approval) {
-            const legacy=result.legacy_approval;
-            if(legacy.hookSpecificOutput?.decision?.behavior!=="allow"||!valid()||!Number.isSafeInteger(legacy.expires_at)||Date.now()>=legacy.expires_at*1000)return;
-            try {const current=await context.client.permission.get({sessionID,requestID});const {state,...immutable}=current;
-              if(valid()&&Date.now()<legacy.expires_at*1000&&stableJSON(immutable)===snapshot&&await authorize(legacy,true)&&await currentServer(server)&&valid()&&Date.now()<legacy.expires_at*1000)await context.client.permission.reply({sessionID,requestID,decision:"once"});
-            }catch{}return;
-          }
           if(!result?.request_id)return;
           if(result.action==="release")return;
           if(!valid()||!Number.isSafeInteger(result.expires_at)||Date.now()>=result.expires_at*1000){await receipt(result,"native_cancelled");return;}
@@ -561,17 +530,9 @@ export default Plugin.define({
         ["1","true"].includes(process.env.OPENCODE_DISABLE_CHANNEL_DB) ? "opencode.db" : "opencode-" + channel.replace(/[^a-zA-Z0-9._-]/g,"-") + ".db");
       const storage = resolvePath(data,"opencode",filename);
       const proof = {session_id:id, storage, server_pid:server.pid, turn};
-      let host = await register({...proof, server_version:server.version});
-      const verifiedVersion = host && server.version;
-      if (!host && current() && typeof server.version === "string") {
-        // Older helpers strictly reject server_version. Recheck the same TUI
-        // and server before retrying only host registration at the same epoch.
-        const live = await probeServer();
-        if (current() && live === server) host = await register(proof);
-        else if (!live) server.retryRegistration = true;
-      }
+      const host = await register({...proof, server_version:server.version});
       if (!host || !current()) return;
-      hostStorage=storage; hostServer=server.pid; scopeServerVersion=verifiedVersion;
+      hostStorage=storage; hostServer=server.pid; scopeServerVersion=server.version;
       if (!turn || inputEpoch!==input || !/^[a-f0-9]{64}$/.test(host.source_id)) return;
       const valid = () => current() && inputEpoch===input &&
         route()===id && root(id)===id && locationKey(context.data.session.get(id)?.location)===location;

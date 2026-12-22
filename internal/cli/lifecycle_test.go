@@ -40,7 +40,7 @@ func TestSetupReadbackAndRepeat(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Error("missing auth")
 		}
-		printJSON(w, map[string]string{"status": "active"})
+		printJSON(w, map[string]string{"status": "active", "pair_id": body["claim_id"], "installation_id": id})
 	}))
 	defer server.Close()
 	p := testPair(id, server.URL)
@@ -63,6 +63,25 @@ func TestSetupReadbackAndRepeat(t *testing.T) {
 		t.Fatal("wrong installation accepted")
 	}
 }
+func TestSetupRejectsUnboundClaim(t *testing.T) {
+	s := testStore(t)
+	id, err := s.installation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		printJSON(w, map[string]string{"status": "active"})
+	}))
+	defer server.Close()
+	p := testPair(id, server.URL)
+	if _, err := setup(t.Context(), s, API{server.Client()}, bytes.NewReader(framed(p.SetupPacket))); err == nil {
+		t.Fatal("accepted claim without Pair and installation identity")
+	}
+	if pairs, err := s.pairs(); err != nil || pairs[p.PairID].Status != "pending" {
+		t.Fatal("unconfirmed claim must remain pending for explicit reconciliation", err)
+	}
+}
+
 func TestStoreConcurrentIdentityAndSymlink(t *testing.T) {
 	s := testStore(t)
 	var wg sync.WaitGroup
@@ -133,30 +152,6 @@ func TestRetryReusesExactEnvelopeAcrossInvocations(t *testing.T) {
 		t.Fatal("reused ID target changed")
 	}
 }
-func TestSendBoundedRetriesAndStage(t *testing.T) {
-	var calls atomic.Int32
-	var bodies []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var e Envelope
-		_ = json.NewDecoder(r.Body).Decode(&e)
-		b, _ := json.Marshal(e)
-		bodies = append(bodies, string(b))
-		if calls.Add(1) == 1 {
-			w.WriteHeader(503)
-			printJSON(w, map[string]string{"state": "retryable_failed", "error": "apns_unavailable"})
-			return
-		}
-		printJSON(w, map[string]string{"state": "apns_accepted"})
-	}))
-	defer server.Close()
-	a := API{server.Client()}
-	p := testPair("install_fixture000000000000", server.URL)
-	e := Envelope{V: 1, EventID: "event_fixture00000000000"}
-	v, err := a.send(context.Background(), p, e)
-	if err != nil || v["state"] != "apns_accepted" || calls.Load() != 2 || bodies[0] != bodies[1] {
-		t.Fatal("retry or stage failed", err)
-	}
-}
 func TestClaudeSemantics(t *testing.T) {
 	s := testStore(t)
 	_, _ = s.installation()
@@ -164,9 +159,10 @@ func TestClaudeSemantics(t *testing.T) {
 	invoke := func(event, notification, tool string) (string, string, error) {
 		p := map[string]any{"session_id": "session-a", "hook_event_name": event, "notification_type": notification, "tool_use_id": tool, "transcript_path": "/must/not/read", "message": "SECRET", "tool_input": map[string]string{"content": "SECRET"}}
 		b, _ := json.Marshal(p)
-		return parseEvent(ctx, s, "claude", b)
+		a, _, err := parseActivity(ctx, s, "claude", b)
+		return a.Reminder, a.Occurrence, err
 	}
-	for _, ev := range []string{"Stop", "SubagentStop", "PermissionRequest"} {
+	for _, ev := range []string{"Stop", "SubagentStop"} {
 		kind, _, err := invoke(ev, "", "")
 		if err != nil || kind != "" {
 			t.Fatal("unsafe event mapped")
@@ -182,6 +178,10 @@ func TestClaudeSemantics(t *testing.T) {
 	if err != nil || retry == id {
 		t.Fatal("distinct native input occurrences merged")
 	}
+	if kind, _, _ := invoke("Notification", "idle_prompt", ""); kind != "" {
+		t.Fatal("completion without Stop")
+	}
+	_, _, _ = invoke("Stop", "", "")
 	kind, done, err := invoke("Notification", "idle_prompt", "")
 	if err != nil || kind != "turn_completed" {
 		t.Fatal("native completion missing")
@@ -191,6 +191,7 @@ func TestClaudeSemantics(t *testing.T) {
 		t.Fatal("auth mapped")
 	}
 	_, _, _ = invoke("UserPromptSubmit", "", "")
+	_, _, _ = invoke("Stop", "", "")
 	_, next, _ := invoke("Notification", "idle_prompt", "")
 	if next == done {
 		t.Fatal("turns merged")
@@ -205,16 +206,16 @@ func TestCodexStableIdentityAndIgnoreApproval(t *testing.T) {
 	s := testStore(t)
 	for _, typ := range []string{"PermissionRequest", "Stop", "approval-requested"} {
 		b, _ := json.Marshal(map[string]string{"type": typ})
-		kind, _, err := parseEvent(context.Background(), s, "codex", b)
-		if err != nil || kind != "" {
+		a, _, _ := parseActivity(context.Background(), s, "codex", b)
+		if a.Reminder != "" {
 			t.Fatal("unsafe event mapped")
 		}
 	}
-	kind, id, err := parseEvent(context.Background(), s, "codex", []byte(`{"type":"agent-turn-complete","thread-id":"thread-a","turn-id":"turn-a","last-assistant-message":"never upload"}`))
-	if err != nil || kind != "turn_completed" || len(id) != 64 {
+	a, _, err := parseActivity(context.Background(), s, "codex", []byte(`{"type":"agent-turn-complete","thread-id":"thread-a","turn-id":"turn-a","last-assistant-message":"never upload"}`))
+	if err != nil || a.Reminder != "turn_completed" || len(a.Occurrence) != 64 {
 		t.Fatal("complete failed")
 	}
-	if _, _, err = parseEvent(context.Background(), s, "codex", []byte(`{"type":"agent-turn-complete","thread-id":"thread-a"}`)); err == nil {
+	if _, _, err = parseActivity(context.Background(), s, "codex", []byte(`{"type":"agent-turn-complete","thread-id":"thread-a"}`)); err == nil {
 		t.Fatal("missing turn identity accepted")
 	}
 }

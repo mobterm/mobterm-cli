@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -13,17 +12,11 @@ import (
 )
 
 const (
-	runtimeSnapshotHeader    = "X-Mobterm-Runtime-Snapshot"
 	runtimeSnapshotLifetime  = 300
 	runtimeSnapshotRenewal   = 3 * time.Minute
 	runtimeSnapshotPairs     = 32
 	runtimeSnapshotPerMinute = 64
 )
-
-func runtimeSnapshotAccepted(resp *http.Response) bool {
-	return resp != nil && resp.StatusCode == http.StatusSwitchingProtocols &&
-		slices.Equal(resp.Header.Values(runtimeSnapshotHeader), []string{"1"})
-}
 
 func snapshotCapability(grant runtimeGrant) string {
 	if !grant.Confirmed || grant.KeyDigest == "" {

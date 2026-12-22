@@ -156,18 +156,11 @@ func parseReleaseAssets(release map[string]any, base, requested string) (*select
 		ids[assetID] = true
 	}
 
-	// Historical releases have the legacy set only. New targets must find
-	// their own package before any asset download.
+	// The installer, updater and client all require a complete release.
 	for _, target := range distributionTargets() {
-		if target.Legacy {
-			if _, ok := assets[target.archive(tag)]; !ok {
-				return nil, errors.New("release is incomplete")
-			}
+		if _, ok := assets[target.archive(tag)]; !ok {
+			return nil, errors.New("release is incomplete")
 		}
-	}
-	target, supported := releaseTarget(platformOS, platformArch)
-	if _, ok := assets[target.archive(tag)]; !supported || !ok {
-		return nil, fmt.Errorf("release is incomplete: no package for %s/%s", platformOS, platformArch)
 	}
 	if _, ok := assets["checksums.txt"]; !ok {
 		return nil, errors.New("release checksum unavailable")

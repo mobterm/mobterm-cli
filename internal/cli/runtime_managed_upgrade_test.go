@@ -20,6 +20,39 @@ import (
 	"github.com/coder/websocket"
 )
 
+func TestRuntimeUpgradeRejectsUnverifiedScopeIndex(t *testing.T) {
+	ctx := t.Context()
+	previous := version
+	version = "v1.0.0"
+	t.Cleanup(func() { version = previous })
+	s, bin := testUninstallInstall(t)
+	meta := installMetadataDir(bin)
+	if err := registerInstallScope(ctx, meta, s); err != nil {
+		t.Fatal(err)
+	}
+	image, err := readInstallProvenance(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := digest("https://fixture.invalid")
+	r := runtimeRecord{Executable: bin}
+	if err := os.MkdirAll(filepath.Join(s.Dir, "runtime-v1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := eligibleRuntimeUpgrade(ctx, s, key, r, bin, image); err != nil {
+		t.Fatal("verified exclusive installation rejected", err)
+	}
+	if err := os.Symlink("missing", filepath.Join(meta, "scopes.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := eligibleRuntimeUpgrade(ctx, s, key, r, bin, image); err == nil || err.Error() != "runtime_shared_installation" {
+		t.Fatal("unverified index allowed a paired upgrade", err)
+	}
+}
+
 func TestRuntimeUpgradeGrantScope(t *testing.T) {
 	generation := int64(3)
 	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Epoch: newRuntimeUUID(), Generation: &generation,
@@ -107,7 +140,7 @@ func prepareUpgradeFixture(t *testing.T, s Store, target []byte) {
 	var buf bytes.Buffer
 	gz, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
 	archive := tar.NewWriter(gz)
-	for name, b := range map[string][]byte{"mobterm-cli": target, "build-info.json": []byte(`{"install_index":1,"runtime_install":1,"version":"v1.2.3"}`)} {
+	for name, b := range map[string][]byte{"mobterm-cli": target, "build-info.json": buildInfoFixture(t)} {
 		if err := archive.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0755, Size: int64(len(b))}); err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +154,7 @@ func prepareUpgradeFixture(t *testing.T, s Store, target []byte) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	manifest := distributionFixture(t)
+	manifest := releaseFixture(t, "release-stable.json")
 	save("manifest", []byte(manifest))
 	save("repo", []byte(releaseFixture(t, "release-repository.json")))
 	var release struct {
@@ -208,6 +241,7 @@ func testManagedUpgrade(t *testing.T, target []byte, rollback bool) {
 				w.WriteHeader(503)
 				return
 			}
+			echoRelayProtocols(t, w, req)
 			ws, err := websocket.Accept(w, req, nil)
 			if err != nil {
 				return

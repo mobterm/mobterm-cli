@@ -29,6 +29,39 @@ func (l *runtimePipeListener) Accept() (net.Conn, error) {
 func (l *runtimePipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 func (l *runtimePipeListener) Close() error   { return nil }
 
+func echoRelayProtocols(t *testing.T, w http.ResponseWriter, req *http.Request) {
+	t.Helper()
+	for name, value := range map[string]string{
+		"X-Mobterm-Heartbeat": "1", "X-Mobterm-Events": "2",
+		"X-Mobterm-Runtime-Watch": "1", "X-Mobterm-Runtime-Snapshot": "1",
+	} {
+		if req.Header.Get(name) != value {
+			t.Errorf("missing connector protocol %s", name)
+		}
+		w.Header().Set(name, value)
+	}
+}
+
+func TestRuntimeRelayRequiresCurrentProtocols(t *testing.T) {
+	r := &http.Response{StatusCode: 101, Header: runtimeRelayProtocols.Clone()}
+	if !runtimeRelayAccepted(r) {
+		t.Fatal("rejected current connector")
+	}
+	for key, expected := range runtimeRelayProtocols {
+		for _, invalid := range [][]string{nil, {"3"}, {expected[0], expected[0]}, {"1, 2"}} {
+			r.Header[key] = invalid
+			if runtimeRelayAccepted(r) {
+				t.Fatal("accepted invalid connector protocol", key, invalid)
+			}
+		}
+		r.Header[key] = expected
+	}
+	r.StatusCode = 200
+	if runtimeRelayAccepted(r) {
+		t.Fatal("accepted protocol headers without upgrade")
+	}
+}
+
 func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -46,9 +79,7 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 				defer cancel()
 				started := time.Now()
 				server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if req.Header.Get("X-Mobterm-Heartbeat") != "1" {
-						t.Error("heartbeat not offered")
-					}
+					echoRelayProtocols(t, w, req)
 					w.Header()["X-Mobterm-Heartbeat"] = tc.header
 					ws, err := websocket.Accept(w, req, nil)
 					if err != nil {
@@ -92,14 +123,17 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 				health := &runtimeRelayHealth{deliveryWake: wake}
 				client := &http.Client{Transport: transport}
 				r := runtimeRecord{APIURL: "https://relay.invalid", ID: newRuntimeUUID(), Connector: randomID()}
-				runtimePresenceConnectionWithAPI(ctx, Store{}, "", r, client, nil, health, API{client})
+				result := runtimePresenceConnectionWithAPI(ctx, Store{}, "", r, client, nil, health, API{client})
+				if !tc.negotiated {
+					if len(wake) != 0 || health.connected.Load() || result.refusal != "protocol_rejected" || time.Since(started) != 0 {
+						t.Fatal("incompatible relay admitted", result)
+					}
+					return
+				}
 				if len(wake) != 1 {
 					t.Fatal("successful upgrade did not wake pending deliveries")
 				}
-				want := 75 * time.Second
-				if tc.negotiated {
-					want = 68 * time.Second
-				}
+				want := 68 * time.Second
 				if time.Since(started) != want || health.connected.Load() {
 					t.Fatalf("connector ended after %s, want %s", time.Since(started), want)
 				}
@@ -133,7 +167,7 @@ func TestRuntimeReconnectLostHeartbeatAndHalfOpenSocket(t *testing.T) {
 					t.Error("unexpected second reconnect time", delay)
 				}
 			}
-			w.Header().Set("X-Mobterm-Heartbeat", "1")
+			echoRelayProtocols(t, w, req)
 			ws, err := websocket.Accept(w, req, nil)
 			if err != nil {
 				t.Error(err)

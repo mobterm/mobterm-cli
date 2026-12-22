@@ -65,13 +65,11 @@ func TestAutoConnectorRotationKeepsPairAndRecoversInterruptedAdoption(t *testing
 	renew := func() error { return renewRuntimeConnector(t.Context(), s, key, r, server.Client()) }
 	r.ConnectorIssuedAt = 0
 	save()
-	if err := renew(); err != nil {
-		t.Fatal(err)
+	if err := renew(); err == nil || posts.Load() != 0 {
+		t.Fatal("rotation accepted a missing issue time")
 	}
-	r, err = readRuntimeRecord(s, key)
-	if err != nil || r.ConnectorIssuedAt == 0 || posts.Load() != 0 {
-		t.Fatal("legacy record was not initialized locally")
-	}
+	r.ConnectorIssuedAt = time.Now().Unix()
+	save()
 	if err = renew(); err != nil || posts.Load() != 0 {
 		t.Fatal("early rotation")
 	}

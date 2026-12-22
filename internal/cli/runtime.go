@@ -141,7 +141,6 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 	if err != nil {
 		return r, err
 	}
-	// The first record format predated rotation and always used generation 1.
 	if j := r.Retirement; j != nil && (!runtimeBusinessUUID(j.Operation) || j.Generation < 1 ||
 		j.Next != "" && (len(j.Next) != 43 || j.Generation != r.CredentialGeneration) ||
 		j.Next == "" && j.Generation+1 != r.CredentialGeneration) {
@@ -150,10 +149,7 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 	if !validRuntimeSupervision(r) {
 		return r, errors.New("runtime_supervision_unverified")
 	}
-	if r.CredentialGeneration == 0 {
-		r.CredentialGeneration = 1
-	}
-	if r.V != 1 || !bodyHashPattern.MatchString(r.Owner) || !opaqueID.MatchString(r.Installation) || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
+	if r.V != 1 || !bodyHashPattern.MatchString(r.Owner) || !opaqueID.MatchString(r.Installation) || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.ConnectorIssuedAt <= 0 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
 		return r, errors.New("runtime_identity_changed")
 	}
 	for _, grant := range r.Grants {
@@ -161,25 +157,12 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 			return r, errors.New("runtime_grant_invalid")
 		}
 	}
-	if r.Binding == "" {
-		owner, err := runtimeOwner(s)
-		if err != nil {
-			return r, err
-		}
-		if owner != r.Owner {
-			return r, errRuntimeOwnerChanged
-		}
-	} else {
-		if !bodyHashPattern.MatchString(r.Binding) {
-			return r, errors.New("runtime_identity_changed")
-		}
-		binding, err := runtimeBinding(s, r)
-		if err != nil {
-			return r, err
-		}
-		if r.Binding != binding {
-			return r, errRuntimeOwnerChanged
-		}
+	binding, err := runtimeBinding(s, r)
+	if err != nil {
+		return r, err
+	}
+	if r.Binding != binding {
+		return r, errRuntimeOwnerChanged
 	}
 	return r, nil
 }
@@ -343,7 +326,7 @@ func ensureRuntimeRecord(ctx context.Context, s Store, key string, q runtimeRequ
 	if err != nil || len(entries) >= 160 {
 		return errors.New("runtime_scope_capacity")
 	}
-	r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: q.InstallationID, Connector: randomID(), ConnectorIssuedAt: time.Now().Unix(), Grants: map[string]runtimeGrant{}}
+	r := runtimeRecord{V: 1, APIURL: q.APIURL, Owner: owner, ID: newRuntimeUUID(), Installation: q.InstallationID, Connector: randomID(), CredentialGeneration: 1, ConnectorIssuedAt: time.Now().Unix(), Grants: map[string]runtimeGrant{}}
 	r.Binding, err = runtimeBinding(s, r)
 	if err != nil {
 		return err
@@ -384,9 +367,6 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 	}
 	defer control()
 	r, err := readRuntimeRecord(s, key)
-	if err == nil && r.Binding == "" && r.Installation == id {
-		r, err = migrateRuntimeBinding(ctx, s, key)
-	}
 	if direct && errors.Is(err, errRuntimeOwnerChanged) && r.Installation == id && (op == "status" || op == "stop") {
 		return inspectDetachedIdentity(ctx, s, key, r, op, q, interactive)
 	}
@@ -490,7 +470,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 			return runtimeStatus{}, err
 		}
 		if live != nil {
-			confirmed, err := runtimeIPC(s, key, current)
+			confirmed, err := runtimeIPC(current)
 			if err != nil {
 				return runtimeStatus{}, err
 			}
@@ -709,7 +689,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 	if live != nil && (op == "enroll" || op == "revoke" || op == "rotate-connector") {
 		// The grant is already durable. A missed wakeup reply must not carry
 		// the previous connector's state into the new enrollment receipt.
-		if updated, err := runtimeIPC(s, key, r); err == nil {
+		if updated, err := runtimeIPC(r); err == nil {
 			live = updated
 		} else {
 			live.RelayReason, live.RelayConnected = "", false

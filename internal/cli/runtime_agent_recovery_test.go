@@ -239,6 +239,7 @@ func TestRuntimeAgentRecoveryStopDuringCapabilities(t *testing.T) {
 	var stopped atomic.Bool
 	var gets, posts atomic.Int32
 	var expiry atomic.Int64
+	var p Pair
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == "GET" {
 			if gets.Add(1) == 1 {
@@ -249,14 +250,12 @@ func TestRuntimeAgentRecoveryStopDuringCapabilities(t *testing.T) {
 				}
 				stopped.Store(true)
 			}
-			// The old API only supports v1. Preserve the original expiry.
-			w.WriteHeader(404)
-			printJSON(w, map[string]string{"error": "unknown_route"})
+			printJSON(w, activityCaps(p))
 			return
 		}
 		var e Envelope
-		if json.NewDecoder(req.Body).Decode(&e) != nil || e.V != 1 || e.ExpiresAt != expiry.Load() {
-			t.Error("fallback changed expiry")
+		if json.NewDecoder(req.Body).Decode(&e) != nil || e.V != 2 || e.ExpiresAt != expiry.Load() {
+			t.Error("recovery changed expiry")
 		}
 		posts.Add(1)
 		printJSON(w, map[string]any{"event_id": e.EventID, "state": "apns_accepted"})
@@ -269,7 +268,7 @@ func TestRuntimeAgentRecoveryStopDuringCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = original
-	p := testPair(q.InstallationID, server.URL)
+	p = testPair(q.InstallationID, server.URL)
 	if err := s.savePair(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}

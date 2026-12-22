@@ -51,21 +51,23 @@ type purgeRecovery struct {
 var errPurgeChanged = errors.New("purge_data_changed")
 
 func purgeIndexStamp(meta string) (string, error) {
-	var parts []string
-	for _, name := range []string{"scopes.json", "scopes-v2.json"} {
-		path := filepath.Join(meta, name)
-		if _, e := os.Lstat(path); errors.Is(e, os.ErrNotExist) {
-			parts = append(parts, "absent")
-			continue
-		}
-		raw, e := readInstallMetadata(path, 512<<10)
-		if e != nil {
-			return "", e
-		}
-		parts = append(parts, nativeDigest(raw))
+	path, err := scopeOwnerPath(meta)
+	if err != nil {
+		return "", err
 	}
-	return digest(strings.Join(parts, "/")), nil
+	index := "absent"
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		raw, err := readInstallMetadata(path, 64<<10)
+		if err != nil {
+			return "", err
+		}
+		index = nativeDigest(raw)
+	}
+	// The frozen purge manifest binds absence of any path-only index
+	// and the exact owner index. Keep its digest stable across restarts.
+	return digest("absent/" + index), nil
 }
+
 func (r *purgeRecovery) paths(i int) (string, string) {
 	item := r.Manifest.Items[i]
 	dir := r.Manifest.Directories[item.Directory].Path

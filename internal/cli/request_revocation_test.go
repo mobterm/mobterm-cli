@@ -69,12 +69,14 @@ func TestLegacyConfigurePreservesOriginalParticipants(t *testing.T) {
 				if err := s.writeJSON(accessFile, accessRows{modern.PairID: grant}); err != nil {
 					t.Fatal(err)
 				}
-				ar := ApprovalRequest{V: 3, RequestID: randomID(), Digest: digest("{}"), OperationJSON: "{}", Agent: "codex", Locator: ir.Locator, PID: ir.PID, Birth: ir.Birth, ParentPID: ir.ParentPID, ParentBirth: ir.ParentBirth, CreatedAt: ir.CreatedAt, ExpiresAt: ir.ExpiresAt, State: "pending", Pairs: cohort}
+				var ar ApprovalRequest
 				ir.Pairs = cohort
 				if command == "approval" {
 					if err := s.writeJSON("approval-policy-v2.json", map[string]map[string]int64{legacy.PairID: {"codex": 1}}); err != nil {
 						t.Fatal(err)
 					}
+					ar, _ = fixtureApproval(t, s, ir.Locator, modern, Activity{Agent: "codex", Session: "session", Instance: "instance", Run: "run"})
+					ar.Pairs = cohort
 					if err := s.writeJSON("approval-"+ar.RequestID+".json", ar); err != nil {
 						t.Fatal(err)
 					}

@@ -17,8 +17,7 @@ import (
 // installed slot and local policy that can change within this run epoch.
 // Full image checks and service manager probes stay on the managed read.
 func seedRuntimeHostWatch(ctx context.Context, r runtimeRecord) {
-	sink, _ := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink)
-	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); sink.host && ok {
+	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok && ctx.Value(runtimeWatchContextKey{}) != nil {
 		g.watchDigest = runtimeHostDigest(r, g.Capability)
 	}
 }

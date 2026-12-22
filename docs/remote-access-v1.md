@@ -110,25 +110,19 @@ projection requires an exact match. Old senders and a host still waiting for
 local apply receive no migrated business rights. Pure notification preference
 updates have an independent service revision and preserve pending requests.
 Revoking a legacy scope removes that Pair's authority. A pending request stays
-available to its other original, still-authorized recipients, including either
-wire audience of a shared OpenCode permission. When its last recipient loses
+available to its other original, still-authorized recipients. When its last recipient loses
 access, the host releases or cancels the request. An already recorded choice
 remains bound to its original winner.
 Changing access, retiring the Pair or replacing the installation invalidates
 outstanding authority. Before each new POST of an actionable reminder, the outbox checks the original
-request, current local and cloud authority, live source and expiry. A queued
-pre-upgrade reminder supplies its original hint through authenticated local
-decoding. After service handoff the host only queries the original event.
+request, current local and cloud authority, live source and expiry. A queued v2 needs-input reminder without evidence that its interaction hint was checked is disabled. After service handoff the host only queries the original event.
 The original decision's receipt survives business
 disable while the same Pair remains active. There is no retraction after an
 operation has crossed its durable dispatch boundary.
 
-Upgrade the additive service first, then CLI, then client. Keep legacy
-pairings unchanged until confirmed. Old bundled policy and individual CLI
-configure commands cannot manage a migrated Pair. Keep the service-side
-generation fence in place on rollback. CLI downgrade retains records and
-notification/navigation access while new remote actions need a compatible
-binary. Runtime transport grants, daemon startup and the relay allowlist are
+Update the App, CLI, adapters and service together. Independent per-scope
+permissions remain in effect until explicit consent changes the Pair.
+Individual configure commands cannot manage a unified Pair. Runtime transport grants, daemon startup and the relay allowlist are
 independent. The `management.access/v1` grant permits only inspection and
 restriction of existing access. Granting or expanding access requires the
 trusted configuration flow.

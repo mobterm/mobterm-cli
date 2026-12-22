@@ -155,9 +155,7 @@ a purpose-separated HKDF/HMAC proof, the exact full-operation digest, live waite
 strong target and current Pair eligibility at submission and consumption. This
 does not isolate an attacker already controlling the same SSH account or make
 cloud revocation and native consumption atomic. A submitted decision is not proof
-of successful native execution. In the legacy approval channel, forms, Pi UI
-prompts and unverifiable inputs retain terminal handling; separately enabled
-interaction kinds have the exact support limits below. Neither approval nor
+of successful native execution. The approval wire covers Codex and Claude. Other native prompts require their own interaction grants. Neither approval nor
 release writes keys into a terminal.
 
 ## Remote interaction decisions
@@ -181,7 +179,7 @@ ambiguous Claude question text/labels and unsafe numeric precision fail closed.
 No URL is fetched automatically. Pi's opt-in gate is an additional extension gate;
 allow returns control to the host's remaining trusted extensions rather than
 bypassing them. OpenCode native deny affects the session's pending permission
-batch and requires the new explicit scope; legacy approval offers only once.
+batch. It requires the explicit scope in the native interaction.
 See [the protocol and bounded lifecycle](interaction-v1.md).
 
 ## Message summaries and preview consent
@@ -282,9 +280,9 @@ different repository, verification fails. The clients check the current name
 again after reading the Release. With no version specified, both use the
 latest Release endpoint. The upgrader requires a stable `vX.Y.Z` tag,
 rejects drafts and prereleases, and takes the tag and asset IDs from the
-same response. A specified tag must match exactly. The upgrade command checks the legacy
-asset set in the [target list](../internal/cli/targets.json), the local target
-and `checksums.txt`. An additional platform can be absent on an older tag.
+same response. A specified tag must match exactly. Both the installer and the CLI require all seven platform archives in the
+[target list](../internal/cli/targets.json) and `checksums.txt`. They verify
+the selected package metadata before replacement.
 Each selected asset must have its own ID and
 an API URL belonging to that repository. Binary redirects are limited to five
 hops among `api.github.com`, `github.com`, `release-assets.githubusercontent.com`
@@ -426,7 +424,7 @@ The CLI remains unprivileged. It preserves the root-owned unit, account
 and enablement, then verifies the new process and service registration.
 The Linux filesystem must support atomic name exchange for this path.
 Recovery checks both file identities and digests before restoring an old
-image. Neither the legacy installer command nor a paired grant can request
+image. Neither a user-service update nor a paired grant can request
 privileged service changes.
 
 The CLI resolves user service directory aliases to physical paths before
@@ -438,8 +436,7 @@ Runtime records bind the installation ID, private store and installation file
 identities, account and a local machine digest. Timestamp changes alone leave
 the binding intact. The CLI uses the system machine identifier locally and
 falls back to the hostname on systems without one. Neither the identifier nor
-its digest enters the wire protocol. A lifecycle check migrates an older
-record only when its original ownership evidence still matches.
+its digest enters the wire protocol. A missing binding cannot establish ownership and is never filled in automatically.
 
 If a restored record has the same installation ID but its ownership cannot be
 verified, direct SSH and local `daemon status` report `runtime_identity_changed`.

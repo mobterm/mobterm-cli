@@ -24,17 +24,17 @@ const output = join(temp, 'events.jsonl');
 const recorder = join(temp, 'notify');
 // A deliberate first-write delay exceeds the former two-second sleep. This
 // proves assertions observe completed children instead of a timing assumption.
-await writeFile(recorder, `#!${process.execPath}\nconst fs=require('node:fs');if(process.env.MOBTERM_NATIVE_COMPLETION==='1' && fs.existsSync(${JSON.stringify(join(temp,"new-cli"))}))process.stdout.write('mobterm/message-body/1\\n');let b='';process.stdin.on('data',x=>b+=x);process.stdin.on('end',()=>{const first=!fs.existsSync(${JSON.stringify(output)});setTimeout(()=>fs.appendFileSync(${JSON.stringify(output)},b+'\\n'),first?2200:0);});`);
+await writeFile(recorder, `#!${process.execPath}\nconst fs=require('node:fs');let b='';process.stdin.on('data',x=>b+=x);process.stdin.on('end',()=>{const first=!fs.existsSync(${JSON.stringify(output)});setTimeout(()=>fs.appendFileSync(${JSON.stringify(output)},b+'\\n'),first?2200:0);});`);
 await chmod(recorder, 0o700);
 const children = new Set();
-const rollbackHelper = join(temp,'rollback-helper');
+const rejectedRegistrationHelper = join(temp,'rejectedRegistration-helper');
 const notificationChildren = new Set();
 let gateQueries = 0;
 const spawn = (...args) => {
   if (args[1]?.[0] === "interaction" && args[1][1] === "pi-gate") gateQueries++;
   // Host lifecycle commands are local framed calls; only notify writes the
   // fixture's newline-delimited native event stream.
-  const child = args[0] !== rollbackHelper && args[1]?.[0] === "reply" && args[1]?.[1] === "host"
+  const child = args[0] !== rejectedRegistrationHelper && args[1]?.[0] === "reply" && args[1]?.[1] === "host"
     ? spawnChild(process.execPath, ["-e",'process.stdin.resume();process.stdin.on("end",()=>console.log("{}"));'],args[2])
     : spawnChild(...args);
   children.add(child);
@@ -308,7 +308,7 @@ try {
   assert.ok(!(await allEvents()).some(e=>e.event_id==='resolve-after-cleanup'));
   // Exact OpenCode native approval handoff, distinct from the observation queue.
   const decider=join(temp,'decider');
-  await writeFile(decider, `#!${process.execPath}\nlet b='';process.stdin.on('data',x=>b+=x);process.stdin.on('end',()=>{if(process.argv.includes('authorize-approval')){process.stdout.write(JSON.stringify({allowed:!require('node:fs').existsSync(${JSON.stringify(join(temp,'legacy-revoked'))})}));return;}const p=JSON.parse(b);if(p.tool_input?.action==='bash')process.stdout.write(JSON.stringify({legacy_approval:{request_id:'legacy-request',digest:'legacy-digest',expires_at:Math.floor(Date.now()/1000)+30,hookSpecificOutput:{decision:{behavior:'allow'}}}}));});`);
+  await writeFile(decider, `#!${process.execPath}\nlet b='';process.stdin.on('data',x=>b+=x);process.stdin.on('end',()=>{if(process.argv.includes('authorize')){process.stdout.write(JSON.stringify({allowed:!require('node:fs').existsSync(${JSON.stringify(join(temp,'revoked'))})}));return;}if(process.argv.includes('receipt'))return;const p=JSON.parse(b);if(p.tool_input?.action==='bash')process.stdout.write(JSON.stringify({request_id:'request',owner_token:'owner',action:'allow_once',expires_at:Math.floor(Date.now()/1000)+30}));});`);
   await chmod(decider,0o700);
   const approvalPlugin=await load('opencode','1.3.0',decider);
   const approving=host();approving.context.app.version="2.2.5";let nativeReplies=[];
@@ -325,10 +325,10 @@ try {
   approving.emit('permission.asked','changed-approval-event',request);
   await settleChildren();assert.equal(nativeReplies.length,1,'changed native request must not be approved');
   pendingReads=0;approving.context.client.permission.get=async()=>({...request});
-  await writeFile(join(temp,'legacy-revoked'),'1');
+  await writeFile(join(temp,'revoked'),'1');
   approving.emit('permission.asked','revoked-approval-event',request);
-  await settleChildren();assert.equal(nativeReplies.length,1,'fresh legacy revocation prevents native reply');
-  await rm(join(temp,'legacy-revoked'));
+  await settleChildren();assert.equal(nativeReplies.length,1,'fresh revocation prevents native reply');
+  await rm(join(temp,'revoked'));
   disposeApproval();
   // Full form dispatch through an actual bounded helper subprocess. A native
   // HTTP success only records delivery; the originating tool result proves values.
@@ -467,47 +467,45 @@ try {
     assert.deepEqual(replies,action==='allow_once'?[{sessionID:'root',requestID:request.id,decision:'once'}]:[]);
     stop();
   }
-  // A still-loaded plugin can encounter the old strict host helper after a
-  // binary rollback. Keep its ordinary owner/DB proof and disable new deny.
-  const rollbackLog=join(temp,'rollback.jsonl');
-  await writeFile(rollbackHelper,`#!${process.execPath}
+  // A failed host registration cannot be retried with the server proof removed.
+  const rejectedRegistrationLog=join(temp,'rejectedRegistration.jsonl');
+  await writeFile(rejectedRegistrationHelper,`#!${process.execPath}
 const fs=require('node:fs'),chunks=[];
 process.stdin.on('data',chunk=>chunks.push(chunk));
 process.stdin.on('end',()=>{
   const args=process.argv.slice(2), bytes=Buffer.concat(chunks);
   const body=JSON.parse(args.includes('--stdin-frame') ? bytes.subarray(4) : bytes);
-  fs.appendFileSync(${JSON.stringify(rollbackLog)},JSON.stringify({args,body})+'\\n');
+  fs.appendFileSync(${JSON.stringify(rejectedRegistrationLog)},JSON.stringify({args,body})+'\\n');
   if(args[1]==='host' && 'server_version' in body) {process.exitCode=1;return;}
   if(args[1]==='wait' && args[0]==='interaction') {
     process.stdout.write(JSON.stringify({action:'deny',request_version:2,request_id:'untrusted',owner_token:'unused',expires_at:Math.floor(Date.now()/1000)+60}));
   } else {process.stdout.write('{}');}
 });
 `);
-  await chmod(rollbackHelper,0o700);
-  const rollbackPlugin=await load('opencode','2.3.2',rollbackHelper);
-  const rollbackHost=host();
-  rollbackHost.context.app.version='2.3.2';
-  rollbackHost.pending.set('root',[request]);
-  rollbackHost.context.client={
+  await chmod(rejectedRegistrationHelper,0o700);
+  const rejectedRegistrationPlugin=await load('opencode','2.3.2',rejectedRegistrationHelper);
+  const rejectedRegistrationHost=host();
+  rejectedRegistrationHost.context.app.version='2.3.2';
+  rejectedRegistrationHost.pending.set('root',[request]);
+  rejectedRegistrationHost.context.client={
     server:{info:async()=>({pid:1000,version:'2.3.2'})},message:{list:async()=>({data:[]})},
-    permission:{get:async()=>request, list:async()=>[request], reply:()=>assert.fail('legacy registration cannot enable deny')},
+    permission:{get:async()=>request, list:async()=>[request], reply:()=>assert.fail('missing registration cannot enable deny')},
   };
-  const stopRollback=rollbackPlugin.setup(rollbackHost.context);
-  rollbackHost.emit('permission.asked','rollback-approval',request);
+  const stopRejectedRegistration=rejectedRegistrationPlugin.setup(rejectedRegistrationHost.context);
+  rejectedRegistrationHost.emit('permission.asked','rejectedRegistration-approval',request);
   await waitFor(async()=>{
     await settleChildren();
-    try {return (await readFile(rollbackLog,'utf8')).includes('"receipt"');} catch {return false;}
-  },'missing rollback cancellation');
-  const rollbackCalls=(await readFile(rollbackLog,'utf8')).trim().split('\n').map(JSON.parse);
-  const rollbackRegistrations=rollbackCalls.filter(c=>c.args[1]==='host' && c.body.session_id==='root').map(c=>c.body);
-  assert.equal(rollbackRegistrations.length,2);
-  const {server_version:attemptedVersion,...sameProof}=rollbackRegistrations[0];
-  assert.equal(attemptedVersion,'2.3.2');assert.deepEqual(sameProof,rollbackRegistrations[1]);
-  const rollbackWait=rollbackCalls.find(c=>c.args[0]==='interaction' && c.args[1]==='wait').body;
-  assert.equal(rollbackWait.native_storage,sameProof.storage);
-  assert.equal(Object.hasOwn(rollbackWait,'pending_permissions'),false);
-  assert.equal(rollbackCalls.some(c=>c.args[1]==='authorize'),false);
-  stopRollback();
+    try {return (await readFile(rejectedRegistrationLog,'utf8')).includes('"receipt"');} catch {return false;}
+  },'missing rejectedRegistration cancellation');
+  const rejectedRegistrationCalls=(await readFile(rejectedRegistrationLog,'utf8')).trim().split('\n').map(JSON.parse);
+  const rejectedRegistrationRegistrations=rejectedRegistrationCalls.filter(c=>c.args[1]==='host' && c.body.session_id==='root').map(c=>c.body);
+  assert.equal(rejectedRegistrationRegistrations.length,1);
+  assert.equal(rejectedRegistrationRegistrations[0].server_version,'2.3.2');
+  const rejectedRegistrationWait=rejectedRegistrationCalls.find(c=>c.args[0]==='interaction' && c.args[1]==='wait').body;
+  assert.equal(rejectedRegistrationWait.native_storage,undefined);
+  assert.equal(Object.hasOwn(rejectedRegistrationWait,'pending_permissions'),false);
+  assert.equal(rejectedRegistrationCalls.some(c=>c.args[1]==='authorize'),false);
+  stopRejectedRegistration();
   // Pi's default is genuinely off. Once explicitly enabled, the captured
   // tool callback returns undefined to continue all later extension gates.
   const gateCallbacks=new Map(),gateAdapter=await load('pi','1.5.1',interactionDecider);
@@ -546,7 +544,6 @@ process.stdin.on('end',()=>{
   assert.equal((await blocked).block,true,'shutdown settles gate immediately without awaiting child close');
   await rm(piGrant);
   // Summary candidates belong to the current root/run/step, never a session's last message.
-  await writeFile(join(temp,'new-cli'),'');
   const summaryHost=host(), stopSummary=plugin.setup(summaryHost.context);
   const put=(id,content,type='assistant')=>summaryHost.messages.set(JSON.stringify(['root',id]),{id,type,content});
   const oc=(type,id,sessionID='root')=>summaryHost.emit(type,'summary-'+type+'-'+id,{sessionID,assistantMessageID:id});
@@ -559,12 +556,7 @@ process.stdin.on('end',()=>{
   const first = await finish('one');
   assert.equal(first.summary,'已修复本轮问题。');
   assert.equal(Buffer.from(first.completion_body_base64,'base64').toString(),summaryHost.messages.get(JSON.stringify(['root','answer'])).content[1].text);
-  await rm(join(temp,'new-cli'));
-  oc('session.execution.started','rollback');oc('session.step.started','answer');oc('session.step.ended','answer');
-  const legacy = await finish('rollback');
-  assert.equal(legacy.summary, first.summary); assert.equal(legacy.completion_body_base64,undefined);
-  await writeFile(join(temp,'new-cli'),'');
-  assert.deepEqual(summaryHost.messageReads,[['root','answer'],['root','answer']],'only precise current root message read');
+  assert.deepEqual(summaryHost.messageReads,[['root','answer']],'only precise current root message read');
   oc('session.execution.started','two');oc('session.step.ended','old');
   assert.equal((await finish('two')).summary,undefined,'late prior step cannot populate a new run');
   oc('session.execution.started','three');oc('session.step.started','answer');oc('session.step.ended','answer');

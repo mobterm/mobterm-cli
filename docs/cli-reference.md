@@ -203,12 +203,11 @@ On status and successful lifecycle actions (start, stop, restart, ensure,
 supervision changes and install adoption), `service_level` reports `boot`, `login`, `session` (volatile or legacy service)
 or `manual`. Optional `policy_source` records install, explicit enable, disable
 or administrator selection (`install`, `explicit`, `disabled`, `administrator`).
-An older record may omit the source. `service_reason` reports an unavailable manager or registration directory,
+`service_reason` reports an unavailable manager or registration directory,
 unconfirmed linger, disabled service or pending administrator registration where
 applicable. On Linux `linger_disabled` and `linger_unconfirmed` distinguish
 login-only startup from an inconclusive check. `volatile_service_path`
-indicates a unit or enablement link in a runtime directory. Older clients
-can continue decoding `supervision_mode`.
+indicates a unit or enablement link in a runtime directory.
 
 After a paired service stop or restart, trusted SSH can read the saved operation
 using `daemon maintenance-status --stdin-frame --json`. Supply the same Pair ID
@@ -226,7 +225,7 @@ an icon. A process samples this once. On Linux the CLI reads only the
 distribution `ID` from `/etc/os-release`, using `/usr/lib/os-release` if the
 former is absent. It accepts 1–32 characters from `[a-z0-9._-]` and falls
 back to `linux`. Other builds report their Go OS name (`darwin`, `freebsd`).
-Older builds omit the field. Keep using the one-line `version` platform for
+Use the one-line `version` platform for
 release selection and verified installation identifiers for authorization.
 
 `doctor --scope storage --offline --json` reports counts of existing scopes,
@@ -372,8 +371,11 @@ echo `retire_routes:true` in the confirmation frame. Each entry in
 credential generation. Its state is `pending`, `unknown` or `retired`.
 The interactive terminal includes route withdrawal by default. Use
 `--retire-routes=false` for an explicitly local-only terminal uninstall.
-An existing operation keeps its original scope on resume. Older JSON
-clients retain the local-only uninstall contract.
+An existing operation keeps its original scope on resume. For new SSH
+uninstalls the App requires version 1 of all four capabilities
+(`uninstall_protocols`, `uninstall_partial_protocols`,
+`uninstall_cancel_protocols` and `uninstall_retirement_protocols`).
+It requests both `--allow-partial` and `--retire-routes`.
 
 When all listed routes have confirmed retirement, `steps` includes
 `runtime_routes_retired`. A partial receipt with
@@ -441,5 +443,5 @@ already began. Unconfirmed or busy results keep the client operation pending.
 Cancellation authenticates the installed image and serializes with execution
 under the installation lock. It changes the admission generation of the
 installation, so other outstanding previews also require a fresh preview
-before execution. Older versions without this extension keep an uncertain
-operation pending until a matching outcome can be independently verified.
+before execution. Keep an uncertain operation pending until the outcome
+can be verified against its original identity.

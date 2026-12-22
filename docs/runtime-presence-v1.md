@@ -1,14 +1,12 @@
 # Remote Runtime presence v1
 
-Presence authenticates one host response to a fresh controller challenge. A route hint or a previous connection cannot establish that the same host is reachable now. Presence grants are per Pair, independent of notifications and native interaction permissions. This presence protocol defines only the two schemas below and carries no terminal content, business request or Agent reply. The separately authorized [business wire v1](runtime-business-v1.md) uses its own encrypted schemas and domains on compatible connectors. Batch hints carry a per-target `availability` of `connected`, `disconnected` or `unknown`. Older clients receive the existing `connected` boolean; only a connected route sets it to true. An unknown outcome does not revoke another target's unexpired proof.
+Presence authenticates one host response to a fresh controller challenge. A route hint or a previous connection cannot establish that the same host is reachable now. Presence grants are per Pair, independent of notifications and native interaction permissions. This presence protocol defines only the two schemas below and carries no terminal content, business request or Agent reply. The separately authorized [business wire v1](runtime-business-v1.md) uses its own encrypted schemas and domains on compatible connectors. Batch hints carry a per-target `availability` of `connected`, `disconnected` or `unknown`. HTTP presence uses this three-state field. The WSS connection indication remains a boolean. An unknown outcome does not revoke another target's unexpired proof.
 
 A management CLI checks the running daemon's PID, UID, birth identity, scope
-and epoch on its private status socket. A single byte of value 1 asks the peer
-to append its supported business protocol, operations and enrollment-confirmation
-support. A passive reader receives the original strict status format. A legacy
-peer returning only that format can still report its running state. Until a
-compatible daemon starts, its business capabilities are unknown and the CLI
-refuses additional business grants. A stopped scope advertises the installed
+and epoch on its private status socket. Status requires greeting byte 1 and a response
+with business protocol 1, the supported capabilities and enrollment flag.
+An unsupported greeting receives no status. A peer that omits the business
+protocol is unresponsive and cannot accept new grants. A stopped scope advertises the installed
 CLI's next-start capabilities. Matching version strings do not establish support.
 
 The [Agent session SSH fallback](agent-session-v2.md) uses local greeting
@@ -25,8 +23,7 @@ verify the returned Pair, installation, grant, credential and capabilities. Then
 send `daemon confirm-enrollment --stdin-frame --json` over the trusted connection
 with the original enrollment identity and capability set. Mark setup complete
 after matching the host confirmation. A lost API or host receipt can be recovered
-by repeating the same transaction. An older CLI without this advertisement keeps
-the original enrollment exchange.
+by repeating the same transaction.
 
 The confirmation wakes a connector whose initial dial encountered an unregistered
 binding. A matching grant can trigger one wake across retries. A revoked,
@@ -57,14 +54,24 @@ Transient failures of the read itself defer another check for at least
 
 ## Connector heartbeat
 
-The connector offers `X-Mobterm-Heartbeat: 1` independently of change hints.
-Only a 101 reply echoing this single value enables the heartbeat. The host
-sends the exact text frame `{"type":"ping"}` every 30 seconds and expects
-`{"type":"pong"}` within eight seconds. A timeout cancels the stream and
-the daemon drains its workers before reconnecting. Older relays retain
-the WebSocket protocol ping every minute with a five-second timeout.
+The host sends all four headers when upgrading
+`GET /runtime/v1/connect/{runtime_id}`.
 
-After 50 seconds without a negotiated heartbeat the relay can discard a
+| Header | Required value |
+| --- | --- |
+| `X-Mobterm-Events` | `2` |
+| `X-Mobterm-Runtime-Watch` | `1` |
+| `X-Mobterm-Runtime-Snapshot` | `1` |
+| `X-Mobterm-Heartbeat` | `1` |
+
+An unsupported request receives HTTP 400 `unsupported_version`. The CLI
+requires a 101 response echoing each value exactly once before starting
+workers or declaring the relay connected. It sends the exact text frame
+`{"type":"ping"}` every 30 seconds and expects `{"type":"pong"}` within
+eight seconds. On timeout it cancels the stream and drains its workers
+before reconnecting.
+
+After 50 seconds without a heartbeat the relay can discard a
 stale socket during a route lookup or a new authenticated connection.
 While the previous connection remains live, an HTTP 409 with `Retry-After`
 limits the daemon's own backoff to five seconds. The server delay always
@@ -107,16 +114,8 @@ these frames. The presence challenge and proof schemas stay unchanged.
 
 ## Optional change hints
 
-The host may include `X-Mobterm-Events: 2` when upgrading
-`GET /runtime/v1/connect/{runtime_id}`. Only a 101 response echoing that
-single value enables host hints on this connection. Without the echo both
-peers continue using the existing presence and business messages.
-
-The host can additionally offer `X-Mobterm-Runtime-Watch: 1`. The `runtime`
-topic requires the same 101 response to echo both headers exactly once,
-with their respective single values. Missing, duplicate or unsupported
-Runtime Watch values leave other negotiated topics enabled. Neither
-negotiation depends on the heartbeat extension.
+The [connector handshake](#connector-heartbeat) enables all topics.
+Watch creation still requires an authorized read.
 
 Each hint is one text frame with exactly these fields.
 
@@ -163,7 +162,7 @@ as directory changes. Agent checks do not launch version probes.
 
 Hints can be coalesced, delayed or lost. Disconnecting discards watches.
 While a view needs updates, renew with a fresh read before expiry and
-read again after reconnecting. Older peers can continue ordinary reads.
+read again after reconnecting.
 
 ## Pair retirement
 
@@ -177,7 +176,7 @@ connector remains in scope for installation route retirement.
 ## Connector rotation recovery
 
 An active daemon schedules connector renewal 30 days after issuance or the
-last successful rotation. A legacy record starts this interval locally.
+last successful rotation. The record must contain the issuance time and credential generation.
 The interval is a renewal target, so an offline server can reconnect with
 its existing credential. Each API registration has its own timer. Rotation
 retains the installation, Runtime ID, run epoch, stop generation, Pair keys
@@ -201,8 +200,7 @@ using the original account and configuration. The host first authenticates
 `GET /runtime/v1/connect/{runtime_id}/credential` with the proposed connector.
 A matching Runtime ID and the expected next `credential_generation` confirm
 the rotation even if the last Pair has since been removed. The host adopts
-the confirmed credential without another rotation. An older relay may leave
-that result unconfirmed. Keep the private journal for recovery.
+the confirmed credential without another rotation. Keep the private journal until verification succeeds.
 
 This read proves only the installed credential generation. A new rotation,
 WSS connection and ordinary business traffic still require an enabled binding
@@ -239,7 +237,5 @@ The host preserves its recovery state and verifies each affected origin
 before removing the executable. A completed, private local receipt
 remains usable after cloud receipt expiry.
 
-Deploy the retirement API and its migration before enabling route-aware
-uninstall. Compatible clients negotiate the host's uninstall retirement
-capability independently of other uninstall features. Earlier clients keep
-their existing local uninstall behavior.
+The host must confirm the uninstall retirement capability independently
+of other uninstall features before route-aware uninstall.

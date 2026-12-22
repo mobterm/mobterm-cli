@@ -30,6 +30,24 @@
       "browser_download_url": "https://github.com/example-org/renamed-cli/releases/download/v1.2.3/mobterm-cli_v1.2.3_darwin_arm64.tar.gz"
     },
     {
+      "id": 106,
+      "name": "mobterm-cli_v1.2.3_linux_armv7.tar.gz",
+      "url": "https://api.github.com/repos/example-org/renamed-cli/releases/assets/106",
+      "browser_download_url": "https://github.com/example-org/renamed-cli/releases/download/v1.2.3/mobterm-cli_v1.2.3_linux_armv7.tar.gz"
+    },
+    {
+      "id": 107,
+      "name": "mobterm-cli_v1.2.3_freebsd_amd64.tar.gz",
+      "url": "https://api.github.com/repos/example-org/renamed-cli/releases/assets/107",
+      "browser_download_url": "https://github.com/example-org/renamed-cli/releases/download/v1.2.3/mobterm-cli_v1.2.3_freebsd_amd64.tar.gz"
+    },
+    {
+      "id": 108,
+      "name": "mobterm-cli_v1.2.3_freebsd_arm64.tar.gz",
+      "url": "https://api.github.com/repos/example-org/renamed-cli/releases/assets/108",
+      "browser_download_url": "https://github.com/example-org/renamed-cli/releases/download/v1.2.3/mobterm-cli_v1.2.3_freebsd_arm64.tar.gz"
+    },
+    {
       "id": 105,
       "name": "checksums.txt",
       "url": "https://api.github.com/repos/example-org/renamed-cli/releases/assets/105",

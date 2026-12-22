@@ -146,9 +146,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 			receipts <- receipt
 			w.Write([]byte("{}"))
 		default:
-			if req.Header.Get(runtimeSnapshotHeader) == "1" {
-				w.Header().Set(runtimeSnapshotHeader, "1")
-			}
+			echoRelayProtocols(t, w, req)
 			c, e := websocket.Accept(w, req, nil)
 			if e != nil {
 				return
@@ -287,7 +285,7 @@ func TestRuntimeMaintenanceHelperSurvivesServiceExit(t *testing.T) {
 	// An independently submitted job waits for this fixture to release it,
 	// across managed service exits. No Runtime operation submits it.
 	job := quickTestStart(pair, 91, `while [ ! -f "$HOME/release-job" ]; do sleep .1; done; printf survived`)
-	job.TimeoutSeconds, job.SubmitProtocol, job.PairID, job.EventID = 60, 2, "", ""
+	job.TimeoutSeconds, job.NotificationAuthority, job.PairID, job.EventID = 60, nil, "", ""
 	job.RequestDigest = job.digest()
 	submit := exec.CommandContext(t.Context(), bin, "job", "submit", "--stdin-frame")
 	input, err := submit.StdinPipe()

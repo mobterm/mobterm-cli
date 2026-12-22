@@ -118,7 +118,7 @@ func TestInstallAccessLocalUpgrade(t *testing.T) {
 		if err = replaceRuntimeBinary(t.Context(), s, bin, data, 0700, "dev", &report, prior); err != nil {
 			t.Fatal(err)
 		}
-		if err = recordUpgradeImage(bin, prior, nativeDigest(data), report.installedFileID, true); err != nil {
+		if err = recordUpgradeImage(bin, prior, nativeDigest(data), report.installedFileID); err != nil {
 			t.Fatal(err)
 		}
 		got, err := verifiedUpgradeImage(bin)

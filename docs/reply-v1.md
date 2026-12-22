@@ -13,9 +13,8 @@ permits inspection and restriction of a unified Pair’s existing permissions.
 ## Launching the Agent
 
 Install and load the [native adapter](native-interactions.md), then pair the
-host and enable server notification delivery. The current App activates
-supported replies automatically. Older clients may require a separate
-confirmation. Start the interactive `claude`, `opencode` or `pi` command in a
+host and enable server notification delivery. Supported replies require the applicable
+[Pair grant](remote-access-v1.md) and local activation. Start the interactive `claude`, `opencode` or `pi` command in a
 shell, tmux or Herdr. A foreground TUI on another multiplexer can also reply
 through its native session when it has no recognized terminal context.
 

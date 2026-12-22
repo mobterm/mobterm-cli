@@ -215,13 +215,6 @@ func openEnvelope(key []byte, e Envelope, now time.Time) (Locator, error) {
 	if err := e.validate(now); err != nil {
 		return l, err
 	}
-	return authenticateEnvelope(key, e)
-}
-
-// Authentication-only decoding is used exclusively for legacy deduplication,
-// never navigation or dispatch; the stored original expiry remains unchanged.
-func authenticateEnvelope(key []byte, e Envelope) (Locator, error) {
-	var l Locator
 	p, err := authenticatePayload(key, e)
 	if err != nil {
 		return l, err
@@ -232,8 +225,7 @@ func authenticateEnvelope(key []byte, e Envelope) (Locator, error) {
 	return l, l.validate()
 }
 
-// A retried notification may predate local projection metadata. Authenticate
-// its original envelope before deriving any local notification requirement.
+// Verify the original sealed bytes before using any notification fields.
 func authenticatePayload(key []byte, e Envelope) ([]byte, error) {
 	if _, err := decode64(e.Nonce, 12); err != nil {
 		return nil, err

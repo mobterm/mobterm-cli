@@ -69,7 +69,7 @@ func TestRuntimeWatchNegotiatedTmuxWebSocket(t *testing.T) {
 		t.Fatal("missed session creation")
 	}
 	request := watchRequest(t, r, p, runtimeWorkspaceCapability, "read", f)
-	next := watchConnector(t, fx, r, request, false)
+	next := watchConnector(t, fx, r, request)
 	var receipt runtimeBusinessEnvelope
 	if err = json.Unmarshal(next(), &receipt); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestRuntimeWatchNegotiatedTmuxWebSocket(t *testing.T) {
 	}
 }
 
-func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, host bool) func() []byte {
+func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope) func() []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
 	messages := make(chan []byte, 2)
@@ -99,10 +99,7 @@ func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runt
 			t.Error("missing connector authority or negotiation")
 			return
 		}
-		w.Header().Set("X-Mobterm-Events", "2")
-		if host {
-			w.Header().Set("X-Mobterm-Runtime-Watch", "1")
-		}
+		echoRelayProtocols(t, w, req)
 		c, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)
@@ -156,7 +153,7 @@ func TestRuntimeWatchNegotiatedHostWebSocket(t *testing.T) {
 	r := businessRuntimeFixture(t, fx, []string{runtimeInventoryCapability})
 	p := fx.pairs[0]
 	request := watchRequest(t, r, p, runtimeInventoryCapability, "inspect", map[string]int{"v": 1})
-	next := watchConnector(t, fx, r, request, true)
+	next := watchConnector(t, fx, r, request)
 	var receipt runtimeBusinessEnvelope
 	if err := json.Unmarshal(next(), &receipt); err != nil {
 		t.Fatal(err)
@@ -176,33 +173,7 @@ func TestRuntimeWatchNegotiatedHostWebSocket(t *testing.T) {
 	}
 }
 
-func TestRuntimeWatchHostNegotiation(t *testing.T) {
-	for _, events := range [][]string{nil, {"1"}, {"2", "2"}, {"2, 1"}, {"2"}} {
-		for _, host := range [][]string{nil, {"2"}, {"1", "1"}, {"1, 1"}, {"1"}} {
-			r := &http.Response{StatusCode: 101, Header: http.Header{"X-Mobterm-Events": events, "X-Mobterm-Runtime-Watch": host}}
-			want := len(events) == 1 && events[0] == "2" && len(host) == 1 && host[0] == "1"
-			if runtimeHostWatchAccepted(r) != want {
-				t.Fatal("bad runtime negotiation", events, host)
-			}
-			r.StatusCode = 200
-			if runtimeHostWatchAccepted(r) {
-				t.Fatal("accepted runtime watch without upgrade")
-			}
-		}
-	}
-}
-
-func TestRuntimeWatchOptInAndStructuralDigest(t *testing.T) {
-	for _, values := range [][]string{nil, {"1"}, {"2", "2"}, {"2, 1"}, {"2"}} {
-		r := &http.Response{StatusCode: 101, Header: http.Header{"X-Mobterm-Events": values}}
-		if runtimeEventsAccepted(r) != (len(values) == 1 && values[0] == "2") {
-			t.Fatal("bad events negotiation", values)
-		}
-		r.StatusCode = 200
-		if runtimeEventsAccepted(r) {
-			t.Fatal("accepted events without upgrade")
-		}
-	}
+func TestRuntimeWatchStructuralDigest(t *testing.T) {
 	panes := []discoveryPane{{SessionID: "$0", SessionName: "alpha", PaneID: "%0"}, {SessionID: "$1", SessionName: "beta", PaneID: "%1"}}
 	tree := map[string]any{"panes": panes}
 	initial := runtimeDirectoryDigest(tree)
@@ -234,12 +205,7 @@ func TestRuntimeWatchOptInAndStructuralDigest(t *testing.T) {
 
 func readWithWatches(t *testing.T, fx replyFixture, r runtimeRecord, in chan runtimeWatch, e runtimeBusinessEnvelope) runtimeBusinessReply {
 	t.Helper()
-	return readWithWatchSink(t, fx, r, runtimeWatchSink{in: in, host: true}, e)
-}
-
-func readWithWatchSink(t *testing.T, fx replyFixture, r runtimeRecord, sink runtimeWatchSink, e runtimeBusinessEnvelope) runtimeBusinessReply {
-	t.Helper()
-	ctx := context.WithValue(t.Context(), runtimeWatchContextKey{}, sink)
+	ctx := context.WithValue(t.Context(), runtimeWatchContextKey{}, runtimeWatchSink(in))
 	raw, _ := json.Marshal(e)
 	out, err := handleRuntimeBusiness(ctx, fx.s, digest(r.APIURL), r, fx.api, raw)
 	if err != nil {
@@ -266,9 +232,6 @@ func TestRuntimeWatchHostScopeAndRevocation(t *testing.T) {
 	frame := map[string]int{"v": 1}
 	inventory := func() runtimeBusinessEnvelope {
 		return watchRequest(t, r, p, runtimeInventoryCapability, "inspect", frame)
-	}
-	if !readWithWatchSink(t, fx, r, runtimeWatchSink{in: in}, inventory()).OK || len(in) != 0 {
-		t.Fatal("legacy connection changed behavior")
 	}
 	status := watchRequest(t, r, p, runtimeStatusCapability, "status", frame)
 	if !readWithWatches(t, fx, r, in, status).OK || len(in) != 0 {
@@ -304,7 +267,7 @@ func TestRuntimeWatchHostScopeAndRevocation(t *testing.T) {
 	// Model a successful lifecycle read without installing the test binary.
 	g := &runtimeBusinessGate{Pair: p, Capability: runtimeLifecycleCapability, Envelope: unverified}
 	ctx := context.WithValue(t.Context(), runtimeBusinessContextKey{}, g)
-	ctx = context.WithValue(ctx, runtimeWatchContextKey{}, runtimeWatchSink{in: in, host: true})
+	ctx = context.WithValue(ctx, runtimeWatchContextKey{}, runtimeWatchSink(in))
 	seedRuntimeHostWatch(ctx, r)
 	q := runtimeBusinessRequest{Capability: g.Capability, Operation: "inspect", lifecycle: &lifecycleFrame{V: 1, Action: "uninstall"}}
 	registerRuntimeWatch(ctx, q, nil)
@@ -456,7 +419,7 @@ func TestRuntimeWatchRunningJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := quickTestStart(p, 5, "while [ ! -f emit ]; do sleep 0.05; done; printf output-live; while [ ! -f finish ]; do sleep 0.05; done")
-	q.SubmitProtocol, q.PairID, q.EventID = 2, "", ""
+	q.NotificationAuthority, q.PairID, q.EventID = nil, "", ""
 	q.RequestDigest = q.digest()
 	if ack, err := handoffQuickJob(t.Context(), exe, q); err != nil || ack.State != "accepted" {
 		t.Fatal("failed to start", err)

@@ -26,11 +26,11 @@ def target_block():
     cases = []
     for t in TARGETS:
         system, arch = t["os"], t["arch"]
-        generation = "legacy" if t.get("legacy") else "current"
-        lines.append(f"# target {system}/{arch} {generation}")
+        lines.append(f"# target {system}/{arch}")
         aliases = "|".join(f"{KERNEL[system]}:{m}" for m in t["machines"])
         cases.append(f"        {aliases}) system={system}; arch={arch} ;;")
-    lines.extend(["mobterm_platform() {", '    case "$1:$2" in', *cases, "        *) return 1 ;;", "    esac",
+    platforms = " ".join(f"{t['os']}_{t['arch']}" for t in TARGETS)
+    lines.extend([f"release_platforms='{platforms}'", "mobterm_platform() {", '    case "$1:$2" in', *cases, "        *) return 1 ;;", "    esac",
                   '    if [ "$arch" = armv7 ]; then mobterm_armv7_float || return 2; fi', "}",
                   ARMV7_FLOAT, "# END distribution targets"])
     return "\n".join(lines)

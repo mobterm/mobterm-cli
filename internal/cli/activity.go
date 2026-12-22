@@ -17,7 +17,7 @@ type RunCapabilities struct {
 	WorkspaceRequests    bool            `json:"workspace_requests_v1,omitempty"`
 	UnboundCompletions   bool            `json:"unbound_completions_v1,omitempty"`
 	CodexQuestions       bool            `json:"codex_questions_v1,omitempty"`
-	NotificationsEnabled *bool           `json:"notifications_enabled,omitempty"`
+	NotificationsEnabled bool            `json:"notifications_enabled"`
 	V                    int             `json:"v"`
 	Enabled              bool            `json:"enabled"`
 	States               bool            `json:"states"`
@@ -37,10 +37,6 @@ func runCapabilities(ctx context.Context, s Store, a API, p Pair) (RunCapabiliti
 	var c RunCapabilities
 	m, err := a.pairQuery(ctx, s, p, "GET", accessQuery(s, p, "/v2/pairs/"+p.PairID+"/capabilities"), nil)
 	if err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) && ae.Status == 404 {
-			return c, nil
-		}
 		return c, err
 	}
 	return parseRunCapabilities(m, p)
@@ -59,7 +55,7 @@ func parseRunCapabilities(m map[string]any, p Pair) (RunCapabilities, error) {
 			}
 		}
 	}
-	for _, name := range []string{"enabled", "states", "inbox"} {
+	for _, name := range []string{"enabled", "states", "inbox", "notifications_enabled"} {
 		if _, ok := m[name].(bool); !ok {
 			return c, errors.New("invalid_capability_receipt")
 		}
@@ -192,12 +188,6 @@ type RunStore struct {
 func loadRuns(s Store) (RunStore, error) {
 	r := RunStore{Runs: map[string]StoredRun{}, Current: map[string]string{}, Intents: map[string]RunIntent{}}
 	raw, err := secureRead(filepath.Join(s.Dir, "runs-v2.json"), runStoreLimit)
-	// One bounded legacy recovery allowance; never applied to keys/configuration.
-	// A compact rewrite still must fit the normal write budget, otherwise retain
-	// the original file and report capacity rather than destroying responsibility.
-	if err != nil && err.Error() == "configuration exceeds size limit" {
-		raw, err = secureRead(filepath.Join(s.Dir, "runs-v2.json"), 2*runStoreLimit)
-	}
 	if err == nil {
 		err = json.Unmarshal(raw, &r)
 	}
@@ -219,8 +209,7 @@ func loadRuns(s Store) (RunStore, error) {
 	return r, err
 }
 
-// Runs have their own bounded compact format. This accommodates the old valid
-// 128 x 256 occurrence ledger without increasing limits for keys/configuration.
+// Bound run ledgers independently of key and configuration files.
 const runStoreLimit = 16 * 1024 * 1024
 
 func saveRuns(s Store, db RunStore) error {
@@ -419,7 +408,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 	}
 	if a.Approval != nil {
 		request, readErr := approvalRead(s, a.Approval.RequestID)
-		if readErr != nil || request.State != "pending" || request.ExpiresAt <= now || !approvalAlive(request) || request.Digest != a.Approval.Digest || request.Locator != l || request.Session != "" && (request.Agent != a.Agent || request.Session != a.Session || request.Run != a.Run || request.Instance != a.Instance || request.RequestID != a.RequestID) {
+		if readErr != nil || request.State != "pending" || request.ExpiresAt <= now || !approvalAlive(request) || request.Digest != a.Approval.Digest || request.Locator != l || request.Agent != a.Agent || request.Session != a.Session || request.Run != a.Run || request.Instance != a.Instance || request.RequestID != a.RequestID {
 			return key, r, false, nil
 		}
 	}
@@ -635,7 +624,6 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 			payload.Approval = a.Approval
 			payload.Interaction = a.Interaction
 		}
-		projectOpenCodeApproval(s, pid, &payload)
 		payload = fitRunDisplayBudget(payload)
 		var body *bodyRef
 		if kind == "turn_completed" {
@@ -843,7 +831,7 @@ func enqueueRunReminder(ctx context.Context, s Store, intent RunIntent) (deliver
 		return delivery{}, err
 	}
 	defer unlock()
-	if err = s.migrateOutbox(); err != nil {
+	if err = s.prepareOutbox(); err != nil {
 		return delivery{}, err
 	}
 	e := *intent.Envelope
@@ -1046,32 +1034,9 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 				continue
 			}
 			if !c.Enabled || !c.States || !c.Inbox {
-				if intent.Payload.InstallationID != "" {
-					// V1 encodes a terminal locator as the entire payload. Keep this
-					// intent for capability re-negotiation within its original expiry.
-					last = errors.New("unbound_completion_requires_v2_inbox")
-					continue
-				}
-				if intent.Kind == "turn_completed" || intent.Kind == "needs_input" {
-					var visible string
-					if intent.Payload.Source != nil {
-						visible = intent.Payload.Source.Session
-					}
-					d, e := enqueueBoundDeliveryUntil(ctx, s, p, intent.Kind, intent.Occurrence, intent.Payload.Locator, intent.Payload.Agent, intent.Payload.Summary, intent.Body, nil, intent.Reply, intent.ExpiresAt, visible)
-					if e != nil {
-						last = e
-						continue
-					}
-					if e = removeRunIntent(ctx, s, key, intent.Occurrence); e != nil {
-						last = e
-						continue
-					}
-					if d.State == "pending" {
-						_, last = deliverOne(ctx, s, api, d)
-					}
-				} else {
-					last = removeRunIntent(ctx, s, key, intent.Occurrence)
-				}
+				// Preserve the original intent and expiry for a later capability
+				// refresh. A v1 locator cannot carry the v2 delivery policy.
+				last = errors.New("run_requires_v2_inbox")
 				continue
 			}
 			interactionAllowed := false
@@ -1106,7 +1071,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 				continue
 			}
 			allowed := intent.Kind == "state" || intent.Kind == "test" || intent.Kind == "turn_completed" && c.Policy.TurnCompleted || intent.Kind == "needs_input" && (c.Policy.NeedsInput || interactionAllowed || intent.Payload.Approval != nil && c.Approvals[intent.Payload.Agent]) || (intent.Kind == "failed" || intent.Kind == "interrupted") && c.Policy.AbnormalEnd
-			if !allowed || c.NotificationsEnabled != nil && !*c.NotificationsEnabled {
+			if !allowed || !c.NotificationsEnabled {
 				intent.Kind = "state"
 			}
 			intent, e = encodeRunIntent(ctx, s, key, intent, c, p)

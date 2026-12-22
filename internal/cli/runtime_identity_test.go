@@ -10,45 +10,35 @@ import (
 )
 
 func TestRuntimeIdentityToleratesMetadataChanges(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		s, q, initial := runtimeFixture(t, "https://metadata.invalid")
-		key := digest(q.APIURL)
-		before, err := readRuntimeRecord(s, key)
-		if err != nil || before.Binding == "" {
-			t.Fatal("missing machine binding", err)
-		}
-		before.Grants["retained_pair_00001"] = runtimeGrant{Confirmed: true, Generation: 3}
-		if legacy {
-			before.Binding = ""
-		}
-		if err = saveRuntimeRecord(s, key, before); err != nil {
-			t.Fatal(err)
-		}
-		if legacy {
-			if _, err = runtimeCommand(t.Context(), s, []string{"status", "--origin", q.APIURL, "--json"}, nil); err != nil {
-				t.Fatal("legacy migration", err)
-			}
-		}
-		now := time.Now().Add(time.Minute)
-		if err = os.Chtimes(filepath.Join(s.Dir, "installation.json"), now, now); err != nil {
-			t.Fatal(err)
-		}
-		current, err := readRuntimeRecord(s, key)
-		if err != nil || current.Binding == "" || runtimeSocket(current) != runtimeSocket(before) || current.Connector != before.Connector || !current.Grants["retained_pair_00001"].Confirmed {
-			t.Fatal("metadata or migration changed authority", err)
-		}
-		status, err := manageRuntime(t.Context(), s, "status", q, false)
-		if err != nil || status.ID != initial.ID || status.Reason != "" {
-			t.Fatal("status", err)
-		}
-		if stopped, err := manageRuntime(t.Context(), s, "stop", q, true); err != nil || !stopped.ManualStop || stopped.Reason != "" {
-			t.Fatal("stop", err)
-		}
+	s, q, initial := runtimeFixture(t, "https://metadata.invalid")
+	key := digest(q.APIURL)
+	before, err := readRuntimeRecord(s, key)
+	if err != nil || before.Binding == "" {
+		t.Fatal("missing machine binding", err)
+	}
+	before.Grants["retained_pair_00001"] = runtimeGrant{Confirmed: true, Generation: 3}
+	if err = saveRuntimeRecord(s, key, before); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(time.Minute)
+	if err = os.Chtimes(filepath.Join(s.Dir, "installation.json"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	current, err := readRuntimeRecord(s, key)
+	if err != nil || current.Binding == "" || runtimeSocket(current) != runtimeSocket(before) || current.Connector != before.Connector || !current.Grants["retained_pair_00001"].Confirmed {
+		t.Fatal("metadata changed authority", err)
+	}
+	status, err := manageRuntime(t.Context(), s, "status", q, false)
+	if err != nil || status.ID != initial.ID || status.Reason != "" {
+		t.Fatal("status", err)
+	}
+	if stopped, err := manageRuntime(t.Context(), s, "stop", q, true); err != nil || !stopped.ManualStop || stopped.Reason != "" {
+		t.Fatal("stop", err)
 	}
 }
 
 func TestRuntimeIdentityMismatchIsLocalStopOnly(t *testing.T) {
-	for _, scenario := range []string{"legacy", "file_replacement", "other_machine"} {
+	for _, scenario := range []string{"missing_binding", "file_replacement", "other_machine"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, q, initial := runtimeFixture(t, "https://stale.invalid")
 			key := digest(q.APIURL)
@@ -58,9 +48,8 @@ func TestRuntimeIdentityMismatchIsLocalStopOnly(t *testing.T) {
 			}
 			before.Grants["existing_pair_00001"] = runtimeGrant{Confirmed: true, Generation: 1}
 			switch scenario {
-			case "legacy":
+			case "missing_binding":
 				before.Binding = ""
-				before.Owner = digest("previous hostname")
 			case "other_machine":
 				before.Binding = digest("different machine")
 				before.SupervisionRevision, before.ServiceToken = newRuntimeUUID(), newRuntimeUUID()

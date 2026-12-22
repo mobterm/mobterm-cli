@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,7 +27,7 @@ func seedOutbox(t *testing.T, s Store, p Pair, n int, state string, created int6
 		t.Fatal(err)
 	}
 	defer unlock()
-	if err = s.migrateOutbox(); err != nil {
+	if err = s.prepareOutbox(); err != nil {
 		t.Fatal(err)
 	}
 	shards := map[string]outboxShard{}
@@ -66,7 +65,7 @@ func seedOutbox(t *testing.T, s Store, p Pair, n int, state string, created int6
 		}
 	}
 }
-func TestOutboxHandoffAndLegacyAPIMatrix(t *testing.T) {
+func TestOutboxHandoffRequiresExplicitReceipt(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		code    int
@@ -75,7 +74,7 @@ func TestOutboxHandoffAndLegacyAPIMatrix(t *testing.T) {
 		valid   bool
 		want    string
 	}{
-		{"old202", 202, false, "accepted", true, "pending"}, {"handoff202", 202, true, "accepted", true, "handed_off"}, {"handoff429", 429, true, "retryable_failed", true, "handed_off"}, {"handoff503", 503, true, "sending", true, "handed_off"}, {"terminalFirst", 200, true, "apns_accepted", true, "apns_accepted"}, {"wrongEvent", 503, true, "accepted", false, "pending"},
+		{"noHandoff", 202, false, "accepted", true, "pending"}, {"handoff202", 202, true, "accepted", true, "handed_off"}, {"handoff429", 429, true, "retryable_failed", true, "handed_off"}, {"handoff503", 503, true, "sending", true, "handed_off"}, {"terminalFirst", 200, true, "apns_accepted", true, "apns_accepted"}, {"wrongEvent", 503, true, "accepted", false, "pending"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := testStore(t)
@@ -217,28 +216,28 @@ func TestOutboxRecoveryEnvelopeConcurrencyAndReceipts(t *testing.T) {
 		t.Fatal("404 reposted original receipt")
 	}
 }
-func TestOutboxMigrationJournalAndReadOnly(t *testing.T) {
+func TestOutboxJournalAndReadOnly(t *testing.T) {
 	s := testStore(t)
 	id, _ := s.installation()
 	p := testPair(id, "https://api.invalid")
 	l := fixtureLocator()
 	l.InstallationID = id
-	key, _ := decode64(p.EncryptionKey, 32)
-	e, _ := seal(key, Envelope{V: 1, PairID: p.PairID, EventID: digest("source\x00" + p.PairID), Kind: "turn_completed", ExpiresAt: time.Now().Add(time.Hour).Unix()}, l, nil)
-	plain, _ := json.Marshal(l)
-	if err := s.writeJSON("events.json", map[string]cachedEnvelope{p.PairID + ":" + e.EventID: {e, digest(string(plain))}}); err != nil {
+	// An obsolete cache is unrelated data. Neither status nor admission
+	// may parse, overwrite or delete it.
+	if err := os.WriteFile(filepath.Join(s.Dir, "events.json"), []byte("untouched"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := outboxSummary(context.Background(), s, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(s.Dir, "outbox-v1")); !os.IsNotExist(err) {
-		t.Fatal("status migrated state")
+		t.Fatal("read-only status created state")
 	}
-	records, err := outboxRecords(context.Background(), s, "", true)
-	if err != nil || len(records) != 1 || records[0].State != "legacy_unknown" || *records[0].Envelope != e {
-		t.Fatal("legacy cache lost or queued", records, err)
+	d, err := enqueueDelivery(t.Context(), s, p, "turn_completed", "source", l, "codex")
+	if err != nil || d.Envelope == nil {
+		t.Fatal("current delivery refused", err)
 	}
+	e := *d.Envelope
 	keyID := deliveryKey(p.PairID, e.EventID)
 	sh, _ := s.loadShard(keyID)
 	idx, _ := s.outboxLoad(false)
@@ -248,9 +247,12 @@ func TestOutboxMigrationJournalAndReadOnly(t *testing.T) {
 	if _, err = outboxSummary(context.Background(), s, ""); err == nil {
 		t.Fatal("read-only ignored incomplete transaction")
 	}
-	records, err = outboxRecords(context.Background(), Store{s.Dir}, "", true)
+	records, err := outboxRecords(context.Background(), Store{s.Dir}, "", true)
 	if err != nil || len(records) != 1 || *records[0].Envelope != e {
-		t.Fatal("interrupted migration changed envelope", err)
+		t.Fatal("interrupted transaction changed envelope", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(s.Dir, "events.json")); err != nil || string(raw) != "untouched" {
+		t.Fatal("unrelated data changed", err)
 	}
 }
 func TestOutboxLongRetryAfterAndAttemptBound(t *testing.T) {
@@ -308,7 +310,7 @@ func testOutboxReopen(t *testing.T, pairs, perPair int) {
 	s := testStore(t)
 	id, _ := s.installation()
 	now := time.Now().Unix()
-	if err := s.migrateOutbox(); err != nil {
+	if err := s.prepareOutbox(); err != nil {
 		t.Fatal(err)
 	}
 	shards := map[string]outboxShard{}
@@ -374,7 +376,7 @@ func TestNotifyPersistsAllDevicesBeforeNetwork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := notify(context.Background(), s, API{server.Client()}, "", nil, "", true)
+	result, err := notifyTest(context.Background(), s, API{server.Client()}, "")
 	if err != nil || len(result) != 2 || calls.Load() != 2 {
 		t.Fatal("active fanout failed", len(result), calls.Load(), err)
 	}
@@ -398,39 +400,6 @@ func TestOutboxCorruptionNeverResets(t *testing.T) {
 	}
 	if _, err = enqueueDelivery(context.Background(), s, p, "turn_completed", "source", l, ""); err == nil {
 		t.Fatal("missing shard recreated event")
-	}
-}
-
-func TestLegacyNativeReplayDoesNotGainNewIdentityAfterMoveOrExpiry(t *testing.T) {
-	s := testStore(t)
-	id, _ := s.installation()
-	p := testPair(id, "https://api.invalid")
-	old := fixtureLocator()
-	old.InstallationID = id
-	rawIdentity := digest("native-source-occurrence")
-	plain, _ := json.Marshal(old)
-	legacyIdentity := digest(rawIdentity + "\x00" + string(plain))
-	key, _ := decode64(p.EncryptionKey, 32)
-	e, err := seal(key, Envelope{V: 1, PairID: p.PairID, EventID: digest(legacyIdentity + "\x00" + p.PairID), Kind: "turn_completed", ExpiresAt: time.Now().Unix() - 3600}, old, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.writeJSON("events.json", map[string]cachedEnvelope{p.PairID + ":" + e.EventID: {e, digest(string(plain))}}); err != nil {
-		t.Fatal(err)
-	}
-	moved := old
-	moved.OccupantID = "tmux-proc-v1:" + strings.Repeat("a", 64)
-	moved.ViewID = "@9"
-	d, err := enqueueDelivery(context.Background(), s, p, "turn_completed", nativeTargetIdentity(rawIdentity, moved), moved, "opencode", rawIdentity)
-	if err != nil || d.State != "legacy_unknown" || d.EventID != e.EventID || d.Expires != e.ExpiresAt || d.Envelope == nil || *d.Envelope != e {
-		t.Fatal("legacy source resurrected", d.State, err)
-	}
-	if _, err = os.Stat(filepath.Join(s.Dir, "events.json")); !os.IsNotExist(err) {
-		t.Fatal("obsolete cache retained after committed migration")
-	}
-	records, err := outboxRecords(context.Background(), s, "", true)
-	if err != nil || len(records) != 1 || records[0].State != "legacy_unknown" {
-		t.Fatal("legacy queued", err)
 	}
 }
 

@@ -151,8 +151,7 @@ API. Each Agent reports `probe_status: ok | not_found | failed | timeout | cance
 only the initial Agent entry lookup can report `not_found`. An existing launcher
 with missing Node, failed asdf selection, invalid Pi package selection or permission
 failure reports `failed`. Configuration health survives missing/unsupported runtimes.
-The legacy `installed` and rejection-code semantics remain compatible; consumers
-must use the new typed field to distinguish these outcomes. See the
+Consumers must use `probe_status` to distinguish these outcomes. See the
 [discovery contract](protocol-v1.md#read-only-agent-discovery).
 This accommodates older JavaScript CLI startup (Claude 2.0.36 measured 1.4–1.5
 seconds on macOS Intel). Version probing first fixes the effective launcher and
@@ -426,8 +425,8 @@ bridge. Intentional route/session cancellation is silent and does not consume
 the diagnostic for a subsequent spawn, exit or timeout failure. The
 Codex/Claude notifier exit behavior is unchanged. The summary-only adapter
 payload excludes user model/API credentials, complete messages and original
-events. Newer adapters can also send attributed assistant text to a capable
-local CLI through the [full reply handshake](#full-reply-capture-and-mixed-versions).
+events. Adapters send attributed assistant text to the local CLI as part
+of the [same activity](#full-reply-capture).
 The optional `summary` is a plain-text excerpt limited to 120 Unicode scalars and
 512 UTF-8 bytes, with grapheme-safe clipping, control/ANSI/OSC removal and
 code/JSON-only fallback. It is produced in memory, sent over bounded stdin and
@@ -456,32 +455,19 @@ It updates verified handlers in place, retaining third-party hooks, Codex's
 chained notifier and native trust settings. Automatic reconciliation continues
 to report changed paths for review. Uninstall remains available without the
 Agent on PATH.
-Summary assets use installation record revision 4 (wire adapter revision remains
-2). Upgrade the CLI and its owned assets together using the controlled installer,
-then reload/restart according to the host's rules. Old strict CLI decoders may
-reject the added key; new CLI accepts old assets without summaries. An installed
-fingerprint proves disk contents, not that a running Agent loaded them. Existing
-pairing normally remains valid. This implementation does not update real user
-Agent configuration or restart active sessions automatically.
+Upgrade the CLI and its owned assets together, then reload or restart the
+Agent according to its rules. The installation fingerprint verifies disk
+contents. It cannot establish which adapter a running Agent loaded.
 
-## Reliability additions — 2026-10-21
+## Delivery and terminal identity
 
-See the normative [v1 reliability additions](protocol-v1.md#reliability-and-strong-target-additions).
-No Agent version minima, adapter revision 1, upstream event protocol or notifier
-exit semantics changed. Disk health now checks each actual entry/condition and
-is distinct from loaded/restarted state and test-notification delivery. Safe
-repair restores provably missing owned entries/assets; user edits and uncertain
-ownership require review, never wholesale config replacement.
-
-| Combination | Behavior |
-| --- | --- |
-| New CLI + old API | 202 without per-event handoff retains local pending ownership; next event/user flush can retry original envelope. |
-| Old CLI + new API | The service can accept durable handoff of the original v1 envelope and recover delivery independently. |
-| New App + old CLI / old tmux notification | Generic/history/manual connection remains; no automatic strong tmux Jump or precise foreground suppression. |
-| Old App + new CLI | Reads top-level v1 fields; original navigation guarantees only, not new respawn protection/movement. |
-| New App + old API | Foreground/tap import works; missing mutable-content cannot promise NSE preview/spool execution. |
-| Old App + new API | Original generic/test loc-keys remain; added extension flag is ignored. |
-| Old CLI cache | legacy_unknown history/deduplication only; no bulk replay, replacement expiry or synthesized occupant. |
+Agent callbacks require a v2 capability receipt. OpenCode and Pi send
+adapter revision 2. A failed capability read cannot select a different
+notification protocol. A notification test still uses v1. See the
+[delivery contract](protocol-v1.md#durable-delivery-ownership).
+Disk ownership, runtime activation and test delivery are independent facts.
+Repair restores missing owned entries. Local edits and uncertain ownership
+require review.
 
 New tmux captures require a readable exact OS process birth identity.
 Linux uses procfs, macOS and FreeBSD use kernel process data. A failed
@@ -489,8 +475,7 @@ process query rejects capture or resolution. Moves are supported within one
 tmux session; Herdr terminal moves are supported within one namespace/socket
 incarnation. Strong tmux validation needs App and CLI together.
 
-Pending work remains short-lived/conditionally triggered. The original v1 path
-used one immediate POST per hook delivery. Current completion/test/explicit flush
+Completion, test and explicit flush
 may retry within the [current command budget](cli-reference.md#notification-api-request-deadlines);
 short observation paths retain their own limits. Future flushes use persisted,
 bounded attempts and exact envelopes. An idle host needs a running Runtime
@@ -533,10 +518,8 @@ ownership record, selects the remaining user representation, and journals both
 files. User events present in both sources are a conflict requiring user review;
 Mobterm does not move them or silently choose which to discard. An existing
 Mobterm-only TOML installation stays TOML until another user representation
-requires migration. Pending multi-file operations use journal version 2; version
-1 single-file journals remain recoverable. Old CLIs reject version 2 journals
-and do not understand JSON native ownership; complete recovery/removal with the
-new CLI before downgrading.
+requires migration. Pending multi-file operations use journal version 2.
+Complete any pending file transaction before changing the integration.
 
 For Codex 0.171.0, the native
 [discovery and trust keys](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/hooks/src/engine/discovery.rs)
@@ -573,8 +556,8 @@ and `context.client.permission.get/reply` (`once`/`reject`). Pi 1.3.0 fixed type
 provide toolCallId/isError and UI prompt observation. Neither tool failures nor
 Pi non-aborted settlement proves the user's task succeeded.
 
-Adapter revision 1 input remains accepted by the original v1 path. Revision 2
-requires explicit run/instance/occurrence metadata and keeps active tool identity.
+OpenCode and Pi must send adapter revision 2 with explicit run, instance
+and occurrence metadata. The adapter preserves active tool identity.
 Host-loaded version, installed assets, restart, native trust, App/API capability
 and per-Agent approval opt-in are distinct facts. The [verification guide](validation.md)
 covers local fixtures and isolated host loading. A version probe alone cannot
@@ -590,15 +573,13 @@ forward `permission.replied`, `form.replied`, and `form.cancelled` to the exact
 observed session/run. The CLI retains a bounded pending-request set alongside
 active tools, removes only the resolved request, and emits no reminder for
 resolution. Child-family ownership, location and route/lifecycle generations
-remain checked; route switches and cleanup invalidate pending callbacks. Older
-revision-2 producers without request IDs remain accepted with their previous
-limited observation semantics. Install the matching CLI with the updated adapter;
-a downgrade requires restoring its owned adapter as well.
+remain checked; route switches and cleanup invalidate pending callbacks. Reconcile and reload
+the matching adapter after a CLI update.
 
 ### Interaction wire v1 adapters
 
 New request/answer actions use separate default-off per-Agent/type permissions,
-independently of the legacy mobile approval switch. After checking the
+independently of the Codex and Claude approval grants. After checking the
 [integration minimum](#notification-version-policy-and-fixed-samples), each action
 still checks its live source, native schema and grant. See [native interactions](native-interactions.md).
 
@@ -662,14 +643,14 @@ format. The fixed references are Codex 0.100.0 session metadata and the
 0.169.0 source contract (commit `d32063f96c2dff1dc96af839b3952abb6acfeda4`).
 Native `notify` remains the sole Codex completion source.
 
-Both legacy notify and rich observation gate MobTerm completion before creating a
+MobTerm verifies ownership before creating a
 run, snapshot, reminder or outbox. A completion carrying additional tool or
 question fields still requires this proof. Explicit child `agent_id` prevents root prompt,
 Stop and tool-state contamination; legitimate separately authorized questions and
 approvals keep their native delivery path with distinct child identity. Absence
 of `agent_id`, a SessionStart reason, a prior run, tool count, cwd, pane, text or
-elapsed time is never positive root proof. Existing pre-upgrade runs remain
-untrusted. Rich root proof is stored only after source validation and bound to
+elapsed time is never positive root proof. Rich root proof is stored
+only after source validation and bound to
 Agent/session/turn/instance and the captured Locator; ordinary Pre/Post observations
 perform no metadata scan and remain local/durable.
 
@@ -699,9 +680,8 @@ The original third-party Codex notify argv/JSON/output/exit remains unchanged.
 
 | Agent/path | Completed response and excerpt support | Remaining boundary |
 | --- | --- | --- |
-| Codex rich and legacy | Proven root; current notify `last-assistant-message` | Unknown/ephemeral/no metadata fails closed; old sender lacks this fix |
-| Claude rich | Same root prompt cycle, Stop then idle; Stop `last_assistant_message` candidate | Missing optional field gives status only; continued tools/new prompt invalidate candidate |
-| Claude legacy | Existing root prompt cycle then native idle, no artificial short-turn filtering | Original legacy installation has no Stop capture, so status only |
+| Codex | Proven root and current notify `last-assistant-message` | Missing or unverifiable metadata blocks completion |
+| Claude | Same root prompt cycle, Stop then idle; Stop `last_assistant_message` candidate | Missing optional field gives status only; continued tools/new prompt invalidate candidate |
 | OpenCode 2.1.0 | Existing visible-root/run/route guards, exact step message cache | Missing cache/text gives status only; official isolated loading is not model execution |
 | Pi 1.3.0 (also isolated load 1.5.0) | TUI current round final non-aborted settled and assistant text | Other modes, reload half-round, unknown text or aborted runs do not inherit excerpts |
 
@@ -729,12 +709,12 @@ section above. Real model rounds, API/APNs delivery, lock-screen behavior and ph
 navigation are separate validation layers; this repository's local fixtures and
 isolated official-host loading do not prove them.
 
-## Full reply capture and mixed versions
+## Full reply capture
 
 Install the capable CLI before refreshing managed integrations. Codex's existing
 root notify supplies its current `last-assistant-message`; preserve chained
 notifier arguments, streams and exit status. For Claude, a managed root Stop
-hook must be active: legacy notification-only hooks have no full-text source.
+hook must be active to supply the full text.
 Use normal ownership-checked hook installation to enable the supported Stop
 layout and reload the native Agent. Stop captures the original prompt cycle,
 strong terminal identity and active recipients; the matching idle occurrence
@@ -747,13 +727,11 @@ retain the existing conflict handling. The OpenCode step must identify the
 current root assistant message in its official cache. Pi correlates assistant
 message start/end within the same session and round. It requires the native
 assistant's normal `stopReason: stop` plus non-aborted settlement. Length-limited,
-interrupted and unconfirmed native output supplies at most a summary. Only text parts travel, in original order. A body-only handshake
-sets `MOBTERM_NATIVE_COMPLETION=1` on the one notification child. The capable
-child writes `mobterm/message-body/1\n` before reading its single stdin packet.
-An old or rolled-back executable receives the original packet shape after a
-bounded handshake timeout. This per-child capability check tolerates replacement
-between notifications. Existing adapters with a new CLI still deliver summaries.
-Optional oversized/failed extensions degrade before that single send.
+interrupted and unconfirmed native output supplies at most a summary. Only text parts travel, in original order. OpenCode and Pi include the
+completion fields in the same bounded stdin packet as the activity. The CLI
+accepts adapter revision 2. Reconcile and reload the installed adapters with
+the CLI before enabling callbacks.
+
 The base activity budget remains 4096 bytes, with up to eight queued events,
 one notification process and the existing child deadline. Only completion adds
 bounded base64 assistant text or the explicit over-limit marker. The whole

@@ -51,12 +51,10 @@ type outboxCount struct {
 	Terminated int `json:"terminated"`
 }
 type outboxIndex struct {
-	V        int                    `json:"v"`
-	Migrated bool                   `json:"migrated"`
-	Total    outboxCount            `json:"total"`
-	Pairs    map[string]outboxCount `json:"pairs"`
-	Shards   map[string]int         `json:"shards"`
-	Legacy   map[string]string      `json:"legacy"`
+	V      int                    `json:"v"`
+	Total  outboxCount            `json:"total"`
+	Pairs  map[string]outboxCount `json:"pairs"`
+	Shards map[string]int         `json:"shards"`
 }
 type outboxShard struct {
 	V       int                 `json:"v"`
@@ -130,7 +128,7 @@ func (s Store) outboxLoad(recover bool) (outboxIndex, error) {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return outboxIndex{}, e
 	}
-	idx := outboxIndex{V: 1, Pairs: map[string]outboxCount{}, Shards: map[string]int{}, Legacy: map[string]string{}}
+	idx := outboxIndex{V: 1, Pairs: map[string]outboxCount{}, Shards: map[string]int{}}
 	e = s.outboxRead("index.json", 32*1024*1024, &idx)
 	if errors.Is(e, os.ErrNotExist) {
 		entries, readErr := os.ReadDir(filepath.Join(s.Dir, "outbox-v1"))
@@ -144,7 +142,7 @@ func (s Store) outboxLoad(recover bool) (outboxIndex, error) {
 			}
 		}
 		e = nil
-	} else if e == nil && (idx.V != 1 || idx.Pairs == nil || idx.Shards == nil || idx.Legacy == nil || len(idx.Legacy) > 512) {
+	} else if e == nil && (idx.V != 1 || idx.Pairs == nil || idx.Shards == nil) {
 		e = errors.New("outbox_corrupt")
 	}
 	return idx, e
@@ -170,7 +168,7 @@ func (s Store) loadShard(key string) (outboxShard, error) {
 			if !opaqueID.MatchString(d.PairID) || !opaqueID.MatchString(d.EventID) || k != deliveryKey(d.PairID, d.EventID) || k[:2] != key[:2] || d.Created <= 0 || d.Expires <= 0 || d.Posts < 0 || d.Posts > 12 {
 				return sh, errors.New("outbox_corrupt")
 			}
-			if d.State != "pending" && d.State != "handed_off" && d.State != "legacy_unknown" && !terminalDelivery(d.State) {
+			if d.State != "pending" && d.State != "handed_off" && !terminalDelivery(d.State) {
 				return sh, errors.New("outbox_corrupt")
 			}
 			if d.State == "pending" && d.Envelope == nil {
@@ -184,16 +182,12 @@ func (s Store) loadShard(key string) (outboxShard, error) {
 	return sh, err
 }
 func (s Store) saveShard(idx outboxIndex, key string, old, sh outboxShard) error {
-	for key, d := range old.Records {
-		delete(idx.Legacy, key)
+	for _, d := range old.Records {
 		c := countDelivery(d)
 		idx.Total = addCounts(idx.Total, c, -1)
 		idx.Pairs[d.PairID] = addCounts(idx.Pairs[d.PairID], c, -1)
 	}
-	for key, d := range sh.Records {
-		if d.State == "legacy_unknown" {
-			idx.Legacy[key] = d.PairID
-		}
+	for _, d := range sh.Records {
 		c := countDelivery(d)
 		idx.Total = addCounts(idx.Total, c, 1)
 		idx.Pairs[d.PairID] = addCounts(idx.Pairs[d.PairID], c, 1)
@@ -246,10 +240,8 @@ func prunePairShard(sh *outboxShard, now int64, pair string) {
 			continue
 		}
 		if d.Expires <= now && d.State == "pending" {
-			if d.State == "pending" {
-				d.State = "permanent_failed"
-				d.Error = "expired"
-			}
+			d.State = "permanent_failed"
+			d.Error = "expired"
 			d.Envelope = nil
 			d.Owner = ""
 			d.Lease = 0
@@ -258,88 +250,27 @@ func prunePairShard(sh *outboxShard, now int64, pair string) {
 		}
 	}
 }
-func (s Store) prepareOutbox() error { return ensureDir(filepath.Join(s.Dir, "outbox-v1"), true) }
 
-// Called under the cross-process state lock. A durable per-shard transaction makes
-// interrupted migration/rewrite restartable without a second envelope or new TTL.
-func (s Store) migrateOutbox() error {
-	if err := s.prepareOutbox(); err != nil {
+// Call under the store lock before loading any shard for mutation.
+// Finish an interrupted transaction before consulting its event identities.
+func (s Store) prepareOutbox() error {
+	if err := ensureDir(filepath.Join(s.Dir, "outbox-v1"), true); err != nil {
 		return err
 	}
-	idx, err := s.outboxLoad(true)
-	if err != nil {
-		return err
-	}
-	if idx.Migrated {
-		err := os.Remove(filepath.Join(s.Dir, "events.json"))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	cache := map[string]cachedEnvelope{}
-	err = s.readJSON("events.json", &cache)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errors.New("outbox_migration_failed")
-	}
-	if cache == nil || len(cache) > 512 {
-		return errors.New("outbox_migration_failed")
-	}
-	for _, c := range cache {
-		e := c.Envelope
-		if !opaqueID.MatchString(e.PairID) || !opaqueID.MatchString(e.EventID) || e.ExpiresAt <= 0 {
-			return errors.New("outbox_migration_failed")
-		}
-		key := deliveryKey(e.PairID, e.EventID)
-		sh, err := s.loadShard(key)
-		if err != nil {
-			return err
-		}
-		if _, ok := sh.Records[key]; ok {
-			continue
-		}
-		old := cloneShard(sh)
-		d := delivery{PairID: e.PairID, EventID: e.EventID, Kind: e.Kind, LocatorHash: c.LocatorHash, Created: e.ExpiresAt - 3600, Expires: e.ExpiresAt, State: "legacy_unknown"}
-		d.Envelope = &e
-		if d.Created+outboxRetention <= time.Now().Unix() {
-			continue
-		}
-		sh.Records[key] = d
-		idx, err = s.outboxLoad(true)
-		if err != nil {
-			return err
-		}
-		if err = s.saveShard(idx, key, old, sh); err != nil {
-			return err
-		}
-	}
-	idx, err = s.outboxLoad(true)
-	if err != nil {
-		return err
-	}
-	idx.Migrated = true
-	if err = s.outboxWrite("index.json", idx, 32*1024*1024); err != nil {
-		return err
-	}
-	err = os.Remove(filepath.Join(s.Dir, "events.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	_, err := s.outboxLoad(true)
 	return err
 }
-func enqueueDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent string, nativeSource ...string) (delivery, error) {
-	return enqueueDeliverySummary(ctx, s, p, kind, identity, l, agent, "", nativeSource...)
+
+func enqueueDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent string) (delivery, error) {
+	return enqueueDeliverySummary(ctx, s, p, kind, identity, l, agent, "")
 }
-func enqueueDeliverySummary(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, nativeSource ...string) (delivery, error) {
-	return enqueueBodyDelivery(ctx, s, p, kind, identity, l, agent, summary, nil, nil, nativeSource...)
+func enqueueDeliverySummary(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string) (delivery, error) {
+	return enqueueBodyDelivery(ctx, s, p, kind, identity, l, agent, summary, nil, nil)
 }
-func enqueueBodyDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, nativeSource ...string) (delivery, error) {
-	return enqueueBoundDelivery(ctx, s, p, kind, identity, l, agent, summary, ref, body, nil, nativeSource...)
+func enqueueBodyDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody) (delivery, error) {
+	return enqueueBoundDelivery(ctx, s, p, kind, identity, l, agent, summary, ref, body, nil)
 }
-func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, nativeSource ...string) (delivery, error) {
-	return enqueueBoundDeliveryUntil(ctx, s, p, kind, identity, l, agent, summary, ref, body, reply, 0, "", nativeSource...)
-}
-func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding, expires int64, visible string, nativeSource ...string) (delivery, error) {
+func enqueueBoundDelivery(ctx context.Context, s Store, p Pair, kind, identity string, l Locator, agent, summary string, ref *bodyRef, body *assistantBody, reply *replyBinding) (delivery, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return delivery{}, err
@@ -348,43 +279,8 @@ func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, ident
 	if err = checkDeliveryGrant(ctx, s); err != nil {
 		return delivery{}, err
 	}
-	if err = s.migrateOutbox(); err != nil {
+	if err = s.prepareOutbox(); err != nil {
 		return delivery{}, err
-	}
-	if len(nativeSource) > 0 && nativeSource[0] != "" {
-		idx, e := s.outboxLoad(true)
-		if e != nil {
-			return delivery{}, e
-		}
-		keyBytes, e := decode64(p.EncryptionKey, 32)
-		if e != nil {
-			return delivery{}, e
-		}
-		for key, pair := range idx.Legacy {
-			if pair != p.PairID {
-				continue
-			}
-			sh, e := s.loadShard(key)
-			if e != nil {
-				return delivery{}, e
-			}
-			old, ok := sh.Records[key]
-			if !ok || old.State != "legacy_unknown" || old.Envelope == nil {
-				return delivery{}, errors.New("outbox_corrupt")
-			}
-			if old.Created+outboxRetention <= time.Now().Unix() {
-				continue
-			}
-			locator, e := authenticateEnvelope(keyBytes, *old.Envelope)
-			if e != nil {
-				return delivery{}, errors.New("outbox_legacy_authentication_failed")
-			}
-			plain, _ := json.Marshal(locator)
-			legacyIdentity := digest(nativeSource[0] + "\x00" + string(plain))
-			if old.EventID == digest(legacyIdentity+"\x00"+p.PairID) {
-				return old, nil
-			}
-		}
 	}
 	eventID := digest(identity + "\x00" + p.PairID)
 	key := deliveryKey(p.PairID, eventID)
@@ -410,13 +306,7 @@ func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, ident
 	if err != nil {
 		return delivery{}, err
 	}
-	if expires == 0 {
-		expires = now + 3600
-	}
-	if expires <= now {
-		return delivery{}, errors.New("source_event_expired")
-	}
-	e, err := sealAgentSummary(keyBytes, Envelope{V: 1, PairID: p.PairID, EventID: eventID, Kind: kind, ExpiresAt: expires}, l, nil, agent, summary)
+	e, err := sealAgentSummary(keyBytes, Envelope{V: 1, PairID: p.PairID, EventID: eventID, Kind: kind, ExpiresAt: now + 3600}, l, nil, agent, summary)
 	if err != nil {
 		return delivery{}, err
 	}
@@ -427,7 +317,6 @@ func enqueueBoundDeliveryUntil(ctx context.Context, s Store, p Pair, kind, ident
 		}
 	}
 	d := delivery{EnvelopeDigest: envelopeBodyDigest(e), Reply: bindReply(reply, e), Body: bindBody(ref, e), PairID: p.PairID, EventID: eventID, Kind: kind, LocatorHash: hash, Created: now, Expires: e.ExpiresAt, State: "pending", Envelope: &e}
-	d.VisibleSession = visible
 	return s.insertDeliveryLocked(ctx, key, old, sh, d)
 }
 
@@ -469,7 +358,7 @@ func updateDelivery(ctx context.Context, s Store, pair, event string, change fun
 		return delivery{}, err
 	}
 	defer unlock()
-	if err = s.migrateOutbox(); err != nil {
+	if err = s.prepareOutbox(); err != nil {
 		return delivery{}, err
 	}
 	key := deliveryKey(pair, event)
@@ -538,8 +427,11 @@ func deliverAttempt(ctx context.Context, s Store, a API, d delivery) (map[string
 				return err
 			}
 		}
-		if e := restoreInteractionHint(s, current); e != nil {
-			return e
+		// Every v2 needs-input reminder records whether a native interaction
+		// was attached. Missing evidence must never bypass consent checks.
+		if current.Envelope.V == 2 && current.Kind == "needs_input" && !current.InteractionChecked {
+			current.State, current.Error, current.Envelope = "disabled", "interaction_unverified", nil
+			return nil
 		}
 		if h := current.Interaction; h != nil && h.UnavailableReason == "" && !interactionNotificationValid(s, h, current.PairID) {
 			current.State, current.Error = "disabled", "interaction_resolved"
@@ -749,7 +641,7 @@ func outboxRecords(ctx context.Context, s Store, pair string, mutate bool) ([]de
 		return nil, err
 	}
 	if mutate {
-		if err = s.migrateOutbox(); err != nil {
+		if err = s.prepareOutbox(); err != nil {
 			return nil, err
 		}
 	} else {

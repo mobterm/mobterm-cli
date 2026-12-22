@@ -36,7 +36,7 @@ func TestRuntimeInstallServiceUnavailable(t *testing.T) {
 	if platformOS == "freebsd" {
 		return
 	}
-	path, err := (runtimeServiceDefinition{Token: newRuntimeUUID()}).userPath()
+	path, err := (runtimeServiceDefinition{ConfigHome: filepath.Join(home, ".config"), Token: newRuntimeUUID()}).userPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestRuntimeInstallSharedServiceDirectories(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	s, _, key, r := supervisedFixture(t)
-	path, err := (runtimeServiceDefinition{Token: r.ServiceToken}).userPath()
+	path, err := (runtimeServiceDefinition{ConfigHome: filepath.Join(home, ".config"), Token: r.ServiceToken}).userPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestRuntimeInstallServiceDirectoryAlias(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	s, _, key, r := supervisedFixture(t)
-	logical, err := (runtimeServiceDefinition{Token: r.ServiceToken}).userPath()
+	logical, err := (runtimeServiceDefinition{ConfigHome: filepath.Join(home, ".config"), Token: r.ServiceToken}).userPath()
 	if err != nil {
 		t.Fatal(err)
 	}

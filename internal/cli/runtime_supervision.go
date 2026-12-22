@@ -335,10 +335,7 @@ func serviceXMLText(s string) (string, error) {
 }
 
 func servicePlist(s Store, key string, r runtimeRecord) ([]byte, error) {
-	return serviceBytes(s, key, r, launchdPlist)
-}
-
-func launchdPlist(key string, r runtimeRecord, environment []string, _ bool) ([]byte, error) {
+	environment := runtimeEnvironment(s)
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>`)
 	b.WriteString(runtimeServiceLabel(r.ServiceToken))
@@ -742,7 +739,7 @@ func retireRuntimeService(ctx context.Context, s Store, key string, r *runtimeRe
 	}
 	// Give a responsive child a chance to drain and close its handlers. The
 	// stale token has already been fenced in the private record.
-	_, _ = runtimeIPC(s, key, *r)
+	_, _ = runtimeIPC(*r)
 	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
 	_ = waitRuntimeExit(wait, s, key, *r)
 	cancel()

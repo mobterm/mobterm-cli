@@ -28,14 +28,10 @@ func interactionTestGrant(p Pair) InteractionCapabilities {
 }
 func interactionTestSetup(t *testing.T) (Store, API, []Pair, InteractionRecord) {
 	t.Helper()
-	return interactionTestSetupWithApprovals(t, false)
-}
-func interactionTestSetupWithApprovals(t *testing.T, openCodeAllowed bool) (Store, API, []Pair, InteractionRecord) {
-	t.Helper()
-	return interactionTestSetupWithServer(t, openCodeAllowed, false)
+	return interactionTestSetupWithServer(t, false)
 }
 
-func interactionTestSetupWithServer(t *testing.T, openCodeAllowed, secure bool) (Store, API, []Pair, InteractionRecord) {
+func interactionTestSetupWithServer(t *testing.T, secure bool) (Store, API, []Pair, InteractionRecord) {
 	t.Helper()
 	claudeNotifyEnvironment(t)
 	s := testStore(t)
@@ -74,9 +70,7 @@ func interactionTestSetupWithServer(t *testing.T, openCodeAllowed, secure bool) 
 			printJSON(w, interactionTestGrant(pair))
 			return
 		}
-		c := activityCaps(pair)
-		c["approvals"].(map[string]any)["opencode"] = openCodeAllowed
-		printJSON(w, c)
+		printJSON(w, activityCaps(pair))
 	}))
 	t.Cleanup(server.Close)
 	policy := InteractionPolicy{}

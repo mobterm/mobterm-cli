@@ -176,12 +176,10 @@ func TestRuntimeSystemdPersistedRoute(t *testing.T) {
 			if err != nil || filepath.Dir(next.Path) != unitDir || !manager.canRegister() {
 				t.Fatal("could not reuse the verified service location", err)
 			}
-			if root == ".config" {
-				legacy := *saved.Definition
-				legacy.ConfigHome = ""
-				if _, err := verifyRuntimeDefinition(&legacy); err != nil {
-					t.Fatal("lost legacy default route", err)
-				}
+			incomplete := *saved.Definition
+			incomplete.ConfigHome = ""
+			if _, err := verifyRuntimeDefinition(&incomplete); err == nil {
+				t.Fatal("accepted definition without its recorded configuration route")
 			}
 			if err := os.Remove(r.Definition.enableLink()); err != nil {
 				t.Fatal(err)
@@ -193,7 +191,7 @@ func TestRuntimeSystemdPersistedRoute(t *testing.T) {
 	}
 }
 
-func TestRuntimeSystemdMountOrderAndLegacyReplay(t *testing.T) {
+func TestRuntimeSystemdMountOrder(t *testing.T) {
 	t.Setenv("PI_PACKAGE_DIR", "")
 	s, _, key, r := supervisedFixture(t)
 	r.PolicySource = "administrator"
@@ -202,12 +200,9 @@ func TestRuntimeSystemdMountOrderAndLegacyReplay(t *testing.T) {
 	if err != nil || !strings.Contains(string(unit), order+"[Service]\n") {
 		t.Fatal("missing mount or network ordering", err)
 	}
-	for _, want := range []string{string(unit), strings.Replace(string(unit), order, "", 1)} {
-		r.Definition = &runtimeServiceDefinition{System: true, Hash: digest(want)}
-		got, err := serviceUnit(s, key, r)
-		if err != nil || string(got) != want {
-			t.Fatal("changed a stored administrator plan", err)
-		}
+	r.Definition = &runtimeServiceDefinition{System: true, Hash: digest(strings.Replace(string(unit), order, "", 1))}
+	if got, err := serviceUnit(s, key, r); err != nil || string(got) != string(unit) {
+		t.Fatal("stored digest changed the current template", err)
 	}
 	r.PolicySource = "install"
 	got, err := serviceUnit(s, key, r)

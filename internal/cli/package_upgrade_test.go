@@ -29,7 +29,7 @@ func TestUpgradeDistributionImages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			image, err := extractBinary(raw)
+			image, err := extractInstallPackage(raw, os.Getenv("MOBTERM_TEST_VERSION"), target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +57,7 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 		t.Skip("requires the package workflow's built distribution")
 	}
 	version, commit := os.Getenv("MOBTERM_TEST_VERSION"), os.Getenv("MOBTERM_TEST_COMMIT")
-	manifest := strings.ReplaceAll(distributionFixture(t), "v1.2.3", version)
+	manifest := strings.ReplaceAll(releaseFixture(t, "release-stable.json"), "v1.2.3", version)
 	const base = repositoryAPI + "example-org/renamed-cli"
 	var release map[string]any
 	if err := interactionJSON([]byte(manifest), &release); err != nil {
@@ -137,6 +137,10 @@ const upgradeOrigin = "https://api.mobterm.app"
 
 func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 	t.Helper()
+	baselineVersion := os.Getenv("MOBTERM_TEST_SYSTEMD_BASELINE_VERSION")
+	if baselineVersion == "" || baselineVersion == version {
+		t.Fatal("expected a distinct system service baseline version")
+	}
 	old, err := os.ReadFile(os.Getenv("MOBTERM_TEST_SYSTEMD_BASELINE"))
 	if err != nil {
 		t.Fatal(err)
@@ -152,12 +156,12 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 			if err = atomicWrite(dest, old, 0755); err != nil {
 				t.Fatal(err)
 			}
-			if err = recordUpgradeImage(dest, previous, nativeDigest(old), imageFileID(dest), true); err != nil {
+			if err = recordUpgradeImage(dest, previous, nativeDigest(old), imageFileID(dest)); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, upgradeOrigin) })
 			if _, code := installedCLI(t.Context(), dest, "daemon", "adopt-install", "--origin", upgradeOrigin, "--json"); code != 0 {
-				t.Fatalf("starting v0.1.42 system service: exit %d", code)
+				t.Fatalf("starting baseline system service: exit %d", code)
 			}
 			// Preserve an explicit revocation through a live restart without
 			// enrolling a real Pair or contacting an external relay.
@@ -175,17 +179,17 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := checkBootService(t, s, dest, "v0.1.42", "administrator")
+			before := checkBootService(t, s, dest, baselineVersion, "administrator")
 			if mode == "go" {
 				if err := upgrade(t.Context(), "", dest); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				candidate, err := extractBinary(archive)
+				candidate, err := extractInstallPackage(archive, version, distributionTarget{platformOS, platformArch})
 				if err != nil {
 					t.Fatal(err)
 				}
-				upgradeViaInstaller(t, s, dest, version, candidate, before)
+				upgradeViaInstaller(t, s, dest, version, baselineVersion, candidate, before)
 			}
 			after := checkBootService(t, s, dest, version, "administrator")
 			if after.Installation != before.Installation || after.ID != before.ID || after.Epoch == before.Epoch ||
@@ -222,10 +226,9 @@ func checkBootService(t *testing.T, s Store, dest, version, wantPolicy string) r
 }
 
 // Reproduce the installer's exclusive metadata lock, live FIFO and verified
-// candidate descriptor while a v0.1.42 manager still owns the destination.
-func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate []byte, before runtimeRecord) {
+// candidate descriptor while the prior manager still owns the destination.
+func upgradeViaInstaller(t *testing.T, s Store, dest, version, baselineVersion string, candidate []byte, before runtimeRecord) {
 	t.Helper()
-	t.Setenv("MOBTERM_INSTALL_INDEX", "1")
 	previous, err := verifiedUpgradeImage(dest)
 	if err != nil {
 		t.Fatal(err)
@@ -252,10 +255,10 @@ func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate 
 	defer guard.Close()
 	hash := nativeDigest(candidate)
 	raw, code := installedCLI(t.Context(), dest, "daemon", "install-update", staged, version, hash)
-	// Both installers recognize only this exact machine response.
+	// An explicit user-service upgrade cannot modify an administrator-managed service.
 	const denied = `{"error":"runtime_service_administrator_required","ok":false,"v":1}` + "\n"
 	if code != 1 || string(raw) != denied {
-		t.Fatalf("expected v0.1.42 to reject system service replacement, got exit %d", code)
+		t.Fatalf("expected user-scoped request to reject system service replacement, got exit %d", code)
 	}
 	image, err := os.Open(staged)
 	if err != nil {
@@ -271,7 +274,7 @@ func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate 
 	if err == nil || restricted.ProcessState == nil || restricted.ProcessState.ExitCode() != 1 || string(raw) != denied {
 		t.Fatalf("staged upgrade without sudo: expected explicit denial, got %v", err)
 	}
-	if unchanged := checkBootService(t, s, dest, "v0.1.42", "administrator"); unchanged.Epoch != before.Epoch || unchanged.Generation != before.Generation {
+	if unchanged := checkBootService(t, s, dest, baselineVersion, "administrator"); unchanged.Epoch != before.Epoch || unchanged.Generation != before.Generation {
 		t.Fatal("denied upgrade disrupted the active system service")
 	}
 	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
@@ -279,7 +282,7 @@ func upgradeViaInstaller(t *testing.T, s Store, dest, version string, candidate 
 	if err = cmd.Run(); err != nil {
 		t.Fatal("staged system service upgrade:", err)
 	}
-	if err = recordUpgradeImage(dest, previous, hash, imageFileID(dest), true); err != nil {
+	if err = recordUpgradeImage(dest, previous, hash, imageFileID(dest)); err != nil {
 		t.Fatal(err)
 	}
 }

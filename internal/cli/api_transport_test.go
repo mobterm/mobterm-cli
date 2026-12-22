@@ -186,7 +186,7 @@ func TestAPIRealBodyCancellationAndDeadline(t *testing.T) {
 }
 
 func TestSetupTypedTimeoutRecovery(t *testing.T) {
-	for _, scenario := range []string{"active", "query_failure", "wrong_installation", "wrong_pair", "pending", "revoked", "revoked_body", "other_revoked", "local_save_failure"} {
+	for _, scenario := range []string{"active", "query_failure", "missing_pair", "wrong_installation", "wrong_pair", "pending", "revoked", "revoked_body", "other_revoked", "local_save_failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := testStore(t)
 			id, _ := s.installation()
@@ -207,9 +207,11 @@ func TestSetupTypedTimeoutRecovery(t *testing.T) {
 				if scenario == "query_failure" {
 					return nil, io.EOF
 				}
-				body := map[string]string{"status": "active", "installation_id": id}
+				body := map[string]string{"status": "active", "installation_id": id, "pair_id": testPair(id, "").PairID}
 				status := 200
 				switch scenario {
+				case "missing_pair":
+					delete(body, "pair_id")
 				case "wrong_installation":
 					body["installation_id"] = "other_installation"
 				case "wrong_pair":

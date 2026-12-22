@@ -101,8 +101,8 @@ func (id agentSessionID) failure(op, reason string) agentSessionReceipt {
 	return agentSessionReceipt{agentSessionID: id, State: state, Error: reason}
 }
 
-// The two-byte negotiation is separate from the legacy passive and read-only
-// status greetings. Never submit a frame to a daemon that did not acknowledge.
+// The two-byte negotiation is separate from the read-only status greeting.
+// Never submit a frame to a daemon that did not acknowledge.
 const (
 	agentSessionGreeting byte = 2
 	conversationGreeting byte = 3

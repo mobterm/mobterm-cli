@@ -22,8 +22,7 @@ func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeR
 	}
 	meta := installMetadataDir(bin)
 	owners, err := readScopeOwners(meta)
-	legacy, oldErr := installScopes(meta)
-	if err != nil || oldErr != nil || len(legacy) != 0 || len(owners) != 1 || !registeredScopeCurrent(s, owners[s.Dir]) {
+	if err != nil || len(owners) != 1 || !registeredScopeCurrent(s, owners[s.Dir]) {
 		return errors.New("runtime_shared_installation")
 	}
 	names, err := doctorRecordNames(ctx, filepath.Join(s.Dir, "runtime-v1"), 512, func(n string) bool {
@@ -63,8 +62,8 @@ func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r
 		res.Error = "runtime_upgrade_release_unavailable"
 		return res
 	}
-	binary, features, err := release.verifiedPackage(run, target.archive(f.TargetVersion), nil)
-	if err != nil || !features.Index || !features.RuntimeInstall {
+	binary, err := release.verifiedPackage(run, target.archive(f.TargetVersion), nil)
+	if err != nil {
 		res.Error = "runtime_upgrade_download_failed"
 		return res
 	}
@@ -217,7 +216,7 @@ func (u *managedUpgrade) install(ctx context.Context, s Store, bin string, curre
 	if err = atomicWrite(bin, data, mode); err != nil {
 		return err
 	}
-	if err = recordUpgradeImage(bin, prior, hash, imageFileID(bin), true); err != nil {
+	if err = recordUpgradeImage(bin, prior, hash, imageFileID(bin)); err != nil {
 		return err
 	}
 	return rememberRuntimeBinary(s, bin)
@@ -266,7 +265,7 @@ func (u *managedUpgrade) rollback(ctx context.Context, s Store, bin string, stag
 		if err = atomicWrite(bin, old, mode); err != nil {
 			return err
 		}
-		if err = recordUpgradeImage(bin, image, prior.Hash, imageFileID(bin), true); err != nil {
+		if err = recordUpgradeImage(bin, image, prior.Hash, imageFileID(bin)); err != nil {
 			return err
 		}
 		if err = rememberRuntimeBinary(s, bin); err != nil {

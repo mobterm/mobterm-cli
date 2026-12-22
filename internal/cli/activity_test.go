@@ -16,7 +16,7 @@ import (
 )
 
 func activityCaps(p Pair) map[string]any {
-	return map[string]any{"v": 2, "pair_id": p.PairID, "installation_id": p.InstallationID, "enabled": true, "states": true, "inbox": true, "capability_generation": 1, "policy_generation": 3, "expires_at": time.Now().Unix() + 60, "policy": map[string]any{"turn_completed": true, "needs_input": false, "abnormal_end": false}, "approvals": map[string]any{"codex": true, "claude": false, "opencode": false, "pi": false}}
+	return map[string]any{"v": 2, "pair_id": p.PairID, "installation_id": p.InstallationID, "enabled": true, "states": true, "inbox": true, "notifications_enabled": true, "capability_generation": 1, "policy_generation": 3, "expires_at": time.Now().Unix() + 60, "policy": map[string]any{"turn_completed": true, "needs_input": false, "abnormal_end": false}, "approvals": map[string]any{"codex": true, "claude": false, "opencode": false, "pi": false}}
 }
 func TestActivitySchemas(t *testing.T) {
 	raw, err := os.ReadFile(testdataDir + "/activity-v2.json")
@@ -111,7 +111,7 @@ func TestMalformedCapabilitiesNeverDowngrade(t *testing.T) {
 	defer server.Close()
 	p.APIURL = server.URL
 	if _, err := runCapabilities(context.Background(), testStore(t), API{server.Client()}, p); err == nil {
-		t.Fatal("malformed receipt treated as legacy")
+		t.Fatal("malformed receipt accepted")
 	}
 }
 func TestToolAggregationLongRunAndDuplicateStart(t *testing.T) {
@@ -182,9 +182,8 @@ func TestApprovalCASAcrossPairsAndDisableRelease(t *testing.T) {
 	s.savePair(ctx, p)
 	s.savePair(ctx, second)
 	s.writeJSON("approval-policy-v2.json", map[string]map[string]int64{p.PairID: {"codex": 1}, second.PairID: {"codex": 2}})
-	birth, _ := processIdentity(os.Getpid())
-	parent, _ := processIdentity(os.Getppid())
-	request := ApprovalRequest{V: 3, RequestID: randomID(), Digest: digest("{}"), OperationJSON: "{}", Agent: "codex", Locator: l, CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Unix() + 120, PID: os.Getpid(), Birth: birth, ParentPID: os.Getppid(), ParentBirth: parent, State: "pending", Pairs: map[string]int64{p.PairID: 3, second.PairID: 3}}
+	request, _ := fixtureApproval(t, s, l, p, Activity{Agent: "codex", Session: "session", Run: "run", Instance: "instance"})
+	request.Pairs[second.PairID] = 3
 	s.writeJSON("approval-"+request.RequestID+".json", request)
 	api := API{server.Client()}
 	frames := make([]ApprovalFrame, 2)

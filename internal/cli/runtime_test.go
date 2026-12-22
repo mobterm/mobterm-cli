@@ -93,7 +93,7 @@ func TestRuntimePeerDisconnectBeforeIdentification(t *testing.T) {
 	}
 }
 
-func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
+func TestRuntimeRejectsPeerMissingBusiness(t *testing.T) {
 	s, q, initial := runtimeFixture(t, "https://fixture.invalid")
 	key := digest(q.APIURL)
 	r, err := readRuntimeRecord(s, key)
@@ -109,8 +109,7 @@ func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A legacy daemon can have exactly the same version string. Like the
-	// historical server it writes its strict response and never reads input.
+	// The version string alone does not identify a valid status response.
 	birth, err := processIdentity(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +123,8 @@ func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
 			if err != nil {
 				return
 			}
+			var greeting [1]byte
+			_, _ = io.ReadFull(c, greeting[:])
 			_ = json.NewEncoder(c).Encode(live)
 			c.Close()
 		}
@@ -135,13 +136,13 @@ func TestRuntimeNegotiatesBusinessWithAuthenticatedLivePeer(t *testing.T) {
 	}
 	defer release()
 	got, err := manageRuntime(t.Context(), s, "status", q, false)
-	if err != nil || got.State != "running" || got.RunningVersion != version || len(got.RuntimeCapabilities) != 0 || got.ConfirmEnrollment {
-		t.Fatal("legacy peer capabilities were fabricated", got, err)
+	if err != nil || got.Health != "unresponsive" || got.RunningVersion != "" || len(got.RuntimeCapabilities) != 0 || got.ConfirmEnrollment {
+		t.Fatal("invalid peer accepted", got, err)
 	}
 	q.PairID, q.OperationID, q.GrantGeneration, q.Generation = randomID(), randomID(), 1, &initial.Generation
 	q.Capabilities = []string{runtimeBodyCapability, runtimeStatusCapability}
-	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err == nil || err.Error() != "runtime_capability_unavailable" {
-		t.Fatal("old peer accepted new capability", err)
+	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err == nil || err.Error() != "runtime_peer_unverified" {
+		t.Fatal("invalid peer accepted new capability", err)
 	}
 	if got, err := readRuntimeRecord(s, key); err != nil || got.Generation != r.Generation || len(got.Grants) != 0 {
 		t.Fatal("refused grant changed state", err)
@@ -187,12 +188,12 @@ func TestRuntimeIPCSlowFirstStatus(t *testing.T) {
 			if attempt == 0 {
 				_, _ = io.Copy(io.Discard, c) // Wait for the client's deadline.
 			} else {
-				_ = json.NewEncoder(c).Encode(runtimeLive{ID: r.ID, Epoch: r.Epoch, PID: os.Getpid(), Birth: birth, Version: version})
+				_ = json.NewEncoder(c).Encode(runtimeLive{ID: r.ID, Epoch: r.Epoch, PID: os.Getpid(), Birth: birth, Version: version, Business: installedRuntimeBusiness()})
 			}
 			c.Close()
 		}
 	}()
-	if live, err := runtimeIPC(s, key, r); err != nil || live == nil || live.Epoch != r.Epoch {
+	if live, err := runtimeIPC(r); err != nil || live == nil || live.Epoch != r.Epoch {
 		t.Fatalf("status retry: %+v, %v", live, err)
 	}
 }
@@ -238,9 +239,18 @@ func TestRuntimeLifecycleProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := readRuntimePeer(record, false)
-	if err != nil || legacy == nil || legacy.Business != nil || legacy.Epoch != now.Epoch {
-		t.Fatal("passive client received an incompatible response", legacy, err)
+	peer, _, err := dialRuntimePeer(runtimeSocket(record), codexSocketPeer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Write([]byte{0}); err != nil {
+		peer.Close()
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(peer)
+	peer.Close()
+	if err != nil || len(raw) != 0 {
+		t.Fatal("unknown greeting received a response", err)
 	}
 	stale := q
 	stale.Generation = &v.Generation
@@ -313,6 +323,7 @@ func TestRuntimeRelayStatusAcrossEnrollment(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		echoRelayProtocols(t, w, req)
 		conn, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)
@@ -409,6 +420,7 @@ func TestRuntimePresenceConnectionAndGrant(t *testing.T) {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
+		echoRelayProtocols(t, w, r)
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			t.Error(err)

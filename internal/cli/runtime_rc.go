@@ -20,10 +20,7 @@ func rcServiceName(token string) string { return "mobterm_" + digest(token)[:32]
 // Its -R option also retries clean exits, so the unprivileged start script
 // retries only failures and leaves the existing admission budget in charge.
 func serviceRC(s Store, key string, r runtimeRecord) ([]byte, error) {
-	return serviceBytes(s, key, r, rcServiceScript)
-}
-
-func rcServiceScript(key string, r runtimeRecord, environment []string, _ bool) ([]byte, error) {
+	environment := runtimeEnvironment(s)
 	user, err := systemServiceUser()
 	if err != nil {
 		return nil, err

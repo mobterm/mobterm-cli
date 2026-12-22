@@ -77,17 +77,21 @@ function bridge(source, warn) {
         const {summary, ...required} = job.payload; body = JSON.stringify(required);
       }
       if (Buffer.byteLength(body) > 4096) { diagnostic(); queueMicrotask(drain); return; }
+      if (job.extension) {
+        const candidate = JSON.stringify({...JSON.parse(body), ...job.extension});
+        if (Buffer.byteLength(candidate) <= 1024 * 1024) body = candidate;
+      }
       const child = spawn(executable, ["notify", "--source", source], {
-        env: { ...process.env, MOBTERM_CONFIG_DIR: store, MOBTERM_NATIVE_COMPLETION: job.extension ? "1" : "0" },
-        stdio: ["pipe", job.extension ? "pipe" : "ignore", "ignore"], shell: false,
+        env: { ...process.env, MOBTERM_CONFIG_DIR: store },
+        stdio: ["pipe", "ignore", "ignore"], shell: false,
       });
       const running = { child, cancelled: false };
       active = running;
       const timer = running.timer = setTimeout(() => { diagnostic(); child.kill("SIGKILL"); }, 10000);
-      let finished = false, handshake;
+      let finished = false;
       const finish = (failed) => {
         if (finished) return;
-        finished = true; clearTimeout(timer); clearTimeout(handshake);
+        finished = true; clearTimeout(timer);
         if (failed && !running.cancelled) diagnostic();
         if (active === running) active = undefined;
         queueMicrotask(drain);
@@ -95,32 +99,7 @@ function bridge(source, warn) {
       child.once("error", () => finish(true));
       child.once("close", (code) => finish(code !== 0));
       child.stdin.on("error", () => { if (!running.cancelled) diagnostic(); child.kill("SIGKILL"); });
-      if (!job.extension) {
-        child.stdin.end(body);
-      } else {
-        // Negotiate with this exact child. A binary replaced between events
-        // cannot receive fields its strict parser rejects. Write stdin once.
-        let sent = false, reply = "";
-        const send = (extended) => {
-          if (sent || finished || running.cancelled) return;
-          sent = true;
-          clearTimeout(handshake);
-          if (!job.valid()) { running.cancelled = true; child.kill("SIGKILL"); return; }
-          if (extended) {
-            try {
-              const candidate = JSON.stringify({...JSON.parse(body), ...job.extension});
-              if (Buffer.byteLength(candidate) <= 1024 * 1024) body = candidate;
-            } catch { /* Keep the bounded old-shape event. */ }
-          }
-          child.stdin.end(body);
-        };
-        handshake = setTimeout(() => send(false), 500);
-        child.stdout.on("data", chunk => {
-          if (sent || chunk.length + reply.length > 64) { send(false); return; }
-          reply += chunk.toString("ascii");
-          if (reply.includes("\n")) send(reply === "mobterm/message-body/1\n");
-        });
-      }
+      child.stdin.end(body);
     } catch { active = undefined; diagnostic(); queueMicrotask(drain); }
   };
   return {

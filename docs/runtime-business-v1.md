@@ -27,7 +27,7 @@ The enrollment receipt echoes the effective capabilities; absence means empty.
 Relay binding consent and local consent must agree. Neither replaces the existing
 per-Agent policy, native activation, source eligibility, lease or native endpoint
 checks. A new controller credential is established when replacing the cloud grant.
-Older presence-only clients never acquire business rights by upgrading the CLI.
+Upgrading the CLI cannot add business rights to a presence-only grant.
 
 ## Capabilities and operations
 
@@ -195,8 +195,7 @@ original terminal owns tool execution approvals, plan acceptance and
 free-standing follow-up messages. Notification
 receipt checks use the Pair and the original envelope fingerprint saved by
 the host. Each run retains up to eight recent snapshot bindings per Pair.
-For older reminders the host can use the authenticated body, reply, visible
-notice or retained envelope. A newly recorded runtime Decision retains its
+An outbox reminder must match its stored envelope digest. A runtime Decision retains its
 own source fingerprint for later queries within native retention. A source
 without verifiable evidence returns `notification_source_unconfirmed`.
 
@@ -493,10 +492,8 @@ The daemon inherits only the trusted account's home/tool-search paths and
 required TLS settings, never terminal selectors, SSH credentials or arbitrary
 debug settings. Native targets come from original verified source records.
 
-Older Apps/CLIs continue to use presence or trusted SSH. Do not grant business
-capabilities until both sides advertise this protocol. Deploy the compatible relay
-schema and routes before enabling compatible clients; installing code alone is
-not deployment or user consent. Disable the business grant before rollback and
+Grant business capabilities only when the App, CLI and relay support this
+protocol and the user authorizes access. Disable the business grant before rollback and
 preserve all native decisions, receipts and replay fences.
 
 ## Managed Agent integrations
@@ -553,18 +550,16 @@ termination. [New submissions](quick-command-job-v1.md) always use trusted SSH.
 Only `status` with `receipt.state` equal to `running` may include a sibling
 `live` field containing a [sealed output sample](quick-command-result-v1.md#running-output-samples).
 It uses the same lookup identity and result key. The status request, native
-`receipt`, `read` and `cancel` schemas are unchanged. An older reader can
-ignore `live`. Its absence is normal on older workers and during handoff or
+`receipt`, `read` and `cancel` schemas are unchanged. The optional `live` field can be absent during handoff or
 shutdown. Rate-limit full output reads to one per five seconds or slower
 while viewing a job, and back off on capacity errors. Each encrypted reply
 uses the ordinary query journal and replay window.
 
 ## Proactive runtime snapshots
 
-A daemon offers `X-Mobterm-Runtime-Snapshot: 1` on its outbound connector.
-Only a 101 reply echoing that value exactly once enables this extension.
-The negotiation is independent of event hints and heartbeats. The host
-sends no unsolicited status to an older relay.
+The [connector handshake](runtime-presence-v1.md#connector-heartbeat)
+requires `X-Mobterm-Runtime-Snapshot: 1` alongside the event, Runtime watch
+and heartbeat headers. The host verifies the complete echo before sending.
 
 The host publishes on connection and renews after three minutes. Its local
 IPC and consent checks wake one observer for installation, service policy,

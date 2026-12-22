@@ -1015,6 +1015,7 @@ func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRec
 		if req.Header.Get("Authorization") != "Bearer "+r.Connector {
 			t.Error("wrong WSS authority")
 		}
+		echoRelayProtocols(t, w, req)
 		c, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)

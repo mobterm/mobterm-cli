@@ -82,7 +82,7 @@ func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent) (R
 
 func workspaceCompletionEnabled(c RunCapabilities) bool {
 	return c.Enabled && c.States && c.Inbox && c.UnboundCompletions && c.Policy.TurnCompleted &&
-		c.NotificationsEnabled != nil && *c.NotificationsEnabled && c.ExpiresAt > time.Now().Unix()
+		c.NotificationsEnabled && c.ExpiresAt > time.Now().Unix()
 }
 
 var errNoticeSuppressed = errors.New("notification_disabled")

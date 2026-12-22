@@ -70,25 +70,18 @@ func runtimeHeld(s Store, key string) (bool, error) {
 	}
 }
 
-// This greeting selects a read-only status format. A pre-negotiation daemon may
-// close with an unread greeting, so retry its original passive exchange once.
-func runtimeIPC(s Store, key string, r runtimeRecord) (*runtimeLive, error) {
-	live, err := readRuntimePeer(r, true)
+func runtimeIPC(r runtimeRecord) (*runtimeLive, error) {
+	live, err := readRuntimePeer(r)
 	// A newly started daemon can miss the first status deadline on slow
 	// hosts. Retry only that read against the same authenticated epoch.
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return readRuntimePeer(r, true)
-	}
-	// macOS may report ENOTCONN when the passive peer closes just
-	// after identification and before the format greeting is written.
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ENOTCONN) {
-		return readRuntimePeer(r, false)
+		return readRuntimePeer(r)
 	}
 	return live, err
 }
 
-// A legacy daemon can close immediately after writing its status. Darwin
-// may then return ENOTCONN between LOCAL_PEERCRED and LOCAL_PEERPID. Discard
+// A peer exiting during identification can cause Darwin to return
+// ENOTCONN between LOCAL_PEERCRED and LOCAL_PEERPID. Discard
 // that socket and all its data. Nothing has been sent at this point.
 func dialRuntimePeer(path string, identify func(*net.UnixConn) (int, int, error)) (*net.UnixConn, int, error) {
 	for attempt := 0; attempt < 2; attempt++ {
@@ -113,16 +106,14 @@ func dialRuntimePeer(path string, identify func(*net.UnixConn) (int, int, error)
 	return nil, 0, errors.New("runtime_peer_unverified")
 }
 
-func readRuntimePeer(r runtimeRecord, negotiate bool) (*runtimeLive, error) {
+func readRuntimePeer(r runtimeRecord) (*runtimeLive, error) {
 	c, pid, err := dialRuntimePeer(runtimeSocket(r), codexSocketPeer)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	if negotiate {
-		if _, err := c.Write([]byte{1}); err != nil {
-			return nil, err
-		}
+	if _, err := c.Write([]byte{1}); err != nil {
+		return nil, err
 	}
 	birth, err := processIdentity(pid)
 	if err != nil {
@@ -133,7 +124,7 @@ func readRuntimePeer(r runtimeRecord, negotiate bool) (*runtimeLive, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > 2048 || interactionJSON(raw, &live) != nil || live.ID != r.ID || live.Epoch != r.Epoch || live.PID != pid || live.Birth != birth || live.Version == "" {
+	if len(raw) > 2048 || interactionJSON(raw, &live) != nil || live.ID != r.ID || live.Epoch != r.Epoch || live.PID != pid || live.Birth != birth || live.Version == "" || live.Business == nil || live.Business.Protocol != 1 {
 		return nil, errors.New("runtime_peer_unverified")
 	}
 	return &live, nil
@@ -144,11 +135,11 @@ func observeRuntime(s Store, key string, r runtimeRecord) (*runtimeLive, error) 
 	if err != nil || !held {
 		return nil, err
 	}
-	return runtimeIPC(s, key, r)
+	return runtimeIPC(r)
 }
 
 func waitRuntimeExit(ctx context.Context, s Store, key string, old runtimeRecord) error {
-	_, _ = runtimeIPC(s, key, old)
+	_, _ = runtimeIPC(old)
 	for {
 		held, err := runtimeHeld(s, key)
 		if err != nil || !held {
@@ -541,11 +532,11 @@ func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSess
 		switch greeting[0] {
 		case 1:
 			status.Business = installedRuntimeBusiness()
+			_ = json.NewEncoder(c).Encode(status)
 		case agentSessionGreeting, conversationGreeting, workspaceGreeting:
 			sessions.accept(c, pid, greeting[0])
 			return
 		}
 	}
-	defer c.Close()
-	_ = json.NewEncoder(c).Encode(status)
+	c.Close()
 }
