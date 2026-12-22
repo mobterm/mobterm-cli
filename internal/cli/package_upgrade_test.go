@@ -135,6 +135,43 @@ func TestUpgradeDistributionPackage(t *testing.T) {
 
 const upgradeOrigin = "https://api.mobterm.app"
 
+// A lingering user manager can legitimately win a fresh install. Isolate
+// only the baseline adoption from both user bus discovery routes. The
+// system manager, sudo and all subsequent upgrade checks remain real.
+func startUpgradeSystemBaseline(t *testing.T, dest string) error {
+	t.Helper()
+	dir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), dest, "daemon", "adopt-install", "--origin", upgradeOrigin, "--json")
+	cmd.Env = append(cmd.Environ(), "XDG_RUNTIME_DIR="+dir, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "bus"))
+	return cmd.Run()
+}
+
+func TestUpgradeSystemBaselineIsolatesUserBus(t *testing.T) {
+	dir := t.TempDir()
+	bus := "unix:path=" + filepath.Join(dir, "bus")
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", bus)
+	t.Setenv("MOBTERM_CONFIG_DIR", dir)
+	probe := filepath.Join(dir, "mobterm-cli")
+	const script = `#!/bin/sh
+set -eu
+[ "$1" = daemon ] && [ "$2" = adopt-install ] && [ "$#" = 5 ] || exit 1
+[ "$XDG_RUNTIME_DIR" != "$MOBTERM_CONFIG_DIR" ]
+[ -d "$XDG_RUNTIME_DIR" ]
+[ "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=$XDG_RUNTIME_DIR/bus" ]
+[ ! -e "$XDG_RUNTIME_DIR/bus" ]
+`
+	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := startUpgradeSystemBaseline(t, probe); err != nil {
+		t.Fatal("baseline inherited the runner's session", err)
+	}
+	if os.Getenv("XDG_RUNTIME_DIR") != dir || os.Getenv("DBUS_SESSION_BUS_ADDRESS") != bus {
+		t.Fatal("baseline changed the session used for subsequent upgrade checks")
+	}
+}
+
 func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 	t.Helper()
 	baselineVersion := os.Getenv("MOBTERM_TEST_SYSTEMD_BASELINE_VERSION")
@@ -160,8 +197,8 @@ func testLiveSystemUpgrade(t *testing.T, version string, archive []byte) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { cleanupUpgradeUnit(t, s, dest, upgradeOrigin) })
-			if _, code := installedCLI(t.Context(), dest, "daemon", "adopt-install", "--origin", upgradeOrigin, "--json"); code != 0 {
-				t.Fatalf("starting baseline system service: exit %d", code)
+			if err := startUpgradeSystemBaseline(t, dest); err != nil {
+				t.Fatal("starting baseline system service", err)
 			}
 			// Preserve an explicit revocation through a live restart without
 			// enrolling a real Pair or contacting an external relay.
