@@ -5,9 +5,47 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
+
+// The ownership index also covers removed temporary stores. Keep those
+// pins for uninstall and identity checks if a directory ever reappears.
+func exclusiveUpgradeScope(ctx context.Context, s Store, key, bin string) bool {
+	owners, err := readScopeOwners(installMetadataDir(bin))
+	if err != nil || !registeredScopeCurrent(s, owners[s.Dir]) {
+		return false
+	}
+	for dir := range owners {
+		if dir == s.Dir {
+			continue
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) || nativeRealParents(dir) != nil {
+			return false
+		}
+	}
+	names, err := doctorRecordNames(ctx, filepath.Join(s.Dir, "runtime-v1"), 512, func(n string) bool {
+		return strings.HasSuffix(n, ".json")
+	})
+	if err != nil || !slices.Contains(names, key+".json") {
+		return false
+	}
+	if len(names) == 1 {
+		return true
+	}
+	catalog := doctorReadCatalog(s)
+	if catalog.identityErr != nil || catalog.pairsErr != nil || catalog.installation != owners[s.Dir].Installation {
+		return false
+	}
+	for _, name := range names {
+		other := strings.TrimSuffix(name, ".json")
+		if other != key && (ctx.Err() != nil || !unusedRuntimeOrigin(s, other, catalog)) {
+			return false
+		}
+	}
+	return true
+}
 
 // A remote Pair can change only the executable used by its own registered
 // configuration and API origin. Never adopt an unmanaged installation here.
@@ -24,15 +62,7 @@ func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeR
 		!sameInstalledPath(bin, r.Executable) || !officialInstallPath(bin) || checkRuntimeInstallerGuard(bin) != nil {
 		return errors.New("runtime_upgrade_unavailable")
 	}
-	meta := installMetadataDir(bin)
-	owners, err := readScopeOwners(meta)
-	if err != nil || len(owners) != 1 || !registeredScopeCurrent(s, owners[s.Dir]) {
-		return errors.New("runtime_shared_installation")
-	}
-	names, err := doctorRecordNames(ctx, filepath.Join(s.Dir, "runtime-v1"), 512, func(n string) bool {
-		return strings.HasSuffix(n, ".json") && bodyHashPattern.MatchString(strings.TrimSuffix(n, ".json"))
-	})
-	if err != nil || len(names) != 1 || names[0] != key+".json" {
+	if !exclusiveUpgradeScope(ctx, s, key, bin) {
 		return errors.New("runtime_shared_installation")
 	}
 	if scope.systemUnit() {
@@ -135,6 +165,10 @@ func (u *managedUpgrade) lockSystemClaim(ctx context.Context, scope runtimeUpdat
 	if err := runtimeBusinessClaim(check, scope.store); err != nil {
 		unlock()
 		return nil, err
+	}
+	if !exclusiveUpgradeScope(check, scope.store, scope.key, r.Executable) {
+		unlock()
+		return nil, errors.New("runtime_shared_installation")
 	}
 	return unlock, nil
 }
@@ -263,6 +297,9 @@ func (u *managedUpgrade) install(ctx context.Context, s Store, bin string, curre
 	defer unlock()
 	if err = runtimeBusinessClaim(check, s); err != nil {
 		return err
+	}
+	if !exclusiveUpgradeScope(check, s, u.key, bin) {
+		return errors.New("runtime_shared_installation")
 	}
 	if !sameImageNode(prior.FileID, imageFileID(bin)) {
 		return errors.New("install_image_changed")

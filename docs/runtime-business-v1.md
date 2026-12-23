@@ -613,8 +613,8 @@ grant is confirmed. Request and receipt domains are
 
 1. Send `inspect` with `{"v":1,"action":"status"}`. The reply has the same
    verified host fields as a lifecycle inspection. Require a running official
-   installation, a stable version, a single registered configuration and
-   one API origin. An administrator-managed installation must report Linux,
+   installation, a stable version, one verified configuration in use and
+   one managing API origin. An administrator-managed installation must report Linux,
    `supervision_backend: "systemd"`, `service_level: "boot"` and matching
    installed and running versions. The host checks the current unit and
    existing noninteractive sudo permissions. Show the service interruption
@@ -642,15 +642,25 @@ version and relay connection. If verification fails it attempts to restore
 the original image and service. A changed owner, explicit stop or other
 conflicting change fences recovery.
 
+The installer retains its ownership index. A recorded directory that is
+provably absent no longer blocks the upgrade. If the directory reappears,
+is redirected or cannot be checked, the host refuses the shared installation.
+A status query for another API can reserve an identity without starting a
+daemon. The host can disregard only an unused identity bound to the same
+store with no Pair, grant, service, operation, run or held lifetime lock.
+The host never activates its connector or changes those records during
+inspection. It checks ownership again before swapping executables.
+
 For a [Linux system service](install.md#system-service-upgrades) the
 worker runs under the installation account independently of a user login.
 The host checks the loaded unit, its account and `KillMode=process` before
 stopping the main process. Only the verified unit's stop and start use
 `sudo -n`. The service token stays in place and the new process receives
 its own epoch at admission. A missing permission can return
-`runtime_service_administrator_required`. A separate SSH check requires
-a fresh confirmation before any update. Always resolve a pending online
-operation first.
+`runtime_service_administrator_required`. A verified `inspect` refusal with
+`runtime_shared_installation` can also offer a separate user-initiated SSH
+check. Verify the target again and require fresh confirmation before any
+update. Always resolve a pending online operation first.
 
 Results carry `v:1`, the original `operation_id` and a `state` of
 `accepted`, `executing`, `not_seen`, `expired`, `failed` or `completed`.

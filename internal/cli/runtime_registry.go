@@ -8,9 +8,48 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 )
+
+// A local status query reserves an identity so that the next SSH command
+// can name it. It does not adopt the executable. Accept only that initial
+// state, bound to this store, without using its connector as authority.
+func unusedRuntimeOrigin(s Store, key string, catalog doctorCatalog) bool {
+	if catalog.identityErr != nil || catalog.pairsErr != nil {
+		return false
+	}
+	for id, p := range catalog.pairs {
+		if catalog.pairReason(id, p) != "" || digest(strings.TrimSuffix(p.APIURL, "/")) == key {
+			return false
+		}
+	}
+	installation := catalog.installation
+	var raw json.RawMessage
+	var r runtimeRecord
+	if !bodyHashPattern.MatchString(key) || doctorReadJSON(runtimeStateFile(s, key), 64<<10, &raw) != nil ||
+		interactionJSON(raw, &r) != nil || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key ||
+		!runtimeBusinessUUID(r.ID) || !bodyHashPattern.MatchString(r.Owner) || r.Installation != installation ||
+		r.ConnectorIssuedAt <= 0 || len(r.Connector) != 43 || r.CredentialGeneration < 0 || r.CredentialGeneration > 1 {
+		return false
+	}
+	binding, err := runtimeBinding(s, r)
+	if err != nil || !reflect.DeepEqual(r, runtimeRecord{
+		V: 1, APIURL: r.APIURL, Owner: r.Owner, Binding: binding, ID: r.ID, Installation: installation,
+		Connector: r.Connector, CredentialGeneration: r.CredentialGeneration, ConnectorIssuedAt: r.ConnectorIssuedAt,
+		Grants: map[string]runtimeGrant{},
+	}) {
+		return false
+	}
+	// Never create a lock or wait for a live process during inspection.
+	f, err := doctorPrivateFile(runtimeLockPath(s, key))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer f.Close()
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil
+}
 
 // Lifetime registrations span private config roots but are local to this UID,
 // boot and executable path. The kernel releases the lock even after SIGKILL.

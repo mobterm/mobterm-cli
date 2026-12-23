@@ -153,8 +153,13 @@ func TestSystemUpgradeHandoff(t *testing.T) {
 
 func TestSystemUpgradeGrantRecheck(t *testing.T) {
 	fx := newReplyFixture(t)
+	_, bin := testUninstallInstall(t)
+	if err := registerInstallScope(t.Context(), installMetadataDir(bin), fx.s); err != nil {
+		t.Fatal(err)
+	}
 	p := fx.pairs[0]
 	r := businessRuntimeFixture(t, fx, []string{runtimeUpgradeCapability})
+	r.Executable = bin
 	key := digest(r.APIURL)
 	grant := r.Grants[p.PairID]
 	grant.Confirmed = true
@@ -170,6 +175,24 @@ func TestSystemUpgradeGrantRecheck(t *testing.T) {
 	envelope := watchRequest(t, r, p, runtimeUpgradeCapability, "send", frame)
 	u := managedUpgrade{key: key, api: fx.api, frame: frame, gate: runtimeBusinessGate{Key: key, Pair: p, Envelope: envelope, Capability: runtimeUpgradeCapability}}
 	unlock, err := u.lockSystemClaim(t.Context(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	temporary := testStore(t)
+	if err := registerInstallScope(t.Context(), installMetadataDir(bin), temporary); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, err := u.lockSystemClaim(t.Context(), scope); err == nil {
+		unlock()
+		t.Fatal("shared installation accepted after inspection")
+	} else if err.Error() != "runtime_shared_installation" {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(temporary.Dir); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err = u.lockSystemClaim(t.Context(), scope)
 	if err != nil {
 		t.Fatal(err)
 	}

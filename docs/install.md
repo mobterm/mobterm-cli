@@ -173,8 +173,10 @@ See [Verifying mobterm-cli](validation.md) for independent build and installer c
 ## Upgrade
 
 The App can [update a running official installation](runtime-business-v1.md#managed-upgrades)
-with a separate upgrade grant. This requires one registered configuration
-and API origin. Supported installations include user-managed runtimes and
+with a separate upgrade grant. This requires one configuration in use
+and one managing API origin. An absent configuration directory or an
+unused identity created by a status query does not count as a second owner.
+Supported installations include user-managed runtimes and
 [Linux system services](#system-service-upgrades). Choose a newer stable
 release and confirm it once. The host keeps the original pairing and
 checks the replacement process and relay connection. If the check fails,
@@ -213,8 +215,8 @@ checks live registrations for the executable across this account’s config stor
 and checks that the user service manager can identify each supervised process
 before draining active processes. After replacing the binary, it starts the
 previously running scopes with fresh epochs before waiting for their relay
-connections. Manually stopped scopes
-stay stopped. The installer checks the recorded digest of the existing absolute
+connections. Manually stopped scopes stay stopped. A local upgrade leaves
+unused identities from status queries alone. The installer checks the recorded digest of the existing absolute
 executable before coordinating a replacement. For a running Linux system
 service, see [system service upgrades](#system-service-upgrades). A version or
 transition error requires checking both the installed CLI and each scope's

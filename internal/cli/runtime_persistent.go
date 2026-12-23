@@ -505,9 +505,14 @@ func adoptUpgradedScopes(ctx context.Context, s Store, bin string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	catalog := doctorReadCatalog(s)
 	var origins []string
 	for _, n := range names {
-		r, err := readRuntimeRecord(s, strings.TrimSuffix(n, ".json"))
+		key := strings.TrimSuffix(n, ".json")
+		r, err := readRuntimeRecord(s, key)
+		if r.Executable == "" && unusedRuntimeOrigin(s, key, catalog) {
+			continue
+		}
 		if err != nil {
 			return err
 		}

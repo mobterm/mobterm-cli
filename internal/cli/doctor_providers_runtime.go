@@ -456,12 +456,16 @@ func doctorRuntime(ctx context.Context, s Store) doctor.Result {
 	}
 	r := doctorFact("pass", "runtime_inventory", "local_process")
 	r.Counts = map[string]int{}
+	catalog := doctorReadCatalog(s)
 	for _, name := range entries {
 		key := strings.TrimSuffix(name, ".json")
 		if !bodyHashPattern.MatchString(key) || ctx.Err() != nil {
 			return doctorFact("unknown", "runtime_inventory_unconfirmed", "filesystem")
 		}
 		record, e := readRuntimeRecord(s, key)
+		if record.Executable == "" && unusedRuntimeOrigin(s, key, catalog) {
+			continue
+		}
 		if e != nil {
 			return doctorFact("fail", "runtime_scope_unverified", "filesystem")
 		}

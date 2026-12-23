@@ -425,7 +425,8 @@ and enablement, then verifies the new process and service registration.
 The Linux filesystem must support atomic name exchange for this path.
 Recovery checks both file identities and digests before restoring an old
 image. For an online upgrade the host requires a confirmed upgrade grant,
-one registered configuration, one origin and one running system unit. It
+one [configuration and managing origin in use](runtime-business-v1.md#managed-upgrades)
+and one running system unit. It
 checks the effective service account, unit definition and termination policy.
 Only the two fixed systemctl operations use the host's existing `sudo -n`
 authorization. The request cannot select a command, unit or password.

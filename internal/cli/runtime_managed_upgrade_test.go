@@ -66,6 +66,174 @@ func TestRuntimeUpgradeRejectsUnverifiedScopeIndex(t *testing.T) {
 	}
 }
 
+func TestRuntimeUpgradeScopeOwnership(t *testing.T) {
+	ctx := t.Context()
+	s, bin := testUninstallInstall(t)
+	meta := installMetadataDir(bin)
+	if err := registerInstallScope(ctx, meta, s); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.existingInstallation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://managed.invalid"
+	key := digest(origin)
+	if err := ensureRuntimeRecord(ctx, s, key, runtimeRequest{APIURL: origin, InstallationID: id}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		if exclusiveUpgradeScope(ctx, s, key, bin) != want {
+			t.Fatalf("expected exclusive=%t", want)
+		}
+	}
+	check(true)
+	other := testStore(t)
+	if err := registerInstallScope(ctx, meta, other); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	removed := other.Dir + "-old"
+	if err := os.Rename(other.Dir, removed); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if owners, err := readScopeOwners(meta); err != nil || len(owners) != 2 {
+		t.Fatal("inspection changed the index", err)
+	}
+	if err := os.Symlink("missing", other.Dir); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := os.Remove(other.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(other.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := os.Remove(other.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(removed, other.Dir); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestRuntimeUpgradeUnusedOrigin(t *testing.T) {
+	ctx := t.Context()
+	s, bin := testUninstallInstall(t)
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.existingInstallation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const current, other = "https://active.invalid", "https://unused.invalid"
+	key, extra := digest(current), digest(other)
+	for _, origin := range []string{current, other} {
+		if err := ensureRuntimeRecord(ctx, s, digest(origin), runtimeRequest{APIURL: origin, InstallationID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.savePair(ctx, testPair(id, current)); err != nil {
+		t.Fatal(err)
+	}
+	adopter := filepath.Join(t.TempDir(), "adopter")
+	log := adopter + ".log"
+	if err := os.WriteFile(adopter, []byte("#!/bin/sh\nprintf '%s\\n' \"$4\" >>\"$0.log\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	start, err := readRuntimeRecord(s, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*runtimeRecord)
+		want   bool
+	}{
+		{"unused", func(*runtimeRecord) {}, true},
+		{"no_generation", func(r *runtimeRecord) { r.CredentialGeneration = 0 }, true},
+		{"installed", func(r *runtimeRecord) { r.Executable = bin }, false},
+		{"grant", func(r *runtimeRecord) { r.Grants[randomID()] = runtimeGrant{Generation: 1} }, false},
+		{"run", func(r *runtimeRecord) { r.Epoch = newRuntimeUUID() }, false},
+		{"stop", func(r *runtimeRecord) { r.ManualStop = true }, false},
+		{"service", func(r *runtimeRecord) { r.ServiceToken = randomID() }, false},
+		{"rotated", func(r *runtimeRecord) { r.CredentialGeneration++ }, false},
+		{"rotation_pending", func(r *runtimeRecord) { r.PendingRotation = &runtimeRotation{} }, false},
+		{"wrong_binding", func(r *runtimeRecord) { r.Binding = digest("changed") }, false},
+		{"wrong_origin", func(r *runtimeRecord) { r.APIURL = current }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := start
+			r.Grants = map[string]runtimeGrant{}
+			tc.change(&r)
+			if err := saveRuntimeRecord(s, extra, r); err != nil {
+				t.Fatal(err)
+			}
+			if exclusiveUpgradeScope(ctx, s, key, bin) != tc.want {
+				t.Fatalf("expected exclusive=%t", tc.want)
+			}
+			if tc.want {
+				if report := doctorRuntime(ctx, s); report.Status != "pass" || report.Counts["scopes"] != 1 {
+					t.Fatal("unused origin affected diagnostics", report.Reason)
+				}
+				if err := adoptUpgradedScopes(ctx, s, adopter); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.ReadFile(log); err != nil || string(got) != current+"\n" {
+					t.Fatal("local upgrade must adopt only the paired origin", err)
+				}
+				if err := os.Remove(log); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "no_generation" {
+				if _, err := readRuntimeRecord(s, extra); err == nil {
+					t.Fatal("inspection must not reactivate an obsolete connector")
+				}
+			}
+		})
+	}
+	if _, err := os.Lstat(runtimeLockPath(s, extra)); !os.IsNotExist(err) {
+		t.Fatal("inspection created a lock file", err)
+	}
+	if err := saveRuntimeRecord(s, extra, start); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockFile(ctx, runtimeLockPath(s, extra))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := exclusiveUpgradeScope(ctx, s, key, bin)
+	unlock()
+	if allowed || !exclusiveUpgradeScope(ctx, s, key, bin) {
+		t.Fatal("held and idle lifetime locks must be distinguished")
+	}
+	p := testPair(id, other)
+	p.PairID, p.Status = randomID(), "pending"
+	if err := s.savePair(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if exclusiveUpgradeScope(ctx, s, key, bin) {
+		t.Fatal("other origin has a Pair")
+	}
+	start.CredentialGeneration = 0
+	if err := saveRuntimeRecord(s, extra, start); err != nil {
+		t.Fatal(err)
+	}
+	if report := doctorRuntime(ctx, s); report.Reason != "runtime_scope_unverified" {
+		t.Fatal("an invalid paired origin must remain visible", report.Reason)
+	}
+	if err := adoptUpgradedScopes(ctx, s, adopter); err == nil {
+		t.Fatal("adopted an invalid paired origin")
+	}
+}
+
 func TestRuntimeUpgradeGrantScope(t *testing.T) {
 	generation := int64(3)
 	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Epoch: newRuntimeUUID(), Generation: &generation,
@@ -365,6 +533,21 @@ func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario strin
 	cli("confirm-enrollment", &q)
 	if err := runtimeBusinessLocalCheck(check, s); err != nil {
 		t.Fatal(err)
+	}
+	if scenario == "success" {
+		// Repeat the normal inspect/send flow after a disposable configuration
+		// was removed and an SSH client queried another, never started origin.
+		temporary := testStore(t)
+		if err := registerInstallScope(t.Context(), installMetadataDir(bin), temporary); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(temporary.Dir); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), bin, "daemon", "status", "--origin", "https://unused.invalid", "--json")
+		if err := cmd.Run(); err != nil {
+			t.Fatal("unused origin status", err)
+		}
 	}
 	next := func() *websocket.Conn {
 		t.Helper()

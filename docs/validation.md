@@ -128,14 +128,15 @@ exercise a real manager without changing persistent account settings.
 The following offline test runs a temporary installation under a non-root
 account. It uses synthetic release metadata, a local TLS relay and a
 separately built replacement CLI. The first run verifies rejection of a
-mismatched release ID, successful WSS upgrade, retained enrollment and
+mismatched release ID, successful WSS upgrade after a temporary configuration
+was removed and an unused origin was queried, retained enrollment and
 the original operation lookup on the new run. The second run refuses the
 replacement connection and verifies rollback of both image and service.
 
 ```sh
 fixture=$(mktemp -d) || exit 1
 go build -trimpath -buildvcs=false -ldflags '-s -w -X main.version=v1.2.3 -X main.commit=fixture' -o "$fixture/target" .
-MOBTERM_UPGRADE_TEST_BINARY="$fixture/target" GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntimeUpgrade(GrantScope|InstalledService)$' -count=1
+MOBTERM_UPGRADE_TEST_BINARY="$fixture/target" GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntimeUpgrade(GrantScope|ScopeOwnership|UnusedOrigin|InstalledService)$' -count=1
 rm "$fixture/target"
 rmdir "$fixture"
 ```
