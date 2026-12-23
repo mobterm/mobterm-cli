@@ -15,8 +15,10 @@
   "notification.body/v1": {"read": "body"},
   "notification.delivery/v1": {"inspect": "query", "send": "mutation", "status": "query", "sync": "mutation"},
   "notification.source/v1": {"read": "query"},
-  "quick.result/v1": {"read": "query", "status": "query", "cancel": "mutation"},
+  "quick.execute/v1": {"send": "mutation"},
+  "quick.result/v1": {"page": "output", "read": "query", "status": "query", "cancel": "mutation"},
   "quick.submit/v1": {"send": "mutation"},
+  "quick.submit/v2": {"send": "mutation"},
   "runtime.status/v1": {"status": "query"},
   "workspace.directory/v1": {"read": "directory"}
 }

@@ -28,6 +28,7 @@ type quickJobRecord struct {
 	Child          int                         `json:"child,omitempty"`
 	ChildBirth     string                      `json:"child_birth,omitempty"`
 	SubmitUntil    int64                       `json:"submit_until"`
+	LeaseUntil     int64                       `json:"lease_until,omitempty"`
 	Deadline       int64                       `json:"deadline"`
 	Stop           bool                        `json:"stop,omitempty"`
 	Notification   *quickNotificationAuthority `json:"notification,omitempty"`

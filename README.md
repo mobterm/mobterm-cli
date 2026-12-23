@@ -31,10 +31,12 @@ and registers it for automatic startup where the host permits. A new daemon
 stays local until paired.
 The App enrolls each Pair for the relay over trusted SSH. Its outbound
 connection can also carry previously authorized management operations,
-Agent interactions and existing job recovery. A separate
-[background command grant](docs/quick-command-job-v1.md#runtime-execution)
-permits arbitrary command execution as the host account. Granting new
-permissions still requires trusted host access.
+Agent interactions and existing job recovery. You can explicitly authorize
+[foreground and background Quick Commands](docs/quick-command-job-v1.md#submit-protocol-3)
+over the relay. Each permission allows arbitrary commands as the host
+account. Only grant them to trusted devices. The worker can load your login
+PATH and return encrypted output in pages. Granting new permissions still
+requires trusted host access.
 The host exposes no public listening port.
 
 <a name="install"></a>

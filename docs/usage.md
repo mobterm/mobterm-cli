@@ -174,13 +174,23 @@ increase unread counts. Abnormal-end reminders are opt-in.
 
 ## Quick Commands and workspaces
 
-Foreground Quick Commands run directly over SSH and stream their output on
-that connection. They work without the CLI or daemon.
+Ordinary foreground Quick Commands work over SSH without a CLI or daemon.
+With a compatible paired daemon, authorize foreground execution
+(`quick.execute/v1`) or background submission (`quick.submit/v2`) over
+trusted SSH. Both allow this device to run arbitrary commands as your
+installation account. Existing Pairs keep their current grants until you
+choose to authorize the new ones.
 
-For background jobs you can separately authorize `quick.submit/v1` over
-trusted SSH. It allows the paired device to run arbitrary commands as the
-installation account. The App prefers the authorized Runtime for eligible
-commands. They start in the account home with a [minimal environment](quick-command-job-v1.md#runtime-execution).
+The App prefers the authorized Runtime. [New jobs](quick-command-job-v1.md#submit-protocol-3)
+can load login PATH and selected tool settings, use an absolute path or
+`~/` directory, and apply non-secret variables. They cannot see state you
+set only in a running terminal. If a tool is missing, compare `pwd`,
+`printf '%s\n' "$PATH"` and `command -v tool` with a new login shell.
+
+Foreground jobs have a 60-second lease renewed by output reads. Losing
+connectivity for longer can stop the job. Background jobs run independently
+until completion, cancellation or timeout. The earlier `quick.submit/v1`
+background grant retains its [minimal environment](quick-command-job-v1.md#runtime-execution).
 Trusted SSH submission works without a Pair, even when the daemon has been
 confirmed stopped. A completion push is optional. With the original job identity, result key and an explicit
 `quick.result/v1` grant, a compatible client can check status, stop the job or

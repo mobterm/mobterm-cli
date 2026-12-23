@@ -113,3 +113,44 @@ The [running sample vector](../testdata/quick-command-progress-v1.json)
 uses the public synthetic key and job identity from the
 [result fixture](../testdata/quick-command-result-v1.json), with an
 independent nonce and the progress AAD.
+
+## Output pages
+
+For a [protocol 3 job](quick-command-job-v1.md#submit-protocol-3), send
+`quick.result/v1` operation `page` with the same `identity` and `result_key`
+as a status query plus an integer `offset` from 0 to 2^53 − 1. The cursor
+counts combined bytes, including evicted bytes. Use the original submitting
+Pair. The host verifies the current grant with `purpose=quick-output` and
+checks the result key and owner. The usual encrypted Pair response covers
+the entire result. See the [example](../testdata/runtime-quick-page-v1.json).
+
+On success, the result contains `v:1`, `server_time`, the native status
+`receipt`, actual starting `offset`, total `bytes_seen`, `output`,
+`stderr_mask` and boolean `truncated`. Timestamps use Unix seconds.
+The two byte arrays use standard padded Base64 and the same little-endian
+per-byte mask as the original result. Each page holds at most 65,536 raw
+bytes, sometimes fewer at an archive boundary. Both strings are empty at
+the current end, even if the process is still running.
+
+Start at zero. Advance by the decoded byte count from the returned offset.
+If the host has evicted earlier output, `truncated` is true and the returned
+offset is greater than requested. Mark the gap, discard any incomplete
+decoder state and continue there. A terminal status can arrive with further
+pages still to read. Continue until the cursor reaches `bytes_seen`.
+Do not treat a quiet stream or an event hint as proof of completion.
+
+A running worker provides encrypted pages over a private same-account
+socket. The final archive retains the latest 8 MiB in independently sealed
+chunks. The account store caps archives at 500 files, 128 MiB in aggregate,
+and seven days. Eviction is oldest first on writes. This storage has an
+independent budget from the native 4 KiB result, job identity and replay
+protection. A missing archive leaves those available under their normal
+retention rules. Page reads never extend archive expiry.
+
+On failure, check the authenticated error before retrying. A response with
+`v:1`, `server_time` and `error:progress_unavailable` can occur during
+handoff. Recheck the same job. An unavailable terminal archive returns
+`result_unavailable`. The original `read` and `status` operations remain
+available. A successful live page also renews a foreground lease, including
+when the output is empty. Closely spaced renewals are coalesced for up to
+five seconds. A background request requires no lease.

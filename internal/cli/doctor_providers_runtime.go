@@ -106,7 +106,7 @@ func doctorJobs(ctx context.Context, s Store, installation string, o doctorOptio
 			r.Counts["invalid"]++
 			continue
 		}
-		localOnly := rec.SubmitProtocol == 2 && rec.PairID == "" && rec.EventID == "" && rec.Notification == nil
+		localOnly := (rec.SubmitProtocol == 2 || rec.SubmitProtocol == 3) && rec.PairID == "" && rec.EventID == "" && rec.Notification == nil
 		if !localOnly && !opaqueID.MatchString(rec.PairID) {
 			r.Counts["invalid"]++
 			continue

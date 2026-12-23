@@ -14,10 +14,12 @@ import (
 	"time"
 )
 
-// Retain only the final combined tail. Each stream is drained independently
+// Preserve the legacy combined tail alongside optional paged history.
+// Each stream is drained independently
 // and carries one bit of provenance per byte in the final serialisation.
 type quickOutputTail struct {
 	mu           sync.Mutex
+	history      *quickHistory
 	data         [quickResultTailLimit]byte
 	stream       [quickResultTailLimit]bool
 	offset, used int
@@ -34,6 +36,9 @@ func (w quickStreamWriter) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := len(p)
+	if t.history != nil {
+		t.history.append(p, w.stderr)
+	}
 	t.bytesSeen += int64(n)
 	if len(p) > len(t.data) {
 		p = p[len(p)-len(t.data):]
@@ -79,6 +84,9 @@ type quickChild struct {
 func startQuickChild(shell, command string, account *quickAccount) (*quickChild, error) {
 	c, err := launchQuickChild(shell, command, account)
 	if err == nil {
+		if account != nil && account.launch != nil {
+			c.tail.history = new(quickHistory)
+		}
 		c.capture(quickStreamWriter{&c.tail, false}, quickStreamWriter{&c.tail, true})
 	}
 	return c, err
@@ -106,12 +114,30 @@ func launchQuickChild(shell, command string, account *quickAccount) (*quickChild
 	attr := &os.ProcAttr{Files: []*os.File{input, out, stderr}, Sys: &syscall.SysProcAttr{Setpgid: true}}
 	if account == nil {
 		attr.Env = os.Environ()
+	} else if account.launch != nil {
+		attr.Env, attr.Dir = account.launch.Env, account.launch.Directory
 	} else {
 		attr.Dir = account.home
 		attr.Env = []string{"HOME=" + account.home, "USER=" + account.name, "LOGNAME=" + account.name,
 			"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
 	}
 	p, err := os.StartProcess(shell, []string{filepath.Base(shell), "-c", command}, attr)
+	if errors.Is(err, syscall.E2BIG) && account != nil && account.launch != nil {
+		// execve refused the first attempt before any shell could start. Feed
+		// an oversized script on a private pipe while keeping stdin at /dev/null.
+		var script, writer *os.File
+		script, writer, err = os.Pipe()
+		if err == nil {
+			attr.Files = append(attr.Files, script)
+			p, err = os.StartProcess(shell, []string{filepath.Base(shell), "/dev/fd/3"}, attr)
+			script.Close()
+			if err != nil {
+				writer.Close()
+			} else {
+				go func() { defer writer.Close(); _, _ = io.WriteString(writer, command) }()
+			}
+		}
+	}
 	if err != nil {
 		rd.Close()
 		re.Close()
@@ -171,15 +197,24 @@ func quickWorker(s Store, api API) error {
 	// Do not retain the original command or wire packet during execution.
 	raw = nil
 	q.CommandB64 = ""
+	q.Environment = nil
+	q.Launch = nil
+	q.WorkingDirectory = nil
 	q.ResultKey = ""
 	stopProgress := serveQuickProgress(r, key, &child.tail)
+	stopPages := serveQuickPages(r, key, &child.tail)
 	result, err := waitQuickChild(context.Background(), s, r, child, time.Duration(q.TimeoutSeconds)*time.Second)
+	stopPages()
 	stopProgress()
 	if err != nil {
 		clear(key)
 		return err
 	}
 	result.Output, result.StderrMask, result.Truncated = child.tail.snapshot()
+	var archive []byte
+	if child.tail.history != nil {
+		archive, _ = child.tail.history.archive(r.quickResultIdentity, result.OccurredAt, key)
+	}
 	receipt, err := sealQuickResult(key, q.quickResultIdentity, result)
 	clear(key)
 	if err != nil {
@@ -195,6 +230,12 @@ func quickWorker(s Store, api API) error {
 	if err == nil && current.WorkerBirth == r.WorkerBirth && current.Worker == os.Getpid() {
 		err = saveQuickReceipt(s, receipt, time.Now().Unix())
 		if err == nil {
+			// The independent output archive must not suppress native termination
+			// or the sealed terminal tail when quota or storage is unavailable.
+			if archive != nil {
+				_ = saveQuickArchive(s, r.quickResultIdentity, archive, time.Now().Unix())
+			}
+			current.LeaseUntil = 0
 			current.State = result.State
 			current.ExitCode = result.ExitCode
 			current.Signal = result.Signal
@@ -269,6 +310,12 @@ func admitQuickJob(ctx context.Context, s Store, q quickWorkerPacket) (quickJobR
 	if shellErr != nil || isolated != nil && (account.name == "" || !safeUninstallPath(account.home)) {
 		return r, nil, "not_started", "unsupported_shell"
 	}
+	if q.SubmitProtocol == 3 {
+		if isolated == nil || q.Launch == nil || q.Launch.Home != account.home || q.Launch.Shell != account.shell || q.Launch.User != account.name || q.Launch.Directory != q.directory(account.home) {
+			return r, nil, "not_started", "shell_environment_failed"
+		}
+		isolated.launch = q.Launch
+	}
 	if birthErr != nil {
 		return r, nil, "not_started", "worker_unavailable"
 	}
@@ -300,12 +347,16 @@ func admitQuickJob(ctx context.Context, s Store, q quickWorkerPacket) (quickJobR
 	r = quickJobRecord{RuntimePairID: runtimePair, SubmitProtocol: q.SubmitProtocol, Notification: notification, quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
 		PairID: q.PairID, EventID: q.EventID, CommandName: q.CommandName,
 		KeyDigest: digest(q.ResultKey), Worker: os.Getpid(), WorkerBirth: birth, SubmitUntil: q.SubmitUntil, Deadline: now + int64(q.TimeoutSeconds)}
+	if q.Mode == "foreground" {
+		r.LeaseUntil = now + foregroundLeaseSeconds
+	}
 	if err := r.save(s); err != nil {
 		return r, nil, "error", "job_store_failed"
 	}
 	child, err := startQuickChild(account.shell, command, isolated)
 	if err != nil {
 		r.State = "not_started"
+		r.LeaseUntil = 0
 		r.StartedAt = 0
 		r.Error = safeCode(err.Error())
 		r.OccurredAt = time.Now().Unix()
@@ -405,6 +456,14 @@ func waitQuickChild(ctx context.Context, s Store, r quickJobRecord, c *quickChil
 				continue
 			}
 			latest, err := getQuickJob(s, r.quickResultIdentity)
+			if r.LeaseUntil != 0 {
+				if err == nil && latest.WorkerBirth == r.WorkerBirth && latest.Worker == os.Getpid() && latest.LeaseUntil > r.LeaseUntil {
+					r.LeaseUntil = latest.LeaseUntil
+				}
+				if time.Now().Unix() >= r.LeaseUntil {
+					reason = "stopped"
+				}
+			}
 			if err == nil && latest.Stop && latest.Owner == r.Owner && latest.Worker == os.Getpid() &&
 				latest.WorkerBirth == r.WorkerBirth && latest.Child == r.Child && latest.ChildBirth == r.ChildBirth {
 				reason = "stopped"

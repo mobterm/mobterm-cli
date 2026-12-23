@@ -11,6 +11,26 @@ import (
 )
 
 const runtimeSubmitCapability = "quick.submit/v1"
+const runtimeSubmitV2 = "quick.submit/v2"
+const runtimeExecuteCapability = "quick.execute/v1"
+
+func modernQuickCapability(capability string) bool {
+	return capability == runtimeSubmitV2 || capability == runtimeExecuteCapability
+}
+
+func quickSubmissionCapability(capability string) bool {
+	return capability == runtimeSubmitCapability || modernQuickCapability(capability)
+}
+
+func (q quickStart) capability() string {
+	if q.SubmitProtocol == 2 {
+		return runtimeSubmitCapability
+	}
+	if q.Mode == "foreground" {
+		return runtimeExecuteCapability
+	}
+	return runtimeSubmitV2
+}
 
 func parseRuntimeQuickStart(raw json.RawMessage, e runtimeBusinessEnvelope, p Pair) (*quickStart, error) {
 	var q quickStart
@@ -18,8 +38,25 @@ func parseRuntimeQuickStart(raw json.RawMessage, e runtimeBusinessEnvelope, p Pa
 	invalid := errors.New("runtime_business_request_invalid")
 	if decodeQuickResultObject(raw, &q) != nil || json.Unmarshal(raw, &fields) != nil ||
 		fields["challenge"] != nil || fields["submit_until"] != nil || q.validate() != nil ||
-		q.InstallationID != e.InstallationID || p.InstallationID != e.InstallationID || p.PairID != e.PairID {
+		e.Capability != q.capability() || q.InstallationID != e.InstallationID || p.InstallationID != e.InstallationID || p.PairID != e.PairID {
 		return nil, invalid
+	}
+	if q.SubmitProtocol == 2 {
+		for _, field := range []string{"mode", "working_directory", "load_login_environment", "environment"} {
+			if fields[field] != nil {
+				return nil, invalid
+			}
+		}
+	} else {
+		var values map[string]*string
+		if json.Unmarshal(fields["environment"], &values) != nil {
+			return nil, invalid
+		}
+		for _, v := range values {
+			if v == nil {
+				return nil, invalid
+			}
+		}
 	}
 	if q.NotificationAuthority == nil {
 		if fields["pair_id"] != nil || fields["event_id"] != nil || fields["notification_authority"] != nil {
@@ -46,7 +83,7 @@ func (proof runtimeQuickProof) check(ctx context.Context, s Store, q quickStart)
 	e := proof.Envelope
 	p, err := replyPair(s, e.PairID)
 	if err != nil || accessBinding(p) != proof.PairBinding || e.InstallationID != p.InstallationID ||
-		e.Capability != runtimeSubmitCapability || e.Operation != "send" || e.RequestID != q.Challenge ||
+		e.Capability != q.capability() || e.Operation != "send" || e.RequestID != q.Challenge ||
 		e.Deadline != q.SubmitUntil || time.Now().Before(proof.CloudChecked) || !time.Now().Before(proof.Deadline) {
 		return errors.New("runtime_capability_not_authorized")
 	}
@@ -59,7 +96,7 @@ func submitRuntimeQuickJob(ctx context.Context, s Store, api API, q quickStart) 
 	var empty quickJobReply
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 	deadline, bounded := ctx.Deadline()
-	if !ok || !bounded || g.Capability != runtimeSubmitCapability || g.TrustedLocal {
+	if !ok || !bounded || g.Capability != q.capability() || g.TrustedLocal {
 		return empty, errors.New("runtime_capability_not_authorized")
 	}
 	exe, err := os.Executable()
@@ -75,7 +112,24 @@ func submitRuntimeQuickJob(ctx context.Context, s Store, api API, q quickStart) 
 	if err := checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
 		return empty, err
 	}
+	var launch *quickLaunch
+	if q.SubmitProtocol == 3 {
+		// The probe runs user startup code. Never do so before verifying the
+		// grant, on an existing ID or while holding the shared store lock.
+		if _, err := getQuickJob(s, q.quickResultIdentity); errors.Is(err, os.ErrNotExist) {
+			launch, err = prepareQuickLaunch(ctx, q)
+			if err != nil {
+				return quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "not_started", Error: safeCode(err.Error())}, nil
+			}
+			if err = refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
+				return empty, err
+			}
+			if err = checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
+				return empty, err
+			}
+		}
+	}
 	proof := runtimeQuickProof{Envelope: g.Envelope, PairBinding: accessBinding(g.Pair), CloudChecked: g.CloudChecked, Deadline: deadline}
 	proof.Envelope.Ciphertext, proof.Envelope.Nonce = "", ""
-	return handoffQuickWorker(ctx, cmd, quickWorkerPacket{quickStart: q, Runtime: &proof})
+	return handoffQuickWorker(ctx, cmd, quickWorkerPacket{quickStart: q, Runtime: &proof, Launch: launch})
 }

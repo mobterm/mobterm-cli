@@ -291,7 +291,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	default:
 	}
 	health.checkRetirements()
-	c.SetReadLimit(runtimeBusinessLimit)
+	c.SetReadLimit(runtimeQuickWireLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var workers sync.WaitGroup

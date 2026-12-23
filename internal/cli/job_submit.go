@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +26,10 @@ const quickNativeBackend = "quick_command_native_v1"
 
 type quickStart struct {
 	quickResultIdentity
+	Mode                  string                      `json:"mode,omitempty"`
+	WorkingDirectory      *string                     `json:"working_directory,omitempty"`
+	LoadLoginEnvironment  *bool                       `json:"load_login_environment,omitempty"`
+	Environment           *map[string]string          `json:"environment,omitempty"`
 	SubmitProtocol        int                         `json:"submit_protocol"`
 	NotificationAuthority *quickNotificationAuthority `json:"notification_authority,omitempty"`
 	PairID                string                      `json:"pair_id,omitempty"`
@@ -64,12 +70,23 @@ func (q quickStart) digest() string {
 		parts = append(parts, a.Origin, strconv.FormatInt(a.CapabilityGeneration, 10), strconv.FormatInt(a.PolicyGeneration, 10))
 	}
 	parts = append(parts, q.ResultKey)
+	if q.SubmitProtocol == 3 && q.WorkingDirectory != nil && q.LoadLoginEnvironment != nil && q.Environment != nil {
+		parts[0] = "mobterm/quick-command-start/3"
+		login := "0"
+		if *q.LoadLoginEnvironment {
+			login = "1"
+		}
+		parts = append(parts, q.Mode, base64.StdEncoding.EncodeToString([]byte(*q.WorkingDirectory)), login)
+		for _, name := range slices.Sorted(maps.Keys(*q.Environment)) {
+			parts = append(parts, name+"="+base64.StdEncoding.EncodeToString([]byte((*q.Environment)[name])))
+		}
+	}
 	return digest(strings.Join(parts, "\n"))
 }
 
 func (q quickStart) validate() error {
 	hasTarget := opaqueID.MatchString(q.PairID) && opaqueID.MatchString(q.EventID)
-	if q.SubmitProtocol != 2 || q.NotificationAuthority == nil && (q.PairID != "" || q.EventID != "") || q.NotificationAuthority != nil && !hasTarget {
+	if !q.validExecution() || q.NotificationAuthority == nil && (q.PairID != "" || q.EventID != "") || q.NotificationAuthority != nil && !hasTarget {
 		return errors.New("invalid_request")
 	}
 	if !q.quickResultIdentity.valid() || !validQuickCommandName(q.CommandName) ||
@@ -86,6 +103,7 @@ func (q quickStart) validate() error {
 
 type quickAccount struct {
 	name, home, shell string
+	launch            *quickLaunch
 }
 
 func quickAccountShell(ctx context.Context) (string, error) {
@@ -209,7 +227,7 @@ func submitQuickJob(ctx context.Context, s Store, in io.Reader, out io.Writer) (
 		return nil, errors.New("prepare_failed")
 	}
 	var q quickStart
-	if readQuickFrame(ctx, in, &q) != nil || q.validate() != nil ||
+	if readQuickFrame(ctx, in, &q) != nil || q.SubmitProtocol != 2 || q.validate() != nil ||
 		q.InstallationID != id || q.Challenge != challenge || q.SubmitUntil != until {
 		return nil, errors.New("invalid_request")
 	}
@@ -232,6 +250,7 @@ func handoffQuickJob(ctx context.Context, exe string, q quickStart) (quickJobRep
 
 type quickWorkerPacket struct {
 	quickStart
+	Launch  *quickLaunch       `json:"launch,omitempty"`
 	Runtime *runtimeQuickProof `json:"runtime,omitempty"`
 }
 

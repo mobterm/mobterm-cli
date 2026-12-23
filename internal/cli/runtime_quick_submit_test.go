@@ -26,7 +26,7 @@ func quickRelayFrame(t *testing.T, q quickStart) map[string]json.RawMessage {
 
 func TestRuntimeQuickSubmitFrame(t *testing.T) {
 	p := testPair("install_fixture_0000000000000001", "https://fixture.invalid")
-	e := runtimeBusinessEnvelope{PairID: p.PairID, InstallationID: p.InstallationID, RequestID: newRuntimeUUID(), Deadline: time.Now().Unix() + 30}
+	e := runtimeBusinessEnvelope{Capability: runtimeSubmitCapability, PairID: p.PairID, InstallationID: p.InstallationID, RequestID: newRuntimeUUID(), Deadline: time.Now().Unix() + 30}
 	q := quickTestStart(p, 901, "true")
 	raw, _ := json.Marshal(quickRelayFrame(t, q))
 	got, err := parseRuntimeQuickStart(raw, e, p)

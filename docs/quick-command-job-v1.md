@@ -100,7 +100,7 @@ systems that purge the entire login cgroup can terminate the worker.
 
 ## Runtime execution
 
-The [Runtime submission grant](runtime-business-v1.md#background-quickcommand-submission)
+The legacy [Runtime submission grant](runtime-business-v1.md#background-quickcommand-submission)
 permits the paired device to execute arbitrary commands as this account.
 It is separate from job recovery and notification delivery. The App selects
 the route before sending command data. Commands over 80 KiB of UTF-8 use
@@ -116,6 +116,57 @@ an explicit working directory in commands that depend on them.
 Save the exact identity and result key before the first submission. Both
 paths share the original job digest, lock and worker. A disconnected client
 recovers by querying that same job. Never switch channels to replay a command.
+
+## Submit protocol 3
+
+Only the [explicitly authorized Runtime routes](runtime-business-v1.md#foreground-and-background-quickcommand-execution)
+accept this form. Preserve the version 1 result identity, prepared submission
+fields and protocol 2 notification rules. Omit the SSH preparation fields
+and set `submit_protocol` to 3. All four additional fields are required.
+
+| Field | Value |
+| --- | --- |
+| `mode` | `foreground` with `quick.execute/v1` or `background` with `quick.submit/v2`. Foreground requests omit all notification fields. |
+| `working_directory` | Empty for account home, an absolute path or a path beginning with `~/`. Maximum 1,024 UTF-8 bytes. NUL, CR and LF are invalid. |
+| `load_login_environment` | Boolean. A true value requests the account's login environment on every new execution. |
+| `environment` | An object containing at most 32 additional non-secret string variables, at most 8,192 UTF-8 bytes summed over keys and values. NUL is invalid. Use an empty object for none. |
+
+Variable names must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`. Reserved names
+are `HOME`, `USER`, `LOGNAME`, `SHELL`, `PWD`, `OLDPWD`, `ENV`, `ZDOTDIR`,
+`IFS`, `SHELLOPTS`, `PATH` and all names starting with `MOBTERM_`, `LD_`,
+`DYLD_`, `SSH_` or `BASH_`.
+
+Compute the protocol 2 digest with the first line replaced by
+`mobterm/quick-command-start/3`. After the result key, append the mode,
+standard padded Base64 of the directory UTF-8 bytes, then `1` for a login
+probe or `0` otherwise. Append one line per variable in ascending ASCII
+name order as `NAME=base64(UTF8(value))`. Retain empty fields, separate
+lines with LF and omit a final newline.
+
+The daemon resolves the real UID and launches the account shell in the
+requested directory using an isolated environment. After authorization,
+a bounded interactive login probe reads only exported PATH, locale, timezone
+and selected toolchain variables for nvm, fnm, Volta, Python environments,
+asdf, mise, Go, Rust, Java, Homebrew and XDG directories. See the exact
+[allowlist](../internal/cli/job_environment.go). Local settings are applied
+after the probe. The shell remains noninteractive for the actual command.
+A terminal's current working directory, unexported aliases and functions,
+TTY-only startup, transient credentials and manually activated environments
+are outside this contract. Login output is discarded. Directory errors,
+unexpected noninteractive Zsh output, search-order changes and missing or
+timed-out probes prevent launch. The grant is checked again after preparation.
+
+A command can contain up to 1 MiB. If the platform refuses the argument size
+before executing any code, the worker supplies the script via a private pipe
+at `/dev/fd/3`. Standard input remains closed to interaction. In script mode
+the shell may report that descriptor path as `$0`.
+
+The worker also captures an [encrypted paged archive](quick-command-result-v1.md#output-pages).
+A foreground job gets a 60-second tracking lease. Read a page about every
+20 seconds even when there is no output. The worker requests a stop if the
+lease expires. A late read cannot revive it. The original timeout remains
+an upper bound, and only the final wait status confirms termination.
+Background jobs continue independently of page reads or client connectivity.
 
 ## Completion and recovery
 
@@ -158,7 +209,7 @@ worker leaves its child unreaped across escalation to keep the group ID pinned.
 Following the final signal it allows two seconds for the kernel to produce a
 wait status. An uninterruptible process leaves the job unconfirmed. A cancel
 response can still show running. Only a persisted terminal result
-confirms termination. Normal App waiting uses completion events and the
+confirms termination. Normal background waiting uses completion events and the
 existing HTTP inbox. For explicit recovery, an enrolled client can use
 [`quick.result/v1`](runtime-business-v1.md#existing-quickcommand-jobs) to check
 status, cancel or read the original output. Trusted SSH remains available
@@ -174,6 +225,6 @@ read-only operations never extend retention.
 
 ## Foreground
 
-The App runs foreground commands directly over SSH. They use no CLI worker,
+When using direct SSH, foreground commands use no CLI worker,
 daemon, notification gate or output spool. A disconnected session cannot
 authorize a second execution.

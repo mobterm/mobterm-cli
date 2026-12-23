@@ -45,8 +45,10 @@ func removeStaleQuickProgress(r quickJobRecord) {
 	}
 	path := quickProgressSocket(r)
 	if doctorDirectory(filepath.Dir(path)) == nil {
-		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			_ = os.Remove(path)
+		for _, socket := range []string{path, quickPageSocket(r)} {
+			if fi, err := os.Lstat(socket); err == nil && fi.Mode()&os.ModeSocket != 0 {
+				_ = os.Remove(socket)
+			}
 		}
 		_ = os.Remove(filepath.Dir(path))
 	}

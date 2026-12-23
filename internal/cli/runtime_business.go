@@ -24,6 +24,7 @@ const (
 type runtimeJournalKind string
 
 const (
+	runtimeOutputReads      runtimeJournalKind = ".output"
 	runtimeSessionWrites    runtimeJournalKind = ".session-send"
 	runtimeSessionReads     runtimeJournalKind = ".sessions"
 	runtimeSendJournal      runtimeJournalKind = ".business"
@@ -32,11 +33,13 @@ const (
 	runtimeDirectoryJournal runtimeJournalKind = ".directory"
 )
 
-var runtimeJournals = []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal, runtimeReadJournal, runtimeDirectoryJournal, runtimeSessionReads, runtimeSessionWrites}
+var runtimeJournals = []runtimeJournalKind{runtimeSendJournal, runtimeQueryJournal, runtimeReadJournal, runtimeDirectoryJournal, runtimeSessionReads, runtimeSessionWrites, runtimeOutputReads}
 
 // The mutation fence and retention policy must agree for every admitted route.
 func runtimeJournalFor(capability, operation string) runtimeJournalKind {
 	switch {
+	case capability == runtimeJobCapability && operation == "page":
+		return runtimeOutputReads
 	case capability == runtimeAgentWorkspace && operation == "send":
 		return runtimeSessionWrites
 	case slices.Contains([]string{"send", "sync", "cancel", "restrict"}, operation):
@@ -62,7 +65,7 @@ func (k runtimeJournalKind) byteLimit() int {
 }
 
 func (k runtimeJournalKind) retention() int64 {
-	if k == runtimeSessionReads || k == runtimeSessionWrites {
+	if k == runtimeSessionReads || k == runtimeSessionWrites || k == runtimeOutputReads {
 		return 60
 	}
 	if k != runtimeSendJournal {
@@ -230,7 +233,7 @@ type runtimeBusinessGate struct {
 
 func (g *runtimeBusinessGate) permits(capabilities []string) bool {
 	return slices.Contains(capabilities, g.Capability) &&
-		(g.Capability != runtimeSubmitCapability || slices.Contains(capabilities, runtimeJobCapability))
+		(!quickSubmissionCapability(g.Capability) || slices.Contains(capabilities, runtimeJobCapability))
 }
 
 func (g *runtimeBusinessGate) requiresFreshGrant() bool {
@@ -288,7 +291,7 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 	p, err := replyPair(s, g.Pair.PairID)
 	grant := r.Grants[g.Pair.PairID]
 	if err != nil || p != g.Pair || grant.Generation != g.Envelope.GrantGeneration ||
-		(g.Capability == runtimeUpgradeCapability || g.Capability == runtimeSessionCapability || g.Capability == runtimeAgentWorkspace || g.Capability == runtimeSubmitCapability) && !grant.Confirmed ||
+		(g.Capability == runtimeUpgradeCapability || g.Capability == runtimeSessionCapability || g.Capability == runtimeAgentWorkspace || quickSubmissionCapability(g.Capability)) && !grant.Confirmed ||
 		grant.KeyDigest != digest(p.EncryptionKey) || !g.permits(grant.Capabilities) {
 		return errors.New("runtime_capability_not_authorized")
 	}
@@ -311,6 +314,8 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		purpose = "agent-session"
 	} else if g.Capability == runtimeAgentWorkspace {
 		purpose = "agent-workspace"
+	} else if g.Capability == runtimeJobCapability && g.Envelope.Operation == "page" {
+		purpose = "quick-output"
 	}
 	for attempt := 0; ; attempt++ {
 		r, err := readRuntimeRecord(s, g.Key)
@@ -388,13 +393,13 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		Operation  string          `json:"operation"`
 		Frame      json.RawMessage `json:"frame"`
 	}
-	if len(raw) > runtimeBusinessInnerLimit || decodeQuickResultObject(raw, &wire) != nil ||
+	if len(raw) > e.ciphertextLimit()-16 || decodeQuickResultObject(raw, &wire) != nil ||
 		wire.Capability != e.Capability || wire.Operation != e.Operation || !validRuntimeOperation(wire.Capability, wire.Operation) {
 		return q, errors.New("runtime_business_request_invalid")
 	}
 	q.Capability, q.Operation = wire.Capability, wire.Operation
 	route := runtimeBusinessRoutes[q.Capability]
-	if q.Capability == runtimeSubmitCapability {
+	if quickSubmissionCapability(q.Capability) {
 		start, err := parseRuntimeQuickStart(wire.Frame, e, p)
 		q.jobSubmit = start
 		return q, err
@@ -497,9 +502,10 @@ func handleRuntimeBusiness(ctx context.Context, s Store, key string, connected r
 func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected runtimeRecord, api API, raw []byte, rejectBusy bool, onAdmit func(time.Time)) (*runtimeBusinessEnvelope, error) {
 	var e runtimeBusinessEnvelope
 	var fields map[string]json.RawMessage
-	if len(raw) > runtimeBusinessLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
+	if len(raw) > runtimeQuickWireLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
 		bytes.Equal(bytes.TrimSpace(fields["stop_generation"]), []byte("null")) ||
 		decodeQuickResultObject(raw, &e) != nil || e.Type != "business_request" ||
+		len(raw) > runtimeBusinessLimit && !modernQuickCapability(e.Capability) ||
 		e.RuntimeID != connected.ID || e.InstallationID != connected.Installation || e.CredentialGeneration != connected.CredentialGeneration ||
 		e.RunEpoch != connected.Epoch {
 		return nil, errors.New("runtime_envelope_invalid")
@@ -667,6 +673,8 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 					op = "apply"
 				}
 				result, operationErr = accessCommand(requestCtx, s, api, op, bytes.NewReader(interactionFrameBytes(q.access)))
+			} else if q.Operation == "page" {
+				result, operationErr = readRuntimeOutput(requestCtx, s, p, *q.jobLookup, q.jobOffset)
 			} else {
 				result, operationErr = inspectExistingJob(requestCtx, s, p, q.Operation, *q.jobLookup)
 			}
@@ -706,7 +714,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	// High-volume history and attachment reads retain replay fences for the
 	// entire envelope lifetime. Avoid copying conversation data or chunks into
 	// the transport journal. A reader can always issue a fresh read.
-	if kind != runtimeSessionReads && kind != runtimeSessionWrites {
+	if kind != runtimeSessionReads && kind != runtimeSessionWrites && kind != runtimeOutputReads {
 		a.Receipt = &out
 	}
 	j.Attempts[id] = a

@@ -20,6 +20,10 @@ import (
 const runtimeBusinessLimit = 256 << 10
 const runtimeBusinessInnerLimit = 128 << 10
 
+// Only v3 QuickCommand submissions carry up to a MiB of command text.
+const runtimeQuickInnerLimit = 1536 << 10
+const runtimeQuickWireLimit = 2112 << 10
+
 const runtimeAgentWorkspace = "agent.workspace/v1"
 const runtimeSessionCapability = "agent.session/v1"
 const runtimeSourceCapability = "notification.source/v1"
@@ -49,8 +53,10 @@ var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
 	runtimeAgentWorkspace:        {1, "agent-workspace", nativeOperations, nil},
 	runtimeSessionCapability:     {1, "agent-session", nativeOperations, nil},
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
-	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel"}, nil},
+	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel", "page"}, nil},
 	runtimeSubmitCapability:      {1, "quick-submit", []string{"send"}, nil},
+	runtimeSubmitV2:              {2, "quick-submit", []string{"send"}, nil},
+	runtimeExecuteCapability:     {1, "quick-execute", []string{"send"}, nil},
 	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
 	runtimeUpgradeCapability:     {1, "upgrade", nativeOperations, nil},
 	runtimeSourceCapability:      {1, "notification-source", []string{"read"}, nil},
@@ -100,6 +106,7 @@ type runtimeBusinessRequest struct {
 	session        *agentSessionIPC
 	access         *accessFrame
 	jobLookup      *runtimeJobLookup
+	jobOffset      int64
 	jobSubmit      *quickStart
 	source         *runtimeSourceFrame
 	event          *runtimeEventFrame
@@ -155,7 +162,7 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 	route := runtimeBusinessRoutes[e.Capability]
 	// The legacy append v2 frame still uses the shared business/1 domain.
 	version := 1
-	if route.domain == "agent-interaction" {
+	if route.domain == "agent-interaction" || route.domain == "quick-submit" {
 		version = route.version
 	}
 	domain := "mobterm/runtime/" + route.domain + "/" + strconv.Itoa(version) + "/"
@@ -234,6 +241,9 @@ func (e runtimeBusinessEnvelope) ciphertextLimit() int {
 	if e.Type == "runtime_snapshot" {
 		return 32 << 10
 	}
+	if e.Type == "business_request" && modernQuickCapability(e.Capability) && e.Operation == "send" {
+		return runtimeQuickInnerLimit + 16
+	}
 	return runtimeBusinessInnerLimit + 16
 }
 
@@ -281,7 +291,7 @@ func runtimeBusinessReceipt(key []byte, origin string, e runtimeBusinessEnvelope
 }
 
 func validRuntimeCapabilities(values []string) bool {
-	if len(values) > len(runtimeBusinessCapabilities) || slices.Contains(values, runtimeSubmitCapability) && !slices.Contains(values, runtimeJobCapability) {
+	if len(values) > len(runtimeBusinessCapabilities) || slices.ContainsFunc(values, quickSubmissionCapability) && !slices.Contains(values, runtimeJobCapability) {
 		return false
 	}
 	last := ""

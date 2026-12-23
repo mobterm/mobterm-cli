@@ -40,6 +40,14 @@ provider output, exact continuation, competing replies, recovery and a
 close while the child is running. See the [isolated native conversation
 checks](agent-conversation-validation.md) for local model fixtures.
 
+## QuickCommand execution and recovery
+
+Run `go test -race ./internal/cli -run '^Test(Quick|RuntimeQuick|RuntimeBusinessIndependentWireVector|RuntimeBusinessRoutesAndJournalKinds)' -count=1`.
+The fixtures exercise temporary login profiles, local TLS and WSS, explicit
+grants, cross-mode rejection, execution deduplication, live output, foreground
+leases, large command bodies, page offsets, stream masks and archive tampering.
+The synthetic login tests use Bash, Zsh, sh and dash when installed.
+
 ## Original job and interaction history recovery
 
 Run `go test -race ./internal/cli -run 'TestInteractionStatusRebuildsDamagedExpiryCursor|TestQuickJobExpiredStatusAndCancelRequireOriginalTerminalRecord' -count=1`

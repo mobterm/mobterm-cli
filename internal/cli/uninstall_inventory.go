@@ -419,6 +419,16 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 				}
 			}
 			continue
+		case quickArchiveName(name):
+			f, err := doctorPrivateFile(path)
+			if err != nil {
+				return errors.New("result_unverified")
+			}
+			meta, err := quickArchiveMetadata(f)
+			f.Close()
+			if err != nil || meta.InstallationID != id {
+				return errors.New("result_unverified")
+			}
 		case quickStoreName(name, "quick-result-"):
 			var r quickResultReceipt
 			if e := doctorReadJSON(path, quickResultTailLimit*3, &r); e != nil || !r.quickResultIdentity.valid() || r.InstallationID != id || name != "quick-result-"+r.JobID+".json" {
@@ -726,7 +736,7 @@ func (p *uninstallInventory) scanRuntimes(ctx context.Context, s Store) error {
 		if name == ".control" || ownedServiceFiles[name] {
 			continue
 		}
-		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal), string(runtimeDirectoryJournal), string(runtimeSessionReads), string(runtimeSessionWrites), string(doctorJournalKind), string(deliveryJournalKind), string(integrationJournalKind), string(lifecycleJournalKind)} {
+		for _, ext := range []string{".lifetime", string(runtimeSendJournal), string(runtimeQueryJournal), string(runtimeReadJournal), string(runtimeDirectoryJournal), string(runtimeSessionReads), string(runtimeSessionWrites), string(runtimeOutputReads), string(doctorJournalKind), string(deliveryJournalKind), string(integrationJournalKind), string(lifecycleJournalKind)} {
 			key, ok := strings.CutSuffix(name, ext)
 			if !ok || !bodyHashPattern.MatchString(key) {
 				continue

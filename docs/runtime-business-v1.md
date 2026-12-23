@@ -56,7 +56,9 @@ lists each capability, operation and relay admission pool.
 | `notification.body/v1` | `read` | `notification-body/1` |
 | `notification.delivery/v1` | `inspect`, `send`, `sync`, `status` | `notification-delivery/1` |
 | `notification.source/v1` | `read` | `notification-source/1` |
-| `quick.result/v1` | `read`, `status`, `cancel` | `quick-result/1` |
+| `quick.result/v1` | `read`, `status`, `cancel`, `page` | `quick-result/1` |
+| `quick.execute/v1` | `send` | `quick-execute/1` |
+| `quick.submit/v2` | `send` | `quick-submit/2` |
 | `quick.submit/v1` | `send` | `quick-submit/1` |
 | `runtime.status/v1` | `status` | `status/1` |
 | `workspace.directory/v1` | `read` | `workspace-directory/1` |
@@ -448,7 +450,10 @@ a generic server error in this case. Neither response confirms native delivery.
 ## Bounds, lifecycle and compatibility
 
 Outer HTTP/WSS JSON is limited to 256 KiB, decrypted request/receipt to 128 KiB,
-and existing literal reply text to 16 KiB. The lifecycle receipt POST has a
+and existing literal reply text to 16 KiB. Only the new QuickCommand
+`quick.execute/v1` and `quick.submit/v2` **requests** accept up to 2,112
+KiB outer JSON and 1,536 KiB decrypted JSON for 1 MiB of original command
+text. Their replies use the regular limits. The lifecycle receipt POST has a
 separate 16 KiB body limit. Use the [presence limits](runtime-presence-v1.md#authentication)
 for challenges and proofs. The connector runs at most four business handlers concurrently and has no
 unbounded work queue. One additional refusal worker can authenticate a new
@@ -458,12 +463,13 @@ occupied or cannot confirm admission, the controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
-Each host scope uses six independent journals. Each holds up to 1,024
+Each host scope uses seven independent journals. Each holds up to 1,024
 attempts, reserves response space before admission and checks request
-identity across all six journals. The relay has separate capacity limits.
+identity across all seven journals. The relay has separate capacity limits.
 
 | Host journal | Operations | Byte limit |
 | --- | --- | ---: |
+| QuickCommand output | `quick.result/v1` page | 4 MiB |
 | Agent workspace reads | `agent.workspace/v1` inspect | 4 MiB |
 | Agent workspace writes | `agent.workspace/v1` send | 4 MiB |
 | Mutations | Other `send`, `sync`, `cancel` and `restrict` | 4 MiB |
@@ -471,7 +477,7 @@ identity across all six journals. The relay has separate capacity limits.
 | Reads | Other `read` operations, `runtime.status/v1` and inspections except reply, append and lifecycle | 4 MiB |
 | Queries | Remaining `inspect` and `status` operations | 4 MiB |
 
-The two Agent workspace journals keep only a digest for one minute.
+The two Agent workspace journals and QuickCommand output journal keep only a digest for one minute.
 The independent workspace operation record serves subsequent status queries.
 In the other journals encrypted receipts and read correlations expire
 after ten minutes. Mutation digests survive for 24 hours.
@@ -549,6 +555,30 @@ nonce and expiry. Disabling native access or removing an existing Pi gate
 uses the saved operation ID and expected revision. Granting native access
 requires trusted configuration over SSH.
 
+### Foreground and background QuickCommand execution
+
+Each submission grant permits **arbitrary command execution under the
+installation account**. Require separate, explicit consent through trusted SSH,
+host enrollment confirmation and `quick.result/v1` alongside each capability.
+Old grants retain their original scope. Use `quick.execute/v1` for foreground
+tracking and `quick.submit/v2` for detached work. Both accept one `send`
+with [submit protocol 3](quick-command-job-v1.md#submit-protocol-3).
+The encrypted frame omits `challenge` and `submit_until`. Their values come
+from the authenticated request ID and deadline. The worker checks the Pair,
+account, grant, running instance and stop generation immediately before
+reserving the job and launching its shell. Only the background operation
+accepts a notification binding.
+
+Verify the original job identity on an `accepted` or `not_started` receipt.
+After possible delivery, query the original request or job and never resend
+the command over any transport. Use [output pages](quick-command-result-v1.md#output-pages)
+to renew an active foreground lease. Existing job recovery remains independent
+of submission grants.
+
+See the [foreground](../testdata/runtime-quick-execute-v1.json),
+[background](../testdata/runtime-quick-submit-v2.json) and
+[output](../testdata/runtime-quick-page-v1.json) examples.
+
 ### Background QuickCommand submission
 
 The explicit `quick.submit/v1` grant allows **arbitrary shell commands as
@@ -578,7 +608,8 @@ result key. Never submit it again on either channel.
 
 ### Existing QuickCommand jobs
 
-`quick.result/v1` permits `status`, `cancel` and `read`. Send `identity`
+`quick.result/v1` permits `status`, `cancel`, `read` and [`page`](quick-command-result-v1.md#output-pages).
+Send `identity`
 (the [original result lookup](quick-command-result-v1.md#read-request)) and
 `result_key` (the original 32-byte result key in standard Base64) inside the
 encrypted frame. The host checks the installation, job and recorded key

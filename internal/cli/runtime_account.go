@@ -24,7 +24,21 @@ func parseRuntimeAccountRequest(q *runtimeBusinessRequest, raw json.RawMessage, 
 	}
 	if q.Capability == runtimeJobCapability {
 		var job runtimeJobLookup
-		if decodeQuickResultObject(raw, &job) != nil || !job.Identity.valid() || job.Identity.InstallationID != e.InstallationID {
+		if q.Operation == "page" {
+			var page struct {
+				Identity  json.RawMessage `json:"identity"`
+				ResultKey string          `json:"result_key"`
+				Offset    *int64          `json:"offset"`
+			}
+			if decodeQuickResultObject(raw, &page) != nil || decodeQuickResultObject(page.Identity, &job.Identity) != nil ||
+				page.Offset == nil || *page.Offset < 0 || *page.Offset > 1<<53-1 {
+				return invalid
+			}
+			q.jobOffset, job.ResultKey = *page.Offset, page.ResultKey
+		} else if decodeQuickResultObject(raw, &job) != nil {
+			return invalid
+		}
+		if !job.Identity.valid() || job.Identity.InstallationID != e.InstallationID {
 			return invalid
 		}
 		if _, err := decode64(job.ResultKey, 32); err != nil {
@@ -72,5 +86,86 @@ func inspectExistingJob(ctx context.Context, s Store, p Pair, operation string, 
 			}
 		}
 	}
+	return reply, nil
+}
+
+// The foreground tracking lease is deliberately shorter than a background
+// job's timeout. Only authenticated reads of the original job can renew it.
+// A stop or expiration cannot be reversed by a late page.
+const foregroundLeaseSeconds = 60
+
+func renewQuickLease(ctx context.Context, s Store, r quickJobRecord) error {
+	now := time.Now().Unix()
+	if r.LeaseUntil == 0 || r.LeaseUntil > now+foregroundLeaseSeconds-5 {
+		return nil
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return errQuickProgress
+	}
+	defer unlock()
+	current, err := getQuickJob(s, r.quickResultIdentity)
+	now = time.Now().Unix()
+	if err != nil || current.WorkerBirth != r.WorkerBirth || current.Worker != r.Worker || current.State != "running" || current.Stop || current.LeaseUntil <= now {
+		return nil
+	}
+	if err := runtimeBusinessClaim(ctx, s); err != nil {
+		return err
+	}
+	current.LeaseUntil = now + foregroundLeaseSeconds
+	if current.save(s) != nil {
+		return errQuickProgress
+	}
+	return nil
+}
+
+func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLookup, offset int64) (any, error) {
+	r, err := getQuickJob(s, job.Identity)
+	key, keyErr := decode64(job.ResultKey, 32)
+	if err != nil || keyErr != nil || r.SubmitProtocol != 3 || r.RuntimePairID != p.PairID || !r.permitsRuntimePair(p.PairID) ||
+		subtle.ConstantTimeCompare([]byte(r.KeyDigest), []byte(digest(job.ResultKey))) != 1 {
+		return nil, errors.New("job_unavailable")
+	}
+	defer clear(key)
+	if err := checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
+		return nil, err
+	}
+	var page quickPage
+	switch {
+	case quickRunning(r.State) && !sameQuickProcess(r.Worker, r.WorkerBirth):
+		// A stale record cannot keep an App polling a missing socket forever.
+		err = errors.New("job_unavailable")
+	case r.State == "running":
+		// Sample before the page so later bytes still trigger a change.
+		g, _ := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+		if _, watch := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink); watch && g != nil {
+			if live, ok := readQuickProgress(ctx, r); ok {
+				g.watchDigest = "running:" + live.Nonce
+			}
+		}
+		page, err = readQuickLivePage(ctx, r, key, offset)
+		if err == nil {
+			err = renewQuickLease(ctx, s, r)
+		}
+	case r.State == "accepted":
+		err = errQuickProgress
+	case r.OccurredAt <= 0 || r.State == "unknown":
+		err = errors.New("job_unavailable")
+	case r.OccurredAt <= time.Now().Add(-quickResultLifetime).Unix():
+		err = errors.New("job_expired")
+	default:
+		page, err = readQuickArchive(s, r, key, offset)
+	}
+	if e := checkFreshRuntimeBusinessGrant(ctx, s); e != nil {
+		return nil, e
+	}
+	reply := map[string]any{"v": 1, "server_time": time.Now().Unix()}
+	if err != nil {
+		reply["error"] = safeCode(err.Error())
+		return reply, nil
+	}
+	reply["receipt"] = r.quickJobReply
+	reply["offset"], reply["bytes_seen"] = page.Offset, page.Seen
+	reply["output"], reply["stderr_mask"], reply["truncated"] = page.Output, page.Mask, page.Offset > offset
 	return reply, nil
 }

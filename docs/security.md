@@ -18,20 +18,31 @@ local consent, process and target identity, Pair scope and message integrity.
 The [publication check](validation.md#check-staged-files-and-commits) flags
 common signs of service code entering the host build.
 
-A user can submit a [QuickCommand job](quick-command-job-v1.md) via authenticated SSH
-or a separately authorized [Runtime submission](runtime-business-v1.md#background-quickcommand-submission).
-Granting `quick.submit/v1` permits arbitrary command execution as the host account,
-including access to files and processes available to that account. A grant for
-existing job results alone permits no submission. SSH jobs inherit the trusted
-session's directory and environment. Runtime jobs start in the account home with
-a minimal environment. Both paths use a one-shot worker with the real account
-shell and a private pipe carrying the command and independent result key.
-The shell gets the original command as its single `-c` operand. Its standard input
-is closed to interaction and it inherits neither private descriptor. The worker
-retains only the last 4096 combined bytes from this command's own stdout/stderr
-in memory. Job keys and command text never enter the outbox or a plaintext
-remote spool. Submit protocol 2 binds the result key into the original request
-digest for job queries and cancellation. Completion push requires its own Pair
+A user can submit a [QuickCommand job](quick-command-job-v1.md) via
+authenticated SSH or a separately authorized [Runtime submission](runtime-business-v1.md#foreground-and-background-quickcommand-execution).
+Each grant (`quick.execute/v1`, `quick.submit/v1` or `quick.submit/v2`)
+permits arbitrary command execution under the installation account, including
+access to its files and processes. A result grant alone permits no submission.
+The foreground lease limits tracking time after disconnection. An account
+allowed to run arbitrary code can independently launch other processes.
+
+SSH workers inherit the trusted session's directory and environment.
+Legacy Runtime submissions start in the account home with a minimal
+environment. [Protocol 3](quick-command-job-v1.md#submit-protocol-3) can
+sample exported login paths and selected tool settings locally, use a
+requested working directory and apply non-secret variables. The probe
+runs account startup scripts, which can have side effects. Pair and grant
+checks precede sampling and run again before executing the command.
+The CLI keeps its own credentials, control pipes and service environment
+isolated from the shell. Commands run without a PTY or interactive input.
+
+The worker retains a 4 KiB combined stdout/stderr tail. Protocol 3 also
+supports [paged output](quick-command-result-v1.md#output-pages) via an
+independent authenticated local socket and a bounded encrypted terminal
+archive. Commands, job keys, login values and output stay out of logs.
+Neither command text nor job keys enter the outbox or a plaintext remote
+spool. The request digest binds the key and execution settings to the job.
+Completion push requires its own Pair
 and policy grant. UID-level access to the target account retains normal authority
 over its own processes and files.
 

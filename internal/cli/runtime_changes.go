@@ -74,7 +74,7 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 		} else if reply["legacy_configuration_known"] == true {
 			w.digest = runtimeWatchHash([]any{reply["legacy_approvals"], reply["legacy_interactions"], reply["legacy_replies"]})
 		}
-	case q.Operation == "status" && q.jobLookup != nil:
+	case (q.Operation == "status" || q.Operation == "page") && q.jobLookup != nil:
 		reply, _ := result.(map[string]any)
 		status, ok := reply["receipt"].(quickJobReply)
 		if !ok || status.State != "running" {
@@ -83,6 +83,9 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 		w.topic, w.job, w.jobKeyDigest = "jobs", status.quickResultIdentity, digest(q.jobLookup.ResultKey)
 		live, _ := reply["live"].(quickResultReceipt)
 		w.digest = "running:" + live.Nonce
+		if q.Operation == "page" && g.watchDigest != "" {
+			w.digest = g.watchDigest
+		}
 	default:
 		return
 	}
