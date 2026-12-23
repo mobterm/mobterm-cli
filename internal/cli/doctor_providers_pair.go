@@ -24,11 +24,11 @@ type doctorCatalog struct {
 	dirErr, identityErr, pairsErr error
 	installation                  string
 	pairs                         map[string]Pair
-	retired                       map[string]string
+	retired                       map[string]retiredPair
 }
 
 func doctorReadCatalog(s Store) doctorCatalog {
-	c := doctorCatalog{dirErr: doctorDirectory(s.Dir), pairs: map[string]Pair{}, retired: map[string]string{}}
+	c := doctorCatalog{dirErr: doctorDirectory(s.Dir), pairs: map[string]Pair{}, retired: map[string]retiredPair{}}
 	if c.dirErr != nil {
 		c.identityErr = c.dirErr
 		return c
@@ -59,7 +59,7 @@ func doctorReadCatalog(s Store) doctorCatalog {
 			c.pairsErr = errDoctorUnsafe
 			continue
 		}
-		c.retired[retired.PairRef] = retired.Status
+		c.retired[retired.PairRef] = retired
 	}
 	return c
 }
@@ -101,6 +101,19 @@ func doctorPairChecks(s Store, a API, c doctorCatalog, o doctorOptions) []doctor
 		}
 	} else {
 		ids = slices.Sorted(maps.Keys(c.pairs))
+		// Show usable Pairs before pending attempts when the report is capped.
+		priority := func(p Pair) int {
+			if !p.pending() {
+				return 0
+			}
+			if p.QuarantinedAt == 0 {
+				return 1
+			}
+			return 2
+		}
+		slices.SortStableFunc(ids, func(a, b string) int {
+			return priority(c.pairs[a]) - priority(c.pairs[b])
+		})
 	}
 	if len(ids) == 0 || c.pairsErr != nil {
 		scope := doctorRequestedScope(o)

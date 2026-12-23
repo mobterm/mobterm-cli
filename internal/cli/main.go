@@ -72,9 +72,8 @@ func status(ctx context.Context, s Store, a API, pairID string, installationOnly
 		result["local_saved"] = ok
 		if ok {
 			result["local_status"] = p.Status
-			if p.Status == "pending" || p.Status == "pending_review" {
-				result["action"] = "reconcile_or_abandon_pending"
-			} else if p.Status == "review_required" {
+			p.pendingDetails(result)
+			if p.Status == "review_required" {
 				result["action"] = "reconcile_credentials"
 			}
 		}
@@ -82,7 +81,7 @@ func status(ctx context.Context, s Store, a API, pairID string, installationOnly
 			result["status"] = "unpaired"
 			return result, pairingFailure("pair_status", "pair_status_failed", errors.New("local pair missing"))
 		}
-		if p.InstallationID != id || p.PairID != pairID {
+		if p.InstallationID != id || p.PairID != pairID || p.SetupPacket.validate() != nil {
 			return result, pairingFailure("pair_status", "installation_changed", errors.New("local pair identity changed"))
 		}
 		remote, err := a.pairQuery(ctx, s, p, "GET", "/v1/pairs/"+pairID, nil)
@@ -91,13 +90,11 @@ func status(ctx context.Context, s Store, a API, pairID string, installationOnly
 				result[k] = v
 			}
 		}
-		if err != nil {
-			var ae *APIError
-			if errors.As(err, &ae) && ae.Status == 410 && (ae.Code == "pair_revoked" || ae.Code == "pair_expired") {
-				result["status"] = strings.TrimPrefix(ae.Code, "pair_")
-			} else {
-				result["status"] = "api_unavailable"
-			}
+		if reason := confirmedPairRetirement(p, remote, err); reason != "" {
+			result["status"] = reason
+			s.refreshRetiredStatus(p, result)
+		} else if err != nil {
+			result["status"] = "api_unavailable"
 		}
 		if err != nil {
 			return result, pairingFailure("pair_status", "pair_status_failed", err)
@@ -112,6 +109,15 @@ func status(ctx context.Context, s Store, a API, pairID string, installationOnly
 		if remote["pair_id"] != pairID || remote["status"] != "active" {
 			return result, pairingFailure("pair_status", "pair_status_failed", errors.New("pair status unconfirmed"))
 		}
+		if p.pending() {
+			if err := s.transitionPair(ctx, p, "active"); err != nil {
+				return result, pairingFailure("local_save", "local_save_failed", err)
+			}
+			result["local_status"] = "active"
+			delete(result, "action")
+			delete(result, "pending_since")
+			delete(result, "quarantined_at")
+		}
 		return result, nil
 	}
 	list, err := allPairStatus(ctx, s, a, id, pairs)
@@ -120,6 +126,18 @@ func status(ctx context.Context, s Store, a API, pairID string, installationOnly
 		result["status"] = "unpaired"
 	}
 	return result, err
+}
+
+// pairQuery may have finished retirement during this very status call.
+// Do not suggest abandoning the attempt once its credentials are gone.
+func (s Store) refreshRetiredStatus(p Pair, row map[string]any) {
+	pairs, err := s.pairs()
+	if _, present := pairs[p.PairID]; err == nil && !present {
+		row["local_saved"] = false
+		for _, key := range []string{"local_status", "action", "pending_since", "quarantined_at"} {
+			delete(row, key)
+		}
+	}
 }
 
 func allPairStatus(ctx context.Context, s Store, a API, installation string, pairs map[string]Pair) ([]map[string]any, error) {
@@ -135,31 +153,51 @@ func allPairStatus(ctx context.Context, s Store, a API, installation string, pai
 	for id, p := range pairs {
 		origin := strings.TrimSuffix(p.APIURL, "/")
 		current := p.InstallationID == installation && p.PairID == id && p.SetupPacket.validate() == nil
+		if current && p.pending() && p.QuarantinedAt > 0 {
+			row := map[string]any{"pair_id": id, "local_saved": true, "local_status": p.Status, "status": "credentials_review_required"}
+			p.pendingDetails(row)
+			list = append(list, row)
+			continue
+		}
 		v, e := a.pairQuery(ctx, s, p, "GET", "/v1/pairs/"+id, nil)
+		retirement := confirmedPairRetirement(p, v, e)
 		if e == nil && v == nil {
 			e = errors.New("invalid API response")
 		}
 		if e != nil {
 			v = map[string]any{"pair_id": id, "status": "api_unavailable"}
-			if reason := confirmedPairRetirement(p, nil, e); reason != "" {
-				v["status"] = reason
+			if retirement != "" {
+				v["status"] = retirement
 			}
 			ae, ok := e.(*APIError)
 			unauthorized := ok && ae.Status == 401 && ae.Code == "unauthorized"
 			if unauthorized {
 				v["http_status"] = ae.Status
 			}
-			if unauthorized && current && (p.Status == "pending" || p.Status == "pending_review") {
+			if unauthorized && current && p.pending() {
 				v["action"] = "reconcile_or_abandon_pending"
 				pending = append(pending, pendingRejection{origin, v, e})
 			} else if firstErr == nil {
 				firstErr = e
 			}
-		} else if current && p.Status == "active" && activePairResponse(p, v) {
-			verified[origin] = true
+		} else if current && activePairResponse(p, v) {
+			if p.pending() {
+				if err := s.transitionPair(ctx, p, "active"); err == nil {
+					p.Status = "active"
+				} else if firstErr == nil {
+					firstErr = err
+				}
+			}
+			if p.Status == "active" {
+				verified[origin] = true
+			}
 		}
 		v["local_saved"] = true
 		v["local_status"] = p.Status
+		p.pendingDetails(v)
+		if retirement != "" {
+			s.refreshRetiredStatus(p, v)
+		}
 		list = append(list, v)
 	}
 	// A rejected pending claim says nothing about a different, verified Pair.

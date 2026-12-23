@@ -19,6 +19,14 @@ type retiredPair struct {
 	InstallationRef string `json:"installation_ref,omitempty"`
 }
 
+func (h retiredPair) confirmed() bool {
+	switch h.Status {
+	case "local_retired", "revoked", "expired", "installation_replaced", "abandoned":
+		return h.RetiredAt > 0
+	}
+	return false
+}
+
 func (s Store) retirePair(ctx context.Context, id, reason string, pendingOnly bool) error {
 	return s.retirePairIfCurrent(ctx, id, reason, pendingOnly, nil)
 }
@@ -39,8 +47,11 @@ func (s Store) retirePairIfCurrent(ctx context.Context, id, reason string, pendi
 	if p.PairID != id || expected != nil && p != *expected {
 		return errors.New("pair_operation_superseded")
 	}
-	if pendingOnly && p.Status != "pending" && p.Status != "pending_review" {
+	if pendingOnly && !p.pending() {
 		return errors.New("only_pending_attempt_can_be_abandoned")
+	}
+	if !pairRecoveryCurrent(ctx) || pendingOnly && checkUninstallFence(s) != nil {
+		return errors.New("pair_operation_superseded")
 	}
 	// Persist the marker before the credentials commit; a retry resumes deletion.
 	if err = s.recordRetirementLocked(id, reason, p.APIURL, p.InstallationID); err != nil {
@@ -251,16 +262,13 @@ func (s Store) reconcileRetiredGrants(ctx context.Context, id string) error {
 	installRef, filter := digest(installation), digest(id)
 	for _, h := range history {
 		if id != "" && h.PairRef != filter || present[h.PairRef] || h.InstallationRef != installRef ||
-			!bodyHashPattern.MatchString(h.OriginRef) || h.RetiredAt <= 0 {
+			!bodyHashPattern.MatchString(h.OriginRef) || !h.confirmed() {
 			continue
 		}
-		switch h.Status {
-		case "local_retired", "revoked", "expired", "installation_replaced", "abandoned":
-			if targets[h.OriginRef] == nil {
-				targets[h.OriginRef] = map[string]bool{}
-			}
-			targets[h.OriginRef][h.PairRef] = true
+		if targets[h.OriginRef] == nil {
+			targets[h.OriginRef] = map[string]bool{}
 		}
+		targets[h.OriginRef][h.PairRef] = true
 	}
 	if len(targets) == 0 {
 		return nil

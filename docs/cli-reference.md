@@ -51,7 +51,23 @@ Phone display requires observation on the device.
 
 ### Read pairing status
 
-`mobterm-cli status` checks each saved Pair. If a pending attempt receives
+`mobterm-cli status` checks saved Pairs except attempts isolated for review.
+Once an interrupted attempt has remained unresolved for 24 hours, the CLI
+lists it with `quarantined_at` and `pending_since` in Unix seconds. It no
+longer takes a regular pending slot. Use `status --json --pair ID` to check
+it immediately. A matching active response finishes the local claim. A
+confirmed expiration or revocation removes the credentials. After successful
+cleanup the result reports `local_saved: false`.
+
+The daemon checks pending attempts at startup, on a relay connection and
+every 15 minutes. Setup also checks other attempts on the same service.
+Isolated attempts receive a daily check, including at seven days. If a
+result is still unknown, the CLI keeps the credentials for review.
+Use `pairs reconcile --json --pair ID` to retry an unresolved check.
+`pairs abandon --json --pair ID` discards a pending attempt locally.
+Use the App to cancel the pairing on the service as well.
+
+If a pending attempt receives
 HTTP 401 `unauthorized`, the CLI checks whether another locally active Pair
 has a matching active response for the same installation and API origin.
 When it does, the rejected attempt appears as a warning and does not make

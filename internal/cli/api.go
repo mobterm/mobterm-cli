@@ -140,6 +140,12 @@ func (a API) request(ctx context.Context, p Pair, method, path string, body any)
 func confirmedPairRetirement(p Pair, result map[string]any, err error) string {
 	var remote *APIError
 	if errors.As(err, &remote) && remote.Status == 410 && (remote.Code == "pair_revoked" || remote.Code == "pair_expired") {
+		if id, ok := result["pair_id"]; ok && id != p.PairID {
+			return ""
+		}
+		if id, ok := result["installation_id"]; ok && id != p.InstallationID {
+			return ""
+		}
 		return strings.TrimPrefix(remote.Code, "pair_")
 	}
 	if err == nil && result["pair_id"] == p.PairID && result["installation_id"] == p.InstallationID {
@@ -163,7 +169,7 @@ func (a API) pairQuery(ctx context.Context, s Store, p Pair, method, path string
 	if err != nil || path == "/v1/pairs/"+p.PairID {
 		reason = confirmedPairRetirement(p, result, err)
 	}
-	if err == nil && result["pair_id"] == p.PairID {
+	if err == nil && !p.pending() && result["pair_id"] == p.PairID {
 		installation, _ := result["installation_id"].(string)
 		if opaqueID.MatchString(installation) && installation != p.InstallationID {
 			reason = "installation_replaced"
@@ -197,19 +203,22 @@ func setup(ctx context.Context, s Store, a API, in io.Reader) (map[string]any, e
 	if p.InstallationID != id {
 		return nil, pairingFailure("installation", "installation_changed", errors.New("installation identity changed"))
 	}
-	pair := Pair{p, "pending"}
-	existing, e := s.pairs()
-	if e != nil {
-		return nil, pairingFailure("local_save", "local_config_failed", e)
+	// If every pending slot is occupied, first give confirmed expirations
+	// a chance to release one. Do not spend the claim budget on old attempts.
+	recoverOthers := func() {
+		review, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		checkPendingAt(review, s, a, p.APIURL, p.PairID, time.Now().Unix(), true)
 	}
-	if old, ok := existing[p.PairID]; ok {
-		if old.SetupPacket != p {
-			return nil, pairingFailure("local_save", "installation_changed", errors.New("pair identity conflict"))
+	pair, err := s.beginPair(ctx, p)
+	if errors.Is(err, errPendingPairLimit) {
+		recoverOthers()
+		pair, err = s.beginPair(ctx, p)
+	}
+	if err != nil {
+		if errors.Is(err, errPairIdentityChanged) {
+			return nil, pairingFailure("local_save", "installation_changed", err)
 		}
-		pair = old
-	}
-
-	if err = s.savePair(ctx, pair); err != nil {
 		return nil, pairingFailure("local_save", "local_save_failed", err)
 	}
 	v, err := a.request(ctx, pair, "POST", "/v1/pairs/"+p.PairID+"/claim", map[string]string{"installation_id": id, "claim_id": p.PairID})
@@ -236,7 +245,9 @@ func setup(ctx context.Context, s Store, a API, in io.Reader) (map[string]any, e
 	if err = s.transitionPair(ctx, pair, "active"); err != nil {
 		return nil, pairingFailure("local_save", "local_save_failed", err)
 	}
-	pair.Status = "active"
+	pair = Pair{SetupPacket: p, Status: "active"}
+	// The server may now have retired older attempts for the same device.
+	recoverOthers()
 	// Read the durable local value before acknowledging the SSH machine call.
 	saved, err := s.pairs()
 	if err != nil || saved[p.PairID] != pair {

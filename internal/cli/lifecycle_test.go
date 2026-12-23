@@ -18,7 +18,7 @@ import (
 
 func testStore(t *testing.T) Store { t.Helper(); return Store{filepath.Join(t.TempDir(), "state")} }
 func testPair(id, url string) Pair {
-	return Pair{SetupPacket{V: 1, APIURL: url, PairID: "pair_fixture_000000000000000001", InstallationID: id, SendToken: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)), EncryptionKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))}, "active"}
+	return Pair{SetupPacket: SetupPacket{V: 1, APIURL: url, PairID: "pair_fixture_000000000000000001", InstallationID: id, SendToken: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)), EncryptionKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))}, Status: "active"}
 }
 func TestSetupReadbackAndRepeat(t *testing.T) {
 	s := testStore(t)

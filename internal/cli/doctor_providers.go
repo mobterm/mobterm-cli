@@ -68,6 +68,11 @@ func doctorProviders(s Store, a API, o doctorOptions) []doctor.Check {
 				r.Status, r.Reason = "skipped", "pair_not_configured"
 			}
 			r.Counts = map[string]int{"pairs": len(catalog.pairs)}
+			for _, p := range catalog.pairs {
+				if p.pending() && p.QuarantinedAt > 0 {
+					r.Counts["quarantined"]++
+				}
+			}
 			return r
 		}},
 		{ID: "storage.capacity", Scope: doctorHost, Depends: []string{private}, Run: func(context.Context) doctor.Result {

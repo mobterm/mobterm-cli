@@ -26,6 +26,7 @@ func runtimeHTTPClient() *http.Client {
 
 type runtimeRelayHealth struct {
 	deliveryWake chan<- struct{}
+	pairWake     chan<- struct{}
 	snapshotWake chan struct{}
 	connected    atomic.Bool
 	reason       atomic.Pointer[string]
@@ -272,6 +273,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	health.connected.Store(true)
 	select {
 	case health.deliveryWake <- struct{}{}:
+	default:
+	}
+	select {
+	case health.pairWake <- struct{}{}:
 	default:
 	}
 	c.SetReadLimit(runtimeBusinessLimit)

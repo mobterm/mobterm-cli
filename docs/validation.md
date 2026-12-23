@@ -82,6 +82,12 @@ running Agent's trust or loading state.
 
 ## Short Runtime resource checks
 
+Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(PendingPair|RuntimePairRecovery)' -count=1`
+for interrupted setup, retirement after a crash, quarantine, bounded retries
+and daemon startup without a relay grant. The tests use isolated stores and
+a local TLS server. They also check that a late response cannot overwrite
+an activation, cancellation, installation change or manual stop.
+
 Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntime(Snapshot|MaintenanceHelper)' -count=1`
 to verify both independent snapshot vectors, negotiation, local authorization
 fences, renewal and installation changes. The maintenance test uses a

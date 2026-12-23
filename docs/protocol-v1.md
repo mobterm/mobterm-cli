@@ -363,8 +363,12 @@ own pair; installation/pair IDs alone grant no authority. Requests are at most
 | `GET /v1/pairs/{pair}/events/{event}` | limited status of that pair's event |
 
 Claim retries use the original pair ID as claim ID. The identical accepted claim
-is idempotent; another claim ID after use conflicts, expired pending claims fail.
-Pair states: `pending`, `active`, `revoked`, `expired`. Policy contains booleans
+is idempotent. Another claim ID after use conflicts. Expired pending claims fail.
+On the first successful claim, the service revokes older, unexpired pending
+attempts for that same device and installation in the same transaction.
+Creation order on the service breaks ties within a second. A replay leaves
+later attempts intact. Active Pairs and other devices keep their bindings.
+The Pair states are `pending`, `active`, `revoked` and `expired`. Policy contains booleans
 `turn_completed` and `needs_input`. A test ignores these subtype preferences but requires the independent Pair delivery gate to be open.
 
 Event states are `accepted`, `sending`, `apns_accepted`, `retryable_failed`,
@@ -745,14 +749,26 @@ stops between writes. Retry the original cleanup after an interruption.
 A new installation needs a new Pair and explicit grants. Its installation ID
 cannot complete the old installation's cleanup. Frames and receipts remain v1.
 
-Local active/review records and pending/pending_review records have separate
-32-entry limits. Only active records send. Unknown authentication/404 retains
-credentials for review; a transient active-pair network failure never deletes or
-rebinds it. A lost claim reply is reconciled using the same authenticated pair GET
-and installation. Confirmed inactive records and explicitly abandoned attempts
+Local active/review records and ordinary pending/pending_review records have
+separate 32-entry limits. Only active records send. Automatic recovery queries
+up to eight pending Pairs per pass with the original HTTPS origin, sender
+credential and installation. The daemon checks at startup, after relay
+connections and every 15 minutes. Setup checks after a successful claim and
+when it needs a pending slot. Recovery never submits a claim. It can also
+complete an interrupted local removal with a matching, scoped retirement marker.
+
+An unresolved attempt moves to `pending_review` with `quarantined_at` after
+24 hours from `pending_since`. An undated record starts at first observation.
+Up to 64 isolated attempts can be held outside the regular pending limit.
+When those slots are full, further attempts retain their original slots.
+Checks continue daily with a review due at seven days, subject to Retry-After
+and daemon availability. Age, transport errors, unknown credentials and HTTP
+401, 403 or 404 never authorize deletion. A matching authenticated active
+response promotes the same Pair and clears review times. Active Pairs have
+no age limit. Confirmed inactive records and explicitly abandoned attempts
 leave no local token/key, with at most 4096 digest-only retirement markers.
-Markers are not evicted: reaching the bound rejects a new identity with
-`retired_pair_capacity_reached`, while existing marker retries remain usable.
+At the bound, a new marker fails with `retired_pair_capacity_reached`.
+Existing marker retries remain usable.
 This protects delayed setup/transition from resurrecting an old ID after a rolling
 history window. It does not increase the active/pending 32-entry limits.
 Retirement does not affect another device. `unauthorized` suspends this pair;

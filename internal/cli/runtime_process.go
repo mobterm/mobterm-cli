@@ -352,7 +352,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}
 	live := runtimeLive{ID: r.ID, Epoch: epoch, PID: os.Getpid(), Birth: birth, Version: version}
 	wake := make(chan struct{}, 1)
-	connected := runtimeRelayHealth{deliveryWake: wake, snapshotWake: make(chan struct{}, 1)}
+	pairWake := make(chan struct{}, 1)
+	connected := runtimeRelayHealth{deliveryWake: wake, pairWake: pairWake, snapshotWake: make(chan struct{}, 1)}
 	// A running version describes this file only. An installer must restore a
 	// fresh process before that process can describe a replacement image.
 	ctx = context.WithValue(ctx, runtimeStartedImageKey{}, imageFileID(r.Executable))
@@ -378,6 +379,11 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	go func() { defer close(journalDone); runRuntimeJournalCleanup(runCtx, s, key) }()
 	quickDone := make(chan struct{})
 	go func() { defer close(quickDone); runRuntimeQuickCompletions(runCtx, s, r) }()
+	pairDone := make(chan struct{})
+	go func() {
+		defer close(pairDone)
+		runRuntimePairRecovery(runCtx, s, r, pairWake, reconcilePendingPairs)
+	}()
 	agentDone := make(chan struct{})
 	go func() {
 		defer close(agentDone)
@@ -468,7 +474,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		// after cancellation must not keep a stuck service alive indefinitely.
 		// A relay request may still be registering its native worker.
 		// Stop producers before waiting on the session WaitGroup.
-		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) || !waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) {
+		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) ||
+			!waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || !waitForDrain(pairDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 		if service != "" && result == nil && ctx.Err() != nil {

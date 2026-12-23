@@ -16,7 +16,11 @@ import (
 
 type Pair struct {
 	SetupPacket
-	Status string `json:"status"`
+	Status         string `json:"status"`
+	PendingSince   int64  `json:"pending_since,omitempty"`
+	QuarantinedAt  int64  `json:"quarantined_at,omitempty"`
+	NextCheckAt    int64  `json:"next_check_at,omitempty"`
+	RetryNotBefore int64  `json:"retry_not_before,omitempty"`
 }
 type Store struct{ Dir string }
 
@@ -417,11 +421,27 @@ func (s Store) transitionPair(ctx context.Context, expected Pair, status string)
 	if err != nil {
 		return err
 	}
-	if current, ok := pairs[expected.PairID]; !ok || current != expected {
+	current, ok := pairs[expected.PairID]
+	// An authenticated activation can race the same setup or a background
+	// review. Only that exact credential and installation can converge.
+	activating := status == "active" && expected.pending() && current.SetupPacket == expected.SetupPacket &&
+		(current.pending() || current.Status == "active")
+	if !ok || current != expected && !activating {
 		return errors.New("pair_operation_superseded")
 	}
-	next := expected
+	if !pairRecoveryCurrent(ctx) {
+		return errors.New("pair_operation_superseded")
+	}
+	if activating {
+		if id, err := s.existingInstallation(); err != nil || id != current.InstallationID {
+			return errors.New("installation_changed")
+		}
+	}
+	next := current
 	next.Status = status
+	if !next.pending() {
+		next = Pair{SetupPacket: current.SetupPacket, Status: status}
+	}
 	return s.savePairLocked(next)
 }
 func (s Store) savePairLocked(p Pair) error {
@@ -449,15 +469,17 @@ func (s Store) savePairLocked(p Pair) error {
 		if id == p.PairID {
 			continue
 		}
-		if old.Status == "pending" || old.Status == "pending_review" {
-			pending++
+		if old.pending() {
+			if old.QuarantinedAt == 0 {
+				pending++
+			}
 		} else {
 			active++
 		}
 	}
-	if p.Status == "pending" || p.Status == "pending_review" {
-		if pending >= 32 {
-			return errors.New("pending_pair_limit_reconcile_or_abandon")
+	if p.pending() {
+		if p.QuarantinedAt == 0 && pending >= 32 {
+			return errPendingPairLimit
 		}
 	} else if active >= 32 {
 		return errors.New("active_pair_limit")

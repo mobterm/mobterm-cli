@@ -134,7 +134,9 @@ func (r humanResult) pair(pair map[string]any) (needsReview bool) {
 		summary = "expired at API"
 	case "credentials_review_required", "api_unavailable":
 		failure, _ := pair["failure"].(*PairingFailure)
-		if pair["http_status"] == 401 || failure != nil && failure.HTTPStatus == 401 {
+		if pair["quarantined_at"] != nil {
+			summary = "pending attempt isolated for review"
+		} else if pair["http_status"] == 401 || failure != nil && failure.HTTPStatus == 401 {
 			summary = "credentials rejected (HTTP 401)"
 		} else if pair["status"] == "api_unavailable" {
 			summary = "API unavailable"
