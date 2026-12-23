@@ -376,9 +376,9 @@ and `runtime_capabilities`. Select a sorted, unique `capabilities` list from
 the [operation table](runtime-business-v1.md#capabilities-and-operations)
 and the running daemon’s advertised support. Missing or empty means
 presence only. Each new generation replaces the complete set. Enrollment
-receipts echo the effective set, omitting it when empty. An existing
-`agent.interaction/v1` grant requires a new enrollment for
-`agent.interaction/v2`. All native policy and activation checks still apply.
+receipts echo the effective set, omitting it when empty. Adding
+`agent.interaction/v2` or `agent.interaction/v3` requires a new enrollment.
+All native policy and activation checks still apply.
 
 For an uncertain change, [query the original request or operation](runtime-business-v1.md#relay-and-execution-semantics).
 Starting an explicitly stopped service requires trusted host access.

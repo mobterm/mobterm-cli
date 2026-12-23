@@ -25,6 +25,7 @@ const runtimeSessionCapability = "agent.session/v1"
 const runtimeSourceCapability = "notification.source/v1"
 const runtimeInteractionCapability = "agent.interaction/v1"
 const runtimeInteractionV2 = "agent.interaction/v2"
+const runtimeInteractionV3 = "agent.interaction/v3"
 const runtimeDeliveryCapability = "notification.delivery/v1"
 const runtimeIntegrationCapability = "management.integrations/v1"
 const runtimeDoctorCapability = "management.doctor/v1"
@@ -49,11 +50,13 @@ var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
 	runtimeSessionCapability:     {1, "agent-session", nativeOperations, nil},
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
 	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel"}, nil},
+	runtimeSubmitCapability:      {1, "quick-submit", []string{"send"}, nil},
 	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
 	runtimeUpgradeCapability:     {1, "upgrade", nativeOperations, nil},
 	runtimeSourceCapability:      {1, "notification-source", []string{"read"}, nil},
 	runtimeInteractionCapability: {1, "agent-interaction", nativeOperations, nil},
 	runtimeInteractionV2:         {2, "agent-interaction", nativeOperations, nil},
+	runtimeInteractionV3:         {3, "agent-interaction", nativeOperations, nil},
 	"agent.append/v2":            {2, "business", nativeOperations, verifyAppend},
 	"agent.reply/v1":             {1, "business", nativeOperations, verifyReply},
 	runtimeStatusCapability:      {1, "status", []string{"status"}, nil},
@@ -97,6 +100,7 @@ type runtimeBusinessRequest struct {
 	session        *agentSessionIPC
 	access         *accessFrame
 	jobLookup      *runtimeJobLookup
+	jobSubmit      *quickStart
 	source         *runtimeSourceFrame
 	event          *runtimeEventFrame
 	lifecycle      *lifecycleFrame
@@ -277,7 +281,7 @@ func runtimeBusinessReceipt(key []byte, origin string, e runtimeBusinessEnvelope
 }
 
 func validRuntimeCapabilities(values []string) bool {
-	if len(values) > len(runtimeBusinessCapabilities) {
+	if len(values) > len(runtimeBusinessCapabilities) || slices.Contains(values, runtimeSubmitCapability) && !slices.Contains(values, runtimeJobCapability) {
 		return false
 	}
 	last := ""

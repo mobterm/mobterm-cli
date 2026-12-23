@@ -380,7 +380,7 @@ func TestQuickSupportedShellSemantics(t *testing.T) {
 			if rawErr == nil || raw.ProcessState.ExitCode() != 23 {
 				t.Fatal("raw shell baseline", rawErr)
 			}
-			c, err := startQuickChild(shell, command)
+			c, err := startQuickChild(shell, command, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

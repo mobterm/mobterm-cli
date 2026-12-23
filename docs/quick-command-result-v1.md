@@ -8,8 +8,10 @@ backends are advertised separately. The [one-shot native worker](quick-command-j
 
 An enrolled Pair can instead request [`quick.result/v1` `read`](runtime-business-v1.md#existing-quickcommand-jobs).
 That encrypted request includes the original lookup identity and result key.
-The host checks the key digest and any original notification Pair binding
-before returning the same sealed receipt.
+The host checks the key digest and any original notification or
+[Runtime submission](runtime-business-v1.md#background-quickcommand-submission)
+Pair binding before returning the same sealed receipt. A Runtime job keeps
+its submitting Pair even when completion notifications were disabled.
 
 ## Read request
 

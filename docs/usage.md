@@ -159,7 +159,9 @@ increase unread counts. Abnormal-end reminders are opt-in.
   usual. With [compatible versions](compatibility.md#codex-terminal-ownership),
   opening the notice shows the request on authorized connections even when
   no pane is known. Answer a blocking question in the original terminal. An
-  accepted async question may offer a new message over trusted SSH if enabled.
+  accepted async question may offer a new message to the original thread
+  if the Pair and host allow it. The App prefers `agent.interaction/v3`.
+  Trusted SSH remains available for older grants.
 - **Reply to a completion.** On supported Claude, OpenCode and Pi hosts the
   current source must qualify for a [native reply](reply-v1.md). With a
   verified default Codex shared daemon, a completion can reach the inbox
@@ -175,13 +177,12 @@ increase unread counts. Abnormal-end reminders are opt-in.
 Foreground Quick Commands run directly over SSH and stream their output on
 that connection. They work without the CLI or daemon.
 
-To submit a new background command, the App verifies the running MobTerm
-daemon for this installation and API origin over trusted SSH. If the CLI
-is missing or the daemon is stopped, the command stays unsubmitted. Open
-**Manage MobTerm CLI** to install the CLI or start the daemon, then explicitly
-run the command. Background submission protocol 2 works without
-notification setup. Older protocol 1 requires an eligible Pair. A completion
-push is optional. With the original job identity, result key and an explicit
+For background jobs you can separately authorize `quick.submit/v1` over
+trusted SSH. It allows the paired device to run arbitrary commands as the
+installation account. The App prefers the authorized Runtime for eligible
+commands. They start in the account home with a [minimal environment](quick-command-job-v1.md#runtime-execution).
+Trusted SSH submission works without a Pair, even when the daemon has been
+confirmed stopped. A completion push is optional. With the original job identity, result key and an explicit
 `quick.result/v1` grant, a compatible client can check status, stop the job or
 read its bounded [encrypted result](quick-command-result-v1.md) after it ends,
 even while SSH is unavailable. After a lost acknowledgement, check the
@@ -389,21 +390,23 @@ See [local runtime management](cli-reference.md#local-remote-runtime-management)
 
 ### What the management grant covers
 
-Automatic enrollment uses trusted SSH and requests only the supported
-subset of `runtime.status/v1`, `agent.reply/v1` and `agent.append/v2`.
-The last two require an eligible Pair with server notification delivery on.
-A running service alone grants no device access. For supported operations, the App
+During pairing the App uses trusted SSH to check which capabilities the
+running host supports and enroll the selected Pair. Adding an interaction
+version requires a new grant. Native responses still require the corresponding
+host and Pair permissions. A running service alone grants no device access.
+For supported operations, the App
 prefers HTTPS and the host's outbound encrypted connection. The available
 actions depend on the installed version, current grants and account permissions.
 
 | Task | Connection |
 | --- | --- |
 | Inspect status, manage integrations, run Doctor or recover existing jobs | Authorized Runtime, with trusted SSH available for recovery |
-| Browse the workspace directory | Trusted SSH with a verified CLI or an authorized live relay |
+| Browse the workspace directory | Authorized live relay or trusted SSH with a verified CLI |
+| Send a message for an accepted Codex async question | Authorized Runtime interaction v3 or trusted SSH |
 | Confirm a restart, stop, change recovery or preview and confirm standard removal | Trusted SSH or authorized Runtime on an eligible running installation |
 | Update an eligible official CLI to a newer stable release | Authorized Runtime with a separate upgrade grant |
 | Install the CLI, recover an incompatible update path, start a stopped service, register a new service or expand access | Trusted SSH or local host administration |
-| Submit a new background Quick Command | Trusted SSH with a verified CLI, including a confirmed stopped daemon |
+| Submit a new background Quick Command | Separately authorized Runtime or trusted SSH with a verified CLI |
 | Run a foreground Quick Command or open an ordinary terminal | SSH for foreground commands, direct SSH or Mosh for the terminal |
 
 With the default status grant, compatible daemons can publish their
@@ -437,9 +440,9 @@ human decisions still require the original Agent policy and native adapter
 checks. Revoking the Pair withdraws its transport grants.
 
 To answer a supported Claude form or deny a group of OpenCode permission
-requests over the Runtime, the Pair needs `agent.interaction/v2` and the
-corresponding native permissions. Check the affected group before denying
-it. A change in the pending requests invalidates that choice. Existing
-`agent.interaction/v1` enrollments keep their original permissions.
+requests over the Runtime, the Pair needs `agent.interaction/v2` or
+`agent.interaction/v3` and the corresponding native permissions. Check the
+affected group before denying it. A change in the pending requests invalidates
+that choice. Existing enrollments keep their original permissions.
 
 To remove the CLI, run `mobterm-cli uninstall --dry-run` first. Standard retains local data. The preview lists integrations that must be retained. When other integrations can be removed independently, confirmation leaves the executable available for residual hooks. Purge requires explicit confirmation. Check the [uninstall guide and interruption recovery](install.md#uninstall) for blocked jobs, retained data and older installations.

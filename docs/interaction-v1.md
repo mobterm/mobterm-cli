@@ -250,5 +250,6 @@ A Pair with explicit [runtime business access](runtime-business-v1.md#notificati
 can inspect and query a notification-bound native request. Responses reuse
 the original signed frame, Decision and atomic transition. Runtime interaction
 v2 additionally permits a confirmed OpenCode denial with the verified affected
-set or a Claude elicitation answer matching the original form. The set of decisions that can be submitted through
-this grant is narrower than the complete native SSH protocol.
+set or a Claude elicitation answer matching the original form. Version 3
+also permits `send_message` for an accepted Codex async `followupMessage`.
+All versions retain the original native interaction wire and signature.

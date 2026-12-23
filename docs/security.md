@@ -18,7 +18,22 @@ local consent, process and target identity, Pair scope and message integrity.
 The [publication check](validation.md#check-staged-files-and-commits) flags
 common signs of service code entering the host build.
 
-A user can submit a [QuickCommand job](quick-command-job-v1.md) over their authenticated SSH account. A one-shot worker uses the real account shell, inherits the trusted session's working directory and environment, and gets the command and independent result key through a private inherited pipe. The shell gets the original command as its single `-c` operand. Its standard input is closed to interaction and it inherits neither private descriptor. The worker retains only the last 4096 combined bytes from this command's own stdout/stderr in memory. Job keys and command text never enter the outbox or a plaintext remote spool. Submit protocol 2 binds the result key into the original request digest for job queries and cancellation. Completion push requires its own Pair and policy grant. UID-level access to the target account retains normal authority over its own processes and files.
+A user can submit a [QuickCommand job](quick-command-job-v1.md) via authenticated SSH
+or a separately authorized [Runtime submission](runtime-business-v1.md#background-quickcommand-submission).
+Granting `quick.submit/v1` permits arbitrary command execution as the host account,
+including access to files and processes available to that account. A grant for
+existing job results alone permits no submission. SSH jobs inherit the trusted
+session's directory and environment. Runtime jobs start in the account home with
+a minimal environment. Both paths use a one-shot worker with the real account
+shell and a private pipe carrying the command and independent result key.
+The shell gets the original command as its single `-c` operand. Its standard input
+is closed to interaction and it inherits neither private descriptor. The worker
+retains only the last 4096 combined bytes from this command's own stdout/stderr
+in memory. Job keys and command text never enter the outbox or a plaintext
+remote spool. Submit protocol 2 binds the result key into the original request
+digest for job queries and cancellation. Completion push requires its own Pair
+and policy grant. UID-level access to the target account retains normal authority
+over its own processes and files.
 
 A [QuickCommand result receipt](quick-command-result-v1.md) uses an independent
 per-job key. The SSH reader returns at most one authenticated-encryption envelope
@@ -603,6 +618,9 @@ to its Pair and installation before probing its exact terminal. The
 question or form. It preserves the original Agent policy, waiter, target,
 expiry, answer schema, Decision identity and action-specific HMAC. The separate
 `agent.interaction/v2` grant also permits Claude form acceptance and OpenCode
-group denial. The host rechecks the original schema or affected set. Native
+group denial. The host rechecks the original schema or affected set.
+The `agent.interaction/v3` grant adds a single message to an accepted Codex
+async question. It requires the original live waiter and its own native
+permission. Synchronous Codex questions stay read-only. Native
 tool execution approvals remain with the original Agent. The host records the selected Decision and its source fingerprint
 under the same native CAS lock used by trusted SSH.

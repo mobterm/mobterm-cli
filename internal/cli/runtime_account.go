@@ -44,7 +44,7 @@ func parseRuntimeAccountRequest(q *runtimeBusinessRequest, raw json.RawMessage, 
 
 func inspectExistingJob(ctx context.Context, s Store, p Pair, operation string, job runtimeJobLookup) (any, error) {
 	row, err := getQuickJob(s, job.Identity)
-	if err != nil || row.PairID != "" && row.PairID != p.PairID || subtle.ConstantTimeCompare([]byte(row.KeyDigest), []byte(digest(job.ResultKey))) != 1 {
+	if err != nil || !row.permitsRuntimePair(p.PairID) || subtle.ConstantTimeCompare([]byte(row.KeyDigest), []byte(digest(job.ResultKey))) != 1 {
 		return nil, errors.New("job_unavailable")
 	}
 	if err = checkFreshRuntimeBusinessGrant(ctx, s); err != nil {

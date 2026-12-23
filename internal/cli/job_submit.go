@@ -84,11 +84,20 @@ func (q quickStart) validate() error {
 	return err
 }
 
+type quickAccount struct {
+	name, home, shell string
+}
+
+func quickAccountShell(ctx context.Context) (string, error) {
+	account, err := lookupQuickAccount(ctx)
+	return account.shell, err
+}
+
 // Resolve the actual UID's account shell through the platform account database.
 // Do not consult mutable shell or user environment hints.
-func quickAccountShell(ctx context.Context) (string, error) {
+func lookupQuickAccount(ctx context.Context) (quickAccount, error) {
 	if os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
-		return "", errors.New("unsupported_shell")
+		return quickAccount{}, errors.New("unsupported_shell")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -100,18 +109,18 @@ func quickAccountShell(ctx context.Context) (string, error) {
 	case "linux", "freebsd":
 		cmd = exec.CommandContext(ctx, "/usr/bin/getent", "passwd", uid)
 	default:
-		return "", errors.New("unsupported_shell")
+		return quickAccount{}, errors.New("unsupported_shell")
 	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
-		return "", errors.New("unsupported_shell")
+		return quickAccount{}, errors.New("unsupported_shell")
 	}
 	raw, err := io.ReadAll(io.LimitReader(pipe, 8193))
 	pipe.Close()
 	if waitErr := cmd.Wait(); err != nil || waitErr != nil || len(raw) > 8192 {
-		return "", errors.New("unsupported_shell")
+		return quickAccount{}, errors.New("unsupported_shell")
 	}
-	shell := ""
+	var account quickAccount
 	if runtime.GOOS == "darwin" {
 		gotUID := ""
 		for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
@@ -122,27 +131,32 @@ func quickAccountShell(ctx context.Context) (string, error) {
 			switch key {
 			case "uid":
 				if gotUID != "" {
-					return "", errors.New("unsupported_shell")
+					return quickAccount{}, errors.New("unsupported_shell")
 				}
 				gotUID = value
+			case "name":
+				account.name = value
+			case "dir":
+				account.home = value
 			case "shell":
-				if shell != "" {
-					return "", errors.New("unsupported_shell")
+				if account.shell != "" {
+					return quickAccount{}, errors.New("unsupported_shell")
 				}
-				shell = value
+				account.shell = value
 			}
 		}
 		if gotUID != uid {
-			return "", errors.New("unsupported_shell")
+			return quickAccount{}, errors.New("unsupported_shell")
 		}
 	} else {
 		fields := strings.Split(strings.TrimSpace(string(raw)), ":")
 		if len(fields) != 7 || fields[2] != uid {
-			return "", errors.New("unsupported_shell")
+			return quickAccount{}, errors.New("unsupported_shell")
 		}
-		shell = fields[6]
+		account.name, account.home, account.shell = fields[0], fields[5], fields[6]
 	}
-	return quickSupportedShell(shell)
+	account.shell, err = quickSupportedShell(account.shell)
+	return account, err
 }
 
 func quickSupportedShell(shell string) (string, error) {
@@ -213,6 +227,15 @@ func submitQuickJob(ctx context.Context, s Store, in io.Reader, out io.Writer) (
 // Both inherited descriptors are private pipes. The worker never inherits
 // SSH stdio, its PTY, its cancellation scope, or a shell command in argv/env.
 func handoffQuickJob(ctx context.Context, exe string, q quickStart) (quickJobReply, error) {
+	return handoffQuickWorker(ctx, exec.Command(exe, "job", "worker"), quickWorkerPacket{quickStart: q})
+}
+
+type quickWorkerPacket struct {
+	quickStart
+	Runtime *runtimeQuickProof `json:"runtime,omitempty"`
+}
+
+func handoffQuickWorker(ctx context.Context, cmd *exec.Cmd, q quickWorkerPacket) (quickJobReply, error) {
 	var reply quickJobReply
 	request, send, err := os.Pipe()
 	if err != nil {
@@ -226,7 +249,6 @@ func handoffQuickJob(ctx context.Context, exe string, q quickStart) (quickJobRep
 	}
 	defer recv.Close()
 	defer ready.Close()
-	cmd := exec.Command(exe, "job", "worker")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{request, ready}
 	if err := cmd.Start(); err != nil {
@@ -238,6 +260,9 @@ func handoffQuickJob(ctx context.Context, exe string, q quickStart) (quickJobRep
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = send.SetWriteDeadline(deadline)
 		_ = recv.SetReadDeadline(deadline)
+	}
+	if err := ctx.Err(); err != nil {
+		return reply, err
 	}
 	if err := json.NewEncoder(send).Encode(q); err != nil {
 		return reply, errors.New("handoff_unknown")

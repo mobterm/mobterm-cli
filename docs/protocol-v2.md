@@ -304,7 +304,7 @@ An explicitly enrolled Pair can also wrap a named request in the
 [Runtime interaction channel](runtime-business-v1.md#notification-source-and-human-decisions).
 It supports inspection, release, status and a limited set of decisions.
 Tool execution approvals stay with the original Agent on that path.
-The native approval command remains wire v3 under either Runtime grant.
+The native approval command remains wire v3 under all Runtime interaction grants.
 
 On a legacy Pair, default-off local per-Agent opt-in accompanies remote policy. Unified Pairs use the [Pair-level remote-access profile](remote-access-v1.md) and its local commit. After an explicit
 App change, `approval configure --stdin-frame` accepts only Codex or Claude with

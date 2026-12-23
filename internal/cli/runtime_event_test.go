@@ -169,7 +169,7 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 	}
 	for _, kind := range []string{"approval", "planApproval", "followupMessage"} {
 		for _, action := range []string{"allow_once", "send_message"} {
-			for _, version := range []int{1, 2} {
+			for _, version := range []int{1, 2, 3} {
 				if runtimeInteractionAction(version, InteractionRecord{Kind: kind, Agent: "pi"}, action) {
 					t.Fatal("exposed native tool action", version, kind, action)
 				}
@@ -261,5 +261,96 @@ func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
 				t.Fatal("response not recoverable", reply.Error)
 			}
 		})
+	}
+}
+
+func TestRuntimeInteractionV3Scope(t *testing.T) {
+	daemon := InteractionRecord{Agent: "codex", Kind: "followupMessage", CodexRuntime: &codexRuntimeSource{},
+		RequestJSON: `{"tool_name":"request_user_input_async"}`}
+	for _, version := range []int{1, 2, 3} {
+		if runtimeInteractionAction(version, daemon, "send_message") != (version == 3) ||
+			runtimeInteractionAction(version, InteractionRecord{Agent: "claude", Kind: "elicitation"}, "accept") != (version >= 2) ||
+			runtimeInteractionAction(version, InteractionRecord{Agent: "opencode", Kind: "approval"}, "deny") != (version >= 2) {
+			t.Fatal("wrong version scope", version)
+		}
+	}
+	daemon.RequestJSON = `{"tool_name":"request_user_input"}`
+	if runtimeInteractionAction(3, daemon, "send_message") {
+		t.Fatal("async message accepted for a blocking tool")
+	}
+	daemon.Kind = "question"
+	if runtimeInteractionAction(3, daemon, "answer") || runtimeInteractionAction(3, daemon, "cancel") {
+		t.Fatal("daemon question accepted a synchronous response")
+	}
+}
+
+func TestRuntimeInteractionV3CodexFollowup(t *testing.T) {
+	s, api, pairs, record := interactionTestSetupWithServer(t, true)
+	p := pairs[0]
+	key, _ := decode64(p.EncryptionKey, 32)
+	raw, _ := json.Marshal(questionHook(true))
+	hook, spec, err := codexFollowupSpec(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.V, spec.Agent, spec.SessionID, spec.RunID = 1, "codex", hook.SessionID, hook.TurnID
+	spec.RequestID, spec.Locator, spec.ExpiresAt = record.RequestID, record.Locator, record.ExpiresAt
+	body, _ := json.Marshal(spec)
+	record.Agent, record.Kind = spec.Agent, spec.Kind
+	record.RequestJSON, record.Digest = string(body), digest(string(body))
+	if err = s.writeJSON("interaction-"+record.RequestID+".json", record); err != nil {
+		t.Fatal(err)
+	}
+
+	fx := replyFixture{s: s, api: api, pairs: pairs}
+	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeInteractionV2, runtimeInteractionV3})
+	call := runtimeEventCaller(t, fx, r)
+	env, original := bindRuntimeInteraction(t, s, p, record)
+	signed := interactionTestFrame(p, record)
+	signed.Action, signed.ResponseJSON = "send_message", `{"answers":{"text":"Follow up"}}`
+	signed.ResponseDigest = digest(signed.ResponseJSON)
+	signed.Proof, _ = interactionMAC(key, signed)
+	frame := runtimeEventFrame{V: 3, Family: "interaction", Command: "respond", Event: env.EventID, Envelope: original.EnvelopeDigest}
+	frame.Request, _ = json.Marshal(signed)
+	if call(runtimeInteractionV3, "send", frame).OK {
+		t.Fatal("Runtime grant replaced missing native consent")
+	}
+	if err = s.writeJSON("interaction-policy-v1.json", InteractionPolicy{p.PairID: {"codex": {"followupMessage": 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i, capability := range []string{runtimeInteractionCapability, runtimeInteractionV2} {
+		frame.V = i + 1
+		if call(capability, "send", frame).OK || call(runtimeInteractionV3, "send", frame).OK {
+			t.Fatal("old grant or frame accepted a follow-up", capability)
+		}
+	}
+	frame.V = 3
+	wrong := frame
+	wrong.Envelope = digest("different reminder")
+	if call(runtimeInteractionV3, "send", wrong).OK {
+		t.Fatal("lost original reminder binding")
+	}
+	if reply := call(runtimeInteractionV3, "send", frame); !reply.OK {
+		t.Fatal("follow-up refused", reply.Error)
+	}
+	second := signed
+	second.DecisionID = randomID()
+	second.Proof, _ = interactionMAC(key, second)
+	frame.Request, _ = json.Marshal(second)
+	if call(runtimeInteractionV3, "send", frame).OK {
+		t.Fatal("second decision accepted")
+	}
+	saved, err := interactionRead(s, record.RequestID)
+	if err != nil || saved.State != "decision_recorded" || saved.Frame == nil || saved.Frame.DecisionID != signed.DecisionID ||
+		saved.Frame.ResponseJSON != signed.ResponseJSON || saved.RuntimeSource == nil || saved.RuntimeSource.Envelope != original.EnvelopeDigest {
+		t.Fatal("original decision missing", err)
+	}
+	frame.Command = "status"
+	frame.Request, _ = json.Marshal(InteractionFrame{V: 1, PairID: p.PairID, RequestID: record.RequestID})
+	var status struct {
+		Decision string `json:"decision_id"`
+	}
+	if reply := call(runtimeInteractionV3, "status", frame); !reply.OK || json.Unmarshal(reply.Result, &status) != nil || status.Decision != signed.DecisionID {
+		t.Fatal("cannot recover original decision", reply.Error)
 	}
 }

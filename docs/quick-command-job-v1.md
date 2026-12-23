@@ -1,9 +1,13 @@
-# Native QuickCommand jobs over SSH
+# Native QuickCommand jobs
 
-An explicit user activation opens one authenticated SSH control session. The
-App freezes the command, original target and optional jump, owner, name, job ID,
-command ID and any eligible completion notification destination. Before a new
-background submission, the current App checks the CLI and verifies the
+On explicit activation the App freezes the command, original target and
+optional jump, owner, name, job ID, command ID and any eligible completion
+notification destination. With a separately authorized running daemon, the
+App prefers [Runtime submission](#runtime-execution). A job can also start
+on a trusted SSH connection without pairing or enabling notifications.
+
+For SSH submission, the App opens one authenticated control session,
+checks the CLI and verifies the
 [local status](cli-reference.md#local-remote-runtime-management) against the
 same installation and API origin on this SSH connection. A confirmed stop
 allows submission to the independent worker. Missing, mismatched or uncertain
@@ -88,11 +92,30 @@ completion or explicit original-job recovery.
 Submitting an existing ID cannot rerun it. A changed request or key conflicts.
 For an absent record, the worker rejects expired submissions. The installation
 admits at most eight concurrent jobs per installation. Each can be checked or stopped separately.
-The worker inherits the SSH account's working directory and environment,
-retains its original UID, and starts a dedicated process group without a PTY.
-The submitted noninteractive shell has /dev/null stdin. SSH disconnect leaves
+For SSH, the worker inherits the SSH session's working directory and environment.
+Both paths retain the original UID and start a dedicated process group without
+a PTY. The submitted noninteractive shell has /dev/null stdin. Disconnect leaves
 the worker running. Host shutdown, an administrator kill, OOM, and operating
 systems that purge the entire login cgroup can terminate the worker.
+
+## Runtime execution
+
+The [Runtime submission grant](runtime-business-v1.md#background-quickcommand-submission)
+permits the paired device to execute arbitrary commands as this account.
+It is separate from job recovery and notification delivery. The App selects
+the route before sending command data. Commands over 80 KiB of UTF-8 use
+the SSH path, allowing space for Base64 and metadata in the Runtime envelope.
+
+The shell starts in the account database's home directory. The initial
+shell environment supplies `HOME`, `USER`, `LOGNAME` and
+`PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`. The daemon's configuration,
+credentials, terminal selectors and custom tool paths are excluded. Normal
+shell initialization rules still apply. Use absolute executable paths and
+an explicit working directory in commands that depend on them.
+
+Save the exact identity and result key before the first submission. Both
+paths share the original job digest, lock and worker. A disconnected client
+recovers by querying that same job. Never switch channels to replay a command.
 
 ## Completion and recovery
 

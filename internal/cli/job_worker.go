@@ -76,15 +76,15 @@ type quickChild struct {
 	tail        quickOutputTail
 }
 
-func startQuickChild(shell, command string) (*quickChild, error) {
-	c, err := launchQuickChild(shell, command)
+func startQuickChild(shell, command string, account *quickAccount) (*quickChild, error) {
+	c, err := launchQuickChild(shell, command, account)
 	if err == nil {
 		c.capture(quickStreamWriter{&c.tail, false}, quickStreamWriter{&c.tail, true})
 	}
 	return c, err
 }
 
-func launchQuickChild(shell, command string) (*quickChild, error) {
+func launchQuickChild(shell, command string, account *quickAccount) (*quickChild, error) {
 	rd, out, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -103,7 +103,15 @@ func launchQuickChild(shell, command string) (*quickChild, error) {
 		return nil, err
 	}
 	defer input.Close()
-	p, err := os.StartProcess(shell, []string{filepath.Base(shell), "-c", command}, &os.ProcAttr{Env: os.Environ(), Files: []*os.File{input, out, stderr}, Sys: &syscall.SysProcAttr{Setpgid: true}})
+	attr := &os.ProcAttr{Files: []*os.File{input, out, stderr}, Sys: &syscall.SysProcAttr{Setpgid: true}}
+	if account == nil {
+		attr.Env = os.Environ()
+	} else {
+		attr.Dir = account.home
+		attr.Env = []string{"HOME=" + account.home, "USER=" + account.name, "LOGNAME=" + account.name,
+			"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+	}
+	p, err := os.StartProcess(shell, []string{filepath.Base(shell), "-c", command}, attr)
 	if err != nil {
 		rd.Close()
 		re.Close()
@@ -146,7 +154,7 @@ func quickWorker(s Store, api API) error {
 	_ = request.SetReadDeadline(time.Now().Add(10 * time.Second))
 	raw, err := io.ReadAll(io.LimitReader(request, quickJobFrameLimit+1))
 	request.Close()
-	var q quickStart
+	var q quickWorkerPacket
 	if err != nil || len(raw) > quickJobFrameLimit || interactionJSON(raw, &q) != nil || q.validate() != nil {
 		return errors.New("invalid_request")
 	}
@@ -218,8 +226,12 @@ func quickWorker(s Store, api API) error {
 
 // Reserve the identity durably before starting the shell. The global lock
 // covers just the transaction and exec acknowledgement, never the execution.
-func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, *quickChild, string, string) {
-	shell, shellErr := quickAccountShell(ctx)
+func admitQuickJob(ctx context.Context, s Store, q quickWorkerPacket) (quickJobRecord, *quickChild, string, string) {
+	account, shellErr := lookupQuickAccount(ctx)
+	var isolated *quickAccount
+	if q.Runtime != nil {
+		isolated = &account
+	}
 	birth, birthErr := processIdentity(os.Getpid())
 	command, _ := quickScript(q.CommandB64)
 	unlock, err := s.lock(ctx)
@@ -227,9 +239,16 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, 
 		return quickJobRecord{}, nil, "error", "job_store_failed"
 	}
 	defer unlock()
+	var runtimePair string
+	if q.Runtime != nil {
+		runtimePair = q.Runtime.Envelope.PairID
+		if err = q.Runtime.check(ctx, s, q.quickStart); err != nil {
+			return quickJobRecord{}, nil, "error", safeCode(err.Error())
+		}
+	}
 	r, err := getQuickJob(s, q.quickResultIdentity)
 	if err == nil {
-		if r.KeyDigest != digest(q.ResultKey) {
+		if r.KeyDigest != digest(q.ResultKey) || runtimePair != "" && r.RuntimePairID != runtimePair {
 			return r, nil, "error", "identity_mismatch"
 		}
 		if r.State == "not_started" {
@@ -247,7 +266,7 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, 
 	if checkUninstallFence(s) != nil {
 		return r, nil, "not_started", "uninstall_in_progress"
 	}
-	if shellErr != nil {
+	if shellErr != nil || isolated != nil && (account.name == "" || !safeUninstallPath(account.home)) {
 		return r, nil, "not_started", "unsupported_shell"
 	}
 	if birthErr != nil {
@@ -272,13 +291,19 @@ func admitQuickJob(ctx context.Context, s Store, q quickStart) (quickJobRecord, 
 	if err := makeQuickJobRoom(s, q.InstallationID, now); err != nil {
 		return r, nil, "not_started", safeCode(err.Error())
 	}
-	r = quickJobRecord{SubmitProtocol: q.SubmitProtocol, Notification: notification, quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
+	if q.Runtime != nil {
+		// Store scanning can outlive the grant window. Check again at claim.
+		if err = q.Runtime.check(ctx, s, q.quickStart); err != nil {
+			return r, nil, "error", safeCode(err.Error())
+		}
+	}
+	r = quickJobRecord{RuntimePairID: runtimePair, SubmitProtocol: q.SubmitProtocol, Notification: notification, quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "accepted", StartedAt: now}, Owner: os.Getuid(),
 		PairID: q.PairID, EventID: q.EventID, CommandName: q.CommandName,
 		KeyDigest: digest(q.ResultKey), Worker: os.Getpid(), WorkerBirth: birth, SubmitUntil: q.SubmitUntil, Deadline: now + int64(q.TimeoutSeconds)}
 	if err := r.save(s); err != nil {
 		return r, nil, "error", "job_store_failed"
 	}
-	child, err := startQuickChild(shell, command)
+	child, err := startQuickChild(account.shell, command, isolated)
 	if err != nil {
 		r.State = "not_started"
 		r.StartedAt = 0

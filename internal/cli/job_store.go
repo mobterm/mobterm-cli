@@ -18,6 +18,7 @@ type quickJobRecord struct {
 	quickJobReply
 	SubmitProtocol int                         `json:"submit_protocol,omitempty"`
 	PairID         string                      `json:"pair_id"`
+	RuntimePairID  string                      `json:"runtime_pair_id,omitempty"`
 	EventID        string                      `json:"event_id"`
 	CommandName    string                      `json:"command_name"`
 	Owner          int                         `json:"owner"`
@@ -32,6 +33,11 @@ type quickJobRecord struct {
 	Notification   *quickNotificationAuthority `json:"notification,omitempty"`
 	DeliveryCheck  int64                       `json:"notification_check,omitempty"` // Next claim time, including the active sender's lease.
 	Delivery       string                      `json:"notification_stage,omitempty"`
+}
+
+// A Runtime submission stays bound to its original Pair even without push.
+func (r quickJobRecord) permitsRuntimePair(id string) bool {
+	return (r.PairID == "" || r.PairID == id) && (r.RuntimePairID == "" || r.RuntimePairID == id)
 }
 
 func (r quickJobRecord) filename() string { return "quick-job-" + r.JobID + ".json" }

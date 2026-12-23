@@ -2,7 +2,7 @@
 
 This optional transport uses an outbound WSS connector for paired management,
 notifications, native Agent actions, [managed conversations](agent-session-v2.md),
-workspace directories and existing jobs. Trusted SSH remains available.
+workspace directories and QuickCommand jobs. Trusted SSH remains available.
 A running process, a paired device or a presence grant alone never
 authorizes business requests. The cloud routes authenticated ciphertext; native
 authorization, source verification and final execution stay on the host.
@@ -46,6 +46,7 @@ lists each capability, operation and relay admission pool.
 | `agent.append/v2` | `inspect`, `send`, `status` | `business/1` |
 | `agent.interaction/v1` | `inspect`, `send`, `status` | `agent-interaction/1` |
 | `agent.interaction/v2` | `inspect`, `send`, `status` | `agent-interaction/2` |
+| `agent.interaction/v3` | `inspect`, `send`, `status` | `agent-interaction/3` |
 | `management.access/v1` | `inspect`, `restrict` | `access/1` |
 | `management.doctor/v1` | `inspect`, `send`, `status` | `doctor/1` |
 | `management.integrations/v1` | `inspect`, `send`, `status` | `integrations/1` |
@@ -56,11 +57,12 @@ lists each capability, operation and relay admission pool.
 | `notification.delivery/v1` | `inspect`, `send`, `sync`, `status` | `notification-delivery/1` |
 | `notification.source/v1` | `read` | `notification-source/1` |
 | `quick.result/v1` | `read`, `status`, `cancel` | `quick-result/1` |
+| `quick.submit/v1` | `send` | `quick-submit/1` |
 | `runtime.status/v1` | `status` | `status/1` |
 | `workspace.directory/v1` | `read` | `workspace-directory/1` |
 
 Only `agent.reply/v1` and `agent.append/v2` use the shared reply handler.
-`agent.interaction/v2` requires its own explicit grant. A client holding
+Each interaction version needs its own explicit grant. A client holding
 only v1 keeps the [v1 action set](#notification-source-and-human-decisions).
 Upgrading the host or relay leaves existing enrollments unchanged.
 
@@ -185,9 +187,21 @@ The encrypted event frame uses `v:2` and the key and AAD domains become
 and the signed native request retain their existing versions. Upgrading the
 software leaves v1 grants unchanged. See the [v2 wire vector](../testdata/runtime-agent-interaction-v2.json).
 
+The separate `agent.interaction/v3` grant keeps v2 actions and adds `respond`
+with `send_message` for an accepted Codex `request_user_input_async` call.
+The host requires the original `followupMessage` event, a live native waiter
+and current local and remote permissions. The waiter rechecks its original
+thread and daemon before the single queue operation. The encrypted event
+uses `v:3` and `mobterm/runtime/agent-interaction/3/{request,receipt}`.
+The outer and signed native versions stay unchanged. See the
+[v3 wire vector](../testdata/runtime-agent-interaction-v3.json).
+
 For [Codex daemon questions](protocol-v2.md#shared-daemon-codex-questions)
-without a terminal binding, both interaction versions allow only `inspect` and
-`status`. An authorized async follow-up requires trusted SSH.
+without a terminal binding, v1 and v2 allow only `inspect` and `status`.
+The v3 follow-up is the sole additional action for these questions.
+Synchronous questions stay read-only. Without a v3 grant, an eligible
+async message can still be initiated over trusted SSH. Once submitted,
+query its status on the original decision without resending.
 
 A decision goes through the native policy, source, target, expiry and
 atomic claim checks. A Pi request still requires its native opt-in. The
@@ -535,6 +549,33 @@ nonce and expiry. Disabling native access or removing an existing Pi gate
 uses the saved operation ID and expected revision. Granting native access
 requires trusted configuration over SSH.
 
+### Background QuickCommand submission
+
+The explicit `quick.submit/v1` grant allows **arbitrary shell commands as
+the installation account**. Enroll it over trusted SSH only after separate
+user consent. It requires `quick.result/v1` in the same grant and successful
+host confirmation. Existing result or management grants remain unchanged.
+
+Use `send` once. Its encrypted `frame` is the [native submission
+object](quick-command-job-v1.md#preparation-and-submission) with `v:1` and
+`submit_protocol:2`, omitting `challenge` and `submit_until`. The authenticated
+outer `request_id` and `deadline` fill those roles. The original request digest
+and result key are unchanged. For push, use the same Pair and API origin as
+the envelope. Otherwise omit `pair_id`, `event_id` and `notification_authority`.
+The entire plaintext envelope must fit in 128 KiB. See the
+[wire vector](../testdata/runtime-quick-submit-v1.json).
+
+The daemon checks both capabilities against the current cloud and local
+grants. Its private worker verifies freshness, installation, stop generation,
+epoch, Pair and grant under the same lock that reserves the job ID for SSH.
+The command starts in the account home with a [minimal environment](quick-command-job-v1.md#runtime-execution).
+No request field can select the worker, environment, shell or starting directory.
+
+A successful `result` is the native receipt containing the full job identity
+and `state:accepted` or `state:not_started` with an error. If the acknowledgement
+is lost or uncertain, query the original job using `quick.result/v1` and its
+result key. Never submit it again on either channel.
+
 ### Existing QuickCommand jobs
 
 `quick.result/v1` permits `status`, `cancel` and `read`. Send `identity`
@@ -542,10 +583,11 @@ requires trusted configuration over SSH.
 `result_key` (the original 32-byte result key in standard Base64) inside the
 encrypted frame. The host checks the installation, job and recorded key
 digest. A job bound to a notification destination requires the same Pair.
+A Runtime submission also requires its original Pair when push was omitted.
 The result includes `v:1`, `server_time` and either the native `receipt` or
 an `error` code. Open the encrypted output receipt with the original key.
 A cancel response may still report a running job. Check the original job for
-termination. [New submissions](quick-command-job-v1.md) always use trusted SSH.
+termination. This grant alone cannot start a job.
 
 Only `status` with `receipt.state` equal to `running` may include a sibling
 `live` field containing a [sealed output sample](quick-command-result-v1.md#running-output-samples).

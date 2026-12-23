@@ -228,6 +228,11 @@ type runtimeBusinessGate struct {
 	CloudChecked time.Time
 }
 
+func (g *runtimeBusinessGate) permits(capabilities []string) bool {
+	return slices.Contains(capabilities, g.Capability) &&
+		(g.Capability != runtimeSubmitCapability || slices.Contains(capabilities, runtimeJobCapability))
+}
+
 func (g *runtimeBusinessGate) requiresFreshGrant() bool {
 	switch g.Capability {
 	case runtimeStatusCapability:
@@ -283,8 +288,8 @@ func runtimeBusinessLocalCheck(ctx context.Context, s Store) error {
 	p, err := replyPair(s, g.Pair.PairID)
 	grant := r.Grants[g.Pair.PairID]
 	if err != nil || p != g.Pair || grant.Generation != g.Envelope.GrantGeneration ||
-		(g.Capability == runtimeUpgradeCapability || g.Capability == runtimeSessionCapability || g.Capability == runtimeAgentWorkspace) && !grant.Confirmed ||
-		grant.KeyDigest != digest(p.EncryptionKey) || !slices.Contains(grant.Capabilities, g.Capability) {
+		(g.Capability == runtimeUpgradeCapability || g.Capability == runtimeSessionCapability || g.Capability == runtimeAgentWorkspace || g.Capability == runtimeSubmitCapability) && !grant.Confirmed ||
+		grant.KeyDigest != digest(p.EncryptionKey) || !g.permits(grant.Capabilities) {
 		return errors.New("runtime_capability_not_authorized")
 	}
 	return nil
@@ -321,7 +326,7 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		if err == nil {
 			if grant.RuntimeID != g.Envelope.RuntimeID || grant.InstallationID != g.Envelope.InstallationID ||
 				grant.CredentialGeneration != g.Envelope.CredentialGeneration || grant.GrantGeneration != g.Envelope.GrantGeneration ||
-				!slices.Contains(grant.Capabilities, g.Capability) {
+				!g.permits(grant.Capabilities) {
 				return errors.New("runtime_cloud_grant_unconfirmed")
 			}
 			if ctx.Err() == nil && time.Since(checkedAt) < runtimeGrantWindow {
@@ -389,6 +394,11 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 	}
 	q.Capability, q.Operation = wire.Capability, wire.Operation
 	route := runtimeBusinessRoutes[q.Capability]
+	if q.Capability == runtimeSubmitCapability {
+		start, err := parseRuntimeQuickStart(wire.Frame, e, p)
+		q.jobSubmit = start
+		return q, err
+	}
 	if q.Capability == runtimeAccessCapability || q.Capability == runtimeJobCapability {
 		err := parseRuntimeAccountRequest(&q, wire.Frame, e, p)
 		return q, err
@@ -411,7 +421,7 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		q.source = f
 		return q, err
 	}
-	if q.Capability == runtimeInteractionCapability || q.Capability == runtimeInteractionV2 {
+	if route.domain == "agent-interaction" {
 		f, err := parseRuntimeEvent(route.version, q.Operation, wire.Frame, p)
 		q.event = f
 		return q, err
@@ -616,8 +626,8 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		effective, _ := requestCtx.Deadline()
 		onAdmit(effective)
 	}
-	// The dispatcher cannot reach configure, reopen, authorize, navigation,
-	// arbitrary executables, or caller-selected native endpoints.
+	// Only the independently authorized QuickCommand submit route can
+	// provide a command. Native request handlers retain their own scopes.
 	var result any
 	var operationErr error
 	if q.agentWorkspace != nil {
@@ -646,6 +656,8 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 			body, operationErr = readBoundMessageBody(requestCtx, s, page.request, page.offset, runtimeBodyPageBytes)
 			result = runtimeBodyPageResponse{bodyResponse: body, Offset: page.offset}
 		}
+	} else if q.jobSubmit != nil {
+		result, operationErr = submitRuntimeQuickJob(requestCtx, s, api, *q.jobSubmit)
 	} else if q.access != nil || q.jobLookup != nil {
 		operationErr = refreshRuntimeBusinessGrant(requestCtx, s, api)
 		if operationErr == nil {

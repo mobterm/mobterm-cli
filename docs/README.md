@@ -25,7 +25,7 @@ interactions and replies negotiate their versions independently.
 | Submit a Quick Command or read its result | [Job control](quick-command-job-v1.md) and [result receipt](quick-command-result-v1.md) |
 | Discover workspaces | [SSH discovery](workspace-discovery.md) and [encrypted directory pages](runtime-business-v1.md#workspace-directory) |
 | Configure remote interactions for one Pair | [Remote access v1](remote-access-v1.md) |
-| Answer a native request | [Interaction wire v1](interaction-v1.md) and [Runtime interaction v1/v2 grants](runtime-business-v1.md#notification-source-and-human-decisions) |
+| Answer a native request | [Interaction wire v1](interaction-v1.md) and [Runtime interaction v1/v2/v3 grants](runtime-business-v1.md#notification-source-and-human-decisions) |
 | Find, search and manage Agent chats | [Agent workspace v1](agent-workspace-v1.md) |
 | Start, inspect or close an Agent session | [Managed conversations v2](agent-session-v2.md) and [foreground or legacy sessions v1](agent-session-v1.md) |
 | Reply to a running Agent or append to a verified Codex thread | [Ordinary replies v1](reply-v1.md) and [Codex thread append v2](reply-v2.md) |

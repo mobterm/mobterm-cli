@@ -95,8 +95,9 @@ inputs on hosts that lack an expected-source precondition.
   terminal. For [daemon questions](protocol-v2.md#shared-daemon-codex-questions)
   with verified notification provenance, the original accepted request can
   still be read without a queue action. A later completion does not cancel
-  the request. Trusted SSH supports sending the message. Runtime inspection
-  does not add a send action. Before queue/add it rechecks the captured thread, owner, target,
+  the request. The App can send over an authorized
+  [Runtime v3 interaction channel](runtime-business-v1.md#notification-source-and-human-decisions)
+  or trusted SSH. Before queue/add the helper rechecks the captured thread, owner, target,
   deadline and local/remote policy. A durable dispatch claim permits only one
   queue/add; missing or invalid acknowledgment is delivery_unknown, with no
   reconnect, retry or inferred failure from queue/list. clientUserMessageId is

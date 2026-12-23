@@ -238,7 +238,8 @@ func runRuntimeEvent(ctx context.Context, s Store, api API, p Pair, f runtimeEve
 		if err != nil || r.Kind != hint.Kind || r.Digest != hint.Digest || r.ExpiresAt != hint.ExpiresAt || r.installationID() != p.InstallationID {
 			return nil, errEventBinding
 		}
-		if r.CodexRuntime != nil && f.Command != "inspect" && f.Command != "status" {
+		// Shared-daemon questions have no terminal to release to.
+		if r.CodexRuntime != nil && f.Command == "release" {
 			return nil, errors.New("interaction_native_review_required")
 		}
 		if f.Command == "respond" && !runtimeInteractionAction(f.V, r, f.interaction.Action) {
@@ -255,14 +256,22 @@ func runRuntimeEvent(ctx context.Context, s Store, api API, p Pair, f runtimeEve
 
 func runtimeInteractionAction(version int, r InteractionRecord, action string) bool {
 	// The native handler verifies the signed request, the original form schema
-	// or v2 deny scope, and the current Agent policy under its claim lock.
+	// or deny scope, and the current Agent policy under its claim lock.
+	if r.CodexRuntime != nil && r.Kind != "followupMessage" {
+		return false
+	}
+	expanded := version == 2 || version == 3
 	switch r.Kind {
 	case "approval", "planApproval":
-		return action == "deny" && (r.Agent != "opencode" || version == 2 && r.Kind == "approval")
+		return action == "deny" && (r.Agent != "opencode" || expanded && r.Kind == "approval")
 	case "question", "form":
 		return action == "answer" || action == "cancel"
 	case "elicitation":
-		return action == "decline" || action == "cancel" || version == 2 && r.Agent == "claude" && action == "accept"
+		return action == "decline" || action == "cancel" || expanded && r.Agent == "claude" && action == "accept"
+	case "followupMessage":
+		var spec InteractionSpec
+		return version == 3 && r.Agent == "codex" && action == "send_message" && r.Workspace == nil &&
+			interactionJSON([]byte(r.RequestJSON), &spec) == nil && spec.ToolName == "request_user_input_async"
 	}
 	return false
 }

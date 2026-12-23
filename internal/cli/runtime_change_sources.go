@@ -172,7 +172,7 @@ func runtimeWatchHash(data any) string {
 
 func (w runtimeWatch) jobDigest(ctx context.Context, s Store) (string, bool) {
 	row, err := getQuickJob(s, w.job)
-	if err != nil || row.KeyDigest != w.jobKeyDigest || row.PairID != "" && row.PairID != w.pair {
+	if err != nil || row.KeyDigest != w.jobKeyDigest || !row.permitsRuntimePair(w.pair) {
 		return "", true
 	}
 	if row.State != "running" || goneQuickProcess(row.Worker, row.WorkerBirth) {
