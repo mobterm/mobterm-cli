@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -37,10 +38,54 @@ func probeCommand(c *exec.Cmd, budget *int) ([]byte, error) {
 // The same metadata-only selection is used by Doctor and Runtime watches.
 func agentEntry(agent, searchPath string) (string, error) {
 	entry, err := probeLookPath(agent, searchPath)
-	if alias := agentCompatibilities[agent].alternateCommand; alias != "" && errors.Is(err, exec.ErrNotFound) {
+	if !errors.Is(err, exec.ErrNotFound) {
+		return entry, err
+	}
+	if alias := agentCompatibilities[agent].alternateCommand; alias != "" {
 		return probeLookPath(alias, searchPath)
 	}
-	return entry, err
+	if agent == "codex" && searchPath != "" {
+		return userCodexEntry()
+	}
+	return "", exec.ErrNotFound
+}
+
+// Noninteractive SSH and supervised processes can lack ~/.local/bin. Check
+// just the user's Codex launcher, without sourcing a profile, expanding PATH
+// for other commands or selecting an arbitrary version from the package cache.
+func userCodexEntry() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", exec.ErrNotFound
+	}
+	entry := filepath.Join(home, ".local", "bin", "codex")
+	if _, err := os.Lstat(entry); errors.Is(err, os.ErrNotExist) {
+		return "", exec.ErrNotFound
+	} else if err != nil {
+		return "", err
+	}
+	// The standalone installer links to the active release. Only accept a
+	// regular executable owned by this account and resolved inside its home.
+	resolved, err := filepath.EvalSymlinks(entry)
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
+		return "", os.ErrPermission
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		return "", err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
+		return "", os.ErrPermission
+	}
+	return exec.LookPath(resolved)
 }
 
 func resolveAgentLaunch(ctx context.Context, agent string, budget *int) (agentLaunch, error) {

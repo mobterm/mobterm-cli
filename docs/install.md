@@ -127,9 +127,11 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 A non-interactive SSH session may load different startup files.
-Configure its PATH separately or use the absolute executable path in that
-environment. Installation leaves shell and SSH configuration, pairing state
-and Agent settings untouched. Continue with [pairing and Agent setup](usage.md).
+Configure its PATH separately or use an absolute executable path in that
+environment. For [standalone Codex](compatibility.md#notification-version-policy-and-fixed-samples),
+MobTerm also checks `~/.local/bin/codex` when PATH contains no Codex entry.
+Installation leaves shell and SSH configuration, pairing state and Agent
+settings untouched. Continue with [pairing and Agent setup](usage.md).
 
 ## Manual installation
 

@@ -138,6 +138,16 @@ Status probes the four independent Agents concurrently to retain time for pair
 readback within the full status command's 125-second context; deadline failures are reported
 as `probe_timeout` without exposing command output.
 
+When `codex` is absent from PATH, the CLI also checks `~/.local/bin/codex`.
+This lets noninteractive SSH sessions and the supervised Runtime find a
+standalone installation even when only an interactive shell adds that
+directory to PATH. The launcher may link to the active release. Its target
+must be a regular executable inside the home directory, owned by the current
+user and writable by neither group nor others. A broken PATH entry or an
+unsupported version remains visible. Discovery, Doctor, Runtime watches,
+managed launches and upgrade reconciliation use this same selection.
+The CLI keeps the original PATH and does not source shell profiles.
+
 The [OpenCode V2 package](https://registry.npmjs.org/@opencode/cli/2.6.6)
 also supplies `opencode2`. Selection uses this alias only when `opencode` is
 absent. A broken launcher or unsupported version remains visible. Runtime

@@ -190,6 +190,92 @@ func TestAgentDiscoveryMixedResults(t *testing.T) {
 	}
 }
 
+func TestAgentDiscoveryStandaloneCodexWithoutLoginPath(t *testing.T) {
+	s, bin := discoveryEnvironment(t)
+	ctx := context.Background()
+	home := os.Getenv("HOME")
+	primary := filepath.Join(bin, "codex")
+	launcher := filepath.Join(home, ".local", "bin", "codex")
+	target := filepath.Join(home, ".codex", "packages", "standalone", "releases", "fixture", "bin", "codex")
+	for _, path := range []string{launcher, target} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(primary, target); err != nil {
+		t.Fatal(err)
+	}
+	before := watchAgentDigest(s, "codex")
+	if err := os.Symlink(target, launcher); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doctor := doctorAgentChecks(s, exe, doctorOptions{Agent: "codex", Offline: true})
+	if watchAgentDigest(s, "codex") == before || doctor[0].Run(ctx).Status != "pass" {
+		t.Fatal("offline inspection missed the new launcher")
+	}
+	if _, err := os.Stat(filepath.Join(home, "codex.probes")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("offline inspection executed the launcher")
+	}
+	if err := changeHooks(ctx, s, "codex", "install", "", exe, true); err != nil {
+		t.Fatal(err)
+	}
+	if a := runReconcileTest(t, true, 0).Agents[0]; a.Status != "current" || a.ActualVersion != agentOutput("codex", agentCompatibilities["codex"].reference) {
+		t.Fatal("upgrade missed the installed Agent", a)
+	}
+	snapshot, err := discoverAgents(ctx, s)
+	if err != nil || snapshot["capabilities"].(map[string]any)["codex"].(map[string]any)["supported"] != true {
+		t.Fatal("discovery missed the installed Agent", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "migration")); !errors.Is(err, os.ErrNotExist) || os.Getenv("PATH") != bin {
+		t.Fatal("probe changed user state")
+	}
+
+	writeLayoutFile(t, primary, []byte("#!/bin/sh\necho 'codex-cli 0.1.0'\n"), 0600)
+	if got := probeAgent(ctx, "codex"); got.status != probeFailed {
+		t.Fatal("unusable PATH entry was hidden", got)
+	}
+	if err := os.Chmod(primary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := probeAgent(ctx, "codex"); got.reason != "below_minimum" {
+		t.Fatal("unsupported PATH selection was hidden", got)
+	}
+}
+
+func TestAgentDiscoveryRejectsUnsafeCodexFallback(t *testing.T) {
+	_, bin := discoveryEnvironment(t)
+	t.Setenv("PATH", t.TempDir())
+	ctx := context.Background()
+	launcher := filepath.Join(os.Getenv("HOME"), ".local", "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := probeAgent(ctx, "codex"); got.status != probeNotFound {
+		t.Fatal("missing launcher misclassified", got)
+	}
+	outside := filepath.Join(t.TempDir(), "codex")
+	writeLayoutFile(t, outside, []byte("#!/bin/sh\necho 'codex-cli 9.0.0'\n"), 0700)
+	writable := filepath.Join(bin, "codex")
+	if err := os.Chmod(writable, 0770); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"dangling": "missing", "outside home": outside, "group writable": writable} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.Symlink(target, launcher); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Remove(launcher)
+			if got := probeAgent(ctx, "codex"); got.status != probeFailed {
+				t.Fatal("unusable launcher misclassified", got)
+			}
+		})
+	}
+}
+
 func TestAgentDiscoveryOpenCodeAlternateCommand(t *testing.T) {
 	s, bin := discoveryEnvironment(t)
 	primary, alternate := filepath.Join(bin, "opencode"), filepath.Join(bin, "opencode2")
