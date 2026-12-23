@@ -140,6 +140,45 @@ per-byte mask as the original result. Each page holds at most 65,536 raw
 bytes, sometimes fewer at an archive boundary. Both strings are empty at
 the current end, even if the process is still running.
 
+### Reading the latest output
+
+For jobs advertising both `page_tail: true` and `page_limits: true`, the
+client may add `tail: true` with an explicit `max_bytes` of 1 through
+65,536. Set `offset` to zero for the latest sample or to the previous
+`bytes_seen` to exclude already observed output. The host takes an
+authenticated snapshot, verifies the cursor and returns exactly the
+bytes from `max(offset, bytes_seen - max_bytes)` up to the snapshot end,
+including across archive records. The returned `offset` gives this start
+and `truncated` is true if it exceeds the requested cursor. A cursor at
+the end gives two empty strings. A cursor past the end gives `invalid_offset`.
+
+For example, with 100,000 bytes observed, a cursor of 20,000 and a limit
+of 4096, the response starts at 95,904 and marks the gap. A cursor of
+99,900 returns only the final 100 bytes without a gap. Reset any partial
+decoder state across gaps. The next tail request can start at 100,000.
+Running tail reads renew the same lease and observe output changes.
+Omit `tail` for sequential or metadata-only reads and for older daemons.
+
+### Subscribing to running samples
+
+When the accepted receipt also advertises `page_stream: true`, add an
+integer `stream_frames` from 1 through 8 to a `tail: true` page request.
+Omit it to read once. A running page on a [negotiated connector](runtime-presence-v1.md#quickcommand-samples)
+can deliver changed rolling samples for up to 20 seconds. Each sample
+contains up to 4096 combined bytes, independently of the page's
+`max_bytes`. Include this separate allowance in the client's traffic
+budget. A later page for that job replaces the subscription. A zero-byte
+page checks state and stops delivery.
+
+Match the original Pair, grant and page request ID before opening a
+sample. Reconstruct its identity using the original job, verify the
+[running sample](#running-output-samples) with the job key and reject
+stale or overlapping bytes already displayed. Samples can be delayed
+or lost. Continue authenticated page reads to renew the lease, recover
+missing data and verify the terminal state.
+
+### State checks and sequential reads
+
 Use `max_bytes: 0` for a state and lease check without downloading output.
 The host validates the cursor and authenticates the page as usual. It
 returns `offset` equal to `bytes_seen`, empty strings for both byte arrays
@@ -148,7 +187,7 @@ one. A live read renews the foreground lease and watches for completion
 only. Keep a separate cursor for any skipped output you intend to read
 later. A subsequent positive or ordinary page read restores output hints.
 
-Start at zero. Advance by the decoded byte count from the returned offset.
+For sequential reads, start at zero. Advance by the decoded byte count from the returned offset.
 If the host has evicted earlier output, `truncated` is true and the returned
 offset is greater than requested. Mark the gap, discard any incomplete
 decoder state and continue there. A terminal status can arrive with further

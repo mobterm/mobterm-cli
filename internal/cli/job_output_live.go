@@ -82,6 +82,37 @@ func serveQuickPage(c *net.UnixConn, r quickJobRecord, a cipher.AEAD, tail *quic
 	_, _ = c.Write(a.Seal(nil, nil, body, append(r.pageAAD("live", offset, 0), request...)))
 }
 
+func readQuickLiveOutput(ctx context.Context, r quickJobRecord, key []byte, q quickPageRequest) (quickPage, error) {
+	// Keep the original worker protocol. The first authenticated read fixes
+	// the snapshot end, even if more output arrives during a local seek.
+	block, err := readQuickLivePage(ctx, r, key, q.offset)
+	if err != nil {
+		return quickPage{}, err
+	}
+	seen := block.Seen
+	if q.maxBytes == 0 {
+		return newQuickPage(seen, seen, 0), nil
+	}
+	start := q.start(seen)
+	n := min(int64(q.maxBytes), seen-start)
+	if start == block.Offset && n == int64(len(block.Output)) {
+		return block, nil
+	}
+	if q.tail && block.Offset+int64(len(block.Output)) < seen {
+		block, err = readQuickLivePage(ctx, r, key, start)
+		if err != nil {
+			return quickPage{}, err
+		}
+		// A fast writer may have evicted the snapshot before our second read.
+		if block.Offset != start || int64(len(block.Output)) < n {
+			return quickPage{}, errQuickProgress
+		}
+	}
+	page := newQuickPage(start, seen, n)
+	page.copyBlock(block.Offset, block.Output, block.Mask)
+	return page, nil
+}
+
 func readQuickLivePage(ctx context.Context, r quickJobRecord, key []byte, offset int64) (quickPage, error) {
 	path := quickPageSocket(r)
 	a, err := quickPageCipher(key)

@@ -16,7 +16,7 @@ const (
 	runtimeWatchLease = 90 * time.Second
 )
 
-// The only public shape. A hint has no authority, payload or object identity.
+// A hint has no authority, payload or object identity.
 type runtimeChange struct {
 	V          int    `json:"v"`
 	Type       string `json:"type"`
@@ -39,6 +39,7 @@ type runtimeWatch struct {
 	runtimeWatchID
 	binding, jobKeyDigest      string
 	jobStateOnly               bool
+	streamRequest              string
 	generation, stopGeneration int64
 	digest                     string
 	next, expires              time.Time
@@ -78,11 +79,19 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	case (q.Operation == "status" || q.Operation == "page") && q.jobLookup != nil:
 		reply, _ := result.(map[string]any)
 		status, ok := reply["receipt"].(quickJobReply)
+		if streams := quickStreams(ctx); streams != nil {
+			frames := 0
+			if ok && status.State == "running" && q.Operation == "page" && q.jobPage.streamFrames > 0 {
+				frames = q.jobPage.streamFrames
+				w.streamRequest = g.Envelope.RequestID
+			}
+			streams.replace(q.jobLookup.Identity, w.streamRequest, frames)
+		}
 		if !ok || status.State != "running" {
 			return
 		}
 		w.topic, w.job, w.jobKeyDigest = "jobs", status.quickResultIdentity, digest(q.jobLookup.ResultKey)
-		w.jobStateOnly = q.Operation == "page" && q.jobMaxBytes == 0
+		w.jobStateOnly = q.Operation == "page" && q.jobPage.maxBytes == 0
 		live, _ := reply["live"].(quickResultReceipt)
 		w.digest = "running:" + live.Nonce
 		if q.Operation == "page" && g.watchDigest != "" {
@@ -142,6 +151,9 @@ func (ws runtimeWatches) add(w runtimeWatch) {
 			w.digest = old.digest
 		}
 		w.next = old.next
+		if w.streamRequest != "" {
+			w.next = now.Add(w.interval())
+		}
 	} else {
 		delete(ws, id)
 		owned := 0
@@ -212,9 +224,9 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 		case "access":
 			current = w.accessDigest(s)
 		case "jobs":
-			current, finished = w.jobDigest(ctx, s)
+			current, finished = w.jobDigest(ctx, s, key, r)
 		}
-		if current != "" && w.digest != "" && w.digest != current {
+		if current != "" && w.digest != "" && w.digest != current && (w.streamRequest == "" || finished) {
 			changes[runtimeChange{1, "changed", w.topic, w.pair, w.generation}] = w
 		}
 		if finished {
@@ -225,6 +237,10 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 			w.digest = current
 		}
 		w.next = now.Add(w.interval())
+		if w.streamRequest != "" {
+			// A slow socket write must not cause an immediate catch-up push.
+			w.next = time.Now().Add(w.interval())
+		}
 		ws[id] = w
 	}
 	return changes

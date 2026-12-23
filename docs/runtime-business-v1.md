@@ -576,6 +576,18 @@ For protocol 3, a supporting daemon adds `page_limits: true` alongside
 for that job, including zero to check status and renew the lease. If the
 field is absent or the receipt is unavailable, omit `max_bytes` for
 compatibility with earlier daemons.
+
+An accepted receipt can also carry `page_tail: true` alongside
+`page_limits: true`. Only when both are present may a client request
+`tail: true` and an explicit positive `max_bytes` on a page to receive
+the latest output after its cursor. Both options are inside the encrypted
+frame and use the existing `quick.result/v1` page grant.
+
+With a negotiated [QuickCommand stream](runtime-presence-v1.md#quickcommand-samples),
+the daemon adds `page_stream: true` to this receipt. A [tail page](quick-command-result-v1.md#subscribing-to-running-samples)
+can then carry `stream_frames` from 1 through 8 to request encrypted
+running samples. Earlier clients can ignore these optional receipt fields.
+
 After possible delivery, query the original request or job and never resend
 the command over any transport. Use [output pages](quick-command-result-v1.md#output-pages)
 to renew an active foreground lease. Existing job recovery remains independent

@@ -92,14 +92,25 @@ func TestRuntimeWatchNegotiatedTmuxWebSocket(t *testing.T) {
 
 func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope) func() []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
-	messages := make(chan []byte, 2)
+	return watchConnectorWithStream(t, fx, r, request, false, 2)
+}
+
+func watchConnectorWithStream(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, stream bool, count int) func() []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(12+2*count)*time.Second)
+	messages := make(chan []byte, count)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+r.Connector || req.Header.Get("X-Mobterm-Events") != "2" || req.Header.Get("X-Mobterm-Runtime-Watch") != "1" {
 			t.Error("missing connector authority or negotiation")
 			return
 		}
 		echoRelayProtocols(t, w, req)
+		if req.Header.Get("X-Mobterm-Quick-Stream") != "1" {
+			t.Error("missing optional stream offer")
+		}
+		if stream {
+			w.Header().Set("X-Mobterm-Quick-Stream", "1")
+		}
 		c, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)
@@ -111,7 +122,7 @@ func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runt
 			t.Error(err)
 			return
 		}
-		for range 2 {
+		for range count {
 			kind, raw, err := c.Read(ctx)
 			if err != nil || kind != websocket.MessageText {
 				if ctx.Err() == nil {

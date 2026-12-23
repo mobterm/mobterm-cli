@@ -188,8 +188,12 @@ set only in a running terminal. If a tool is missing, compare `pwd`,
 `printf '%s\n' "$PATH"` and `command -v tool` with a new login shell.
 
 Foreground jobs have a 60-second lease renewed by [page reads](quick-command-result-v1.md#output-pages).
-Compatible clients can renew this lease while skipping further output to
-save bandwidth. Losing connectivity for longer can stop the job. Background jobs run independently
+Compatible clients can renew this lease while skipping further output or
+read just the [latest output](quick-command-result-v1.md#reading-the-latest-output)
+to save bandwidth. Where supported, a client can subscribe to brief bursts
+of [encrypted running samples](quick-command-result-v1.md#subscribing-to-running-samples).
+Only page reads renew the lease. Losing connectivity for longer than the
+lease can stop the job. Background jobs run independently
 until completion, cancellation or timeout. The earlier `quick.submit/v1`
 background grant retains its [minimal environment](quick-command-job-v1.md#runtime-execution).
 Trusted SSH submission works without a Pair, even when the daemon has been
@@ -201,6 +205,14 @@ original job before deciding whether to run the command again.
 After a transient notification failure, use `mobterm-cli outbox flush --json`
 or let an already running Remote Runtime handle recovery in the original
 scope. See [job submission and recovery](quick-command-job-v1.md).
+
+For a command such as `tail -f`, use a foreground Runtime job while
+following the log. Its live samples show the most recent output and may
+skip intervening lines during a burst. To finish, stop the original job
+and check its final state. If the stop response is lost, check the same
+job again before taking further action. Once stopped, its retained output
+is still available through [output pages](quick-command-result-v1.md#output-pages).
+Use `tail -n 100` for a single snapshot that exits on its own.
 
 Browsing tmux sessions and Herdr workspaces also requires the local daemon.
 The App can read the directory over trusted SSH without pairing or through

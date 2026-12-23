@@ -46,7 +46,12 @@ Run `go test -race ./internal/cli -run '^Test(Quick|RuntimeQuick|RuntimeBusiness
 The fixtures exercise temporary login profiles, local TLS and WSS, explicit
 grants, cross-mode rejection, execution deduplication, live output, foreground
 leases, large command bodies, page offsets and byte limits, metadata-only
-lease renewals and watches, stream masks and archive tampering.
+lease renewals and watches, live tails, cross-record tails, stream masks,
+archive tampering, optional WSS sample negotiation, delivery limits and revocation.
+The `TestRuntimeQuickStreamTailFollowCancel` fixture runs a real `tail -f`
+against an isolated log. It checks two 96 KiB bursts, sample cadence and
+frame limits, cancellation of the original follower, process exit and a
+final archived read that includes output written after delivery stopped.
 The synthetic login tests use Bash, Zsh, sh and dash when installed.
 
 ## Original job and interaction history recovery

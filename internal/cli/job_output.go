@@ -69,13 +69,44 @@ type quickPage struct {
 	Mask   []byte `json:"stderr_mask"`
 }
 
+type quickPageRequest struct {
+	offset       int64
+	maxBytes     int
+	tail         bool
+	streamFrames int
+}
+
+func (q quickPageRequest) start(seen int64) int64 {
+	if q.tail || q.maxBytes == 0 {
+		return max(q.offset, seen-int64(q.maxBytes))
+	}
+	return max(q.offset, seen-quickOutputLimit)
+}
+
+func newQuickPage(start, seen, n int64) quickPage {
+	return quickPage{start, seen, make([]byte, n), make([]byte, (n+7)/8)}
+}
+
+// Each authenticated block has its own byte-aligned mask. Copy only its
+// overlap with this page, including non-byte-aligned joins and empty reads.
+func (p quickPage) copyBlock(at int64, output, mask []byte) {
+	start := max(at, p.Offset)
+	dst, src := start-p.Offset, start-at
+	n := copy(p.Output[dst:], output[src:])
+	for i := range int64(n) {
+		if mask[(src+i)/8]&(1<<((src+i)%8)) != 0 {
+			p.Mask[(dst+i)/8] |= 1 << ((dst + i) % 8)
+		}
+	}
+}
+
 func (h *quickHistory) page(requested int64) (quickPage, error) {
 	if requested < 0 || requested > h.seen {
 		return quickPage{}, errors.New("invalid_offset")
 	}
 	start := max(requested, h.seen-quickOutputLimit)
 	n := min(int64(quickOutputPage), h.seen-start)
-	page := quickPage{start, h.seen, make([]byte, n), make([]byte, (n+7)/8)}
+	page := newQuickPage(start, h.seen, n)
 	for i := range page.Output {
 		index := (start + int64(i)) % quickOutputLimit
 		block := h.blocks[index/quickOutputPage]
@@ -151,7 +182,7 @@ func quickArchiveMetadata(f *os.File) (quickArchive, error) {
 	return m, nil
 }
 
-func readQuickArchive(s Store, r quickJobRecord, key []byte, requested int64) (quickPage, error) {
+func readQuickArchive(s Store, r quickJobRecord, key []byte, request quickPageRequest) (quickPage, error) {
 	f, err := doctorPrivateFile(filepath.Join(s.Dir, r.archiveName()))
 	if err != nil {
 		return quickPage{}, errQuickOutput
@@ -161,7 +192,7 @@ func readQuickArchive(s Store, r quickJobRecord, key []byte, requested int64) (q
 	if err != nil || m.quickResultIdentity != r.quickResultIdentity || m.OccurredAt != r.OccurredAt || m.OccurredAt <= time.Now().Add(-quickResultLifetime).Unix() {
 		return quickPage{}, errQuickOutput
 	}
-	if requested < 0 || requested > m.Seen {
+	if request.offset < 0 || request.offset > m.Seen {
 		return quickPage{}, errors.New("invalid_offset")
 	}
 	a, err := quickPageCipher(key)
@@ -169,29 +200,35 @@ func readQuickArchive(s Store, r quickJobRecord, key []byte, requested int64) (q
 		return quickPage{}, err
 	}
 	first := max(0, m.Seen-quickOutputLimit)
-	start := max(requested, first)
+	start := request.start(m.Seen)
 	// Even an empty end-of-stream read authenticates the last record.
 	block := max(0, min(start, m.Seen-1)-first) / quickOutputPage
 	at := first + block*quickOutputPage
-	n := min(int64(quickOutputPage), m.Seen-at)
-	raw := make([]byte, n+(n+7)/8+int64(a.Overhead()))
-	pos := quickArchiveHeader + block*(quickOutputPage*9/8+int64(a.Overhead()))
-	if _, err = f.ReadAt(raw, pos); err != nil {
-		return quickPage{}, errQuickOutput
+	end := min(m.Seen, start+int64(request.maxBytes))
+	if !request.tail {
+		// Preserve the original single-block boundary on sequential reads.
+		end = min(end, at+quickOutputPage)
 	}
-	body, err := a.Open(nil, nil, raw, m.pageAAD("archive", at, m.Seen))
-	if err != nil {
-		return quickPage{}, errQuickOutput
-	}
-	skip := start - at
-	p := quickPage{start, m.Seen, body[skip:n], make([]byte, (n-skip+7)/8)}
-	for i := range p.Output {
-		j := skip + int64(i)
-		if body[n+j/8]&(1<<uint(j%8)) != 0 {
-			p.Mask[i/8] |= 1 << uint(i%8)
+	p := newQuickPage(start, m.Seen, end-start)
+	// A tail can straddle the short final record and its predecessor.
+	for {
+		n := min(int64(quickOutputPage), m.Seen-at)
+		raw := make([]byte, n+(n+7)/8+int64(a.Overhead()))
+		pos := quickArchiveHeader + block*(quickOutputPage*9/8+int64(a.Overhead()))
+		if _, err = f.ReadAt(raw, pos); err != nil {
+			return quickPage{}, errQuickOutput
 		}
+		body, err := a.Open(nil, nil, raw, m.pageAAD("archive", at, m.Seen))
+		if err != nil {
+			return quickPage{}, errQuickOutput
+		}
+		p.copyBlock(at, body[:n], body[n:])
+		if at+n >= end {
+			return p, nil
+		}
+		at += n
+		block++
 	}
-	return p, nil
 }
 
 // Called with the store lock. Eviction never deletes identity, terminal state,

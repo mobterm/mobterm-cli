@@ -136,7 +136,9 @@ func submitRuntimeQuickJob(ctx context.Context, s Store, api API, q quickStart) 
 		return struct {
 			quickJobReply
 			PageLimits bool `json:"page_limits"`
-		}{reply, true}, nil
+			PageTail   bool `json:"page_tail"`
+			PageStream bool `json:"page_stream,omitempty"`
+		}{reply, true, true, quickStreams(ctx) != nil}, nil
 	}
 	return reply, err
 }

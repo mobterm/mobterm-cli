@@ -170,7 +170,7 @@ func runtimeWatchHash(data any) string {
 	return nativeDigest(b)
 }
 
-func (w runtimeWatch) jobDigest(ctx context.Context, s Store) (string, bool) {
+func (w runtimeWatch) jobDigest(ctx context.Context, s Store, key string, connected runtimeRecord) (string, bool) {
 	row, err := getQuickJob(s, w.job)
 	if err != nil || row.KeyDigest != w.jobKeyDigest || !row.permitsRuntimePair(w.pair) {
 		return "", true
@@ -178,12 +178,17 @@ func (w runtimeWatch) jobDigest(ctx context.Context, s Store) (string, bool) {
 	if row.State != "running" || goneQuickProcess(row.Worker, row.WorkerBirth) {
 		return "finished", true
 	}
-	if w.jobStateOnly {
+	streams := quickStreams(ctx)
+	if w.jobStateOnly || w.streamRequest != "" && !streams.allowed(w, false) {
 		return w.digest, false
 	}
 	live, ok := readQuickProgress(ctx, row)
 	if !ok {
 		return "", false
 	}
-	return "running:" + live.Nonce, false
+	current := "running:" + live.Nonce
+	if w.streamRequest != "" && current != w.digest {
+		streams.push(ctx, s, key, connected, w, live)
+	}
+	return current, false
 }

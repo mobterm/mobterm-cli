@@ -229,7 +229,7 @@ func waitRuntimeReconnect(ctx context.Context, delay time.Duration, addrs func()
 	}
 }
 
-// A connector carries all four protocols on one authenticated stream.
+// A connector requires all four base protocols on one authenticated stream.
 // Check the complete response before announcing presence or starting workers.
 var runtimeRelayProtocols = http.Header{
 	"X-Mobterm-Events":           {"2"},
@@ -254,6 +254,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
 	headers := runtimeRelayProtocols.Clone()
+	headers.Set(quickStreamHeader, "1")
 	headers.Set("Authorization", "Bearer "+r.Connector)
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
@@ -294,6 +295,11 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	c.SetReadLimit(runtimeQuickWireLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if slices.Equal(resp.Header.Values(quickStreamHeader), []string{"1"}) {
+		stream = context.WithValue(stream, quickStreamContextKey{}, &runtimeQuickStreams{
+			write: func(ctx context.Context, raw []byte) error { return c.Write(ctx, websocket.MessageText, raw) },
+		})
+	}
 	var workers sync.WaitGroup
 	slots := make(chan int, len(health.deadlines))
 	for i := range health.deadlines {

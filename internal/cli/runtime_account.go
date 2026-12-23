@@ -26,19 +26,33 @@ func parseRuntimeAccountRequest(q *runtimeBusinessRequest, raw json.RawMessage, 
 		var job runtimeJobLookup
 		if q.Operation == "page" {
 			var page struct {
-				Identity  json.RawMessage `json:"identity"`
-				ResultKey string          `json:"result_key"`
-				Offset    *int64          `json:"offset"`
-				MaxBytes  *int            `json:"max_bytes"`
+				Identity     json.RawMessage `json:"identity"`
+				ResultKey    string          `json:"result_key"`
+				Offset       *int64          `json:"offset"`
+				MaxBytes     json.RawMessage `json:"max_bytes"`
+				Tail         *bool           `json:"tail"`
+				StreamFrames json.RawMessage `json:"stream_frames"`
 			}
-			// Omission keeps the original page size. Explicit null clears the pointer.
-			page.MaxBytes = new(quickOutputPage)
+			page.Tail = new(bool)
 			if decodeQuickResultObject(raw, &page) != nil || decodeQuickResultObject(page.Identity, &job.Identity) != nil ||
-				page.Offset == nil || *page.Offset < 0 || *page.Offset > 1<<53-1 ||
-				page.MaxBytes == nil || *page.MaxBytes < 0 || *page.MaxBytes > quickOutputPage {
+				page.Offset == nil || *page.Offset < 0 || *page.Offset > 1<<53-1 || page.Tail == nil {
 				return invalid
 			}
-			q.jobOffset, q.jobMaxBytes, job.ResultKey = *page.Offset, *page.MaxBytes, page.ResultKey
+			limit := new(quickOutputPage)
+			if page.MaxBytes != nil && (json.Unmarshal(page.MaxBytes, &limit) != nil || limit == nil || *limit < 0 || *limit > quickOutputPage) {
+				return invalid
+			}
+			if *page.Tail && (page.MaxBytes == nil || *limit == 0) {
+				return invalid
+			}
+			q.jobPage = quickPageRequest{offset: *page.Offset, maxBytes: *limit, tail: *page.Tail}
+			if page.StreamFrames != nil {
+				if !*page.Tail || json.Unmarshal(page.StreamFrames, &q.jobPage.streamFrames) != nil ||
+					q.jobPage.streamFrames < 1 || q.jobPage.streamFrames > quickStreamMaxFrames {
+					return invalid
+				}
+			}
+			job.ResultKey = page.ResultKey
 		} else if decodeQuickResultObject(raw, &job) != nil {
 			return invalid
 		}
@@ -123,7 +137,7 @@ func renewQuickLease(ctx context.Context, s Store, r quickJobRecord) error {
 	return nil
 }
 
-func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLookup, offset int64, maxBytes int) (any, error) {
+func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLookup, request quickPageRequest) (any, error) {
 	r, err := getQuickJob(s, job.Identity)
 	key, keyErr := decode64(job.ResultKey, 32)
 	if err != nil || keyErr != nil || r.SubmitProtocol != 3 || r.RuntimePairID != p.PairID || !r.permitsRuntimePair(p.PairID) ||
@@ -142,12 +156,12 @@ func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLooku
 	case r.State == "running":
 		// Sample before the page so later bytes still trigger a change.
 		g, _ := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-		if _, watch := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink); watch && g != nil && maxBytes > 0 {
+		if _, watch := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink); watch && g != nil && request.maxBytes > 0 {
 			if live, ok := readQuickProgress(ctx, r); ok {
 				g.watchDigest = "running:" + live.Nonce
 			}
 		}
-		page, err = readQuickLivePage(ctx, r, key, offset)
+		page, err = readQuickLiveOutput(ctx, r, key, request)
 		if err == nil {
 			err = renewQuickLease(ctx, s, r)
 		}
@@ -158,7 +172,7 @@ func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLooku
 	case r.OccurredAt <= time.Now().Add(-quickResultLifetime).Unix():
 		err = errors.New("job_expired")
 	default:
-		page, err = readQuickArchive(s, r, key, offset)
+		page, err = readQuickArchive(s, r, key, request)
 	}
 	if e := checkFreshRuntimeBusinessGrant(ctx, s); e != nil {
 		return nil, e
@@ -168,20 +182,8 @@ func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLooku
 		reply["error"] = safeCode(err.Error())
 		return reply, nil
 	}
-	// Apply the caller's budget to the authenticated page. Keep the same
-	// worker socket and archive format across daemon upgrades.
-	if maxBytes == 0 {
-		page.Offset = page.Seen
-	}
-	if len(page.Output) > maxBytes {
-		page.Output = page.Output[:maxBytes]
-		page.Mask = page.Mask[:(maxBytes+7)/8]
-		if bits := maxBytes % 8; bits != 0 {
-			page.Mask[len(page.Mask)-1] &= (1 << bits) - 1
-		}
-	}
 	reply["receipt"] = r.quickJobReply
 	reply["offset"], reply["bytes_seen"] = page.Offset, page.Seen
-	reply["output"], reply["stderr_mask"], reply["truncated"] = page.Output, page.Mask, page.Offset > offset
+	reply["output"], reply["stderr_mask"], reply["truncated"] = page.Output, page.Mask, page.Offset > request.offset
 	return reply, nil
 }

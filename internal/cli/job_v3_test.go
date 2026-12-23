@@ -158,7 +158,7 @@ func TestQuickOutputArchive(t *testing.T) {
 	}
 	r := quickJobRecord{quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, OccurredAt: now}}
 	for _, off := range []int64{0, 7, 29, quickOutputPage + 15, h.seen - 23, h.seen - 17, h.seen} {
-		out, err := readQuickArchive(s, r, key, off)
+		out, err := readQuickArchive(s, r, key, quickPageRequest{offset: off, maxBytes: quickOutputPage})
 		if err != nil {
 			t.Fatal(off, err)
 		}
@@ -176,8 +176,51 @@ func TestQuickOutputArchive(t *testing.T) {
 	if err := atomicWrite(filepath.Join(s.Dir, q.archiveName()), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = readQuickArchive(s, r, key, h.seen); err == nil {
+	if _, err = readQuickArchive(s, r, key, quickPageRequest{offset: h.seen, maxBytes: quickOutputPage}); err == nil {
 		t.Fatal("unauthenticated terminal page")
+	}
+}
+
+func TestQuickArchiveTail(t *testing.T) {
+	s, p := quickTestPair(t)
+	q := quickV3(p, 382, "true", "foreground", "")
+	key, _ := decode64(q.ResultKey, 32)
+	now := time.Now().Unix()
+	r := quickJobRecord{quickJobReply: quickJobReply{quickResultIdentity: q.quickResultIdentity, OccurredAt: now}}
+	h := new(quickHistory)
+	for i := range quickOutputPage*2 + 29 {
+		h.append([]byte{byte(i % 251)}, i%5 == 1 || i%7 == 0)
+	}
+	raw, err := h.archive(q.quickResultIdentity, now, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Dir, q.archiveName())
+	if err := atomicWrite(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int{1, 29, 30, 42, 8191, 65536} {
+		for _, offset := range []int64{0, h.seen - 34, h.seen - 1, h.seen} {
+			req := quickPageRequest{offset: offset, maxBytes: limit, tail: true}
+			got, err := readQuickArchive(s, r, key, req)
+			want, _ := h.page(max(offset, h.seen-int64(limit)))
+			if err != nil || got.Seen != want.Seen || got.Offset != want.Offset ||
+				!bytes.Equal(got.Output, want.Output) || !bytes.Equal(got.Mask, want.Mask) {
+				t.Fatal("tail data or mask mismatch", offset, limit, err)
+			}
+		}
+	}
+	// Both records are required for a 30-byte suffix. Never return a partial
+	// result if either authentication fails.
+	for _, pos := range []int{quickArchiveHeader + quickOutputPage*9/8 + 128, len(raw) - 1} {
+		raw[pos] ^= 1
+		if err := atomicWrite(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readQuickArchive(s, r, key, quickPageRequest{maxBytes: 30, tail: true}); err == nil {
+			t.Fatal("unauthenticated archive tail", pos)
+		}
+		raw[pos] ^= 1
 	}
 }
 
@@ -192,12 +235,12 @@ func TestRuntimeQuickPageBudget(t *testing.T) {
 		err := parseRuntimeAccountRequest(&q, raw, e, p)
 		return q, err
 	}
-	if q, err := parse("page"); err != nil || q.jobMaxBytes != quickOutputPage {
+	if q, err := parse("page"); err != nil || q.jobPage.maxBytes != quickOutputPage || q.jobPage.tail {
 		t.Fatal("changed default page size")
 	}
 	for _, limit := range []int{0, 1, 57, 65536} {
 		frame["max_bytes"] = limit
-		if q, err := parse("page"); err != nil || q.jobMaxBytes != limit || q.jobOffset != 11 {
+		if q, err := parse("page"); err != nil || q.jobPage.maxBytes != limit || q.jobPage.offset != 11 {
 			t.Fatal("invalid page budget", limit, err)
 		}
 	}
@@ -207,6 +250,50 @@ func TestRuntimeQuickPageBudget(t *testing.T) {
 			t.Fatal("accepted invalid page budget", limit)
 		}
 	}
+	frame["tail"] = true
+	delete(frame, "max_bytes")
+	if _, err := parse("page"); err == nil {
+		t.Fatal("accepted tail without a budget")
+	}
+	for _, limit := range []int{1, 65536} {
+		frame["max_bytes"] = limit
+		if q, err := parse("page"); err != nil || !q.jobPage.tail || q.jobPage.maxBytes != limit || q.jobPage.offset != 11 {
+			t.Fatal("invalid tail budget", limit, err)
+		}
+	}
+	for _, limit := range []any{0, nil, -1, 65537, "1"} {
+		frame["max_bytes"] = limit
+		if _, err := parse("page"); err == nil {
+			t.Fatal("accepted invalid tail budget", limit)
+		}
+	}
+	frame["max_bytes"] = 10
+	for _, frames := range []int{1, 8} {
+		frame["stream_frames"] = frames
+		if q, err := parse("page"); err != nil || q.jobPage.streamFrames != frames {
+			t.Fatal("invalid stream frame budget", frames, err)
+		}
+	}
+	for _, frames := range []any{0, -1, 9, nil, 1.5, true, "1"} {
+		frame["stream_frames"] = frames
+		if _, err := parse("page"); err == nil {
+			t.Fatal("accepted invalid stream frame budget", frames)
+		}
+	}
+	frame["stream_frames"] = 1
+	delete(frame, "tail")
+	if _, err := parse("page"); err == nil {
+		t.Fatal("accepted stream on sequential page")
+	}
+	delete(frame, "stream_frames")
+	frame["max_bytes"] = 10
+	for _, tail := range []any{nil, 1, "true"} {
+		frame["tail"] = tail
+		if _, err := parse("page"); err == nil {
+			t.Fatal("accepted invalid tail flag", tail)
+		}
+	}
+	delete(frame, "tail")
 	delete(frame, "offset")
 	frame["max_bytes"] = 0
 	for _, operation := range []string{"status", "cancel", "read"} {
@@ -225,7 +312,8 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 	q := quickV3(p, 933, `printf x >> count
  printf '%s' "$EXAMPLE_NAME"
  while [ ! -f finish ]; do sleep 0.05; done
- printf '%070000d' 42 >&2`, "foreground", dir)
+ printf '%070000d' 42 >&2
+ while [ ! -f done ]; do sleep 0.05; done`, "foreground", dir)
 	q.TimeoutSeconds = 30
 	q.RequestDigest = q.digest()
 	send := func(q quickStart) runtimeBusinessReply { return call(q.capability(), "send", quickRelayFrame(t, q)) }
@@ -244,8 +332,9 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 		var ack struct {
 			quickJobReply
 			PageLimits bool `json:"page_limits"`
+			PageTail   bool `json:"page_tail"`
 		}
-		if !reply.OK || json.Unmarshal(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity || !ack.PageLimits {
+		if !reply.OK || decodeQuickResultObject(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity || !ack.PageLimits || !ack.PageTail {
 			t.Fatal("submit", reply.Error, ack.State, ack.Error)
 		}
 	}
@@ -266,6 +355,16 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 		Truncated bool          `json:"truncated"`
 	}
 	in := make(chan runtimeWatch, 1)
+	readTail := func(offset int64, limit int) result {
+		t.Helper()
+		frame := map[string]any{"identity": q.quickResultIdentity, "result_key": q.ResultKey, "offset": offset, "max_bytes": limit, "tail": true}
+		reply := call(runtimeJobCapability, "page", frame)
+		var got result
+		if !reply.OK || json.Unmarshal(reply.Result, &got) != nil {
+			t.Fatal("tail", reply.Error)
+		}
+		return got
+	}
 	read := func(offset int64, limit ...int) result {
 		t.Helper()
 		frame := map[string]any{"identity": q.quickResultIdentity, "result_key": q.ResultKey, "offset": offset}
@@ -319,7 +418,26 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 	if got := read(live.Seen+1, 0); got.Error != "invalid_offset" {
 		t.Fatal("invalid metadata cursor", got.Error)
 	}
+	if got := readTail(8, 11); got.Offset != 8 || got.Truncated || string(got.Output) != "alue" || got.Seen != 12 {
+		t.Fatal("tail returned data before the cursor", got.Error)
+	}
+	if got := readTail(13, 1); got.Error != "invalid_offset" {
+		t.Fatal("invalid live tail cursor", got.Error)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "finish"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// More than one worker page has arrived since the last observation.
+	latest := readTail(12, 11)
+	for until := time.Now().Add(3 * time.Second); latest.Seen < 70012 && time.Now().Before(until); {
+		time.Sleep(50 * time.Millisecond)
+		latest = readTail(12, 11)
+	}
+	if latest.Receipt.State != "running" || latest.Offset != 70001 || latest.Seen != 70012 || !latest.Truncated ||
+		string(latest.Output) != "00000000042" || !bytes.Equal(latest.Mask, []byte{255, 7}) {
+		t.Fatal("wrong live tail after local seek", latest.Error, latest.Seen, latest.Offset)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "done"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	final := waitQuickJob(t, fx.s, q)
@@ -338,6 +456,17 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 	}
 	if got := read(70012, 0); got.Offset != 70012 || got.Truncated || got.Error != "" {
 		t.Fatal("incorrect metadata truncation at end")
+	}
+	if got := readTail(0, 65536); got.Offset != 4476 || got.Seen != 70012 || !got.Truncated || got.Receipt.State != "succeeded" ||
+		len(got.Output) != 65536 || !bytes.HasSuffix(got.Output, []byte("42")) || !bytes.Equal(got.Mask, bytes.Repeat([]byte{255}, 8192)) {
+		t.Fatal("wrong archived tail crossing a record boundary", got.Error)
+	}
+	if got := readTail(70012, 11); got.Offset != 70012 || got.Seen != 70012 || got.Truncated ||
+		len(got.Output) != 0 || got.Output == nil || len(got.Mask) != 0 || got.Mask == nil {
+		t.Fatal("invalid empty tail")
+	}
+	if got := readTail(70013, 1); got.Error != "invalid_offset" {
+		t.Fatal("invalid archive tail cursor", got.Error)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "count")); string(b) != "x" {
 		t.Fatal("wrong execution count")

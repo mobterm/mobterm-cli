@@ -165,7 +165,10 @@ The worker also captures an [encrypted paged archive](quick-command-result-v1.md
 A foreground job gets a 60-second tracking lease. Read a page about every
 20 seconds even when there is no output. When the accepted submission
 advertises `page_limits: true`, a page with `max_bytes: 0` renews the
-lease without transferring command output. The worker requests a stop if the
+lease without transferring command output. With `page_tail: true` also
+advertised, request a [bounded tail](quick-command-result-v1.md#reading-the-latest-output)
+to see the latest output without downloading intervening pages.
+The worker requests a stop if the
 lease expires. A late read cannot revive it. The original timeout remains
 an upper bound, and only the final wait status confirms termination.
 Background jobs continue independently of page reads or client connectivity.

@@ -106,8 +106,7 @@ type runtimeBusinessRequest struct {
 	session        *agentSessionIPC
 	access         *accessFrame
 	jobLookup      *runtimeJobLookup
-	jobOffset      int64
-	jobMaxBytes    int
+	jobPage        quickPageRequest
 	jobSubmit      *quickStart
 	source         *runtimeSourceFrame
 	event          *runtimeEventFrame

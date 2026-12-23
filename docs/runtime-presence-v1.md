@@ -54,7 +54,7 @@ Transient failures of the read itself defer another check for at least
 
 ## Connector heartbeat
 
-The host sends all four headers when upgrading
+The host sends all four required headers when upgrading
 `GET /runtime/v1/connect/{runtime_id}`.
 
 | Header | Required value |
@@ -63,6 +63,11 @@ The host sends all four headers when upgrading
 | `X-Mobterm-Runtime-Watch` | `1` |
 | `X-Mobterm-Runtime-Snapshot` | `1` |
 | `X-Mobterm-Heartbeat` | `1` |
+
+The host also offers `X-Mobterm-Quick-Stream: 1`. An exact, single echo
+enables [QuickCommand sample delivery](#quickcommand-samples) for this
+connection. A missing or ambiguous echo leaves ordinary pages, job hints
+and all four required protocols available.
 
 An unsupported request receives HTTP 400 `unsupported_version`. The CLI
 requires a 101 response echoing each value exactly once before starting
@@ -163,6 +168,33 @@ as directory changes. Agent checks do not launch version probes.
 Hints can be coalesced, delayed or lost. Disconnecting discards watches.
 While a view needs updates, renew with a fresh read before expiry and
 read again after reconnecting.
+
+## QuickCommand samples
+
+A [tail page subscription](quick-command-result-v1.md#subscribing-to-running-samples)
+can request up to eight encrypted samples over a negotiated connector.
+Only a successful running page starts delivery. The daemon sends one text
+frame of at most 12,288 bytes per changed sample with exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `v`, `type` | `1`, `quick_stream` |
+| `pair_id`, `grant_generation` | Original Pair and its current grant generation |
+| `request_id` | Outer request UUID of the page that authorized delivery |
+| `nonce`, `ciphertext`, `occurred_at` | Original worker [running sample](quick-command-result-v1.md#running-output-samples) fields, using standard padded Base64 and Unix seconds |
+
+The daemon verifies the Pair, worker and job binding, checks local
+authority before sampling and again before sending, and forwards the
+worker ciphertext unchanged. The relay checks current cloud authority.
+The device identifies the job through its outstanding page request.
+There is no job ID, output text or result key on the outer frame.
+
+Each active job watch samples about every two seconds. A changed running
+sample replaces the corresponding `changed` hint. Once the requested
+count or 20 seconds elapse, only the end of the running state produces
+a hint until the next read. An ordinary page or status read replaces
+the subscription. Disconnecting discards it. Sample delivery never renews
+the foreground lease or proves completion.
 
 ## Pair retirement
 
