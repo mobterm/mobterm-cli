@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"syscall"
@@ -24,6 +25,10 @@ type runtimeLiveBusiness struct {
 	Capabilities      []string `json:"capabilities"`
 	ConfirmEnrollment bool     `json:"confirm_enrollment"`
 }
+
+// Older clients strictly decode the greeting but already ignore unrecognized
+// capability names. This IPC-only feature is never a grant or a relay route.
+const runtimeIPCPairRetirement = "pair.retirement/v1"
 
 func installedRuntimeBusiness() *runtimeLiveBusiness {
 	return &runtimeLiveBusiness{Protocol: 1, Capabilities: runtimeBusinessCapabilities, ConfirmEnrollment: true}
@@ -353,7 +358,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	live := runtimeLive{ID: r.ID, Epoch: epoch, PID: os.Getpid(), Birth: birth, Version: version}
 	wake := make(chan struct{}, 1)
 	pairWake := make(chan struct{}, 1)
-	connected := runtimeRelayHealth{deliveryWake: wake, pairWake: pairWake, snapshotWake: make(chan struct{}, 1)}
+	retireWake := make(chan struct{}, 1)
+	connected := runtimeRelayHealth{deliveryWake: wake, pairWake: pairWake, retireWake: retireWake, snapshotWake: make(chan struct{}, 1)}
 	// A running version describes this file only. An installer must restore a
 	// fresh process before that process can describe a replacement image.
 	ctx = context.WithValue(ctx, runtimeStartedImageKey{}, imageFileID(r.Executable))
@@ -383,6 +389,12 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	go func() {
 		defer close(pairDone)
 		runRuntimePairRecovery(runCtx, s, r, pairWake, reconcilePendingPairs)
+	}()
+	retireDone := make(chan struct{})
+	go func() {
+		defer close(retireDone)
+		var sweep runtimePairRetirement
+		runRuntimePairRecovery(runCtx, s, r, retireWake, sweep.reconcile)
 	}()
 	agentDone := make(chan struct{})
 	go func() {
@@ -440,7 +452,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			}
 			live.RelayReason, live.RelayConnected = reason, reason == "connected"
 			live.WorkHealth = connected.WorkHealth()
-			replyRuntimeStatus(peer, live, &sessions)
+			replyRuntimeStatus(peer, live, &sessions, retireDone)
 		}
 		if closeNetwork != nil && (!wanted || replace) {
 			closeNetwork()
@@ -475,7 +487,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		// A relay request may still be registering its native worker.
 		// Stop producers before waiting on the session WaitGroup.
 		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) ||
-			!waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || !waitForDrain(pairDone) {
+			!waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || !waitForDrain(pairDone) || !waitForDrain(retireDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 		if service != "" && result == nil && ctx.Err() != nil {
@@ -526,7 +538,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	}
 }
 
-func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSessionService) {
+func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSessionService, retireDone <-chan struct{}) {
 	pid, uid, err := codexSocketPeer(c)
 	if err != nil || uid != os.Geteuid() {
 		c.Close()
@@ -539,6 +551,11 @@ func replyRuntimeStatus(c *net.UnixConn, status runtimeLive, sessions *agentSess
 		switch greeting[0] {
 		case 1:
 			status.Business = installedRuntimeBusiness()
+			select {
+			case <-retireDone:
+			default:
+				status.Business.Capabilities = append(slices.Clone(status.Business.Capabilities), runtimeIPCPairRetirement)
+			}
 			_ = json.NewEncoder(c).Encode(status)
 		case agentSessionGreeting, conversationGreeting, workspaceGreeting:
 			sessions.accept(c, pid, greeting[0])

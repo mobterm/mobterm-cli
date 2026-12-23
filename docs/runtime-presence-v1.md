@@ -166,6 +166,35 @@ read again after reconnecting.
 
 ## Pair retirement
 
+The local `daemon status` receipt can include `pair_retirement:true` while
+the authenticated daemon runs automatic cleanup. It is available with
+`--origin` and `--stdin-frame`. The CLI learns this from the live IPC
+greeting, independently of its installed version. A stopped, unverified
+or older daemon omits the field. The IPC marker `pair.retirement/v1`
+stays out of business capabilities and grants. This field describes
+support only. It cannot confirm that a particular Pair has been removed.
+
+At startup and every 15 minutes, the daemon checks active and
+`review_required` Pairs of its own installation and origin. A successful
+relay connection, an HTTP 401 or 403 refusal, or an unexpected disconnect
+(including a WebSocket 1008 close) can bring the check forward. One device
+can leave while others keep the same socket open. Checks continue even
+without a relay grant. Explicitly stopping the daemon stops its checks.
+
+Each check uses the original sender credential over HTTPS for
+`GET /v1/pairs/{pair_id}`. Only a successful response with the exact
+Pair and installation IDs and status `revoked` or `expired` authorizes
+retirement. Connection state, authentication failures and a missing
+record give no such authority. The host rechecks the running installation,
+epoch and exact local Pair under the store lock before committing.
+
+The daemon checks at most eight Pairs serially per 30-second pass, with
+six seconds per request. Wakeups coalesce during a 30-second cooldown.
+Further batches resume after the last checked Pair. Transient failures
+back off from 30 seconds to 15 minutes, honoring a longer `Retry-After`.
+[Pending attempts](protocol-v1.md#ssh-diagnostics-and-recovery) have an
+independent budget.
+
 [Local Pair retirement](protocol-v1.md#ssh-diagnostics-and-recovery)
 clears the Pair's key digest, confirmation and business capabilities.
 The host keeps a disabled grant at the next generation and advances the

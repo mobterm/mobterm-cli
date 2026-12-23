@@ -71,7 +71,7 @@ func reconcilePairs(ctx context.Context, s Store, a API, id string) (map[string]
 	results := []map[string]any{}
 	var last error
 	if _, present := pairs[id]; id == "" || !present {
-		last = s.reconcileRetiredGrants(ctx, id)
+		last = s.reconcileRetiredGrants(ctx, id, "")
 	}
 	for pid, p := range pairs {
 		if id != "" && id != pid {
@@ -229,7 +229,7 @@ func (s Store) recordRetirementLocked(id, reason, apiURL, installationID string)
 
 // Older versions could finish removing credentials while leaving a live
 // Runtime grant. Only a scoped retirement marker can authorize that repair.
-func (s Store) reconcileRetiredGrants(ctx context.Context, id string) error {
+func (s Store) reconcileRetiredGrants(ctx context.Context, id, origin string) error {
 	dir := filepath.Join(s.Dir, "runtime-v1")
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -259,9 +259,10 @@ func (s Store) reconcileRetiredGrants(ctx context.Context, id string) error {
 		present[digest(pid)] = true
 	}
 	targets := map[string]map[string]bool{}
-	installRef, filter := digest(installation), digest(id)
+	installRef, filter, originRef := digest(installation), digest(id), digest(origin)
 	for _, h := range history {
-		if id != "" && h.PairRef != filter || present[h.PairRef] || h.InstallationRef != installRef ||
+		if id != "" && h.PairRef != filter || origin != "" && h.OriginRef != originRef ||
+			present[h.PairRef] || h.InstallationRef != installRef ||
 			!bodyHashPattern.MatchString(h.OriginRef) || !h.confirmed() {
 			continue
 		}
@@ -272,6 +273,12 @@ func (s Store) reconcileRetiredGrants(ctx context.Context, id string) error {
 	}
 	if len(targets) == 0 {
 		return nil
+	}
+	if origin != "" {
+		if !pairRecoveryCurrent(ctx) {
+			return errors.New("pair_operation_superseded")
+		}
+		return s.retireRuntimeGrantsLocked(originRef, installation, targets[originRef])
 	}
 	// Only open existing, matching records. Installation history can span
 	// thousands of old origins while the current store has very few scopes.

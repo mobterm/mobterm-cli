@@ -82,6 +82,19 @@ func TestAgentSessionRuntime(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	// Separate each daemon's automatic Pair read from the session's own
+	// authorization check, so replay still has to issue zero new requests.
+	waitStartupRead := func(want int32) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		for checks.Load() < want && sleepRuntime(ctx, 10*time.Millisecond) {
+		}
+		if checks.Load() != want {
+			t.Fatal("unexpected startup Pair checks", checks.Load())
+		}
+	}
+	waitStartupRead(1)
 	status := agentSessionRequest{agentSessionID: start.agentSessionID}
 	if r := call("status", status); r.State != "unknown" || r.Error != "operation_not_found" {
 		t.Fatal(r)
@@ -101,7 +114,7 @@ func TestAgentSessionRuntime(t *testing.T) {
 	if err := approvalTarget(t.Context(), s, *r.Locator); err != nil {
 		t.Fatal(err)
 	}
-	if again := call("start", start); again.State != "running" || again.Locator == nil || *again.Locator != *r.Locator || checks.Load() != 1 {
+	if again := call("start", start); again.State != "running" || again.Locator == nil || *again.Locator != *r.Locator || checks.Load() != 2 {
 		t.Fatal("replayed start", again)
 	}
 	mismatch := start
@@ -122,6 +135,7 @@ func TestAgentSessionRuntime(t *testing.T) {
 	if _, err := manageRuntime(t.Context(), s, "restart", rt, true); err != nil {
 		t.Fatal(err)
 	}
+	waitStartupRead(3)
 	if r := call("status", status); r.State != "running" {
 		t.Fatal("lost receipt on restart", r)
 	}

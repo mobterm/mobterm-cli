@@ -67,6 +67,14 @@ Use `pairs reconcile --json --pair ID` to retry an unresolved check.
 `pairs abandon --json --pair ID` discards a pending attempt locally.
 Use the App to cancel the pairing on the service as well.
 
+A running daemon that reports `pair_retirement:true` in
+`mobterm-cli daemon status --origin ORIGIN --json` also checks active and
+review-required Pairs over HTTPS. After confirmed cancellation, it removes
+the original credentials and withdraws the matching Runtime grant.
+The [automatic checks](runtime-presence-v1.md#pair-retirement) run without
+an SSH session. An older daemon, a stopped daemon or an unverified process
+omits the field even when the installed CLI supports this feature.
+
 If a pending attempt receives
 HTTP 401 `unauthorized`, the CLI checks whether another locally active Pair
 has a matching active response for the same installation and API origin.

@@ -262,21 +262,25 @@ After a lost pairing response, reconcile the original credentials with
 `mobterm-cli pairs reconcile --pair PAIR_ID --json`. An unknown authentication
 result retains the record for review. If you intend to discard a named pending
 attempt, use `mobterm-cli pairs abandon --pair PENDING_PAIR_ID --json`.
-This discards its local secrets. Revoke an active Pair in the App. After
-confirmed cloud cancellation, reconnect over trusted SSH so the App can
-finish cleanup on the original installation. This also withdraws that Pair's
-Runtime grant. Withdrawing relay access alone leaves a Pair eligible
-for notifications.
-After a reinstall you can pair the newly verified server separately. The old
-cleanup still belongs to the original installation.
+This discards its local secrets.
+
+Revoke an active Pair in the App. After cloud cancellation, a running
+[daemon with automatic cleanup](runtime-presence-v1.md#pair-retirement)
+checks the original Pair over HTTPS, then removes its credentials and
+Runtime grant. You can close the SSH session. If the host is offline, it
+can finish after reconnecting. If you stopped the daemon, it respects that
+choice and resumes checks the next time you start it. For older daemons,
+the App can finish over trusted SSH on the original installation.
+Withdrawing relay access alone leaves a Pair eligible for notifications.
+After a reinstall you can pair the newly verified server separately.
 
 If a Runtime grant remains after Pair removal, run
 `mobterm-cli pairs reconcile --json` on the original host
 as the original user with the same configuration. It can clear a leftover
 grant when the saved retirement record identifies that Pair, API origin and
 installation. If the [purge preview](install.md#uninstall) still requires
-revocation, verify the original pairing and try its cleanup action in the
-App. Keep the private records intact. See
+revocation, verify the original pairing and its cancellation in the App.
+Keep the private records intact. See
 [Pair recovery and capacity limits](protocol-v1.md#ssh-diagnostics-and-recovery).
 
 | When | Command |

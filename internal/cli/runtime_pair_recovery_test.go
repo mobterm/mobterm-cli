@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,8 +16,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// An unanswered HTTPS check must not delay daemon startup or IPC. The only
-// Pair is pending, so there is no relay or new setup command to rescue it.
+// An unanswered pending check must not delay daemon startup, IPC or
+// retirement. There is no relay or new setup command to rescue either Pair.
 func TestRuntimePairRecoveryWithoutRelay(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("runtime requires an unprivileged account")
@@ -27,8 +29,14 @@ func TestRuntimePairRecoveryWithoutRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := testPair(id, "")
+	retired := testPair(id, "")
+	retired.PairID, retired.SendToken = randomID(), randomID()
 	seen, resume := make(chan struct{}, 1), make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == "GET" && req.URL.Path == "/v1/pairs/"+retired.PairID && req.Header.Get("Authorization") == "Bearer "+retired.SendToken {
+			printJSON(w, recoveryState(retired, "revoked"))
+			return
+		}
 		if req.Method != "GET" || req.URL.Path != "/v1/pairs/"+want.PairID || req.Header.Get("Authorization") != "Bearer "+want.SendToken {
 			t.Error("unexpected request")
 			w.WriteHeader(400)
@@ -55,6 +63,11 @@ func TestRuntimePairRecoveryWithoutRelay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	p := testPair(id, server.URL+"/")
+	old := retired
+	old.APIURL = server.URL
+	if err = s.savePair(ctx, old); err != nil {
+		t.Fatal(err)
+	}
 	p.Status, p.PendingSince = "pending", time.Now().Add(-20*time.Minute).Unix()
 	if err = s.savePair(ctx, p); err != nil {
 		t.Fatal(err)
@@ -75,11 +88,22 @@ func TestRuntimePairRecoveryWithoutRelay(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no pending Pair query on startup")
 	}
-	status, err := manageRuntime(ctx, s, "status", q, true)
-	close(resume)
-	if err != nil || status.State != "running" || status.RelayConnected || status.Health != "ready" {
+	raw, err := runtimeCommand(ctx, s, []string{"status", "--origin", server.URL, "--json"}, nil)
+	status, ok := raw.(runtimeStatus)
+	if err != nil || !ok || status.State != "running" || status.RelayConnected || status.Health != "ready" {
 		t.Fatal("Pair lookup blocked the daemon", err)
 	}
+	var fields map[string]any
+	doc, err := json.Marshal(status)
+	if err != nil || json.Unmarshal(doc, &fields) != nil || fields["pair_retirement"] != true || slices.Contains(status.RuntimeCapabilities, runtimeIPCPairRetirement) {
+		t.Fatal("authenticated daemon must advertise autonomous cleanup separately from grants")
+	}
+	for recoveryPair(t, s, old) != (Pair{}) {
+		if !sleepRuntime(ctx, 20*time.Millisecond) {
+			t.Fatal("unanswered pending lookup blocked active retirement")
+		}
+	}
+	close(resume)
 	for {
 		pairs, err := s.pairs()
 		if err == nil && pairs[p.PairID] == testPair(id, p.APIURL) {
@@ -103,7 +127,7 @@ func TestRuntimePairRecoverySchedule(t *testing.T) {
 		wake := make(chan struct{}, 1)
 		attempts := make(chan context.Context, 4)
 		calls := 0
-		go runRuntimePairRecovery(ctx, s, r, wake, func(pass context.Context, store Store, api API, origin string) {
+		go runRuntimePairRecovery(ctx, s, r, wake, func(pass context.Context, store Store, api API, origin string) time.Duration {
 			if store != s || origin != q.APIURL || api.Client == nil || !pairRecoveryCurrent(pass) {
 				t.Error("incorrect recovery scope")
 			}
@@ -112,6 +136,7 @@ func TestRuntimePairRecoverySchedule(t *testing.T) {
 			if calls != 2 {
 				<-pass.Done()
 			}
+			return runtimePairInterval
 		})
 		synctest.Wait()
 		if len(attempts) != 1 {
@@ -186,7 +211,8 @@ func TestRuntimePairRecoveryFences(t *testing.T) {
 
 func TestRuntimePairRecoveryRelayWake(t *testing.T) {
 	wake := make(chan struct{}, 1)
-	health := &runtimeRelayHealth{pairWake: wake}
+	retire := make(chan struct{}, 1)
+	health := &runtimeRelayHealth{pairWake: wake, retireWake: retire}
 	for _, accepted := range []bool{false, true, true} {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if accepted {
@@ -204,7 +230,7 @@ func TestRuntimePairRecoveryRelayWake(t *testing.T) {
 		runtimePresenceConnectionWithAPI(ctx, Store{}, "", r, server.Client(), nil, health, API{server.Client()})
 		cancel()
 		server.Close()
-		if (len(wake) == 1) != accepted {
+		if (len(wake) == 1) != accepted || (len(retire) == 1) != accepted {
 			t.Fatal("wake requires a negotiated relay and must coalesce")
 		}
 	}

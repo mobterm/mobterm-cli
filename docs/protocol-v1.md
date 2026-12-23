@@ -479,8 +479,9 @@ After sender authentication, a device-revoked
 pair GET returns its original `pair_id`, `installation_id` and `status:"revoked"`,
 or HTTP 410 `pair_revoked`; claim/send/event-state routes also preserve the existing
 Pair terminal contract, never `device_revoked`. Device-scoped cancellation remains management
-authenticated and idempotent. Hosts retire local credentials
-on their next reconcile/setup/send interaction. The CLI has no device management
+authenticated and idempotent. Hosts retire local credentials during
+[automatic daemon checks](runtime-presence-v1.md#pair-retirement) or
+their next reconcile/setup/send interaction. The CLI has no device management
 bearer, device DELETE command or automatic re-pair action. Revocation blocks
 relay access but leaves disconnected hosts responsible for local cleanup. An unconfirmed
 401/403/404/503, timeout or unknown 410 retains local token/key for review or retry,
@@ -512,7 +513,8 @@ authenticate its terminal status, installation/owner binding and policy
 generation. Event ciphertext and retry history expire. Management retries still
 use the original owner. Token invalidity or an old device timestamp alone does
 not retire an active Pair. Use device-authenticated cancellation to end cloud
-responsibility and trusted SSH retirement to end local responsibility.
+responsibility. The daemon confirms terminal status over HTTPS for local
+retirement. Trusted SSH retirement remains available for older installations.
 
 A new unknown cancellation identity shares the per-device daily pair-create
 allowance (default 40). Each device has a permanent limit of 1024 unknown
@@ -741,6 +743,11 @@ action independently of remote `status`.
   **not** independent CLI proof of API revocation. Use authenticated
   `pairs reconcile --json --pair ID` first where sender terminal proof is available.
   Unknown 401/404 responses cannot authorize local cleanup.
+
+For an installation reporting [automatic Pair retirement](runtime-presence-v1.md#pair-retirement),
+the App can leave host cleanup to the daemon after confirmed cloud cancellation.
+The daemon checks each active or review-required sender independently
+over HTTPS. An absent capability leaves the trusted SSH path available.
 
 All local Pair retirement paths commit the marker before withdrawing that
 Pair's [Runtime grant](runtime-presence-v1.md#pair-retirement) and removing

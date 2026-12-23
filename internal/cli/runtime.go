@@ -80,6 +80,7 @@ type runtimeStatus struct {
 	ServiceReason             string                    `json:"service_reason,omitempty"`
 	CleanupPending            bool                      `json:"service_cleanup_pending,omitempty"`
 	ConfirmEnrollment         bool                      `json:"confirm_enrollment,omitempty"`
+	PairRetirement            bool                      `json:"pair_retirement,omitempty"`
 	SupervisionMode           string                    `json:"supervision_mode,omitempty"`
 	SupervisionBackend        string                    `json:"supervision_backend,omitempty"`
 	Health                    string                    `json:"health,omitempty"`
@@ -764,6 +765,8 @@ func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord
 	}
 	if !unresponsive && business != nil && business.Protocol == 1 {
 		result.ConfirmEnrollment = business.ConfirmEnrollment
+		// Only the authenticated daemon can confirm it runs the cleanup worker.
+		result.PairRetirement = live != nil && !r.ManualStop && slices.Contains(business.Capabilities, runtimeIPCPairRetirement)
 		result.BusinessProtocols = []int{1}
 		for _, capability := range runtimeBusinessCapabilities {
 			if slices.Contains(business.Capabilities, capability) {

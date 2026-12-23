@@ -20,7 +20,14 @@ func TestRuntimeAgentRecoveryWithoutRelay(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var posts atomic.Int32
 	received := make(chan Envelope, 2)
+	sender := testPair("", "")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// The independent retirement check may still be offline when
+		// notification delivery recovers.
+		if req.Method == "GET" && req.URL.Path == "/v1/pairs/"+sender.PairID && req.Header.Get("Authorization") == "Bearer "+sender.SendToken {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		var e Envelope
 		if req.Method != "POST" || json.NewDecoder(req.Body).Decode(&e) != nil {
 			t.Error("unexpected request")

@@ -27,10 +27,20 @@ func runtimeHTTPClient() *http.Client {
 type runtimeRelayHealth struct {
 	deliveryWake chan<- struct{}
 	pairWake     chan<- struct{}
+	retireWake   chan<- struct{}
 	snapshotWake chan struct{}
 	connected    atomic.Bool
 	reason       atomic.Pointer[string]
 	deadlines    [4]atomic.Pointer[time.Time]
+}
+
+// The socket is shared by multiple Pairs. A refusal or disconnect can
+// accelerate a status read but never authorizes a local change.
+func (h *runtimeRelayHealth) checkRetirements() {
+	select {
+	case h.retireWake <- struct{}{}:
+	default:
+	}
 }
 
 func (h *runtimeRelayHealth) Reason() string {
@@ -253,6 +263,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			retry := runtimeRelayRetry{status: resp.StatusCode, after: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 			switch resp.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden:
+				health.checkRetirements()
 				retry.refusal = "authorization_required"
 				retry.opaqueAuth = runtimeRefusalCode(resp.Body) == ""
 			case http.StatusBadRequest:
@@ -279,6 +290,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	case health.pairWake <- struct{}{}:
 	default:
 	}
+	health.checkRetirements()
 	c.SetReadLimit(runtimeBusinessLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -288,7 +300,14 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		slots <- i
 	}
 	rejectSlot := make(chan struct{}, 1)
-	defer func() { health.connected.Store(false); cancel(); workers.Wait() }()
+	defer func() {
+		health.connected.Store(false)
+		if ctx.Err() == nil {
+			health.checkRetirements()
+		}
+		cancel()
+		workers.Wait()
+	}()
 	watches := make(chan runtimeWatch, runtimeWatchLimit)
 	stream = context.WithValue(stream, runtimeWatchContextKey{}, runtimeWatchSink(watches))
 	workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })

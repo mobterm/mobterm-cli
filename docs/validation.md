@@ -85,8 +85,11 @@ running Agent's trust or loading state.
 Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(PendingPair|RuntimePairRecovery)' -count=1`
 for interrupted setup, retirement after a crash, quarantine, bounded retries
 and daemon startup without a relay grant. The tests use isolated stores and
-a local TLS server. They also check that a late response cannot overwrite
-an activation, cancellation, installation change or manual stop.
+local TLS and WebSocket servers. They cover the daemon status capability,
+relay refusal and policy close, multiple senders, strict terminal proof
+and independent recovery of pending attempts. They also check that a late
+response cannot overwrite an activation, cancellation, installation
+change or manual stop.
 
 Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestRuntime(Snapshot|MaintenanceHelper)' -count=1`
 to verify both independent snapshot vectors, negotiation, local authorization

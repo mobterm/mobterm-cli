@@ -119,7 +119,12 @@ func (a API) request(ctx context.Context, p Pair, method, path string, body any)
 		return nil, errors.New("invalid API response")
 	}
 	v := map[string]any{}
-	if json.Unmarshal(b, &v) != nil {
+	decode := json.Unmarshal
+	if ctx.Value(pairRecoveryKey{}) != nil {
+		// Reject ambiguous documents before unattended retirement.
+		decode = interactionJSON
+	}
+	if decode(b, &v) != nil {
 		if resp.StatusCode >= 400 {
 			return nil, responseError
 		}

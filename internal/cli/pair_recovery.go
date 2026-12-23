@@ -170,8 +170,9 @@ func (s Store) deferPendingCheck(ctx context.Context, p Pair, now int64, err err
 	_ = s.savePairLocked(next)
 }
 
-func reconcilePendingPairs(ctx context.Context, s Store, api API, origin string) {
+func reconcilePendingPairs(ctx context.Context, s Store, api API, origin string) time.Duration {
 	checkPendingAt(ctx, s, api, origin, "", time.Now().Unix(), false)
+	return runtimePairInterval
 }
 
 // Bounded maintenance is independent of the result of the caller's setup.

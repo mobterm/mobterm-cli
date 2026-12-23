@@ -319,7 +319,7 @@ func TestRuntimeRelayStatusAcrossEnrollment(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var registered atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !registered.Load() {
+		if !registered.Load() || strings.HasPrefix(req.URL.Path, "/v1/pairs/") {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

@@ -483,7 +483,11 @@ receive installation details. A status-only report exposes only the
 running version to the authorized App. Reports cannot authorize
 a lifecycle action or serve as completion receipts.
 
-Pair retirement and Runtime enrollment use the same store lock. Enrollment
+The running daemon [checks Pair retirement](runtime-presence-v1.md#pair-retirement)
+using the original sender credential over HTTPS. A relay disconnect or
+refusal only schedules a check. A terminal response must identify both
+the original Pair and installation. Pair retirement and Runtime enrollment
+use the same store lock. Enrollment
 rechecks the active Pair at commit. A durable retirement marker prevents a
 late claim or enrollment from reactivating the Pair. A missing Pair alone
 cannot authorize automatic cleanup of an older grant. See

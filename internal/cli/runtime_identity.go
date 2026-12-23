@@ -99,5 +99,6 @@ func inspectDetachedIdentity(ctx context.Context, s Store, key string, r runtime
 	status.RuntimeCapabilities = nil
 	status.BusinessProtocols = nil
 	status.ConfirmEnrollment = false
+	status.PairRetirement = false
 	return status, nil
 }
