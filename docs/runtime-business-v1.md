@@ -570,6 +570,12 @@ reserving the job and launching its shell. Only the background operation
 accepts a notification binding.
 
 Verify the original job identity on an `accepted` or `not_started` receipt.
+For protocol 3, a supporting daemon adds `page_limits: true` alongside
+`state: accepted` in the encrypted `result`. This allows the client to set
+`max_bytes` on [output pages](quick-command-result-v1.md#output-pages)
+for that job, including zero to check status and renew the lease. If the
+field is absent or the receipt is unavailable, omit `max_bytes` for
+compatibility with earlier daemons.
 After possible delivery, query the original request or job and never resend
 the command over any transport. Use [output pages](quick-command-result-v1.md#output-pages)
 to renew an active foreground lease. Existing job recovery remains independent

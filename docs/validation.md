@@ -45,7 +45,8 @@ checks](agent-conversation-validation.md) for local model fixtures.
 Run `go test -race ./internal/cli -run '^Test(Quick|RuntimeQuick|RuntimeBusinessIndependentWireVector|RuntimeBusinessRoutesAndJournalKinds)' -count=1`.
 The fixtures exercise temporary login profiles, local TLS and WSS, explicit
 grants, cross-mode rejection, execution deduplication, live output, foreground
-leases, large command bodies, page offsets, stream masks and archive tampering.
+leases, large command bodies, page offsets and byte limits, metadata-only
+lease renewals and watches, stream masks and archive tampering.
 The synthetic login tests use Bash, Zsh, sh and dash when installed.
 
 ## Original job and interaction history recovery

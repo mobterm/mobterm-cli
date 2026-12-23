@@ -187,8 +187,9 @@ can load login PATH and selected tool settings, use an absolute path or
 set only in a running terminal. If a tool is missing, compare `pwd`,
 `printf '%s\n' "$PATH"` and `command -v tool` with a new login shell.
 
-Foreground jobs have a 60-second lease renewed by output reads. Losing
-connectivity for longer can stop the job. Background jobs run independently
+Foreground jobs have a 60-second lease renewed by [page reads](quick-command-result-v1.md#output-pages).
+Compatible clients can renew this lease while skipping further output to
+save bandwidth. Losing connectivity for longer can stop the job. Background jobs run independently
 until completion, cancellation or timeout. The earlier `quick.submit/v1`
 background grant retains its [minimal environment](quick-command-job-v1.md#runtime-execution).
 Trusted SSH submission works without a Pair, even when the daemon has been

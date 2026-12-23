@@ -29,12 +29,16 @@ func parseRuntimeAccountRequest(q *runtimeBusinessRequest, raw json.RawMessage, 
 				Identity  json.RawMessage `json:"identity"`
 				ResultKey string          `json:"result_key"`
 				Offset    *int64          `json:"offset"`
+				MaxBytes  *int            `json:"max_bytes"`
 			}
+			// Omission keeps the original page size. Explicit null clears the pointer.
+			page.MaxBytes = new(quickOutputPage)
 			if decodeQuickResultObject(raw, &page) != nil || decodeQuickResultObject(page.Identity, &job.Identity) != nil ||
-				page.Offset == nil || *page.Offset < 0 || *page.Offset > 1<<53-1 {
+				page.Offset == nil || *page.Offset < 0 || *page.Offset > 1<<53-1 ||
+				page.MaxBytes == nil || *page.MaxBytes < 0 || *page.MaxBytes > quickOutputPage {
 				return invalid
 			}
-			q.jobOffset, job.ResultKey = *page.Offset, page.ResultKey
+			q.jobOffset, q.jobMaxBytes, job.ResultKey = *page.Offset, *page.MaxBytes, page.ResultKey
 		} else if decodeQuickResultObject(raw, &job) != nil {
 			return invalid
 		}
@@ -119,7 +123,7 @@ func renewQuickLease(ctx context.Context, s Store, r quickJobRecord) error {
 	return nil
 }
 
-func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLookup, offset int64) (any, error) {
+func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLookup, offset int64, maxBytes int) (any, error) {
 	r, err := getQuickJob(s, job.Identity)
 	key, keyErr := decode64(job.ResultKey, 32)
 	if err != nil || keyErr != nil || r.SubmitProtocol != 3 || r.RuntimePairID != p.PairID || !r.permitsRuntimePair(p.PairID) ||
@@ -138,7 +142,7 @@ func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLooku
 	case r.State == "running":
 		// Sample before the page so later bytes still trigger a change.
 		g, _ := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-		if _, watch := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink); watch && g != nil {
+		if _, watch := ctx.Value(runtimeWatchContextKey{}).(runtimeWatchSink); watch && g != nil && maxBytes > 0 {
 			if live, ok := readQuickProgress(ctx, r); ok {
 				g.watchDigest = "running:" + live.Nonce
 			}
@@ -163,6 +167,18 @@ func readRuntimeOutput(ctx context.Context, s Store, p Pair, job runtimeJobLooku
 	if err != nil {
 		reply["error"] = safeCode(err.Error())
 		return reply, nil
+	}
+	// Apply the caller's budget to the authenticated page. Keep the same
+	// worker socket and archive format across daemon upgrades.
+	if maxBytes == 0 {
+		page.Offset = page.Seen
+	}
+	if len(page.Output) > maxBytes {
+		page.Output = page.Output[:maxBytes]
+		page.Mask = page.Mask[:(maxBytes+7)/8]
+		if bits := maxBytes % 8; bits != 0 {
+			page.Mask[len(page.Mask)-1] &= (1 << bits) - 1
+		}
 	}
 	reply["receipt"] = r.quickJobReply
 	reply["offset"], reply["bytes_seen"] = page.Offset, page.Seen

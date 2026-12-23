@@ -94,7 +94,7 @@ func TestRuntimeQuickSubmitWSS(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		reply := call(runtimeSubmitCapability, "send", frame)
 		var ack quickJobReply
-		if !reply.OK || json.Unmarshal(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity {
+		if !reply.OK || decodeQuickResultObject(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity {
 			t.Fatal("missing native ACK", i, reply.Error, ack.State, ack.Error)
 		}
 	}

@@ -38,6 +38,7 @@ type runtimeWatchID struct {
 type runtimeWatch struct {
 	runtimeWatchID
 	binding, jobKeyDigest      string
+	jobStateOnly               bool
 	generation, stopGeneration int64
 	digest                     string
 	next, expires              time.Time
@@ -81,6 +82,7 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 			return
 		}
 		w.topic, w.job, w.jobKeyDigest = "jobs", status.quickResultIdentity, digest(q.jobLookup.ResultKey)
+		w.jobStateOnly = q.Operation == "page" && q.jobMaxBytes == 0
 		live, _ := reply["live"].(quickResultReceipt)
 		w.digest = "running:" + live.Nonce
 		if q.Operation == "page" && g.watchDigest != "" {

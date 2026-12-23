@@ -674,7 +674,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 				}
 				result, operationErr = accessCommand(requestCtx, s, api, op, bytes.NewReader(interactionFrameBytes(q.access)))
 			} else if q.Operation == "page" {
-				result, operationErr = readRuntimeOutput(requestCtx, s, p, *q.jobLookup, q.jobOffset)
+				result, operationErr = readRuntimeOutput(requestCtx, s, p, *q.jobLookup, q.jobOffset, q.jobMaxBytes)
 			} else {
 				result, operationErr = inspectExistingJob(requestCtx, s, p, q.Operation, *q.jobLookup)
 			}

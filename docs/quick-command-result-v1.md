@@ -124,6 +124,14 @@ Pair. The host verifies the current grant with `purpose=quick-output` and
 checks the result key and owner. The usual encrypted Pair response covers
 the entire result. See the [example](../testdata/runtime-quick-page-v1.json).
 
+When the original [submission receipt](runtime-business-v1.md#foreground-and-background-quickcommand-execution)
+advertises `page_limits: true`, the encrypted page frame can also carry
+`max_bytes`, an integer from 0 through 65,536. Omit the field for the
+original 65,536-byte limit. Null, fractional values and out-of-range limits
+are invalid. A positive limit caps the combined output for this read
+starting at the requested offset or the first retained byte. The mask
+covers exactly the returned bytes with unused high bits cleared.
+
 On success, the result contains `v:1`, `server_time`, the native status
 `receipt`, actual starting `offset`, total `bytes_seen`, `output`,
 `stderr_mask` and boolean `truncated`. Timestamps use Unix seconds.
@@ -131,6 +139,14 @@ The two byte arrays use standard padded Base64 and the same little-endian
 per-byte mask as the original result. Each page holds at most 65,536 raw
 bytes, sometimes fewer at an archive boundary. Both strings are empty at
 the current end, even if the process is still running.
+
+Use `max_bytes: 0` for a state and lease check without downloading output.
+The host validates the cursor and authenticates the page as usual. It
+returns `offset` equal to `bytes_seen`, empty strings for both byte arrays
+and `truncated` true exactly when the returned offset exceeds the requested
+one. A live read renews the foreground lease and watches for completion
+only. Keep a separate cursor for any skipped output you intend to read
+later. A subsequent positive or ordinary page read restores output hints.
 
 Start at zero. Advance by the decoded byte count from the returned offset.
 If the host has evicted earlier output, `truncated` is true and the returned

@@ -138,7 +138,7 @@ a host watch. Replaying a cached receipt does not renew it.
 | `workspace` | `workspace.directory/v1` first page | Bound tmux or Herdr directory structure, names and availability |
 | `agents` | `management.doctor/v1` or `management.integrations/v1` inspection | Agent executable and integration file metadata within the inspected scope |
 | `access` | `management.access/v1` inspection | This Pair's local native policy |
-| `jobs` | `quick.result/v1` status or page for a running job | New combined output or the end of the original running state |
+| `jobs` | `quick.result/v1` status or page for a running job | New combined output or the end of the original running state. A [page with zero output budget](quick-command-result-v1.md#output-pages) watches only for the end of the running state. |
 | `runtime` | `management.inventory/v1` inspection | Policy source, local service registration class and tracked installation generation |
 | `runtime` | `management.lifecycle/v1` inspection with `action: status` | The inventory signals above, supervision mode and recovery count |
 

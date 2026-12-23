@@ -92,25 +92,24 @@ func (proof runtimeQuickProof) check(ctx context.Context, s Store, q quickStart)
 	return runtimeBusinessClaim(context.WithValue(ctx, runtimeBusinessContextKey{}, g), s)
 }
 
-func submitRuntimeQuickJob(ctx context.Context, s Store, api API, q quickStart) (quickJobReply, error) {
-	var empty quickJobReply
+func submitRuntimeQuickJob(ctx context.Context, s Store, api API, q quickStart) (any, error) {
 	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 	deadline, bounded := ctx.Deadline()
 	if !ok || !bounded || g.Capability != q.capability() || g.TrustedLocal {
-		return empty, errors.New("runtime_capability_not_authorized")
+		return nil, errors.New("runtime_capability_not_authorized")
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return empty, errors.New("worker_unavailable")
+		return nil, errors.New("worker_unavailable")
 	}
 	cmd := exec.Command(exe, "job", "worker")
 	cmd.Dir = "/"
 	cmd.Env = []string{"MOBTERM_CONFIG_DIR=" + s.Dir, "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
 	if err := refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
-		return empty, err
+		return nil, err
 	}
 	if err := checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
-		return empty, err
+		return nil, err
 	}
 	var launch *quickLaunch
 	if q.SubmitProtocol == 3 {
@@ -122,14 +121,22 @@ func submitRuntimeQuickJob(ctx context.Context, s Store, api API, q quickStart) 
 				return quickJobReply{quickResultIdentity: q.quickResultIdentity, State: "not_started", Error: safeCode(err.Error())}, nil
 			}
 			if err = refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
-				return empty, err
+				return nil, err
 			}
 			if err = checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
-				return empty, err
+				return nil, err
 			}
 		}
 	}
 	proof := runtimeQuickProof{Envelope: g.Envelope, PairBinding: accessBinding(g.Pair), CloudChecked: g.CloudChecked, Deadline: deadline}
 	proof.Envelope.Ciphertext, proof.Envelope.Nonce = "", ""
-	return handoffQuickWorker(ctx, cmd, quickWorkerPacket{quickStart: q, Runtime: &proof, Launch: launch})
+	reply, err := handoffQuickWorker(ctx, cmd, quickWorkerPacket{quickStart: q, Runtime: &proof, Launch: launch})
+	if err == nil && q.SubmitProtocol == 3 && reply.State == "accepted" {
+		// This describes the daemon's page reader, not the persisted job.
+		return struct {
+			quickJobReply
+			PageLimits bool `json:"page_limits"`
+		}{reply, true}, nil
+	}
+	return reply, err
 }

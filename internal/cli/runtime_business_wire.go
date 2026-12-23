@@ -107,6 +107,7 @@ type runtimeBusinessRequest struct {
 	access         *accessFrame
 	jobLookup      *runtimeJobLookup
 	jobOffset      int64
+	jobMaxBytes    int
 	jobSubmit      *quickStart
 	source         *runtimeSourceFrame
 	event          *runtimeEventFrame

@@ -178,6 +178,9 @@ func (w runtimeWatch) jobDigest(ctx context.Context, s Store) (string, bool) {
 	if row.State != "running" || goneQuickProcess(row.Worker, row.WorkerBirth) {
 		return "finished", true
 	}
+	if w.jobStateOnly {
+		return w.digest, false
+	}
 	live, ok := readQuickProgress(ctx, row)
 	if !ok {
 		return "", false

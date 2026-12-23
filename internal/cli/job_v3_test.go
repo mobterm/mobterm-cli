@@ -181,6 +181,41 @@ func TestQuickOutputArchive(t *testing.T) {
 	}
 }
 
+func TestRuntimeQuickPageBudget(t *testing.T) {
+	p := testPair("install_fixture_0000000000000001", "https://fixture.invalid")
+	job := quickV3(p, 932, "true", "foreground", "")
+	e := runtimeBusinessEnvelope{InstallationID: p.InstallationID}
+	frame := map[string]any{"identity": job.quickResultIdentity, "result_key": job.ResultKey, "offset": 11}
+	parse := func(operation string) (runtimeBusinessRequest, error) {
+		raw, _ := json.Marshal(frame)
+		q := runtimeBusinessRequest{Capability: runtimeJobCapability, Operation: operation}
+		err := parseRuntimeAccountRequest(&q, raw, e, p)
+		return q, err
+	}
+	if q, err := parse("page"); err != nil || q.jobMaxBytes != quickOutputPage {
+		t.Fatal("changed default page size")
+	}
+	for _, limit := range []int{0, 1, 57, 65536} {
+		frame["max_bytes"] = limit
+		if q, err := parse("page"); err != nil || q.jobMaxBytes != limit || q.jobOffset != 11 {
+			t.Fatal("invalid page budget", limit, err)
+		}
+	}
+	for _, limit := range []any{nil, -1, 65537, 0.5, false, "0", []int{}, json.RawMessage("1e3")} {
+		frame["max_bytes"] = limit
+		if _, err := parse("page"); err == nil {
+			t.Fatal("accepted invalid page budget", limit)
+		}
+	}
+	delete(frame, "offset")
+	frame["max_bytes"] = 0
+	for _, operation := range []string{"status", "cancel", "read"} {
+		if _, err := parse(operation); err == nil {
+			t.Fatal("accepted max_bytes on", operation)
+		}
+	}
+}
+
 func TestRuntimeQuickV3WSS(t *testing.T) {
 	fx := newReplyFixture(t)
 	p := fx.pairs[0]
@@ -206,8 +241,11 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 	submit := func(q quickStart) {
 		t.Helper()
 		reply := send(q)
-		var ack quickJobReply
-		if !reply.OK || json.Unmarshal(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity {
+		var ack struct {
+			quickJobReply
+			PageLimits bool `json:"page_limits"`
+		}
+		if !reply.OK || json.Unmarshal(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity || !ack.PageLimits {
 			t.Fatal("submit", reply.Error, ack.State, ack.Error)
 		}
 	}
@@ -223,32 +261,63 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 	}
 	type result struct {
 		quickPage
-		Receipt quickJobReply `json:"receipt"`
-		Error   string        `json:"error"`
+		Receipt   quickJobReply `json:"receipt"`
+		Error     string        `json:"error"`
+		Truncated bool          `json:"truncated"`
 	}
-	read := func(offset int64) result {
+	in := make(chan runtimeWatch, 1)
+	read := func(offset int64, limit ...int) result {
 		t.Helper()
-		reply := call(runtimeJobCapability, "page", map[string]any{"identity": q.quickResultIdentity, "result_key": q.ResultKey, "offset": offset})
+		frame := map[string]any{"identity": q.quickResultIdentity, "result_key": q.ResultKey, "offset": offset}
+		if len(limit) != 0 {
+			frame["max_bytes"] = limit[0]
+		}
+		var reply runtimeBusinessReply
+		if len(limit) != 0 && limit[0] == 0 {
+			reply = readWithWatches(t, fx, r, in, watchRequest(t, r, p, runtimeJobCapability, "page", frame))
+		} else {
+			reply = call(runtimeJobCapability, "page", frame)
+		}
 		var got result
 		if !reply.OK || json.Unmarshal(reply.Result, &got) != nil {
 			t.Fatal("page", reply.Error)
 		}
 		return got
 	}
-	live := read(0)
+	// Wait for a successful state-only read, including during handoff.
+	live := read(0, 0)
 	for until := time.Now().Add(3 * time.Second); (live.Error == "progress_unavailable" || live.Error == "" && live.Seen == 0) && time.Now().Before(until); {
 		time.Sleep(50 * time.Millisecond)
-		live = read(0)
+		live = read(0, 0)
 	}
+	if live.Receipt.State != "running" || live.Seen != 12 || live.Offset != live.Seen || !live.Truncated ||
+		len(live.Output) != 0 || live.Output == nil || len(live.Mask) != 0 || live.Mask == nil {
+		t.Fatal("invalid metadata page", live.Error, live.Receipt.State, live.Seen)
+	}
+	if len(in) != 1 {
+		t.Fatal("missing metadata watch")
+	}
+	ws := runtimeWatches{}
+	ws.add(<-in)
+	if changes := pollNow(t, fx.s, r, ws); len(changes) != 0 {
+		t.Fatal("state-only watch woke on output")
+	}
+	updated, err := getQuickJob(fx.s, q.quickResultIdentity)
+	if err != nil || updated.LeaseUntil <= row.LeaseUntil {
+		t.Fatal("lease not renewed by metadata read", err)
+	}
+	if got := read(1, 3); got.Offset != 1 || got.Seen != live.Seen || got.Truncated || string(got.Output) != "amp" || !bytes.Equal(got.Mask, []byte{0}) {
+		t.Fatal("wrong live budget")
+	}
+	live = read(0)
 	if live.Receipt.State != "running" || string(live.Output) != "sample value" || live.Offset != 0 {
 		t.Fatal("live", live.Error, live.Receipt.State, live.Seen)
 	}
 	if got := read(live.Seen + 1); got.Error != "invalid_offset" {
 		t.Fatal("invalid live cursor", got.Error)
 	}
-	updated, err := getQuickJob(fx.s, q.quickResultIdentity)
-	if err != nil || updated.LeaseUntil <= row.LeaseUntil {
-		t.Fatal("lease not renewed", err)
+	if got := read(live.Seen+1, 0); got.Error != "invalid_offset" {
+		t.Fatal("invalid metadata cursor", got.Error)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "finish"), nil, 0600); err != nil {
 		t.Fatal(err)
@@ -256,6 +325,19 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 	final := waitQuickJob(t, fx.s, q)
 	if final.State != "succeeded" || final.LeaseUntil != 0 {
 		t.Fatal("final", final.State)
+	}
+	if changes := pollNow(t, fx.s, r, ws); len(changes) != 1 || len(ws) != 0 {
+		t.Fatal("state-only watch missed completion")
+	}
+	if got := read(12, 11); got.Offset != 12 || got.Seen != 70012 || got.Truncated || len(got.Output) != 11 || !bytes.Equal(got.Mask, []byte{255, 7}) {
+		t.Fatal("wrong archived budget or unused mask bits")
+	}
+	if got := read(0, 0); got.Offset != 70012 || got.Seen != got.Offset || !got.Truncated || got.Receipt.State != "succeeded" ||
+		len(got.Output) != 0 || got.Output == nil || len(got.Mask) != 0 || got.Mask == nil {
+		t.Fatal("invalid archived metadata")
+	}
+	if got := read(70012, 0); got.Offset != 70012 || got.Truncated || got.Error != "" {
+		t.Fatal("incorrect metadata truncation at end")
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "count")); string(b) != "x" {
 		t.Fatal("wrong execution count")
