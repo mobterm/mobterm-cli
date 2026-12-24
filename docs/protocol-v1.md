@@ -214,20 +214,29 @@ On a version refusal the receipt can also include optional `actual_version` and
 For version 1, compare `hooks_reconcile_path` to the verified executable path before writing.
 Only a verified version-1 declaration permits automatic reconciliation.
 
-`hooks reconcile [--check] --json` returns at most 32 KiB. Version 1 includes
+A host advertising `hooks_reconcile_all: 1` also supports
+`hooks reconcile --all [--check] --json`. Use this for an installation,
+upgrade or explicit request to include unconfigured Agents. The ordinary
+command remains limited to owned entries. The CLI also recognizes a
+verified older upgrade worker finishing its own replacement.
+The local installer returns the same receipt under `integrations` in the
+daemon adoption result unless the client deferred setup to run it in
+the Agent environment. Integration attention leaves adoption successful.
+
+`hooks reconcile [--all] [--check] --json` returns at most 32 KiB. Version 1 includes
 `v`, `operation` (check or reconcile), `cli_version`, `cli_path`, `overall`,
 `requires_action`, and `agents`. Each Agent has an `agent`, a `status`, and
 `components` (Codex hooks, Claude hooks and adapter, OpenCode adapter, Pi
 adapter and Antigravity CLI hooks). The Antigravity row is appended only
-when the host has an ownership record, a pending transaction or an
-inspection error. This preserves the four-entry receipt when an older CLI
+when the host has an ownership record, a pending transaction, an
+inspection error or a detected launcher in all-Agent mode. This preserves the four-entry receipt when an older CLI
 upgrades an installation with no managed Antigravity hooks. Each component carries its `component`, `status`, `reason` and
 `activation`. Reasons are codes and contain no hook payloads.
 
 | Component status | Reason | Interpretation |
 | --- | --- | --- |
 | current | current | Owned configuration already matches |
-| available | template_changed | A template update or compatible unfinished transaction is available |
+| available | template_changed | A first installation, template update or compatible unfinished transaction is available |
 | updated | updated | Reconciliation completed the on-disk change |
 | skipped | unmanaged / missing_agent / probe_failed / unsupported | No owned component remains, or the Agent is unavailable or unsupported |
 | attention | ownership_conflict / disabled / unsupported / pending_conflict / write_failed | Review this component before continuing |

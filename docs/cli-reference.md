@@ -95,7 +95,9 @@ Pair. A failed check always exits nonzero, even when another Pair is active.
 When status reports `continue_install`, `mobterm-cli hooks install --agent NAME --finish-pending --json` finishes only the recorded transaction. Its success receipt includes `recovered: true`. It can run after an Agent downgrade, refuses a missing or conflicting transaction, and leaves other unconfigured components alone. Use ordinary uninstall for a pending removal.
 
 `mobterm-cli hooks reconcile --check --json` returns bounded component
-results. `mobterm-cli doctor --scope agent --agent codex` provides local
+results. Add `--all` to include missing integrations for detected Agents.
+Omit `--check` to apply the selected changes.
+`mobterm-cli doctor --scope agent --agent codex` provides local
 guidance for the same Agent configuration. Detailed ownership, path, format
 and file-safety categories are defined by the [integration receipt](protocol-v1.md#integration-reconciliation-over-ssh).
 Disk evidence and runtime loading are reported independently.
@@ -111,9 +113,10 @@ replacement when that authorization or a supporting release is missing.
 
 JSON reports the resolved `version` and whether the binary was replaced
 (`upgraded`). When the installed stable version is current or newer, the
-default command returns that version, `upgraded: false` and exit 0.
-`--with-integrations` still runs the requested integration checks and
-updates. Check the exit code as well. A failed latest lookup has an empty
+default command returns that version and `upgraded: false`. The default
+includes integration setup. Use `--with-integrations=false` to skip it.
+Exit 2 preserves the replacement result when integrations need review or
+the result could not be confirmed. A failed latest lookup has an empty
 `version`, and a runtime recovery failure can occur after replacement.
 In this case interactive output identifies the replacement version and path.
 Check `daemon status` for each affected origin before retrying. Requested
@@ -141,6 +144,7 @@ for their independent lifetimes.
 | `agent-session`, `agent-workspace` | 20 seconds total, including a 14-second host handler budget |
 | One notification API request | 60 seconds across DNS, connection, TLS, headers and body; TLS negotiation is included, not added |
 | Agent version probe | 20 seconds |
+| `daemon adopt-install` | 30 seconds for runtime adoption and up to 60 seconds for integration setup |
 | `hooks reconcile` | 60 seconds total; parallel candidate probes up to 20 seconds, then up to 8 seconds per Agent for local planning, locking and writing |
 | `hooks install`, `status --agents-json` | 25 seconds including probe and cleanup |
 | `status --installation-json`, hook removal and other default local commands | 10 seconds |
@@ -149,7 +153,7 @@ for their independent lifetimes.
 | Other `activity` commands | 5 seconds |
 | `approval` commands | 125 seconds; native permission request lifetime is at most 120 seconds within the configured 130-second host Hook deadline |
 | `interaction` commands | 335 seconds; supported native question/helper lifetimes have a separate 300-second maximum |
-| `upgrade` | 2 minutes for download and replacement; combined upgrade additionally allows 10 seconds for readback and capability detection, and 62 seconds for migration and process cleanup |
+| `upgrade` | 2 minutes for download and replacement, plus 10 seconds for readback and capability detection and 62 seconds for setup and process cleanup |
 
 `status --agents-json`, full status and installation/capability queries carry
 the [full integration support policy](protocol-v1.md#read-only-agent-discovery).
@@ -160,7 +164,8 @@ The API transport verifies certificates, respects proxy rules, supports HTTP/2
 and refuses redirects. A shorter parent deadline or cancellation takes precedence.
 Each request reserves the final second for persistence, or one fifth of the
 remaining time if less than five seconds remain. Installed hooks can impose a
-shorter timeout. A binary upgrade leaves those settings in place.
+shorter timeout. An upgrade may update MobTerm-owned hook timeouts
+when applying the new templates.
 
 Completion reminders and explicit outbox flushes share the network budget
 between capability negotiation and delivery. A retryable completion or capability

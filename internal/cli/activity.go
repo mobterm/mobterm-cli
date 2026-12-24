@@ -97,6 +97,7 @@ type PendingRequest struct {
 }
 
 type Activity struct {
+	serverEvent    string
 	workspaceOnly  bool
 	codexShell     *sessionProcess
 	appendCreated  *int64
@@ -174,6 +175,7 @@ type RunIntent struct {
 	Envelope       *Envelope        `json:"envelope,omitempty"`
 }
 type RunStore struct {
+	External        map[string]externalMark  `json:"external_events,omitempty"`
 	LastSourceOrder int64                    `json:"last_source_order,omitempty"`
 	Visible         map[string]visibleNotice `json:"visible,omitempty"`
 	ReplyHeads      map[string]replyHead     `json:"reply_heads,omitempty"`
@@ -603,6 +605,9 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 			if mutedOrigins[origin] {
 				continue
 			}
+		}
+		if !db.admitHook(pid, a, now) {
+			continue
 		}
 		if _, ok := db.Intents[ik]; !ok {
 			stateCount := 0

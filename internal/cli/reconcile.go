@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,17 @@ const (
 	reconcileWriteBudget = 8 * time.Second
 	maxReconcileReceipt  = 32 * 1024
 )
+
+// Installation admission and execution must agree on the final check flag,
+// including explicit boolean values and repeated arguments.
+func reconcileOptions(args []string) (check, all, valid bool) {
+	f, err := flags("hooks reconcile", args, func(f *flag.FlagSet) {
+		f.BoolVar(&check, "check", false, "")
+		f.BoolVar(&all, "all", false, "")
+		f.Bool("json", false, "")
+	})
+	return check, all, err == nil && f.NArg() == 0
+}
 
 type reconcileComponent struct {
 	Component  string                 `json:"component"`
@@ -106,6 +118,12 @@ func reconcileCandidate(s Store, agent, component string) (bool, error) {
 }
 
 func reconcile(ctx context.Context, s Store, executable string, check bool) reconcileReceipt {
+	return reconcileAgents(ctx, s, executable, check, false)
+}
+
+// Include unconfigured components only during installation and explicit
+// --all runs. Older clients and Doctor can still inspect owned entries alone.
+func reconcileAgents(ctx context.Context, s Store, executable string, check, all bool) reconcileReceipt {
 	result := reconcileReceipt{V: 1, Operation: "reconcile", CLIPath: reconcileInvocationPath(executable, os.Args[0]), CLIVersion: version}
 	if check {
 		result.Operation = "check"
@@ -115,14 +133,24 @@ func reconcile(ctx context.Context, s Store, executable string, check bool) reco
 	for i, spec := range agentAdapters {
 		agent := reconcileAgent{Agent: spec.name}
 		needsProbe := false
+		disabled, prefErr := integrationOptedOut(s, spec.name)
 		for _, component := range spec.components {
 			row := reconcileComponent{Component: component, Activation: "unknown"}
 			switch exists, err := reconcileCandidate(s, spec.name, component); {
+			case prefErr != nil:
+				row.Status, row.Reason = "attention", "ownership_conflict"
+				row = row.withError(prefErr, "ownership_record", "record_read_failed")
 			case err != nil:
 				row.Status, row.Reason = "attention", "ownership_conflict"
 				row = row.withError(err, "ownership_record", "record_read_failed")
-			case !exists:
+			case disabled && exists:
+				row.Status, row.Reason = "attention", "disabled"
+				row = row.withDiagnostic("user_disabled", "agent_settings")
+			case disabled || !exists && !all:
 				row.Status, row.Reason = "skipped", "unmanaged"
+			case !exists:
+				row.Reason = firstInstall
+				needsProbe = true
 			default:
 				needsProbe = true
 			}
@@ -152,20 +180,28 @@ func reconcile(ctx context.Context, s Store, executable string, check bool) reco
 				a.ActualVersion = p.actual
 			}
 			switch {
+			case p.status == probeNotFound && row.Reason == firstInstall:
+				row.Status, row.Reason = "skipped", "unmanaged"
+				a.MinimumVersion = ""
 			case p.status == probeNotFound:
 				row.Status, row.Reason = "skipped", "missing_agent"
 			case p.status != probeOK || p.reason == "unknown_output":
 				row.Status, row.Reason = "skipped", "probe_failed"
 			case p.reason != "":
 				row.Status, row.Reason = "skipped", "unsupported"
+			case row.Reason == firstInstall:
+				row = installNewComponent(writeCtx, s, a.Agent, row.Component, executable, check)
 			case row.Component == "hooks":
-				row = reconcileClassic(writeCtx, s, a.Agent, executable, p, check)
+				row = reconcileClassicMode(writeCtx, s, a.Agent, executable, p, check, all, nil)
 			default:
-				row = reconcileNative(writeCtx, s, a.Agent, executable, p, check)
+				row = reconcileNativeMode(writeCtx, s, a.Agent, executable, p, check, all, nil)
 			}
 			a.Components[j] = row
 		}
 		cancel()
+	}
+	if n := len(result.Agents); n > 0 && result.Agents[n-1].Agent == "antigravity" && result.Agents[n-1].Components[0].Reason == "unmanaged" && result.Agents[n-1].ActualVersion == "" {
+		result.Agents = result.Agents[:n-1]
 	}
 	result.summarize()
 	return result

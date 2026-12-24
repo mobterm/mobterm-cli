@@ -142,7 +142,7 @@ func startUpgradeSystemBaseline(t *testing.T, dest, origin string) error {
 	t.Helper()
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), dest, "daemon", "adopt-install", "--origin", origin, "--json")
-	cmd.Env = append(cmd.Environ(), "XDG_RUNTIME_DIR="+dir, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "bus"))
+	cmd.Env = append(cmd.Environ(), deferIntegrationEnv+"=1", "XDG_RUNTIME_DIR="+dir, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "bus"))
 	return cmd.Run()
 }
 

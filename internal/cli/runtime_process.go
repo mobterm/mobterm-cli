@@ -207,10 +207,19 @@ func runtimeEnvironment(s Store) []string {
 	}
 	// A supervised integration resolves the same account-selected Agent roots
 	// as its installer. Relative roots would acquire a new meaning under /.
-	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR"} {
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR"} {
 		if path := os.Getenv(name); safeUninstallPath(path) && strings.IndexFunc(path, func(c rune) bool { return c < 32 || c == 127 }) < 0 {
 			environment = append(environment, name+"="+path)
 		}
+	}
+	// Named databases are relative to OpenCode's data root. Never let
+	// an unsupported selection silently select the user's default database.
+	if db := os.Getenv("OPENCODE_DB"); db != "" {
+		if !safeUninstallPath(db) && !(filepath.Base(db) == db && workspaceSafePath(db) && filepath.Ext(db) == ".db") ||
+			strings.IndexFunc(db, func(c rune) bool { return c < 32 || c == 127 }) >= 0 {
+			db = ":memory:"
+		}
+		environment = append(environment, "OPENCODE_DB="+db)
 	}
 	// Go on macOS uses the platform verifier by default. Keep an explicit
 	// custom CA opt-in, without inheriting unrelated runtime debug settings.
@@ -396,6 +405,8 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		var sweep runtimePairRetirement
 		runRuntimePairRecovery(runCtx, s, r, retireWake, sweep.reconcile)
 	}()
+	externalDone := make(chan struct{})
+	go func() { defer close(externalDone); sessions.watchExternal(runCtx, wake) }()
 	agentDone := make(chan struct{})
 	go func() {
 		defer close(agentDone)
@@ -487,7 +498,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		// A relay request may still be registering its native worker.
 		// Stop producers before waiting on the session WaitGroup.
 		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) ||
-			!waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || !waitForDrain(pairDone) || !waitForDrain(retireDone) {
+			!waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || !waitForDrain(externalDone) || !waitForDrain(pairDone) || !waitForDrain(retireDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}
 		if service != "" && result == nil && ctx.Err() != nil {

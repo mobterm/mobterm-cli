@@ -66,7 +66,7 @@ func integrationPlan(s Store, exe, agent, action string) (string, error) {
 }
 
 func integrationPaths(s Store, exe, agent string) ([]string, error) {
-	var paths []string
+	paths := []string{filepath.Join(s.Dir, integrationPreferenceFile(agent))}
 	spec, ok := agentCompatibilities[agent]
 	if !ok {
 		return nil, errors.New("runtime_integration_invalid")

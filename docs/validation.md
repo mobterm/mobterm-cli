@@ -29,6 +29,12 @@ to check session discovery, history paging, media transfers, confirmed
 grants, multiple devices, native replies, pending decisions, streaming,
 queue cancellation and cross-transport deduplication with local fixtures.
 
+Run `go test -race ./internal/cli -run '^TestExternal' -count=1` for the
+daemon notification path. It covers a simulated CLI without hooks, a
+loopback OpenCode server, duplicate delivery, multiple Pairs, mute, opt-out
+and revocation. The [native Codex fixture](agent-workspace-providers.md)
+also verifies observation on a shared socket while another client answers.
+
 ## Agent session lifecycle
 
 Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(AgentSession|Conversation)' -count=1`.
@@ -76,6 +82,7 @@ describes the separate evidence needed for a live native action.
 Run the focused ownership checks from the repository root:
 
 ```sh
+go test -race ./internal/cli -run '^TestAllIntegrationSetup' -count=1
 go test -race ./internal/cli -run 'Test(HooksAfterManual|DiscoveryUsesParsedNotifier|CodexRepairKeepsNativeState|UninstallAfterManualHookRemoval|ManagedHookChangeKeepsOriginalReceipt)' -count=1
 go test ./internal/cli -run 'Test(CodexOwnershipAfterFormatting|CodexTOMLUpgradePreservesSourceAndOrder|CodexHandlerExecutionScopeAndTrust|CodexJSONUpdatesOnlyOwnedGroup|ClaudeEquivalentEncodingKeepsUserBytes|CurrentAdapterPreservesPostInstallSettings|UninstallHookOwnershipAndCapturedRoot)$'
 go test -race ./internal/cli -run 'Test(CodexMoved|OwnershipRecordFieldAliases|ClaudeStatusAndCheck|ClassicPlanChecksExistingLocks)'

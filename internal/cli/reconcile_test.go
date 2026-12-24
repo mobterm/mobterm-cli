@@ -117,6 +117,7 @@ func TestReplacedCLIReconcile(t *testing.T) {
 		{"old", target, `{"v":1,"version":"v1.2.3"}`, "", 0, true, "unsupported"},
 		{"different-version", "v1.0.0", capabilities, "", 0, false, "unconfirmed"},
 		{"different-capability-path", target, strings.Replace(capabilities, path, "/other", 1), string(receipt), 0, true, "unconfirmed"},
+		{"all", target, strings.Replace(capabilities, "{", `{"hooks_reconcile_all":1,`, 1), string(receipt), 0, true, "complete"},
 		{"complete", target, capabilities, string(receipt), 0, true, "complete"},
 		{"partial", target, capabilities, string(partial), 2, true, "attention"},
 		{"broken-output", target, capabilities, "{", 2, true, "unconfirmed"},
@@ -125,6 +126,9 @@ func TestReplacedCLIReconcile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\nversion) echo 'mobterm-cli %s commit %s/%s';;\n'capabilities --json') echo %s;;\n'hooks reconcile --json') echo %s; exit %d;;\n*) exit 1;;\nesac\n", tc.banner, platformOS, platformArch, shellQuote(tc.caps), shellQuote(tc.receipt), tc.exit)
+			if tc.name == "all" {
+				source = strings.Replace(source, "hooks reconcile --json", "hooks reconcile --all --json", 1)
+			}
 			writeLayoutFile(t, path, []byte(source), 0700)
 			result := upgradeIntegrations(context.Background(), path, target)
 			if !result.Upgraded || result.Verified != tc.verified || result.IntegrationState != tc.state {

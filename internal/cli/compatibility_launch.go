@@ -42,11 +42,19 @@ func agentEntry(agent, searchPath string) (string, error) {
 	if !errors.Is(err, exec.ErrNotFound) {
 		return entry, err
 	}
-	if alias := agentCompatibilities[agent].alternateCommand; alias != "" {
-		return probeLookPath(alias, searchPath)
+	alias := agentCompatibilities[agent].alternateCommand
+	if alias != "" {
+		entry, err = probeLookPath(alias, searchPath)
+		if !errors.Is(err, exec.ErrNotFound) {
+			return entry, err
+		}
 	}
-	if (agent == "codex" || agent == "antigravity") && searchPath != "" {
-		return userAgentEntry(command)
+	if searchPath != "" && registeredAgent(agent) {
+		entry, err = userAgentEntry(command)
+		if alias != "" && errors.Is(err, exec.ErrNotFound) {
+			return userAgentEntry(alias)
+		}
+		return entry, err
 	}
 	return "", exec.ErrNotFound
 }

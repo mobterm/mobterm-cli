@@ -184,7 +184,7 @@ func claudeSkillPath(path string) string {
 	return filepath.Join(filepath.Dir(path), "skills", "mobterm-message-reply")
 }
 
-// Only an explicit Hooks install can enroll a Claude skills-directory Mod.
+// A new install or an all-Agent upgrade can enroll a Claude skills-directory Mod.
 // Legacy journals and background reconciliation keep the original path.
 // An explicit upgrade retains the private copy for existing --plugin-dir
 // launches, with both sets covered by the same ownership and removal journal.
@@ -419,8 +419,9 @@ func changeNativeHooks(ctx context.Context, s Store, agent, action, path, execut
 	return changeNativeHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
 func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, confirmed *uninstallHookInput) error {
+	first, preview := initialHookAction(action), action == previewFirstInstall
 	finishOnly := action == finishPendingInstall
-	if finishOnly {
+	if first || finishOnly {
 		action = "install"
 	}
 	if action != "install" && action != "uninstall" {
@@ -440,18 +441,25 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	if err := nativeRealParents(filepath.Join(s.Dir, "ownership")); err != nil {
 		return err
 	}
-	unlock, err := s.lockHookChange(ctx, agent, "adapter", finishOnly)
-	if err != nil {
-		return err
+	if !preview {
+		unlock, err := s.lockHookChange(ctx, agent, "adapter", finishOnly)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
-	defer unlock()
+	if first {
+		if err := checkFirstInstall(s, agent, "adapter"); err != nil {
+			return err
+		}
+	}
 	if action == "install" {
 		if err := checkUninstallFence(s); err != nil {
 			return err
 		}
 	}
 	var r nativeHookRecord
-	err = s.readJSON(nativeRecordName(agent), &r)
+	err := s.readJSON(nativeRecordName(agent), &r)
 	owned := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -460,6 +468,9 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		return errNoPendingInstall
 	}
 	if owned {
+		if first {
+			return diagnosticError("ownership_ambiguous", errors.New("adapter ownership changed during planning"))
+		}
 		if action == "install" && r.ReconcileVersion != "" && r.ReconcileVersion != version {
 			return errors.New("native migration incomplete; retry with the original CLI")
 		}
@@ -495,6 +506,11 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 			}
 		}
 	}
+	if first {
+		if err := checkNativeSettings(ctx, agent, path); err != nil {
+			return err
+		}
+	}
 	originalPath := r.Path
 	if owned {
 		if !sameAgentConfigPath(agent, path, r.Path) && (confirmed != nil || !relocateNativeRecord(&r, path)) && action == "install" {
@@ -527,11 +543,13 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 				}
 			}
 		}
-		configUnlock, err := lockUserConfig(ctx, piTarget)
-		if err != nil {
-			return err
+		if !preview {
+			configUnlock, err := lockUserConfig(ctx, piTarget)
+			if err != nil {
+				return err
+			}
+			defer configUnlock()
 		}
-		defer configUnlock()
 	}
 	if r.ConfigGuard != nil {
 		if _, err := r.ConfigGuard.state(); err != nil {
@@ -565,7 +583,7 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		}
 	}
 	hostToken := r.HostToken
-	if action == "install" && hostToken == "" && r.Pending != "install" {
+	if !preview && action == "install" && hostToken == "" && r.Pending != "install" {
 		hostToken = randomID()
 	}
 	if agent == "claude" && action == "install" && r.Pending == "" && !r.ClaudeSkill {
@@ -634,11 +652,17 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 			}
 		}
 	}
+	if preview {
+		return nil
+	}
 	if action == "install" {
 		if r.Pending == "uninstall" {
 			return errors.New("native uninstall is incomplete; retry uninstall first")
 		}
 		next := nativeHookRecord{V: 1, ClaudeSkill: r.ClaudeSkill, HostToken: hostToken, Agent: agent, Path: path, Reference: reference, Executable: executable, Store: s.Dir, Revision: nativeAdapterRevision, Pending: "install", Files: map[string]nativeOwnedFile{}}
+		if first {
+			next.ReconcileVersion = version
+		}
 		next.ReferenceRequired = owned && (r.Pending == "" || r.ReferenceRequired)
 		for asset, data := range files {
 			next.Files[asset] = nativeOwnedFile{SHA: nativeDigest(data)}

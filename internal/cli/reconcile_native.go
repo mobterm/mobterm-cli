@@ -36,6 +36,10 @@ func reconcileNative(ctx context.Context, s Store, agent, executable string, pro
 }
 
 func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable string, probe agentProbe, check bool, authorize func(nativeReconcilePlan) bool) reconcileComponent {
+	return reconcileNativeMode(ctx, s, agent, executable, probe, check, false, authorize)
+}
+
+func reconcileNativeMode(ctx context.Context, s Store, agent, executable string, probe agentProbe, check, all bool, authorize func(nativeReconcilePlan) bool) reconcileComponent {
 	if probe.status != probeOK || probe.reason != "" {
 		return nativeComponent("skipped", "unsupported")
 	}
@@ -47,7 +51,7 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 	if err != nil {
 		return nativeComponent("attention", "ownership_conflict")
 	}
-	initial, result := planNativeReconcile(ctx, s, agent, path, executable)
+	initial, result := planNativeMode(ctx, s, agent, path, executable, all)
 	if check || result.Status != "available" {
 		return result
 	}
@@ -63,6 +67,11 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 	if checkUninstallFence(s) != nil {
 		return nativeComponent("attention", "write_failed").withDiagnostic("maintenance_in_progress", "installation")
 	}
+	if disabled, err := integrationOptedOut(s, agent); err != nil {
+		return nativeComponent("attention", "ownership_conflict").withError(err, "ownership_record", "record_read_failed")
+	} else if disabled {
+		return nativeComponent("attention", "disabled").withDiagnostic("user_disabled", "agent_settings")
+	}
 	if agent == "pi" {
 		unlock, e := lockUserConfig(ctx, path)
 		if e != nil {
@@ -71,7 +80,7 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 		defer unlock()
 	}
 
-	plan, result := planNativeReconcile(ctx, s, agent, path, executable)
+	plan, result := planNativeMode(ctx, s, agent, path, executable, all)
 	if result.Status != "available" {
 		return result
 	}
@@ -87,7 +96,7 @@ func reconcileNativeAuthorized(ctx context.Context, s Store, agent, executable s
 	if plan.recovering && authorize == nil {
 		// An earlier compatible transaction can finish with an old revision
 		// or without the current host token. Compare the committed state again.
-		plan, result = planNativeReconcile(ctx, s, agent, path, executable)
+		plan, result = planNativeMode(ctx, s, agent, path, executable, all)
 		if result.Status == "available" {
 			if err = plan.apply(ctx, s); err != nil {
 				return nativeMigrationFailure(err)
@@ -123,6 +132,18 @@ func (p nativeReconcilePlan) apply(ctx context.Context, s Store) error {
 			p.next.Files[path] = file
 		}
 	}
+	if p.next.ClaudeSkill {
+		for name, file := range p.next.Files {
+			if file.PreviousSHA == "" {
+				if err := nativeRealParents(name); err != nil {
+					return err
+				}
+				if err := ensureDir(filepath.Dir(name), false); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return commitNativeInstall(ctx, s, p.next, p.files, p.config, p.result, p.file, p.recovering)
 }
 
@@ -156,6 +177,10 @@ func nativeMigrationNode(path string) error {
 // only matching bytes still present. Missing files may be created solely when
 // an existing install journal proves that absence was its recorded pre-state.
 func planNativeReconcile(ctx context.Context, s Store, agent, path, executable string) (nativeReconcilePlan, reconcileComponent) {
+	return planNativeMode(ctx, s, agent, path, executable, false)
+}
+
+func planNativeMode(ctx context.Context, s Store, agent, path, executable string, all bool) (nativeReconcilePlan, reconcileComponent) {
 	var p nativeReconcilePlan
 	conflict := nativeComponent("attention", "ownership_conflict")
 	pendingConflict := nativeComponent("attention", "pending_conflict")
@@ -277,6 +302,26 @@ func planNativeReconcile(ctx context.Context, s Store, agent, path, executable s
 			return p, nativeComponent("skipped", "unmanaged")
 		}
 		return p, nativeComponent("attention", "disabled").withDiagnostic("managed_component_removed", "owned_asset")
+	}
+	// Early Claude integrations shipped a private --plugin-dir copy only.
+	// Keep that verified path for existing launches and add the auto-loaded
+	// skill to the same upgrade journal, without adopting any existing files.
+	if all && agent == "claude" && !p.recovering && !r.ClaudeSkill {
+		if e := checkNewClaudeSkill(path); e != nil {
+			return p, conflict.withDiagnostic("ownership_ambiguous", "owned_asset")
+		}
+		p.next.ClaudeSkill = true
+		files, _, e := p.next.renderAssets(s, agent, path, executable, r.HostToken)
+		if e != nil {
+			return p, conflict
+		}
+		for name, data := range files {
+			if _, old := r.Files[name]; !old {
+				p.files[name] = data
+				p.next.Files[name] = nativeOwnedFile{SHA: nativeDigest(data)}
+			}
+		}
+		changed = true
 	}
 	row := nativeComponent("current", "current")
 	if changed {

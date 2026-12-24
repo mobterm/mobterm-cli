@@ -123,6 +123,7 @@ func parseActivity(ctx context.Context, s Store, source string, raw []byte) (Act
 			return a, p, errors.New("invalid_native_activity")
 		}
 		a.Summary = cleanMessageSummary(p.Summary)
+		a.serverEvent = p.EventID
 		a.Run = p.RunID
 		a.Instance = p.InstanceID
 		a.Occurrence = digest(a.LogicalSession + "\x00" + newReplyOccurrence(source, p.Event, p.SessionID, p.EventID, p.InstanceID))

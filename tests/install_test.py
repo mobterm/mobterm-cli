@@ -156,6 +156,9 @@ class InstallerTests(unittest.TestCase):
                         REQUESTS=str(self.root / "requests"),
                         CODEX_HOME=str(self.home / ".codex"),
                         CLAUDE_CONFIG_DIR=str(self.home / ".claude"),
+                        OPENCODE_CONFIG_DIR=str(self.home / ".config/opencode"),
+                        PI_CODING_AGENT_DIR=str(self.home / ".pi/agent"),
+                        PI_PACKAGE_DIR="", MOBTERM_DEFER_INTEGRATIONS="",
                         MOBTERM_CONFIG_DIR=str(self.home / ".config/mobterm"))
         for name in (".codex/config.toml", ".claude/settings.json", ".config/mobterm/state.json",
                      ".ssh/config", ".profile", ".zshrc"):
@@ -1547,6 +1550,13 @@ if kind.endswith(".tar.gz"):
         directory.mkdir(parents=True)
         directory.chmod(0o555)
         origin = "https://fallback.invalid"
+        # Exercise the actual installer with every supported Agent and no
+        # access to a user installation, model, pairing or remote service.
+        for name, version in (("codex", "codex-cli 0.179.0"), ("claude", "2.1.353 (Claude Code)"),
+                              ("opencode", "opencode v2.6.6"), ("pi", "1.10.0"), ("agy", "1.6.4")):
+            self.write_tool(name, f'import sys\nassert sys.argv[1:] == ["--version"]\nprint({version!r})\n')
+        (self.home / ".codex/config.toml").write_text("notify=['other-notifier']\n")
+        (self.home / ".claude/settings.json").write_text('{"language":"zh"}')
 
         def daemon(op):
             result = subprocess.run([self.destination, "daemon", op, "--origin", origin, "--json"],
@@ -1558,7 +1568,16 @@ if kind.endswith(".tar.gz"):
         result = subprocess.run([shutil.which("sh"), "-s", "--", "--user-service", "--version", DIST_VERSION, "--runtime-origin", origin],
                                 env=self.env, input=(ROOT / "install.sh").read_bytes(), capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        installed = json.loads(next(line for line in result.stdout.splitlines() if line.startswith(b"{")))
+        integrations = installed["integrations"]
+        self.assertEqual(integrations["overall"], "complete", integrations)
+        self.assertEqual({a["agent"] for a in integrations["agents"] if a["status"] == "updated"},
+                         {"codex", "claude", "opencode", "pi", "antigravity"})
+        self.assertEqual(json.loads((self.home / ".claude/settings.json").read_bytes())["language"], "zh")
+        self.assertEqual(json.loads((Path(self.env["MOBTERM_CONFIG_DIR"]) / "hooks-codex.json").read_bytes())["chain"],
+                         ["other-notifier"])
         status = daemon("status")
+        self.assertNotIn("integrations", status)
         self.assertEqual((status["state"], status["service_level"], status["supervision_mode"]),
                          ("running", "manual", "detached"))
         # An explicit supervision request cannot silently settle for a detached
@@ -1577,11 +1596,19 @@ if kind.endswith(".tar.gz"):
         self.assertEqual((receipt["state"], receipt["health"], receipt["manual_stop"]), ("running", "ready", False))
         self.assertGreater(receipt["stop_generation"], stopped["stop_generation"])
         self.assertNotEqual(receipt["run_epoch"], stopped["run_epoch"])
+        self.assertNotIn("integrations", receipt)
         observed = daemon("status")
         for field in ("run_epoch", "service_level", "service_reason", "supervision_backend"):
             self.assertEqual(receipt[field], observed[field], field)
         self.assertEqual(list(directory.iterdir()), [])
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o555)
+
+        # The App can defer setup until it has selected the Agent environment.
+        deferred = subprocess.run(
+            [self.destination, "daemon", "adopt-install", "--user-service", "--origin", origin, "--json"],
+            env=dict(self.env, MOBTERM_DEFER_INTEGRATIONS="1"), capture_output=True, timeout=30)
+        self.assertEqual(deferred.returncode, 0, deferred.stdout + deferred.stderr)
+        self.assertNotIn("integrations", json.loads(deferred.stdout))
 
     def test_real_packages(self):
         self.arm_cpu_fixture()

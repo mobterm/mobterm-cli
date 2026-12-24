@@ -203,16 +203,7 @@ func (c *codexRPC) rootTurn(ctx context.Context, thread, turn string) (codexRoot
 	if err != nil {
 		return *t, zero, err
 	}
-	if json.Unmarshal(result, &metadata) != nil || t.ID != thread || t.SessionID != thread || string(t.ParentThreadID) != "null" ||
-		t.ThreadSource != "user" || t.Originator != "codex-tui" || t.Ephemeral == nil || *t.Ephemeral ||
-		(t.Status.Type != "idle" && t.Status.Type != "active") {
-		return *t, zero, errors.New("codex_completion_thread_unconfirmed")
-	}
-	// threadSource is an analytics label. source independently identifies
-	// the native creator; unknown/custom and subAgent origins cannot prove root.
-	switch t.Source {
-	case "cli", "vscode", "exec", "appServer":
-	default:
+	if json.Unmarshal(result, &metadata) != nil || !t.userRoot(thread) {
 		return *t, zero, errors.New("codex_completion_thread_unconfirmed")
 	}
 	// Request no items/text. A delayed callback may refer to a past turn;
@@ -228,4 +219,20 @@ func (c *codexRPC) rootTurn(ctx context.Context, thread, turn string) (codexRoot
 		return *t, zero, errCodexTurnUnconfirmed
 	}
 	return *t, latest.Data[0], nil
+}
+
+func (t codexRootThread) userRoot(thread string) bool {
+	if t.ID != thread || t.SessionID != thread || string(t.ParentThreadID) != "null" ||
+		t.ThreadSource != "user" || t.Originator != "codex-tui" || t.Ephemeral == nil || *t.Ephemeral ||
+		(t.Status.Type != "idle" && t.Status.Type != "active") {
+		return false
+	}
+	// threadSource is an analytics label. source independently identifies
+	// the native creator; unknown/custom and subAgent origins cannot prove root.
+	switch t.Source {
+	case "cli", "vscode", "exec", "appServer":
+	default:
+		return false
+	}
+	return true
 }

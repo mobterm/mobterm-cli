@@ -208,6 +208,7 @@ func testRuntimeMaintenance(t *testing.T, systemState string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, "daemon", action, "--origin", pair.APIURL, "--json")
 		if action == "adopt-install" {
+			cmd.Env = append(cmd.Environ(), deferIntegrationEnv+"=1")
 			cmd.Args = append(cmd.Args, "--user-service")
 		}
 		body, e := cmd.CombinedOutput()

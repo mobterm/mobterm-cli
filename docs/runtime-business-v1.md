@@ -522,6 +522,10 @@ A trusted Pair may separately grant `management.integrations/v1`. Its request an
 
 Use `send` once with the same fields plus the original plan, UUID `operation_id` and `expires_at` (Unix seconds, within 30 seconds). The host resolves its own executable and configuration, checks installation and ownership, and claims the operation under the native configuration lock. `status` accepts the same frozen frame to retrieve the original `completed`, `unknown`, `not_seen` or `expired` result. A completed result carries the existing hook change receipt. Applications inspect the current configuration again before presenting success. Trusted SSH can present the same identity using `hooks operation inspect|send|status --stdin-frame` with the Pair and inner frame.
 
+The host includes the local opt-out marker in the confirmation plan.
+Uninstall disables automatic setup and observation for that Agent. A successful
+explicit install or reinstall clears this preference.
+
 ## Directory, account settings and existing jobs
 
 On a negotiated connector, successful reads can start short-lived
@@ -758,7 +762,11 @@ Results carry `v:1`, the original `operation_id` and a `state` of
 Completion includes `host` with the new verified status and
 `integration_state` of `complete`, `attention`, `unsupported` or
 `unconfirmed`. Integration reconciliation follows the verified replacement
-and is limited to CLI-owned entries. A failed result includes an `error`
+and uses the installed CLI's advertised capabilities. With
+`hooks_reconcile_all: 1`, setup adds missing integrations for detected,
+supported Agents and updates verified MobTerm entries. The host preserves
+explicit opt-outs, user changes and native trust decisions. An older target
+can support owned components only. A failed result includes an `error`
 code. `runtime_upgrade_rolled_back` confirms restoration.
 `runtime_upgrade_rollback_unconfirmed` requires inspection of the installed
 image and service. A worker crash or loss of the service can leave the

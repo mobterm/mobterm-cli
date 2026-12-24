@@ -27,8 +27,9 @@ Windows is unsupported. This repository
 contains the MIT-licensed Go CLI and its public protocols. The MobTerm App
 and notification service are separate components. Ordinary SSH and Mosh
 work without the CLI. The installer starts the [MobTerm daemon](docs/usage.md#optional-remote-runtime)
-and registers it for automatic startup where the host permits. A new daemon
-stays local until paired.
+and registers it for automatic startup where the host permits. Installation
+and upgrade [configure supported Agent integrations](docs/install.md#updating-existing-agent-integrations)
+under the installing account. A new daemon stays local until paired.
 The App enrolls each Pair for the relay over trusted SSH. Its outbound
 connection can also carry previously authorized management operations,
 Agent interactions and existing job recovery. You can explicitly authorize
@@ -82,13 +83,18 @@ PATH setup, see the [installation guide](docs/install.md).
    See [supported actions](docs/agent-workspace-providers.md).
 4. For optional reminders, allow notifications on the phone, enable server
    delivery and select event types. To receive terminal-specific events,
-   configure the native Agent integration, reload the Agent and complete
+   check the integration receipt, reload updated Agents and complete
    any required native hook trust review.
 
 With server delivery on, the App can also activate supported replies and
 Codex appends from verified completion notifications. See
 [pairing and permissions](docs/usage.md#pair-a-saved-connection) for how
 existing grants and withdrawals are handled.
+
+For [manually started sessions](docs/agent-workspace-providers.md#notifications-for-manually-started-sessions),
+a paired daemon with workspace access can also receive status directly from
+Codex App Server, Claude Code and OpenCode V2. A status reminder opens the
+conversation. The App verifies any current request before offering an action.
 
 Launch Codex with `codex` as usual. Compatible shared daemons can expose
 pending questions in the workspace. The notification inbox also
@@ -97,10 +103,9 @@ See [Agent compatibility](docs/compatibility.md)
 and [Codex replies](docs/reply-v2.md).
 
 For [Claude Code, OpenCode and Pi](docs/reply-v1.md#launching-the-agent),
-install the native integration and launch the interactive
-Agent as usual. A supported phone can reply to a verified completion in a
+launch the interactive Agent as usual after installation. A supported phone can reply to a verified completion in a
 plain shell as well as in tmux or Herdr. On an earlier Claude installation,
-reinstall its integration to enable automatic loading on the next launch.
+upgrade the CLI to enable automatic loading on the next launch.
 
 MobTerm encrypts short excerpts of replies and [supported questions](docs/protocol-v2.md#question-excerpts) for the phone. When available,
 the full reply stays on the host for authorized reading over SSH or in encrypted pages through the Remote Runtime. Quick

@@ -310,6 +310,10 @@ func claudeHookBlocker(r HookRecord, executable string, data []byte) reconcileCo
 // Planning operates on a pair of snapshots, so recovery can validate the
 // journal's intended after-state even when only one of its files was written.
 func planClassic(r HookRecord, executable string, data, jsonData []byte, file hookFileChange) (hookTransaction, reconcileComponent) {
+	return planClassicMode(r, executable, data, jsonData, file, false)
+}
+
+func planClassicMode(r HookRecord, executable string, data, jsonData []byte, file hookFileChange, all bool) (hookTransaction, reconcileComponent) {
 	var tx hookTransaction
 	var result []byte
 	var next HookRecord
@@ -385,6 +389,11 @@ func planClassic(r HookRecord, executable string, data, jsonData []byte, file ho
 		if errors.Is(err, errClaudeHookMissing) {
 			return tx, classicAttention("disabled").withDiagnostic("managed_component_removed", "hooks_file")
 		}
+		// Add events introduced since an older complete installation only
+		// after every previously owned handler has passed reconciliation.
+		if err == nil && all && len(r.ClaudeOwned) < len(target.ClaudeOwned) {
+			result, next, err = editClaude(data, "install", r.Path, executable, r)
+		}
 		if err == nil {
 			for event := range r.ClaudeOwned {
 				if !equalHookJSON([]byte(next.ClaudeOwned[event]), []byte(target.ClaudeOwned[event])) {
@@ -423,6 +432,10 @@ func reconcileClassic(ctx context.Context, s Store, agent, executable string, pr
 }
 
 func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable string, probe agentProbe, check bool, authorize func(hookTransaction) bool) reconcileComponent {
+	return reconcileClassicMode(ctx, s, agent, executable, probe, check, false, authorize)
+}
+
+func reconcileClassicMode(ctx context.Context, s Store, agent, executable string, probe agentProbe, check, all bool, authorize func(hookTransaction) bool) reconcileComponent {
 	path, err := configPath(agent)
 	if err != nil {
 		return classicAttention("ownership_conflict")
@@ -431,7 +444,7 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if err != nil {
 		return classicAttention("ownership_conflict")
 	}
-	initial, _, planned := planClassicReconcile(s, agent, path, executable, probe)
+	initial, _, planned := planClassicReconcileMode(s, agent, path, executable, probe, all)
 	if check || planned.Status != "available" {
 		return planned
 	}
@@ -446,6 +459,11 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 	if checkUninstallFence(s) != nil {
 		return classicAttention("write_failed").withDiagnostic("maintenance_in_progress", "installation")
 	}
+	if disabled, err := integrationOptedOut(s, agent); err != nil {
+		return classicAttention("ownership_conflict").withError(err, "ownership_record", "record_read_failed")
+	} else if disabled {
+		return classicAttention("disabled").withDiagnostic("user_disabled", "agent_settings")
+	}
 	target, err := userConfigTarget(path)
 	if err != nil || initial.Identity != nil && initial.Identity.Target != target {
 		return classicAttention("write_failed").withDiagnostic("config_write_limited", "agent_config")
@@ -455,46 +473,60 @@ func reconcileClassicAuthorized(ctx context.Context, s Store, agent, executable 
 		return classicAttention("write_failed").withDiagnostic("config_write_limited", "agent_config")
 	}
 	defer unlockConfig()
-	tx, pending, planned := planClassicReconcile(s, agent, path, executable, probe)
+	tx, pending, planned := planClassicReconcileMode(s, agent, path, executable, probe, all)
 	if planned.Status != "available" {
 		return planned
 	}
-	if tx.Identity != nil && tx.Identity.Target != target {
-		return classicAttention("ownership_conflict").withDiagnostic("config_root_changed", "agent_config")
-	}
-	if authorize != nil && !authorize(tx) {
-		return classicAttention("plan_stale")
-	}
-	if !pending {
+	activation := planned.Activation
+	for {
+		if tx.Identity != nil && tx.Identity.Target != target {
+			return classicAttention("ownership_conflict").withDiagnostic("config_root_changed", "agent_config")
+		}
+		if authorize != nil && !authorize(tx) {
+			return classicAttention("plan_stale")
+		}
+		if !pending {
+			if ctx.Err() != nil {
+				return classicAttention("write_failed")
+			}
+			if err := writeHookTransaction(s, tx); err != nil {
+				return classicAttention("write_failed").withError(err, "agent_config", "")
+			}
+			tx, err = readHookTransaction(s, agent)
+			if err != nil {
+				return classicAttention("write_failed")
+			}
+		}
 		if ctx.Err() != nil {
 			return classicAttention("write_failed")
 		}
-		if err := writeHookTransaction(s, tx); err != nil {
+		if err := finishHookTransaction(s, tx); err != nil {
 			return classicAttention("write_failed").withError(err, "agent_config", "")
 		}
-		tx, err = readHookTransaction(s, agent)
-		if err != nil {
-			return classicAttention("write_failed")
+		if !pending {
+			break
+		}
+		// Recheck both files and ownership after journal recovery. A
+		// verified older Claude install can still lack newly added events.
+		tx, pending, planned = planClassicReconcileMode(s, agent, path, executable, probe, all)
+		if planned.Status == "current" {
+			break
+		}
+		if planned.Status != "available" {
+			return planned
+		}
+		if pending || !all || authorize != nil {
+			return classicAttention("pending_conflict")
 		}
 	}
-	if ctx.Err() != nil {
-		return classicAttention("write_failed")
-	}
-	if err := finishHookTransaction(s, tx); err != nil {
-		return classicAttention("write_failed").withError(err, "agent_config", "")
-	}
-	if pending {
-		// Re-read the committed record and both files after recovering a
-		// compatible journal, including journals predating reconciliation.
-		_, _, current := planClassicReconcile(s, agent, path, executable, probe)
-		if current.Status != "current" {
-			return current
-		}
-	}
-	return classicResult("updated", "updated", planned.Activation)
+	return classicResult("updated", "updated", activation)
 }
 
 func planClassicReconcile(s Store, agent, path, executable string, probe agentProbe) (hookTransaction, bool, reconcileComponent) {
+	return planClassicReconcileMode(s, agent, path, executable, probe, false)
+}
+
+func planClassicReconcileMode(s Store, agent, path, executable string, probe agentProbe, all bool) (hookTransaction, bool, reconcileComponent) {
 	var tx hookTransaction
 	ok, err := reconcileCandidate(s, agent, "hooks")
 	if err != nil {
@@ -561,7 +593,7 @@ func planClassicReconcile(s Store, agent, path, executable string, probe agentPr
 	if err != nil {
 		return tx, false, classicAttention("ownership_conflict").withError(err, "agent_config", "config_read_failed")
 	}
-	tx, planned = planClassic(record, executable, data, jsonData, file)
+	tx, planned = planClassicMode(record, executable, data, jsonData, file, all)
 	tx.Mode, tx.Identity = primary.Mode, primary.Identity
 	return tx, false, planned
 }

@@ -249,7 +249,7 @@ func commandTimeout(args []string) time.Duration {
 			return 45 * time.Second
 		}
 		if len(args) > 1 && args[1] == "adopt-install" {
-			return 30 * time.Second
+			return 30*time.Second + reconcileTimeout
 		}
 	case "job", "agent-session", "agent-workspace":
 		return 20 * time.Second
@@ -273,13 +273,7 @@ func commandTimeout(args []string) time.Duration {
 	case "interaction":
 		return 335 * time.Second
 	case "upgrade":
-		for _, arg := range args[1:] {
-			name, _, _ := strings.Cut(arg, "=")
-			if name == "--with-integrations" || name == "-with-integrations" {
-				return 2*time.Minute + reconcileTimeout + 12*time.Second
-			}
-		}
-		return 2 * time.Minute
+		return 2*time.Minute + reconcileTimeout + 12*time.Second
 	case "setup", "notify", "test":
 		return networkCommandTimeout
 	case "hooks":
@@ -419,7 +413,27 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	var progress *upgradeProgress
 	switch args[0] {
 	case "daemon":
-		value, err = runtimeCommand(ctx, s, args[1:], in)
+		adopting := len(args) > 1 && args[1] == "adopt-install"
+		daemonCtx := ctx
+		if adopting {
+			var done context.CancelFunc
+			daemonCtx, done = context.WithTimeout(ctx, 30*time.Second)
+			defer done()
+		}
+		value, err = runtimeCommand(daemonCtx, s, args[1:], in)
+		if err == nil && adopting && os.Getenv(deferIntegrationEnv) != "1" && os.Geteuid() != 0 {
+			if status, ok := value.(runtimeStatus); ok {
+				if executable, e := os.Executable(); e == nil && !legacyUpgradeOptOut(upgradeParent(ctx, executable)) {
+					setup, done := context.WithTimeout(ctx, reconcileTimeout)
+					receipt := reconcileAgents(setup, s, executable, false, true)
+					done()
+					value = struct {
+						runtimeStatus
+						Integrations reconcileReceipt `json:"integrations"`
+					}{status, receipt}
+				}
+			}
+		}
 		if err != nil {
 			if len(args) > 1 && args[1] == "adopt-install" {
 				systemInstallDiagnostic(diagnostic, err)
@@ -721,9 +735,8 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			break
 		}
 		if args[1] == "reconcile" {
-			var check bool
-			f, e := flags("hooks reconcile", args[2:], func(f *flag.FlagSet) { f.BoolVar(&check, "check", false, ""); f.Bool("json", false, "") })
-			if e != nil || f.NArg() != 0 {
+			check, all, valid := reconcileOptions(args[2:])
+			if !valid {
 				err = errors.New("invalid reconcile arguments")
 				break
 			}
@@ -732,7 +745,10 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 				err = e
 				break
 			}
-			receipt := reconcile(ctx, s, executable, check)
+			if len(args) == 3 && args[2] == "--json" && !check && !all {
+				all = legacyUpgradeSetup(ctx, s, executable, upgradeParent(ctx, executable))
+			}
+			receipt := reconcileAgents(ctx, s, executable, check, all)
 			if receipt.Overall == "attention" {
 				exitCode = 2
 			}
@@ -809,7 +825,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 				target = tag
 				return nil
 			})
-			f.BoolVar(&withIntegrations, "with-integrations", false, "")
+			f.BoolVar(&withIntegrations, "with-integrations", true, "")
 			f.Bool("json", false, "")
 		})
 		if e != nil || f.NArg() != 0 {

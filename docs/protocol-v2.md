@@ -42,6 +42,15 @@ interaction hints, tool contents, question previews and summaries.
 Open the [workspace](agent-workspace-v1.md) using `resolve` and verify
 the current request before presenting a decision.
 
+A daemon observing an external wait can identify the session without
+knowing a workspace request ID. In this variant the three fields
+`workspace_request_id`, `session_id` and `source.session` all carry the
+same Pair-scoped digest. The `run_id` is a new observation UUID. This
+combination means open the session without targeting a request. It
+cannot be submitted as a decision. Older clients can encounter a missing
+request. An observer verifies that the wait remains active before sending
+and never queues it for retry.
+
 ### Completions without a terminal locator
 
 A compatible device registers `unbound_completions_v1:true` with its current
@@ -59,6 +68,11 @@ shared daemon and an embedded foreground Codex TUI in a plain shell can
 produce this representation. The latter must hold its exact root rollout.
 Neither case requires a new decoder. The [reply v2](reply-v2.md) checks are
 independent of notification delivery.
+
+A [daemon observation](agent-workspace-providers.md#notifications-for-manually-started-sessions)
+uses the workspace completion policy and requires `unbound_completions_v1`.
+The session handle is the Pair-scoped digest. This event supplies no reply
+proof, message content or terminal identity.
 
 ### Shared-daemon Codex questions
 

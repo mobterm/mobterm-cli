@@ -10,6 +10,7 @@ import (
 // Keep the original authorization generations with the intent and the sealed
 // delivery. The Pair secrets and the original request stay out of both stores.
 type workspaceNotice struct {
+	External             string `json:"external_agent,omitempty"`
 	Binding              string `json:"binding"`
 	RuntimeID            string `json:"runtime_id"`
 	RunEpoch             string `json:"run_epoch"`
@@ -99,7 +100,7 @@ func (n *workspaceNotice) authorize(ctx context.Context, s Store, api API, p Pai
 	var current workspaceNoticeCheck
 	g := n.gate(p)
 	check := context.WithValue(ctx, runtimeBusinessContextKey{}, g)
-	if accessBinding(p) != n.Binding || !workspaceAccessAllowed(check, s, p.PairID, p.InstallationID) {
+	if n.External != "" && !externalEnabled(s, n.External) || accessBinding(p) != n.Binding || !workspaceAccessAllowed(check, s, p.PairID, p.InstallationID) {
 		if err := ctx.Err(); err != nil {
 			return current, err
 		}
@@ -159,7 +160,7 @@ func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, int
 	if intent.ExpiresAt <= time.Now().Unix() || intent.Payload.Source == nil || intent.Payload.InstallationID != p.InstallationID {
 		return discard()
 	}
-	muted, err := workspaceNoticeMuted(s, p, intent.Payload.Source.Session, true)
+	muted, err := workspaceNoticeMuted(s, p, intent.Payload.Source.Session, intent.Workspace.External == "")
 	if err != nil {
 		return err
 	}
@@ -224,7 +225,7 @@ func checkNoticeDelivery(ctx context.Context, s Store, api API, p Pair, d delive
 		}
 	}
 	if d.VisibleSession != "" || d.Workspace != nil {
-		muted, err := workspaceNoticeMuted(s, p, d.VisibleSession, d.Workspace != nil)
+		muted, err := workspaceNoticeMuted(s, p, d.VisibleSession, d.Workspace != nil && d.Workspace.External == "")
 		if err != nil {
 			return err
 		}

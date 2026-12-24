@@ -384,6 +384,13 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 					p.ActiveJobs = append(p.ActiveJobs, r.Operation)
 				}
 			}
+		case strings.HasPrefix(name, integrationPreferencePrefix):
+			if disabled, err := integrationOptedOut(s, strings.TrimPrefix(name, integrationPreferencePrefix)); err != nil || !disabled {
+				if p.Mode == "purge" {
+					p.block("unknown_data")
+				}
+				continue
+			}
 		case name == accessFile:
 			if _, err := readAccess(s); err != nil {
 				return err

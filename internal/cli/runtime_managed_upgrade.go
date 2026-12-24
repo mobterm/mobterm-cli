@@ -120,7 +120,7 @@ func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r
 		return res
 	}
 	res.State, res.Error, res.Host, res.IntegrationState = "completed", "", claim.host, "unconfirmed"
-	// The verified new CLI alone interprets and reconciles owned integrations.
+	// Only the verified replacement can configure or migrate integrations.
 	// A partial hook repair cannot make a successful binary swap disappear.
 	if current, err := verifiedUpgradeImage(bin); err == nil && current.Hash == nativeDigest(binary) &&
 		current.Generation == image.Generation && claim.host != nil {

@@ -107,6 +107,39 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 		}
 		return
 	}
+	// This third client only observes broadcasts. It must not resume the
+	// TUI or answer its question.
+	observed := make(chan externalEvent, 32)
+	observer, stopObserver := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		observeCodex(observer, store, func(e externalEvent) {
+			select {
+			case observed <- e:
+			case <-observer.Done():
+			}
+		})
+	}()
+	defer func() { stopObserver(); <-done }()
+	expect := func(state string) externalEvent {
+		t.Helper()
+		deadline := time.After(9 * time.Second)
+		for {
+			select {
+			case e := <-observed:
+				if e.State == state && e.Session == os.Getenv("MOBTERM_FIXTURE_THREAD") {
+					return e
+				}
+			case <-deadline:
+				t.Fatalf("missing external %s broadcast", state)
+			}
+		}
+	}
+	waiting := expect("waiting_input")
+	if waiting.Live == nil || !waiting.Live(ctx) {
+		t.Fatal("waiting thread lost")
+	}
 	find := func(state string) workspaceSession {
 		rows, err := discoverWorkspaceSessions(ctx, store)
 		if err != nil {
@@ -149,6 +182,9 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 			session = row
 			break
 		}
+	}
+	if completed := expect("turn_completed"); completed.Run != waiting.Run || waiting.Live(ctx) {
+		t.Fatal("external completion did not settle the same turn")
 	}
 	if session.State != "idle" {
 		t.Fatal("TUI did not consume reply")

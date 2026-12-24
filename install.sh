@@ -1031,7 +1031,11 @@ if [ -n "$runtime_guard" ]; then
     rm -f "$runtime_guard" || fail 'Cannot release replacement guard.'
     runtime_guard=
 fi
-printf 'Applying local runtime policy for this installation.\n'
+if [ "${MOBTERM_DEFER_INTEGRATIONS:-}" = 1 ]; then
+    printf 'Applying local runtime policy for this installation.\n'
+else
+    printf 'Applying local runtime policy and configuring supported Agent integrations.\n'
+fi
 if [ "$system" = freebsd ]; then
     "$destination" daemon adopt-locked-install --origin "${runtime_origin:-https://api.mobterm.app}" --json
 elif [ "$system" = linux ] && [ "$user_service" = 1 ]; then
@@ -1044,5 +1048,8 @@ case :${PATH:-}: in
     *:"$logical_dir":*) ;;
     *) printf 'PATH does not include %s. Add it to your interactive and non-interactive SSH PATH, or use the absolute path above.\n' "$logical_dir" ;;
 esac
-printf 'Continue pairing and Agent hook configuration in the corresponding Mobterm App connection.\n'
+if [ "${MOBTERM_DEFER_INTEGRATIONS:-}" != 1 ]; then
+    printf 'Review Agent results above. Restart updated Agents and check Codex /hooks for trust prompts.\n'
+fi
+printf 'Continue pairing in the corresponding Mobterm App connection.\n'
 }

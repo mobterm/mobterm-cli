@@ -21,8 +21,8 @@ SSH. The daemon can connect to the relay after enrollment.
   Turn completion, input requests, abnormal endings and QuickCommand
   completions all start off for a new Pair.
 - **Notification replies.** With server delivery on, the App automatically activates
-  supported Agent replies and Codex appends for this Pair. Install and load
-  the native integration, then open a completion notice to write a message.
+  supported Agent replies and Codex appends for this Pair. Once the native
+  integration loads, open a completion notice to write a message.
   Only tapping **Send** submits it.
 
 The App checks the installation and sends the secret setup packet directly to
@@ -45,8 +45,18 @@ separate consent because it can block tools while waiting for a decision.
 ## Activate your Agent
 
 Open the Agent page after pairing to browse sessions or start a conversation.
-The following optional host commands check an installation or set up native
-terminal integrations. Run them as the Agent user. Discovery works before
+Installation and CLI upgrades automatically set up native terminal integrations
+for supported Agents found in the installing account. Review the results,
+restart any updated Agent and approve Codex hooks in `/hooks` when prompted.
+If you install an Agent later, use these commands in the same account
+and environment to preview and apply setup.
+
+```sh
+mobterm-cli hooks reconcile --all --check
+mobterm-cli hooks reconcile --all
+```
+
+To see detected Agents, run the following command. Discovery works before
 pairing, leaves MobTerm state untouched and makes no notification API request.
 
 ```sh
@@ -58,17 +68,17 @@ If it is too old, update the Agent before installing or repairing its integratio
 Existing notification history, configuration inspection and uninstall remain available.
 If the App asks for an updated MobTerm CLI, run [`mobterm-cli upgrade`](install.md#upgrade)
 on that host for the latest stable release and check again. A failed
-probe needs investigation even if the executable exists. Choose your Agent in
-the App or install its integration on the host. For example, for Codex:
+probe needs investigation even if the executable exists. To repair or
+re-enable a specific integration, choose the Agent in the App or run
+its install command. For example, use the following commands for Codex.
 
 ```sh
 mobterm-cli hooks install --agent codex --json
 mobterm-cli status --json
 ```
 
-The other Agent names are `claude`, `opencode`, `pi` and `antigravity`. Installation configures
-an existing Agent. Restart or reload the Agent after installation, and review
-Codex native hooks in `/hooks` when prompted. Herdr uses the same Agent hooks as
+The other Agent names are `claude`, `opencode`, `pi` and `antigravity`.
+Herdr uses the same Agent hooks as
 tmux. For Claude ordinary replies, also load the managed Mod in the interactive
 host as described in [native interactions](native-interactions.md). Check the
 [compatibility guide](compatibility.md) for the supported event and host modes.
@@ -247,7 +257,9 @@ See the [Doctor contract](doctor-v1.md).
 ### Recover Agent configuration
 
 Use `mobterm-cli status --agents-json` to inspect the current files after
-manual changes. If you removed an integration, install it again with
+manual changes. Removing an integration with `mobterm-cli hooks uninstall --agent NAME`
+also disables automatic setup and observation for that Agent on future upgrades.
+To enable it again, use
 `mobterm-cli hooks install --agent NAME`. The same command repairs missing
 parts, including deleted Codex event groups and OpenCode plugin references.
 It keeps unrelated commands in place, including Claude handlers with the

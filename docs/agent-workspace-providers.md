@@ -17,6 +17,36 @@ Discovery does not launch an agent or resume dormant conversations. A Codex thre
 
 The client rechecks an exact request on submission. For a shared Codex question this includes the server instance, native thread, turn, item, RPC ID and request body. Native JSON-RPC responses retain the original ID, including numeric zero. `serverRequest/resolved` may be broadcast when another client wins a race. A submission receipt does not prove that a specific answer won. An acknowledged native queue submission is `queued` inside the provider and `accepted` in the workspace receipt. The public `queued` state refers to a message waiting in the daemon's own queue. Reconcile unknown outcomes through the original operation before attempting any further write.
 
+## Notifications for manually started sessions
+
+The installer sets up the integrations for supported Agents present on the
+host. See [installation and upgrades](install.md) for ownership checks and
+activation. App-created sessions use the native providers above. Private
+stdio connections only carry events from their own process.
+
+With a confirmed workspace grant, the daemon also watches these local sources
+for external sessions. The `external_agent_events` capability identifies
+support for this feature. Coverage depends on what each service exposes.
+
+| Agent | Additional daemon source | Conditions |
+| --- | --- | --- |
+| Codex | [App Server](https://developers.openai.com/codex/app-server/) on the existing account socket | Check loaded threads, follow status changes and verify the latest turn on a user TUI root. Observation never calls `thread/resume`. An embedded TUI has no shared broadcast. |
+| Claude Code | [Agent view](https://code.claude.com/docs/en/agent-view#list-sessions-as-json) via `claude agents --json --all` | Check active sessions about every five seconds and idle interactive sessions about every 15 seconds. With no live sessions the interval increases to two minutes, shortened by changes to the registration directory. A transition to idle requires a fresh, final assistant record in the matching local transcript. Short turns between samples can be missed. |
+| OpenCode V2 | [Shared service event stream](opencode-service.md) | Verify the loopback peer, local registration, root session, database and execution. Private servers need the TUI plugin. |
+| Pi and Antigravity CLI | No account-wide event source | Independently started sessions use the Pi extension or Antigravity Stop hook. |
+
+The daemon gives the installed integrations time to supply richer events.
+It correlates events per Pair and session using a native turn, Claude prompt
+cycle or OpenCode event/request ID. Claude idle notifications can arrive later,
+so an observed completion with a matching Stop cycle waits up to 70 seconds.
+For Claude and Codex waits without a shared request ID, correlation uses a
+15-second window. This can merge closely spaced waits or miss a late duplicate.
+The App can still receive a late actionable prompt after a generic hint.
+A service disconnect, an unsupported CLI or an inactive daemon can leave gaps.
+The installed integrations remain important for these cases, original terminal
+navigation, message bodies and supported approvals. Screen contents, silence
+and terminal escape sequences never trigger a reminder.
+
 ## Interactions and content
 
 - Codex supports non-secret questions, command decisions, scoped turn permissions and validated MCP form schemas. A file-change prompt without the exact change permits denial or cancellation. A session-wide grant is never inferred from a one-time choice.
@@ -69,7 +99,7 @@ Run the synthetic provider checks from the CLI repository.
 go test -race ./internal/cli -run '^Test(WorkspaceProvider|ConversationProviderResults|CodexQueue)' -count=1
 ```
 
-On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.179.0 binary. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. It checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue.
+On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.179.0 binary. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. An independent observer verifies the waiting state and completion of the same turn. The fixture checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue.
 
 ```sh
 python3.12 -IB tests/codex_workspace_fixture.py --native /absolute/path/to/codex

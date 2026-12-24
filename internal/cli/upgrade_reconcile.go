@@ -21,10 +21,17 @@ type integrationUpgrade struct {
 	Receipt          *reconcileReceipt    `json:"integrations,omitempty"`
 }
 
+// The App and multi-origin upgrader complete one explicit setup in the
+// selected Agent environment after the daemon has adopted the installation.
+const deferIntegrationEnv = "MOBTERM_DEFER_INTEGRATIONS"
+
 // Only inspect the freshly installed binary. Do not consult PATH or use the
 // running (old) process's templates to interpret on-disk ownership.
 func installedCLI(ctx context.Context, path string, args ...string) ([]byte, int) {
 	cmd := exec.CommandContext(ctx, path, args...)
+	if len(args) > 1 && args[0] == "daemon" && args[1] == "adopt-install" {
+		cmd.Env = append(cmd.Environ(), deferIntegrationEnv+"=1")
+	}
 	cmd.WaitDelay = time.Second
 	out := &limitBuffer{limit: maxReconcileReceipt}
 	cmd.Stdout = out
@@ -58,6 +65,7 @@ func upgradeIntegrations(ctx context.Context, path, target string) integrationUp
 		V        int    `json:"v"`
 		Version  string `json:"version"`
 		Protocol int    `json:"hooks_reconcile"`
+		All      int    `json:"hooks_reconcile_all"`
 		Path     string `json:"hooks_reconcile_path"`
 	}
 	if code != 0 || json.Unmarshal(wire, &caps) != nil || caps.V != 1 || caps.Version != target {
@@ -72,7 +80,11 @@ func upgradeIntegrations(ctx context.Context, path, target string) integrationUp
 	}
 	migrate, stop := context.WithTimeout(ctx, reconcileTimeout+2*time.Second)
 	defer stop()
-	wire, code = installedCLI(migrate, path, "hooks", "reconcile", "--json")
+	args := []string{"hooks", "reconcile"}
+	if caps.All == 1 {
+		args = append(args, "--all")
+	}
+	wire, code = installedCLI(migrate, path, append(args, "--json")...)
 	var receipt reconcileReceipt
 	if !decodeUpgradeReceipt(wire, &receipt) || !receipt.validUpgrade(path, target, code) {
 		return result

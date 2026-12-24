@@ -294,7 +294,11 @@ func uninstallAdmissionRequired(args []string) bool {
 	case "pairs", "outbox":
 		return false
 	case "hooks":
-		return len(args) > 1 && args[1] != "uninstall" && !slices.Contains(args, "--check")
+		if len(args) > 1 && args[1] == "reconcile" {
+			check, _, valid := reconcileOptions(args[2:])
+			return valid && !check
+		}
+		return len(args) > 1 && args[1] != "uninstall"
 	}
 	return true
 }

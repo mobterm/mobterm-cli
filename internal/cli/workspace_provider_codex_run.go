@@ -301,7 +301,7 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 				continue
 			}
 			out.Session.Updated = time.Now().Unix()
-			out.Session.Revision = digest(session.Binding + "/" + turn.ID + "/" + v.Turn.Status)
+			out.Session.Revision = codexTurnRevision(session.Binding, turn.ID, v.Turn.Status)
 			out.Session.State = "idle"
 			out.Session.Actions = []string{"reply"}
 			if v.Turn.Status == "failed" {
@@ -332,4 +332,8 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			return out, nil
 		}
 	}
+}
+
+func codexTurnRevision(binding, turn, state string) string {
+	return digest(binding + "/" + turn + "/" + state)
 }

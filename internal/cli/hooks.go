@@ -128,7 +128,15 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 	if finishOnly {
 		err = finishPendingHooks(ctx, s, agent, executable)
 	} else {
-		err = changeHooks(ctx, s, agent, action, "", executable, true)
+		if action == "uninstall" && registeredAgent(agent) {
+			err = setIntegrationOptOut(ctx, s, agent, true)
+		}
+		if err == nil {
+			err = changeHooks(ctx, s, agent, action, "", executable, true)
+		}
+		if err == nil && action == "install" {
+			err = setIntegrationOptOut(ctx, s, agent, false)
+		}
 	}
 	receipt := map[string]any{"v": 1, "agent": agent, "action": action, "ok": err == nil}
 	// Only expose the stable classification. The underlying filesystem error
@@ -197,8 +205,9 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if !agentCompatibilities[agent].hasHooks() {
 		return errors.New("agent does not support standalone hooks")
 	}
+	first, preview := initialHookAction(action), action == previewFirstInstall
 	finishOnly := action == finishPendingInstall
-	if finishOnly {
+	if first || finishOnly {
 		action = "install"
 	}
 	if action != "install" && action != "uninstall" {
@@ -227,11 +236,18 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if err = nativeRealParents(filepath.Join(s.Dir, "ownership")); err != nil {
 		return err
 	}
-	unlock, err := s.lockHookChange(ctx, agent, "hooks", finishOnly)
-	if err != nil {
-		return err
+	if !preview {
+		unlock, err := s.lockHookChange(ctx, agent, "hooks", finishOnly)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
-	defer unlock()
+	if first {
+		if err := checkFirstInstall(s, agent, "hooks"); err != nil {
+			return err
+		}
+	}
 	if action == "install" {
 		if err := checkUninstallFence(s); err != nil {
 			return err
@@ -242,6 +258,9 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 		return errNoPendingInstall
 	}
 	if pendingErr == nil {
+		if first {
+			return diagnosticError("ownership_ambiguous", errors.New("hook operation started during planning"))
+		}
 		if confirmed != nil {
 			return errors.New("a hook transaction started after uninstall preview")
 		}
@@ -276,6 +295,9 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	}
 	var before *HookRecord
 	if readErr == nil {
+		if first {
+			return diagnosticError("ownership_ambiguous", errors.New("hook ownership changed during planning"))
+		}
 		if record.Agent != agent || record.Managed == "" || !filepath.IsAbs(record.Path) {
 			return errors.New("invalid hook ownership")
 		}
@@ -318,6 +340,44 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	if err != nil {
 		return err
 	}
+	if first {
+		// A new install has no ownership with which to change a trust slot
+		// or re-enable an Agent's explicit hook disablement.
+		switch agent {
+		case "codex":
+			enabled, e := codexNativeEnablement(data)
+			if e != nil {
+				return e
+			}
+			if !enabled {
+				return errAdapterDisabled
+			}
+			if jsonFile == nil {
+				return diagnosticError("ownership_ambiguous", errors.New("missing Codex layout"))
+			}
+			jsonData, existing, e := readHookFile(jsonFile.Path)
+			if e != nil {
+				return e
+			}
+			if existing.BeforeSHA != jsonFile.BeforeSHA || existing.BeforeExists != jsonFile.BeforeExists {
+				return errors.New("hook file changed")
+			}
+			if code := codexStateChange(data, result, jsonData, jsonFile.After, path, HookRecord{}, record, true); code != "" {
+				return diagnosticError(code, errors.New("Codex hook state requires review"))
+			}
+		case "claude":
+			if e := checkNativeSettings(ctx, agent, path); e != nil {
+				return e
+			}
+			hooks, e := parseClaudeHooks(data)
+			if e != nil {
+				return e
+			}
+			if found, _ := hooks.presence(record); found || record.Agent == "" {
+				return diagnosticError("ownership_ambiguous", errors.New("unowned Claude hooks"))
+			}
+		}
+	}
 	if err = confirmed.verify(before, &primary, jsonFile); err != nil {
 		return err
 	}
@@ -327,6 +387,12 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	}
 	if len(result) > 2*1024*1024 {
 		return errors.New("hook result exceeds configuration size limit")
+	}
+	if preview {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// Recheck the selected configuration under its adjacent lock before
 	// writing intent. A read-only no-op needs no lock in the Agent directory.

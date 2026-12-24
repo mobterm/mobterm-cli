@@ -143,7 +143,8 @@ Status probes registered Agents concurrently to retain time for pair
 readback within the full status command's 125-second context; deadline failures are reported
 as `probe_timeout` without exposing command output.
 
-When `codex` is absent from PATH, the CLI also checks `~/.local/bin/codex`.
+If the registered command and its supported aliases are absent from PATH,
+the CLI also checks their exact names under `~/.local/bin` for all Agents.
 This lets noninteractive SSH sessions and the supervised Runtime find a
 standalone installation even when only an interactive shell adds that
 directory to PATH. The launcher may link to the active release. Its target
@@ -270,8 +271,9 @@ HTTP retries; Agent-version/terminal command outputs are synthetic in these test
 Herdr's effective `done`/`blocked` display status alone is not an authoritative
 Agent lifecycle signal. In the pinned socket schema `PaneAgentStatusChangedEvent`
 lacks an event identity and authority/provenance sufficient for this use. Therefore
-Mobterm installs one native source per Agent and no Herdr forwarding plugin. This
-also prevents direct-hook plus plugin double reporting. Herdr names/status text,
+MobTerm installs no Herdr forwarding plugin. The daemon correlates verified
+[shared-service events](agent-workspace-providers.md#notifications-for-manually-started-sessions)
+with the Agent integrations. Herdr names/status text,
 screen text, OSC/BEL and process quietness are never notification sources.
 
 Herdr continuity is explicit: the current namespace socket's filesystem identity

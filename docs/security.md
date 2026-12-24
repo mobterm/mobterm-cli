@@ -403,6 +403,15 @@ Disabling notifications leaves the grant in place. Revoke the Pair or
 stop the daemon to withdraw access. A running native turn may already have
 submitted work. Queued turns require a fresh grant before dispatch.
 
+While a workspace grant is active, the daemon can query local Agent status
+and inspect bounded portions of matching session records to validate
+[external events](agent-workspace-providers.md#notifications-for-manually-started-sessions).
+The notification contains a Pair-specific session digest and state. It
+excludes native session IDs, transcript text, credentials and terminal
+targets. Correlation records store only digests, expiry and source flags.
+The daemon checks the workspace grant, mute, integration preference and
+notification policy on delivery. No observer can submit a decision.
+
 The private `agent-workspace-v1` directory stores session metadata, managed
 messages, recent external context for active turns, operation receipts,
 uploaded files and media. The directory uses owner-only permissions.

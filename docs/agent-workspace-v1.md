@@ -257,6 +257,12 @@ session within the same Pair and reads the current history. The user must
 review and answer a current request in the Agent page. Push failure cannot
 block an answer or resume a closed request.
 
+For [external observations](agent-workspace-providers.md#notifications-for-manually-started-sessions)
+each eligible Pair has its own delivery decision. The daemon retains the
+original grant generations for completion recovery. A wait can open the
+session without targeting an individual request. The client reads fresh
+workspace state before offering any decision.
+
 ## Ownership and retention
 
 The daemon refreshes an account index on a first list page. Conversation
