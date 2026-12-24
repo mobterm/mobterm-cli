@@ -178,7 +178,7 @@ func sealAgentSummary(key []byte, e Envelope, l Locator, nonce []byte, agent, su
 	if err != nil {
 		return e, err
 	}
-	if agent != "" && agent != "codex" && agent != "claude" && agent != "opencode" && agent != "pi" {
+	if agent != "" && !registeredAgent(agent) {
 		return e, errors.New("invalid agent")
 	}
 	summary = cleanMessageSummary(summary)

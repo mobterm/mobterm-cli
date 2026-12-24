@@ -42,7 +42,7 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 		f.BoolVar(&report, "report", false, "")
 	})
 	if err != nil || f.NArg() != 0 || !slices.Contains([]string{"all", "core", "storage", "network", "pair", "agent", "workspace", "delivery", "interaction", "job"}, o.Scope) ||
-		o.Agent != "" && !interactionAgent(o.Agent) || o.Pair != "" && !opaqueID.MatchString(o.Pair) ||
+		o.Agent != "" && !registeredAgent(o.Agent) || o.Pair != "" && !opaqueID.MatchString(o.Pair) ||
 		machine && report || operation != "" && (!frame || operation != "inspect" && operation != "send" && operation != "status") ||
 		frame && (!fix && operation == "" || f.NFlag() != 2) || fix && (machine || report || o.Offline) {
 		fmt.Fprintln(diagnostic, "mobterm-cli: invalid Doctor request. See mobterm-cli doctor --help.")

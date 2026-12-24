@@ -1,5 +1,22 @@
 {
   "capabilities": {
+    "antigravity": {
+      "actual_version": "1.6.4",
+      "installed": true,
+      "minimum_version": "1.5.22",
+      "mobile_approval": "unsupported",
+      "needs_input": false,
+      "probe_status": "ok",
+      "reason": "No verified external human-wait event",
+      "run_state": "requires_v2_and_loaded_adapter",
+      "state_validation_reference": "1.6.4",
+      "supported": true,
+      "supported_range": ">=1.5.22",
+      "turn_completed": "Stop: fully idle root conversation only",
+      "validation_reference": "1.6.4",
+      "version": "1.6.4",
+      "version_role": "validation_reference"
+    },
     "claude": {
       "actual_version": "2.1.353 (Claude Code)",
       "installed": true,
@@ -83,6 +100,19 @@
   "commit": "unknown",
   "discovery_version": 1,
   "health": {
+    "antigravity": {
+      "state": "not_configured",
+      "configuration_state": "not_configured",
+      "issues": [
+        {
+          "code": "ownership_unavailable",
+          "event": "all",
+          "capability": "all"
+        }
+      ],
+      "restart_required": false,
+      "loaded": "unknown"
+    },
     "claude": {
       "reply_adapter": "not_configured",
       "configuration_state": "not_configured",
@@ -138,6 +168,7 @@
     }
   },
   "hooks": {
+    "antigravity": false,
     "claude": false,
     "codex": false,
     "opencode": false,

@@ -37,28 +37,29 @@ func probeCommand(c *exec.Cmd, budget *int) ([]byte, error) {
 // launcher must stay visible instead of silently selecting another install.
 // The same metadata-only selection is used by Doctor and Runtime watches.
 func agentEntry(agent, searchPath string) (string, error) {
-	entry, err := probeLookPath(agent, searchPath)
+	command := agentCompatibilities[agent].launcher()
+	entry, err := probeLookPath(command, searchPath)
 	if !errors.Is(err, exec.ErrNotFound) {
 		return entry, err
 	}
 	if alias := agentCompatibilities[agent].alternateCommand; alias != "" {
 		return probeLookPath(alias, searchPath)
 	}
-	if agent == "codex" && searchPath != "" {
-		return userCodexEntry()
+	if (agent == "codex" || agent == "antigravity") && searchPath != "" {
+		return userAgentEntry(command)
 	}
 	return "", exec.ErrNotFound
 }
 
 // Noninteractive SSH and supervised processes can lack ~/.local/bin. Check
-// just the user's Codex launcher, without sourcing a profile, expanding PATH
+// only the supported per-user launchers, without sourcing a profile, expanding PATH
 // for other commands or selecting an arbitrary version from the package cache.
-func userCodexEntry() (string, error) {
+func userAgentEntry(command string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", exec.ErrNotFound
 	}
-	entry := filepath.Join(home, ".local", "bin", "codex")
+	entry := filepath.Join(home, ".local", "bin", command)
 	if _, err := os.Lstat(entry); errors.Is(err, os.ErrNotExist) {
 		return "", exec.ErrNotFound
 	} else if err != nil {

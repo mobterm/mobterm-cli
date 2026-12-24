@@ -18,6 +18,9 @@ func TestConversationProviderResults(t *testing.T) {
 {"type":"item.completed","item":{"type":"command_execution","text":"private"}}
 {"type":"item.completed","item":{"type":"agent_message","text":"hello"}}
 {"type":"turn.completed"}`},
+		{"antigravity", uuid, `{"event":"init","conversation_id":"ID"}
+{"event":"step_update","step_update":{"conversation_id":"ID","text_delta":"private"}}
+{"event":"result","result":{"conversation_id":"ID","status":"SUCCESS","response":"hello"}}`},
 		{"claude", uuid, `{"type":"result","is_error":false,"session_id":"ID","result":"hello"}`},
 		{"opencode", "ses_abcdefgh123456", `{"type":"step_start","sessionID":"ID"}
 {"type":"text","sessionID":"ID","part":{"type":"text","text":"he"}}
@@ -133,6 +136,12 @@ func TestConversationFinishingWorker(t *testing.T) {
 }
 
 func TestConversationLifecycle(t *testing.T) {
+	for _, agent := range []string{"codex", "antigravity"} {
+		t.Run(agent, func(t *testing.T) { testConversationLifecycle(t, agent) })
+	}
+}
+
+func testConversationLifecycle(t *testing.T, agent string) {
 	if os.Geteuid() == 0 {
 		t.Skip("unprivileged runtime only")
 	}
@@ -158,10 +167,29 @@ echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}'
 echo '{"type":"turn.completed"}'
 `
-	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0700); err != nil {
+	if agent == "antigravity" {
+		script = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.6.4"; exit; fi
+[ "$MOBTERM_MANAGED_AGENT" = "antigravity" ] || exit 2
+sid=11111111-1111-4111-8111-111111111111
+flags="--input-format stream-json --output-format stream-json --disable-slash-commands"
+if [ -f calls ]; then flags="$flags --conversation $sid"; fi
+[ "$*" = "$flags" ] || exit 3
+prompt=$(cat)
+echo called >> calls
+case "$prompt" in
+  '{"event":"user","message":{"content":"wait"}}') exec /bin/sleep 90 ;;
+  '{"event":"user","message":{"content":"--help $(touch unsafe)"}}') ;;
+  *) exit 4 ;;
+esac
+printf '{"event":"init","conversation_id":"%s"}\n' "$sid"
+printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"answer"}}\n' "$sid"
+`
+	}
+	if err := os.WriteFile(filepath.Join(dir, agentCompatibilities[agent].launcher()), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	start := agentSessionRequest{agentSessionID: agentSessionID{2, p.APIURL, p.InstallationID, p.PairID, newRuntimeUUID()}, Agent: "codex", Directory: dir, Text: "--help $(touch unsafe)"}
+	start := agentSessionRequest{agentSessionID: agentSessionID{2, p.APIURL, p.InstallationID, p.PairID, newRuntimeUUID()}, Agent: agent, Directory: dir, Text: "--help $(touch unsafe)"}
 	call := func(op string, q agentSessionRequest) agentSessionReceipt { return srv.execute(ctx, fx.api, op, q) }
 	inspect := func(id string) agentSessionRequest {
 		q := agentSessionRequest{agentSessionID: start.agentSessionID}
@@ -243,5 +271,31 @@ echo '{"type":"turn.completed"}'
 	data, err := os.ReadFile(filepath.Join(fx.s.Dir, conversationFile))
 	if err != nil || strings.Contains(string(data), "touch unsafe") {
 		t.Fatal("stored input")
+	}
+}
+
+func TestAntigravityConversationFrames(t *testing.T) {
+	id := newRuntimeUUID()
+	prompt := "--help\n{\"event\":\"user\"}\n"
+	raw := conversationInput("antigravity", prompt)
+	var frame struct {
+		Event   string
+		Message struct{ Content string }
+	}
+	if strings.Count(string(raw), "\n") != 1 || json.Unmarshal(raw, &frame) != nil || frame.Event != "user" || frame.Message.Content != prompt {
+		t.Fatal("expected exactly one literal prompt")
+	}
+	args := strings.Join(conversationArgs("antigravity", id), " ")
+	if args != "--input-format stream-json --output-format stream-json --disable-slash-commands --conversation "+id {
+		t.Fatal("unexpected Antigravity launch")
+	}
+	init := `{"event":"init","conversation_id":"` + id + `"}` + "\n"
+	result := `{"event":"result","result":{"conversation_id":"` + id + `","status":"SUCCESS","response":"answer"}}`
+	for _, raw := range []string{init, result, init + init + result, init + result + "\n" + result,
+		init + strings.Replace(result, id, newRuntimeUUID(), 1), init + strings.Replace(result, "SUCCESS", "ERROR", 1),
+		init + `{"event":"step_update","step_update":{"conversation_id":"other"}}` + "\n" + result} {
+		if _, ok := conversationAnswer("antigravity", id, []byte(raw)); ok {
+			t.Fatal("accepted invalid Antigravity stream")
+		}
 	}
 }

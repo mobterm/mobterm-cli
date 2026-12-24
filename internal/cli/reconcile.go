@@ -128,6 +128,11 @@ func reconcile(ctx context.Context, s Store, executable string, check bool) reco
 			}
 			agent.Components = append(agent.Components, row)
 		}
+		// Older upgraders validate exactly the four original entries. Do not
+		// add a fifth row to a legacy installation until it owns this hook.
+		if spec.name == "antigravity" && agent.Components[0].Reason == "unmanaged" {
+			continue
+		}
 		result.Agents = append(result.Agents, agent)
 		if needsProbe {
 			pending.Go(func() { probes[i] = probeAgent(ctx, spec.name) })

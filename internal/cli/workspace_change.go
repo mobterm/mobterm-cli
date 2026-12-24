@@ -204,7 +204,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		r.Session.Pinned = *q.Enabled
 	case "archive":
 		r.Session.Archived = *q.Enabled
-		if *q.Enabled && r.Session.Agent == "opencode" && r.Active == "" {
+		if *q.Enabled && workspaceUsesACP(r.Session.Agent) && r.Active == "" {
 			closeWorkspaceACP(r.Session)
 		}
 	case "mute":
@@ -295,7 +295,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		return stored
 	case "close", "interrupt", "respond", "worktree":
 		if q.Action == "close" && r.Session.Source == "managed" && r.Active == "" {
-			if r.Session.Agent == "opencode" {
+			if workspaceUsesACP(r.Session.Agent) {
 				closeWorkspaceACP(r.Session)
 			}
 			r.Closed, r.Session.State = true, "stopped"

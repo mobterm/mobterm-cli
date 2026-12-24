@@ -25,6 +25,12 @@ func validConversationID(agent, id string) bool {
 
 func conversationArgs(agent, resume string) []string {
 	switch agent {
+	case "antigravity":
+		args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"}
+		if resume != "" {
+			args = append(args, "--conversation", resume)
+		}
+		return args
 	case "codex":
 		args := []string{"exec", "--json"}
 		if resume != "" {
@@ -76,8 +82,22 @@ func (l agentLaunch) conversationCommand(ctx context.Context, s Store, r convers
 	cmd := exec.CommandContext(ctx, l.executable, args...)
 	cmd.Dir = r.Directory
 	cmd.Env = append(runtimeEnvironment(s), "PATH="+l.path, "PWD="+r.Directory, "NO_COLOR=1")
+	if r.Agent == "antigravity" {
+		cmd.Env = append(cmd.Env, "MOBTERM_MANAGED_AGENT=antigravity", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	}
 	cmd.WaitDelay = time.Second
 	return cmd
+}
+
+func conversationInput(agent, prompt string) []byte {
+	if agent == "antigravity" {
+		// One JSON line, even for prompts containing newlines or quotes.
+		raw, _ := json.Marshal(map[string]any{
+			"event": "user", "message": map[string]string{"content": prompt},
+		})
+		return append(raw, '\n')
+	}
+	return []byte(prompt)
 }
 
 type conversationOutput struct {
@@ -103,6 +123,43 @@ func conversationAnswer(agent, expected string, data []byte) (conversationOutput
 	}
 	for line := range bytes.Lines(data) {
 		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		if agent == "antigravity" {
+			// A single input closes stdin. Only the matching terminal result
+			// can supply the answer. Step deltas may include tools and thoughts.
+			var e struct {
+				Event string `json:"event"`
+				ID    string `json:"conversation_id"`
+				Step  struct {
+					ID string `json:"conversation_id"`
+				} `json:"step_update"`
+				Result struct {
+					ID                      string `json:"conversation_id"`
+					Status, Response, Error string
+				} `json:"result"`
+			}
+			if finished || json.Unmarshal(line, &e) != nil {
+				return result, false
+			}
+			switch e.Event {
+			case "init":
+				if result.id != "" || !bind(e.ID) {
+					return result, false
+				}
+			case "step_update":
+				if result.id == "" || e.Step.ID != result.id {
+					return result, false
+				}
+			case "result":
+				if result.id == "" || e.Result.ID != result.id || e.Result.Status != "SUCCESS" || e.Result.Error != "" {
+					return result, false
+				}
+				text.WriteString(e.Result.Response)
+				finished = true
+			default:
+				return result, false
+			}
 			continue
 		}
 		var event struct {

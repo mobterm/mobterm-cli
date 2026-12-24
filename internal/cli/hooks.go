@@ -41,6 +41,8 @@ func configPath(agent string) (string, error) {
 			base = filepath.Join(h, ".codex")
 		}
 		return filepath.Join(base, "config.toml"), nil
+	case "antigravity":
+		return filepath.Join(h, ".gemini", "config", "hooks.json"), nil
 	case "claude":
 		base := os.Getenv("CLAUDE_CONFIG_DIR")
 		if base == "" {
@@ -48,7 +50,7 @@ func configPath(agent string) (string, error) {
 		}
 		return filepath.Join(base, "settings.json"), nil
 	}
-	return "", errors.New("agent must be codex or claude")
+	return "", errors.New("agent does not support standalone hooks")
 }
 
 const finishPendingInstall = "finish_pending_install"
@@ -138,7 +140,7 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 		receipt["recovered"] = true
 	}
 	spec := agentCompatibilities[agent]
-	if !finishOnly && err == nil && action == "install" && spec.hasAdapter() && !spec.hasHooks() {
+	if !finishOnly && err == nil && action == "install" && (spec.hasAdapter() && !spec.hasHooks() || agent == "antigravity") {
 		receipt["activation"] = "restart_required"
 	}
 	if !finishOnly && err == nil && action == "install" && spec.nativeReview {
@@ -153,7 +155,7 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 func changeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
 	spec, ok := agentCompatibilities[agent]
 	if !ok {
-		return errors.New("agent must be codex, claude, opencode or pi")
+		return errors.New("agent must be codex, claude, opencode, pi or antigravity")
 	}
 	if agent == "codex" && action == "uninstall" {
 		// An explicit hooks uninstall removes the verified historical wrapper.
@@ -192,8 +194,8 @@ func changeClassicHooks(ctx context.Context, s Store, agent, action, path, execu
 	return changeClassicHooksConfirmed(ctx, s, agent, action, path, executable, checkVersion, nil)
 }
 func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool, confirmed *uninstallHookInput) error {
-	if agent != "codex" && agent != "claude" {
-		return errors.New("agent must be codex or claude")
+	if !agentCompatibilities[agent].hasHooks() {
+		return errors.New("agent does not support standalone hooks")
 	}
 	finishOnly := action == finishPendingInstall
 	if finishOnly {
@@ -308,6 +310,8 @@ func changeClassicHooksConfirmed(ctx context.Context, s Store, agent, action, pa
 	var jsonFile *hookFileChange
 	if agent == "codex" {
 		result, record, jsonFile, err = editCodexLayout(data, action, path, executable, record)
+	} else if agent == "antigravity" {
+		result, record, err = editAntigravity(data, action, path, executable, record)
 	} else {
 		result, record, err = editClaude(data, action, path, executable, record)
 	}
@@ -622,7 +626,18 @@ func knownClaudeCommand(event, text, command, managedExecutable string) bool {
 }
 
 func recordedClaudeExecutable(managed string) string {
-	prefix, ok := strings.CutSuffix(managed, " notify --source claude")
+	return recordedNotifierExecutable(managed, "claude")
+}
+
+func recordedNotifierExecutable(managed, agent string) string {
+	if agent == "antigravity" {
+		var ok bool
+		managed, ok = strings.CutPrefix(managed, "exec ")
+		if !ok {
+			return ""
+		}
+	}
+	prefix, ok := strings.CutSuffix(managed, " notify --source "+agent)
 	if !ok || len(prefix) < 2 || prefix[0] != '\'' || prefix[len(prefix)-1] != '\'' {
 		return ""
 	}

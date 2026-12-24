@@ -23,7 +23,7 @@ func runReconcileTest(t *testing.T, check bool, code int) reconcileReceipt {
 		t.Fatalf("exit=%d out=%s diagnostic=%s", got, out.String(), diag.String())
 	}
 	var r reconcileReceipt
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.V != 1 || len(r.Agents) != 4 || r.CLIVersion != version || !filepath.IsAbs(r.CLIPath) {
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.V != 1 || (len(r.Agents) != 4 && len(r.Agents) != len(agentAdapters)) || r.CLIVersion != version || !filepath.IsAbs(r.CLIPath) {
 		t.Fatalf("invalid receipt %v: %+v", err, r)
 	}
 	return r
@@ -62,7 +62,7 @@ func TestReconcileIndependentProbeFailures(t *testing.T) {
 	}
 	for _, spec := range agentAdapters {
 		name := nativeRecordName(spec.name)
-		if spec.name == "codex" || spec.name == "claude" {
+		if spec.hasHooks() {
 			name = "hooks-" + spec.name + ".json"
 		}
 		if err := s.writeJSON(name, map[string]string{}); err != nil {
@@ -79,7 +79,7 @@ func TestReconcileIndependentProbeFailures(t *testing.T) {
 		if r.Overall != "attention" || !r.RequiresAction {
 			t.Fatal(r)
 		}
-		for i, want := range []string{"missing_agent", "probe_failed", "unsupported", "ownership_conflict"} {
+		for i, want := range []string{"missing_agent", "probe_failed", "unsupported", "ownership_conflict", "ownership_conflict"} {
 			if got := r.Agents[i].Components[0].Reason; got != want {
 				t.Errorf("%s reason %s, want %s", r.Agents[i].Agent, got, want)
 			}

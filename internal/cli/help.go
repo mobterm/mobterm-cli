@@ -165,7 +165,7 @@ var helpOptions = []helpRow{
 	{"--report", "Write a shareable report containing only redacted status counts."},
 	{"--fix", "Choose one repair and confirm it in a terminal, or supply a selected App frame."},
 	{"--protocol", "Read the Doctor protocol version without accessing configuration."},
-	{"--agent NAME", "Select codex, claude, opencode or pi."},
+	{"--agent NAME", "Select codex, claude, opencode, pi or antigravity."},
 	{"--finish-pending", "Finish an existing installation transaction for this Agent."},
 	{"--version TAG", "Select a stable release tag in vX.Y.Z form."},
 	{"--pair ID", "Select the pair by its ID."},

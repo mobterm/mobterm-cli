@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,7 +31,10 @@ func workspaceOpenCodeDB() string {
 	if name == ":memory:" || filepath.Base(name) != name || !workspaceSafePath(name) || filepath.Ext(name) != ".db" {
 		return ""
 	}
-	path := filepath.Join(root, name)
+	return workspaceSQLitePath(filepath.Join(root, name))
+}
+
+func workspaceSQLitePath(path string) string {
 	if workspaceFileIdentity(path) == "" {
 		return ""
 	}
@@ -43,23 +47,38 @@ func workspaceOpenCodeDB() string {
 }
 
 func queryWorkspaceOpenCode(ctx context.Context, path, sql string, out any) error {
+	if path != workspaceOpenCodeDB() {
+		return errProviderTarget
+	}
+	return queryWorkspaceSQLite(ctx, path, sql, out, false)
+}
+
+func queryWorkspaceSQLite(ctx context.Context, path, sql string, out any, immutable bool) error {
 	id := workspaceFileIdentity(path)
-	if id == "" || path != workspaceOpenCodeDB() {
+	if id == "" || workspaceSQLitePath(path) == "" {
 		return errProviderTarget
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	uri := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String()
+	argument := path
+	if immutable {
+		// A cleanly closed WAL database on macOS cannot be read with
+		// -readonly when SQLite would need to create a shared memory file.
+		uri += "&immutable=1"
+		argument = uri
+	}
 	var cmd *exec.Cmd
 	// Fixed system paths ensure a repository's executable or startup files
 	// cannot run when a phone requests the list.
 	if _, err := os.Stat("/usr/bin/sqlite3"); err == nil {
-		cmd = exec.CommandContext(ctx, "/usr/bin/sqlite3", "-batch", "-bail", "-readonly", "-init", os.DevNull, "-json", path)
+		cmd = exec.CommandContext(ctx, "/usr/bin/sqlite3", "-batch", "-bail", "-readonly", "-init", os.DevNull, "-json", argument)
 		sql = "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;\n" + sql + ";\n"
 	} else {
 		// Minimal Linux installations frequently have the SQLite library but
 		// no shell. Use the isolated stdlib reader under the same limits.
-		const read = `import json,pathlib,sqlite3,sys
-c=sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True,timeout=1)
+		const read = `import json,sqlite3,sys
+c=sqlite3.connect(sys.argv[1],uri=True,timeout=1)
 c.execute("PRAGMA trusted_schema=OFF")
 c.execute("PRAGMA query_only=ON")
 c.row_factory=sqlite3.Row
@@ -68,7 +87,7 @@ for i,row in enumerate(c.execute(sys.stdin.read())):
     if i: sys.stdout.write(",")
     json.dump(dict(row),sys.stdout,ensure_ascii=False)
 sys.stdout.write("]")`
-		cmd = exec.CommandContext(ctx, "/usr/bin/python3", "-IBS", "-c", read, path)
+		cmd = exec.CommandContext(ctx, "/usr/bin/python3", "-IBS", "-c", read, uri)
 	}
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/", "LANG=C.UTF-8"}

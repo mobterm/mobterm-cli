@@ -49,6 +49,11 @@ func runningClassicVersion(ctx context.Context, s Store, agent string) string {
 	var pid int
 	var matches func(string) bool
 	switch agent {
+	case "antigravity":
+		// The managed Stop command replaces its shell with exec. A detached
+		// service can send an alert but cannot identify a foreground terminal.
+		pid = os.Getppid()
+		matches = func(path string) bool { return filepath.Base(path) == "agy" }
 	case "claude":
 		pid, _ = strconv.Atoi(os.Getenv("CLAUDE_PID"))
 		if pid <= 1 || pid == os.Getpid() || !codexIsAncestor(pid) {

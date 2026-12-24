@@ -58,9 +58,9 @@ func workspaceCLIInput(session workspaceSession, q workspaceRequestFrame) ([]str
 }
 
 func runWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage)) (workspaceProviderResult, error) {
-	if session.Agent == "opencode" {
+	if workspaceUsesACP(session.Agent) {
 		out, err := runWorkspaceACP(ctx, s, session, q, emit)
-		if !errors.Is(err, errWorkspaceACPUnavailable) {
+		if session.Agent != "opencode" || !errors.Is(err, errWorkspaceACPUnavailable) {
 			return out, err
 		}
 	}

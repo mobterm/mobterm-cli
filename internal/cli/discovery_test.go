@@ -32,7 +32,7 @@ func discoveryEnvironment(t *testing.T) (Store, string) {
 	for agent, policy := range agentCompatibilities {
 		// User configuration writes made by --version remain in the temporary HOME.
 		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'probe\\n' >> " + shellQuote(filepath.Join(root, agent+".probes")) + "\nprintf 'native migration' > \"$HOME/migration\"\nprintf '%s\\n' " + shellQuote(agentOutput(agent, policy.reference)) + "\n"
-		if err := os.WriteFile(filepath.Join(bin, agent), []byte(script), 0700); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, policy.launcher()), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -7,14 +7,21 @@ import "slices"
 // provider. Each action still requires its own supported wire type, local
 // consent and proof from the original running host.
 type agentAdapter struct {
-	name, alternateCommand string
-	components             []string
+	name, command, alternateCommand string
+	components                      []string
 	agentCompatibility
 	completion     string
 	inputEvents    []string
 	inputReason    string
 	mobileApproval string
 	nativeReview   bool
+}
+
+func (a agentAdapter) launcher() string {
+	if a.command != "" {
+		return a.command
+	}
+	return a.name
 }
 
 var agentAdapters = [...]agentAdapter{
@@ -53,6 +60,15 @@ var agentAdapters = [...]agentAdapter{
 		inputEvents:        []string{"ui_prompt_start"},
 		inputReason:        "UI prompt observation only; no generic approval reply",
 	},
+	{
+		name:               "antigravity",
+		command:            "agy",
+		components:         []string{"hooks"},
+		agentCompatibility: agentCompatibility{minimums["antigravity"], "1.6.4", "", ""},
+		completion:         "Stop: fully idle root conversation only",
+		mobileApproval:     "unsupported",
+		inputReason:        "No verified external human-wait event",
+	},
 }
 
 var agentCompatibilities = func() map[string]agentAdapter {
@@ -62,6 +78,13 @@ var agentCompatibilities = func() map[string]agentAdapter {
 	}
 	return byName
 }()
+
+// Discovery, management and managed conversations share the provider registry.
+// Native terminal replies and approvals have their own narrower allowlist.
+func registeredAgent(agent string) bool {
+	_, ok := agentCompatibilities[agent]
+	return ok
+}
 
 func (a agentAdapter) hasHooks() bool {
 	return slices.Contains(a.components, "hooks")

@@ -75,24 +75,7 @@ func editHookJSON(data []byte, edits []hookJSONEdit, removeEmptyHooks bool) ([]b
 				parent, item = root, hooks
 			}
 		}
-		// Drop the separator independently, preserving all surrounding trivia.
-		for i, child := range parent.children {
-			if child != item {
-				continue
-			}
-			start, end := item.memberStart, item.end
-			if i < len(parent.commas) {
-				comma := parent.commas[i]
-				data = spliceHookJSON(data, comma, comma+1, nil)
-			} else if i > 0 {
-				comma := parent.commas[i-1]
-				data = spliceHookJSON(data, comma, comma+1, nil)
-				start--
-				end--
-			}
-			data = spliceHookJSON(data, start, end, nil)
-			break
-		}
+		data = removeJSONChild(data, parent, item)
 	}
 	if !json.Valid(data) {
 		return nil, errors.New("hook edit produced invalid JSON")
@@ -107,4 +90,26 @@ func spliceHookJSON(data []byte, start, end int, value []byte) []byte {
 	out.Write(value)
 	out.Write(data[end:])
 	return out.Bytes()
+}
+
+func removeJSONChild(data []byte, parent, item *jsoncNode) []byte {
+	// Drop the separator independently, preserving all surrounding trivia.
+	for i, child := range parent.children {
+		if child != item {
+			continue
+		}
+		start, end := item.memberStart, item.end
+		if i < len(parent.commas) {
+			comma := parent.commas[i]
+			data = spliceHookJSON(data, comma, comma+1, nil)
+		} else if i > 0 {
+			comma := parent.commas[i-1]
+			data = spliceHookJSON(data, comma, comma+1, nil)
+			start--
+			end--
+		}
+		data = spliceHookJSON(data, start, end, nil)
+		break
+	}
+	return data
 }

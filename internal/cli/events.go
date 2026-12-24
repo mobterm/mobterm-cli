@@ -63,6 +63,9 @@ func startClaudeCycle(ctx context.Context, s Store, p activityInput) error {
 }
 
 func notify(ctx context.Context, s Store, a API, source string, payload []byte) error {
+	if source == "antigravity" {
+		return notifyAntigravity(ctx, s, a, payload)
+	}
 	var metadata struct {
 		Type          string `json:"type"`
 		HookEventName string `json:"hook_event_name"`

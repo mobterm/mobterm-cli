@@ -135,23 +135,7 @@ CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,time_created INTEGER,d
 INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"ask"}'),('2','a','ses_abcdef1234',3000,'{"type":"text","text":"ok"}'),('3','a','ses_abcdef1234',3001,'{"type":"tool","tool":"test","state":{"status":"completed","input":{"text":"hidden"}}}');
 `, project)
 			}
-			fixtureSQL := func(query string) {
-				t.Helper()
-				var cmd *exec.Cmd
-				if _, err := os.Stat("/usr/bin/sqlite3"); err == nil {
-					cmd = exec.Command("/usr/bin/sqlite3", "-batch", "-init", os.DevNull, path)
-				} else if _, err = os.Stat("/usr/bin/python3"); err == nil {
-					cmd = exec.Command("/usr/bin/python3", "-IBS", "-c", `import sqlite3,sys;sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())`, path)
-				} else {
-					t.Skip("needs SQLite or Python for the fixture")
-				}
-				cmd.Env = []string{"HOME=" + root, "LANG=C.UTF-8"}
-				cmd.Stdin = strings.NewReader(query)
-				if err := cmd.Run(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			fixtureSQL(query)
+			workspaceFixtureSQLite(t, root, path, query)
 			rows := discoverOpenCodeWorkspace(t.Context())
 			if len(rows) != 1 || rows[0].Updated != 4 || !slices.Contains(rows[0].Actions, "resume") {
 				t.Fatalf("OpenCode %d rows=%d", version, len(rows))
@@ -175,7 +159,7 @@ INSERT INTO session_part VALUES('a2','ses_abcdef1234',0,'text','{"type":"text","
 INSERT INTO part VALUES('4','u2','ses_abcdef1234',4000,'{"type":"text","text":"desktop"}'),('5','a2','ses_abcdef1234',5000,'{"type":"text","text":"next"}');`
 				table = "session"
 			}
-			fixtureSQL(more)
+			workspaceFixtureSQLite(t, root, path, more)
 			managed := &workspaceRow{Project: conversationWorkspace(rows[0].Directory)}
 			managed.setNative(rows[0])
 			managed.Session.Source = "managed"
@@ -184,7 +168,7 @@ INSERT INTO part VALUES('4','u2','ses_abcdef1234',4000,'{"type":"text","text":"d
 			if len(got) != 4 || got[0].ID != msgs[0].ID || got[1].ID != msgs[1].ID || got[2].Blocks[0].Text != "desktop" || got[3].Blocks[0].Text != "next" {
 				t.Fatal("missing native continuation")
 			}
-			fixtureSQL("UPDATE " + table + " SET directory='/' WHERE id='ses_abcdef1234';")
+			workspaceFixtureSQLite(t, root, path, "UPDATE "+table+" SET directory='/' WHERE id='ses_abcdef1234';")
 			if got = managed.reconcileHistory(t.Context(), msgs); len(got) != 2 {
 				t.Fatal("cross-project native continuation")
 			}
@@ -404,7 +388,7 @@ func TestWorkspaceProviderUploadsAndTypedMedia(t *testing.T) {
 	if args, _, err := workspaceCLIInput(workspaceSession{Agent: "opencode"}, q); err != nil || !slices.Contains(args, "--file") {
 		t.Fatal("OpenCode attachment")
 	}
-	content, err := workspaceACPInput(q, &workspaceACP{inputResource: true})
+	content, err := workspaceACPInput(q, &workspaceACP{agent: "opencode", inputResource: true})
 	encoded, _ := json.Marshal(content)
 	if err != nil || !strings.Contains(string(encoded), `"type":"resource"`) || strings.Contains(string(encoded), root) {
 		t.Fatal("OpenCode embedded document")
@@ -414,10 +398,10 @@ func TestWorkspaceProviderUploadsAndTypedMedia(t *testing.T) {
 	if _, payload, err := workspaceCLIInput(workspaceSession{Agent: "pi"}, q); err != nil || !strings.Contains(string(payload), providerFixturePNG) || strings.Contains(string(payload), root) {
 		t.Fatal("Pi RPC image")
 	}
-	if _, err := workspaceACPInput(q, &workspaceACP{}); err == nil {
+	if _, err := workspaceACPInput(q, &workspaceACP{agent: "opencode"}); err == nil {
 		t.Fatal("OpenCode image sent without negotiated capability")
 	}
-	content, err = workspaceACPInput(q, &workspaceACP{inputImage: true})
+	content, err = workspaceACPInput(q, &workspaceACP{agent: "opencode", inputImage: true})
 	encoded, _ = json.Marshal(content)
 	if err != nil || !strings.Contains(string(encoded), providerFixturePNG) || strings.Contains(string(encoded), root) {
 		t.Fatal("OpenCode embedded image")
@@ -512,5 +496,22 @@ func TestWorkspaceProviderRejectsExpiredAction(t *testing.T) {
 	w := workspaceSession{Agent: "codex", Source: "external", NativeID: newRuntimeUUID()}
 	if _, err := workspaceQueueCodex(ctx, nil, w, workspaceRequestFrame{Text: "expired"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("before native: %v", err)
+	}
+}
+
+func workspaceFixtureSQLite(t *testing.T, root, path, query string) {
+	t.Helper()
+	var cmd *exec.Cmd
+	if _, err := os.Stat("/usr/bin/sqlite3"); err == nil {
+		cmd = exec.Command("/usr/bin/sqlite3", "-batch", "-init", os.DevNull, path)
+	} else if _, err = os.Stat("/usr/bin/python3"); err == nil {
+		cmd = exec.Command("/usr/bin/python3", "-IBS", "-c", `import sqlite3,sys;sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())`, path)
+	} else {
+		t.Skip("needs SQLite or Python for the fixture")
+	}
+	cmd.Env = []string{"HOME=" + root, "LANG=C.UTF-8"}
+	cmd.Stdin = strings.NewReader(query)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 }

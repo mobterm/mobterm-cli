@@ -216,7 +216,17 @@ func allPairStatus(ctx context.Context, s Store, a API, installation string, pai
 }
 
 func addStatusDiagnostics(ctx context.Context, s Store, pairID string, result map[string]any) {
-	for key, value := range agentDiagnostics(ctx, s) {
+	diagnostics := agentDiagnostics(ctx, s)
+	// Legacy clients bound full status to four health rows. Keep that
+	// shape on hosts without agy, but never hide an orphaned integration.
+	// Dedicated --agents-json discovery always includes all providers.
+	health := diagnostics["health"].(map[string]agentHealth)
+	if h := health["antigravity"]; h.State == "not_installed" && h.ConfigurationState == "not_configured" {
+		delete(health, "antigravity")
+		delete(diagnostics["hooks"].(map[string]bool), "antigravity")
+		delete(diagnostics["capabilities"].(map[string]any), "antigravity")
+	}
+	for key, value := range diagnostics {
 		result[key] = value
 	}
 	summary, err := outboxSummary(ctx, s, pairID)
@@ -758,6 +768,15 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			err = e
 		} else if source == "codex" && f.NArg() == 1 {
 			payload = []byte(f.Arg(0))
+		} else if source == "antigravity" && !chain && f.NArg() == 0 {
+			// agy can keep the input pipe open while it waits for the hook's
+			// response. Read one JSON value, never wait for EOF or print policy.
+			defer fmt.Fprintln(out, `{"decision":""}`)
+			var message json.RawMessage
+			if json.NewDecoder(io.LimitReader(in, 1<<20)).Decode(&message) != nil {
+				err = errors.New("invalid_activity")
+			}
+			payload = message
 		} else if (source == "claude" || source == "opencode" || source == "pi") && f.NArg() == 0 {
 			payload, err = readHook(in)
 		} else {

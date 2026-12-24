@@ -31,6 +31,12 @@ func workspaceProviderRoot(agent string) string {
 			return ""
 		}
 		path = filepath.Dir(filepath.Dir(config))
+	case "antigravity":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		path = filepath.Join(home, ".gemini", "antigravity-cli")
 	case "opencode":
 		path = os.Getenv("XDG_DATA_HOME")
 		if path == "" {

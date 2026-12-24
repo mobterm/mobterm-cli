@@ -94,6 +94,12 @@ interrupted turn is never restarted implicitly.
 | [Claude Code](https://code.claude.com/docs/en/headless) | `--print --output-format json` with the original `--resume` UUID on subsequent turns. |
 | [OpenCode](https://opencode.ai/docs/cli/commands/) | `run --standalone --format json` and the exact `--session` ID. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli-integration.md) | `--print --mode json --no-tools` with the original `--session` UUID. Interactive tool-gate consent cannot grant unattended tool execution. |
+| [Antigravity CLI](https://antigravity.google/docs/cli/headless/) | `agy --input-format stream-json --output-format stream-json --disable-slash-commands` with the exact `--conversation` UUID on later turns. The host writes one user message to stdin and checks the conversation ID and successful result. |
+
+The Agent identifier is `antigravity`. Sign in with `agy` on the host first.
+Use the [workspace](agent-workspace-v1.md) for interactive ACP permissions.
+The optional Stop hook for terminal sessions supplies no v1 close or native
+reply authorization.
 
 Only verified assistant text reaches the controller. The private mode-0600
 journal stores operation digests, account binding, provider ID, workspace

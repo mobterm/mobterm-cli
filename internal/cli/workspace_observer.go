@@ -62,6 +62,10 @@ func (b *workspaceController) observeNativeFiles(rows []workspaceSession) {
 			set[filepath.Join(dir, time.Now().Format("2006/01/02"))] = true
 		}
 	}
+	if root := workspaceProviderRoot("antigravity"); root != "" {
+		path := filepath.Join(root, "conversation_summaries.db")
+		set[path], set[path+"-wal"] = true, true
+	}
 	if path := workspaceOpenCodeDB(); path != "" {
 		set[path], set[path+"-wal"] = true, true
 	}

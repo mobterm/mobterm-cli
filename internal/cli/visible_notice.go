@@ -27,7 +27,7 @@ type visibleNotice struct {
 func logicalSession(agent, session string) (string, error) {
 	var path string
 	var err error
-	if agent == "codex" {
+	if agent == "codex" || agent == "antigravity" {
 		path, err = configPath(agent)
 	} else {
 		path, err = nativeConfigPath(agent)

@@ -124,7 +124,7 @@ func exactReceiptFields(obj *jsoncNode, names ...string) bool {
 
 func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
 	if r.V != 1 || r.Operation != "reconcile" || r.CLIPath != path || r.CLIVersion != target ||
-		len(r.Agents) != len(agentAdapters) || !(code == 0 && r.Overall == "complete" || code == 2 && r.Overall == "attention") {
+		(len(r.Agents) != 4 && len(r.Agents) != len(agentAdapters)) || !(code == 0 && r.Overall == "complete" || code == 2 && r.Overall == "attention") {
 		return false
 	}
 	for i, a := range r.Agents {

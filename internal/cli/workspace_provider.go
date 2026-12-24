@@ -39,13 +39,17 @@ func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession
 		agent string
 		rows  []workspaceSession
 	}
-	ch := make(chan scan, 4)
-	for _, agent := range []string{"codex", "pi", "claude", "opencode"} {
+	agents := []string{"codex", "pi", "claude", "opencode", "antigravity"}
+	ch := make(chan scan, len(agents))
+	for _, agent := range agents {
 		go func() {
 			var rows []workspaceSession
-			if agent == "opencode" {
+			switch agent {
+			case "opencode":
 				rows = discoverOpenCodeWorkspace(ctx)
-			} else {
+			case "antigravity":
+				rows = discoverAntigravityWorkspace(ctx)
+			default:
 				rows = discoverWorkspaceFiles(ctx, agent)
 			}
 			if agent == "codex" {
@@ -56,7 +60,7 @@ func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession
 		}()
 	}
 	var rows []workspaceSession
-	for range 4 {
+	for range agents {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -92,6 +96,9 @@ func readWorkspaceSession(ctx context.Context, s Store, session workspaceSession
 				return messages, requests, nil
 			}
 		}
+	case "antigravity":
+		msgs, err := readAntigravityWorkspace(ctx, session)
+		return msgs, nil, err
 	case "opencode":
 		msgs, err := readOpenCodeWorkspace(ctx, session)
 		return msgs, nil, err

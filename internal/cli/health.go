@@ -197,6 +197,24 @@ func inspectHook(s Store, agent string) agentHealth {
 		h.issue("unknown", "cli_entry_unavailable", "all", "all")
 		return h
 	}
+	if agent == "antigravity" {
+		row := antigravityHookState(data, executable, r)
+		if row.Status == "current" {
+			h.notifyInstalled, h.RestartRequired, h.MobileApproval = true, true, "unsupported"
+			if !executableAvailable(executable) {
+				h.issue("partial", "cli_entry_unavailable", "all", "turn_completed")
+			}
+		} else if row.Status == "skipped" {
+			h.issue("not_configured", "ownership_unavailable", "all", "all")
+		} else {
+			state := "conflict"
+			if row.Reason == "disabled" || row.Diagnostic.Code == "cli_path_changed" {
+				state = "partial"
+			}
+			h.issue(state, row.Diagnostic.Code, "all", "turn_completed")
+		}
+		return h
+	}
 	hooks, err := parseClaudeHooks(data)
 	if err != nil {
 		h.issue("modified", "hooks_shape_invalid", "all", "all")

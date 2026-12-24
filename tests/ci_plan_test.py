@@ -16,6 +16,7 @@ class PlanTest(unittest.TestCase):
             "README.md": {"packages"}, "LICENSE": {"packages"}, "THIRD_PARTY.md": {"packages"},
             "internal/cli/message_body.go": set(), "main.go": set(),
             "internal/cli/outbox.go": {"agents", "adapters"},
+            "internal/cli/antigravity_hooks.go": {"agents", "adapters"},
             "internal/cli/runtime.go": {"packages", "installer"},
             "internal/cli/upgrade_test.go": {"packages", "installer"},
             "internal/cli/uninstall.go": {"packages", "installer"},

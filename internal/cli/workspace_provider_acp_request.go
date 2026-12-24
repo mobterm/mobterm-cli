@@ -6,15 +6,22 @@ import (
 	"strings"
 )
 
+type workspaceACPOption struct{ OptionID, Kind, Name string }
+
 func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.RawMessage) error {
 	session := t.out.Session.NativeID
+	agy := t.out.Session.Agent == "antigravity"
+	provider := "OpenCode"
+	if agy {
+		provider = "Antigravity CLI"
+	}
 	if !validWorkspaceRPCID(id) || len(raw) > 32<<10 || !uniqueJSONKeys(raw) || t.seen[string(id)] || len(t.seen) >= 512 || len(liveWorkspaceRequests(t.out.Session)) >= 32 {
 		return errProviderUnknown
 	}
 	var p struct {
 		SessionID, Mode, Message  string
 		ToolCall, RequestedSchema json.RawMessage
-		Options                   []struct{ OptionID, Kind string }
+		Options                   []workspaceACPOption
 	}
 	if json.Unmarshal(raw, &p) != nil || p.SessionID != session {
 		return errProviderChanged
@@ -30,6 +37,17 @@ func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.R
 		if json.Unmarshal(p.ToolCall, &tool) != nil || !nativeInteractionID(tool.ToolCallID) || cleanTerminalText(string(p.ToolCall)) != string(p.ToolCall) {
 			return errProviderAction
 		}
+		if agy && strings.HasPrefix(tool.ToolCallID, "interaction_") {
+			var err error
+			answer, err = workspaceAntigravityQuestion(&r, tool.Title, p.Options)
+			if err != nil {
+				return err
+			}
+			break
+		}
+		if agy && tool.Name == "" {
+			tool.Name = tool.Title
+		}
 		decisions := map[string]string{}
 		used := map[string]bool{}
 		for _, opt := range p.Options {
@@ -39,25 +57,37 @@ func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.R
 			used[opt.OptionID] = true
 			switch opt.Kind {
 			case "allow_once":
-				// OpenCode only supplies rawInput for an associated tool.
-				if opt.OptionID == "once" && nativeInteractionID(tool.Name) && len(tool.RawInput) != 0 {
+				// OpenCode uses fixed IDs. agy identifies the single-use
+				// choices by kind. Never authorize an opaque tool reference.
+				if agy && decisions["allow_once"] != "" {
+					return errProviderAction
+				}
+				if (agy || opt.OptionID == "once") && nativeInteractionID(tool.Name) && len(tool.RawInput) != 0 {
 					decisions["allow_once"] = opt.OptionID
 				}
 			case "reject_once":
-				if opt.OptionID == "reject" {
+				if agy && decisions["deny"] != "" {
+					return errProviderAction
+				}
+				if agy || opt.OptionID == "reject" {
 					decisions["deny"] = opt.OptionID
 				}
 			}
 		}
 		r.Kind = "approval"
-		r.Title = "OpenCode · " + providerText(tool.Name, 128)
+		r.Title = provider
+		if tool.Name != "" {
+			r.Title += " · " + providerText(tool.Name, 128)
+		}
 		r.Detail = string(p.ToolCall)
 		if decisions["allow_once"] != "" {
 			r.Actions = append(r.Actions, "allow_once")
 		}
 		if decisions["deny"] != "" {
 			r.Actions = append(r.Actions, "deny")
-			r.Detail = "Rejecting can also cancel other pending permissions in this OpenCode session.\n" + r.Detail
+			if !agy {
+				r.Detail = "Rejecting can also cancel other pending permissions in this OpenCode session.\n" + r.Detail
+			}
 		}
 		answer = func(q workspaceRequestFrame) (any, error) {
 			if len(q.Answers) != 0 || decisions[q.Decision] == "" {
@@ -69,7 +99,7 @@ func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.R
 		if p.Mode != "form" || p.Message == "" || cleanTerminalText(p.Message) != p.Message {
 			return errProviderAction
 		}
-		r.Kind, r.Title, r.Detail = "elicitation", "OpenCode", p.Message
+		r.Kind, r.Title, r.Detail = "elicitation", provider, p.Message
 		var err error
 		answer, err = workspaceElicitation(&r, workspaceACPSchema(p.RequestedSchema))
 		if err != nil {
@@ -144,4 +174,33 @@ func workspaceACPSchema(raw json.RawMessage) json.RawMessage {
 	schema["properties"], _ = json.Marshal(properties)
 	body, _ := json.Marshal(schema)
 	return body
+}
+
+// agy can encode single-choice questions as permission requests. Keep these
+// separate from approvals even when a choice has an allow_once kind.
+func workspaceAntigravityQuestion(r *workspaceRequest, title string, options []workspaceACPOption) (func(workspaceRequestFrame) (any, error), error) {
+	if strings.TrimSpace(title) == "" || cleanTerminalText(title) != title || len(options) == 0 || len(options) > 64 {
+		return nil, errProviderAction
+	}
+	field := workspaceField{ID: "choice", Label: title, Type: "select", Required: true}
+	choices := map[string]string{}
+	ids := map[string]bool{}
+	for _, o := range options {
+		if !nativeInteractionID(o.OptionID) || ids[o.OptionID] || !nativeInteractionID(o.Name) || choices[o.Name] != "" || o.Kind != "allow_once" && o.Kind != "reject_once" {
+			return nil, errProviderAction
+		}
+		ids[o.OptionID], choices[o.Name] = true, o.OptionID
+		field.Options = append(field.Options, o.Name)
+	}
+	r.Kind, r.Title, r.Fields, r.Actions = "question", "Antigravity CLI", []workspaceField{field}, []string{"answer", "cancel"}
+	return func(q workspaceRequestFrame) (any, error) {
+		if q.Decision == "cancel" && len(q.Answers) == 0 {
+			return map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}, nil
+		}
+		var label string
+		if q.Decision != "answer" || len(q.Answers) != 1 || json.Unmarshal(q.Answers[field.ID], &label) != nil || choices[label] == "" {
+			return nil, errProviderInvalid
+		}
+		return map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": choices[label]}}, nil
+	}, nil
 }

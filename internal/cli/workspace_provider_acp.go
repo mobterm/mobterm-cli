@@ -14,20 +14,24 @@ import (
 	"time"
 )
 
-// OpenCode ACP starts a private service. Keep its stdio connection between
+func workspaceUsesACP(agent string) bool {
+	return agent == "opencode" || agent == "antigravity"
+}
+
+// Each provider starts a private ACP service. Keep its stdio connection between
 // turns of one Pair's session. Never probe a shared HTTP port or look for
 // server credentials, and never send ACP input to another user's TUI.
 type workspaceACP struct {
-	service                   *agentSessionService
-	identity, native          string
-	send                      io.WriteCloser
-	events                    chan []byte
-	dead                      chan struct{}
-	cancel                    context.CancelFunc
-	initialized               bool
-	resume                    bool
-	inputImage, inputResource bool
-	stopOnce                  sync.Once
+	service                               *agentSessionService
+	identity, native, agent               string
+	send                                  io.WriteCloser
+	events                                chan []byte
+	dead                                  chan struct{}
+	cancel                                context.CancelFunc
+	initialized                           bool
+	resume                                bool
+	inputImage, inputAudio, inputResource bool
+	stopOnce                              sync.Once
 }
 
 type workspaceACPLease struct {
@@ -117,14 +121,14 @@ func openWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q worksp
 		e := g.Envelope
 		generation = runtimeWatchHash([]any{e.RuntimeID, e.CredentialGeneration, e.GrantGeneration, e.RunEpoch, e.StopGeneration, accessBinding(g.Pair)})
 	}
-	identity := runtimeWatchHash([]any{s.Dir, q.Pair, q.Installation, q.Origin, generation, w.Directory, project, os.Getenv("XDG_DATA_HOME"), os.Getenv("OPENCODE_CONFIG_DIR"), os.Getenv("OPENCODE_DB")})
+	identity := runtimeWatchHash([]any{s.Dir, q.Pair, q.Installation, q.Origin, generation, w.Agent, w.Directory, project, os.Getenv("HOME"), os.Getenv("XDG_DATA_HOME"), os.Getenv("OPENCODE_CONFIG_DIR"), os.Getenv("OPENCODE_DB")})
 	if c := takeWorkspaceACP(w.ID, nil); c != nil {
 		if c.identity == identity && c.service == srv && w.NativeID != "" && c.native == w.NativeID && c.idle() {
 			return c, nil
 		}
 		c.close()
 	}
-	launcher, ok := conversationLauncher(ctx, "opencode")
+	launcher, ok := conversationLauncher(ctx, w.Agent)
 	if !ok {
 		return nil, errProviderUnavailable
 	}
@@ -157,7 +161,7 @@ func openWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q worksp
 		stdout.Close()
 		return nil, err
 	}
-	c := &workspaceACP{service: srv, identity: identity, send: stdin, events: make(chan []byte, 4), dead: make(chan struct{}), cancel: cancel}
+	c := &workspaceACP{service: srv, identity: identity, agent: w.Agent, send: stdin, events: make(chan []byte, 4), dead: make(chan struct{}), cancel: cancel}
 	go func() {
 		defer close(c.dead)
 		defer close(c.events)
@@ -203,6 +207,9 @@ func (c *workspaceACP) idle() bool {
 
 func workspaceCLIEnvironment(s Store, w workspaceSession, launcher agentLaunch) []string {
 	env := append(runtimeEnvironment(s), "PATH="+launcher.path, "PWD="+w.Directory, "NO_COLOR=1")
+	if w.Agent == "antigravity" {
+		env = append(env, "MOBTERM_MANAGED_AGENT=antigravity", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	}
 	if w.Agent == "opencode" {
 		if path := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(path) {
 			env = append(env, "XDG_DATA_HOME="+path)
@@ -291,6 +298,17 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 					return nil, errProviderUnknown
 				}
 				if len(packet.Error) > 0 {
+					if c.agent == "antigravity" {
+						var failure struct{ Code int }
+						if json.Unmarshal(packet.Error, &failure) == nil {
+							switch failure.Code {
+							case -32000:
+								return nil, errProviderUnavailable
+							case -32002:
+								return nil, errProviderChanged
+							}
+						}
+					}
 					return nil, errors.New("turn_failed")
 				}
 				if len(packet.Result) == 0 {
@@ -340,7 +358,7 @@ func (c *workspaceACP) init(ctx context.Context) error {
 		AgentCapabilities struct {
 			LoadSession         bool
 			SessionCapabilities struct{ Resume *struct{} }
-			PromptCapabilities  struct{ Image, EmbeddedContext bool }
+			PromptCapabilities  struct{ Image, Audio, EmbeddedContext bool }
 		}
 	}
 	if json.Unmarshal(init, &ack) != nil || ack.ProtocolVersion != 1 || !ack.AgentCapabilities.LoadSession {
@@ -348,6 +366,7 @@ func (c *workspaceACP) init(ctx context.Context) error {
 	}
 	c.initialized, c.resume = true, ack.AgentCapabilities.SessionCapabilities.Resume != nil
 	c.inputImage = ack.AgentCapabilities.PromptCapabilities.Image
+	c.inputAudio = ack.AgentCapabilities.PromptCapabilities.Audio
 	c.inputResource = ack.AgentCapabilities.PromptCapabilities.EmbeddedContext
 	return nil
 }
@@ -375,7 +394,7 @@ func (c *workspaceACP) attach(ctx context.Context, w *workspaceSession, model st
 			return errProviderUnknown
 		}
 		if method == "session/new" {
-			if !validConversationID("opencode", data.SessionID) {
+			if !validConversationID(w.Agent, data.SessionID) {
 				return errProviderUnknown
 			}
 			w.NativeID = data.SessionID
@@ -386,6 +405,8 @@ func (c *workspaceACP) attach(ctx context.Context, w *workspaceSession, model st
 			return errProviderChanged
 		}
 		c.native = w.NativeID
+		// The saved preference is not proof a newly started server selected it.
+		w.Model = ""
 		for _, o := range data.ConfigOptions {
 			if o.ID == "model" && o.CurrentValue != "" {
 				w.Model = providerText(o.CurrentValue, 160)

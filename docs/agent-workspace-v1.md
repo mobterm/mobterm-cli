@@ -50,6 +50,12 @@ resolve the operation. A session alone cannot establish that match.
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
 | attachment | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Data uses padded standard Base64. Bytes is total length. Stop when offset plus decoded size equals total. |
 
+The Antigravity CLI provider ID is `antigravity`. Its executable is `agy`.
+Inspect `providers` before offering creation. Availability confirms a supported
+executable, while actual access depends on the account already signed in on
+the host. Use the returned actions for individual conversations. External
+Antigravity transcripts support history and explicit transfer to a new session.
+
 A list query matches session title, directory, summary and readable message
 text case-insensitively. Pass the same query when following a list cursor.
 `notification_session` on a session can match the validated v2 payload's

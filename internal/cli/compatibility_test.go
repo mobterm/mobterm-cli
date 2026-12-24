@@ -72,7 +72,7 @@ func TestCompatibilitySamplesMatchPolicy(t *testing.T) {
 func TestStableAgentVersions(t *testing.T) {
 	for agent, p := range agentCompatibilities {
 		t.Run(agent, func(t *testing.T) {
-			below := map[string]string{"codex": "0.99.0", "claude": "2.0.35", "opencode": "1.99.0", "pi": "1.0.99"}[agent]
+			below := map[string]string{"codex": "0.99.0", "claude": "2.0.35", "opencode": "1.99.0", "pi": "1.0.99", "antigravity": "1.5.21"}[agent]
 			for _, token := range []string{p.minimum.String(), p.reference, "99.10.10", p.minimum.String() + "+build.7"} {
 				if got := p.evaluate(" \t" + agentOutput(agent, token) + "\r\n"); got != "" {
 					t.Fatalf("stable %q refused: %s", token, got)
@@ -95,7 +95,7 @@ func TestStableAgentVersions(t *testing.T) {
 				}
 			}
 			for _, output := range []string{"banner\n" + agentOutput(agent, p.reference), agentOutput(agent, p.reference) + "\nbanner", p.reference, "codex-cli 99.0.0\n2.1.301 (Claude Code)", strings.Repeat("x", 101)} {
-				if agent == "pi" && output == p.reference {
+				if p.prefix == "" && p.suffix == "" && output == p.reference {
 					continue
 				}
 				if p.evaluate(output) == "" {

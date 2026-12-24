@@ -45,6 +45,9 @@ var minimums = func() map[string]stableVersion {
 	if err := json.Unmarshal([]byte(adapters.MinimumJSON), &policy); err != nil {
 		panic(err)
 	}
+	// The standalone Stop hook ships no JavaScript. Keep this floor out
+	// of the embedded JS policy to preserve existing adapter hashes.
+	policy["antigravity"] = stableVersion{1, 5, 22}
 	return policy
 }()
 
@@ -120,7 +123,7 @@ func probeAgent(ctx context.Context, agent string) agentProbe {
 		return agentProbe{status: probeFailed, reason: "unknown_agent"}
 	}
 	// Older official JavaScript CLIs need more than one second to start. Keep
-	// the same bounded budget in install, notify and status. Status probes four
+	// the same bounded budget in install, notify and status. Status probes registered
 	// Agents concurrently within the remaining command context.
 	query, cancel := context.WithTimeout(ctx, agentProbeTimeout)
 	defer cancel()
@@ -176,6 +179,9 @@ func probeSelectedAgent(ctx context.Context, agent, piPackage string, launch age
 	defer os.RemoveAll(dir)
 	c.Dir = dir
 	env := c.Environ()
+	if agent == "antigravity" {
+		env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	}
 	if agent == "opencode" || agent == "pi" {
 		filtered := make([]string, 0, len(env))
 		for _, entry := range env {
@@ -253,7 +259,7 @@ func hookVersions(ctx context.Context, agent string) error {
 	if probe.reason != "" {
 		p, ok := agentCompatibilities[agent]
 		if !ok {
-			return fmt.Errorf("agent must be codex, claude, opencode or pi")
+			return fmt.Errorf("agent must be codex, claude, opencode, pi or antigravity")
 		}
 		if probe.reason == "below_minimum" {
 			return fmt.Errorf("%s %s is below the full integration minimum; update %s (requires >=%s)", agent, probe.actual, agent, p.minimum)

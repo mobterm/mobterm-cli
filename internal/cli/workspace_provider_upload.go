@@ -30,7 +30,7 @@ func workspaceTurnFiles(q workspaceRequestFrame, agent string) (string, []worksp
 			label = q.uploadBlocks[i].Name
 		}
 		mime := http.DetectContentType(data)
-		if agent == "opencode" {
+		if workspaceUsesACP(agent) {
 			files = append(files, workspaceBlock{Kind: "file", Name: label, MIME: mime, Path: path})
 			continue
 		}

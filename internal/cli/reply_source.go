@@ -57,7 +57,7 @@ func replySourceID(scope, run, instance, cursor, owner string) string {
 // Only native input/turn boundaries and actionable events advance the cursor.
 // For an ambiguous or evicted old scope, a helper can never synthesize a head.
 func advanceReplyHead(db *RunStore, a Activity, scope string, now int64) bool {
-	if a.ChildWait != nil || a.Agent == "codex" || scope == "" || a.Occurrence == "" {
+	if a.ChildWait != nil || a.Agent == "codex" || !interactionAgent(a.Agent) || scope == "" || a.Occurrence == "" {
 		return false
 	}
 	if a.Reminder == "" && a.State != "starting" && !(a.State == "running" && a.ToolID == "" && !a.ResolveRequest && a.ToolStatus == "") {
@@ -104,7 +104,7 @@ func advanceReplyHead(db *RunStore, a Activity, scope string, now int64) bool {
 }
 
 func replyIntentBinding(a Activity, l Locator, pair Pair, parentBirth string) *replyBinding {
-	if a.Reminder != "turn_completed" || a.ChildWait != nil {
+	if a.Reminder != "turn_completed" || a.ChildWait != nil || !interactionAgent(a.Agent) {
 		return nil
 	}
 	if a.Agent != "codex" && parentBirth == "" {

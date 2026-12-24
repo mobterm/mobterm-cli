@@ -25,7 +25,7 @@ func parseRuntimeDoctorFrame(op string, raw []byte) (*runtimeDoctorFrame, error)
 		switch op {
 		case "inspect":
 			if len(fields) == 2 && (f.Scope == "all" || f.Scope == "integrations" || f.Scope == "agents" || f.Scope == "diagnostics") ||
-				len(fields) == 3 && f.Scope == "agent" && interactionAgent(f.Agent) {
+				len(fields) == 3 && f.Scope == "agent" && registeredAgent(f.Agent) {
 				return &f, nil
 			}
 		case "send", "status":

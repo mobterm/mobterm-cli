@@ -215,7 +215,7 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 	}
 	present := map[string]bool{}
 	for _, w := range native {
-		if !interactionAgent(w.Agent) || !validConversationID(w.Agent, w.NativeID) || w.Binding == "" {
+		if !registeredAgent(w.Agent) || !validConversationID(w.Agent, w.NativeID) || w.Binding == "" {
 			continue
 		}
 		k := workspaceNativeKey(w)

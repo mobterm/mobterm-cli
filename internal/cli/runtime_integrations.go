@@ -25,7 +25,7 @@ type runtimeIntegrationFrame struct {
 
 func parseIntegrationFrame(op string, raw []byte) (*runtimeIntegrationFrame, error) {
 	var f runtimeIntegrationFrame
-	if len(raw) <= 4096 && decodeQuickResultObject(raw, &f) == nil && f.V == 1 && interactionAgent(f.Agent) {
+	if len(raw) <= 4096 && decodeQuickResultObject(raw, &f) == nil && f.V == 1 && registeredAgent(f.Agent) {
 		switch f.Action {
 		case "install", "reinstall", "uninstall", "finish_pending_install":
 			switch op {

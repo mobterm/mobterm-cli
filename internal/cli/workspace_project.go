@@ -89,6 +89,15 @@ func workspaceOpenChild(root *os.Root, path string, directory bool) (*os.File, e
 	if !workspaceSafePath(path) {
 		return nil, errWorkspaceFile
 	}
+	return workspaceOpenKnownChild(root, path, directory)
+}
+
+// Callers either validate a project-relative path or construct a fixed
+// provider path (which may include a hidden provider directory).
+func workspaceOpenKnownChild(root *os.Root, path string, directory bool) (*os.File, error) {
+	if !fs.ValidPath(path) {
+		return nil, errWorkspaceFile
+	}
 	prev := root
 	defer func() {
 		if prev != root {

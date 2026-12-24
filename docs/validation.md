@@ -320,11 +320,14 @@ for the conditions on native integrations.
 
 ## Agent lifecycle on Linux and macOS
 
-Linux checks the four full integration minimums and adds fixed references in full CI. On Intel
+Linux checks the four npm-distributed integration minimums and adds fixed references in full CI. On Intel
 macOS the minimum sample also exercises native configuration and adapter loading.
 The full profile checks the Codex and Claude minimums on all eight native
 environments, reusing results on overlapping hosts. See the
-[sample manifest](../testdata/compatibility-samples.json).
+[sample manifest](../testdata/compatibility-samples.json). Antigravity CLI
+ships as a separate native binary. The [isolated ACP fixture](agent-workspace-providers.md)
+checks its reference build. Run `go test ./internal/cli -run '^TestAntigravity'`
+for its synthetic version, configuration and notification checks.
 
 To reproduce the minimum Linux lifecycle or macOS configuration load/unload
 check with isolated Agent installations:

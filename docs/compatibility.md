@@ -37,6 +37,7 @@ below impose separate constraints.
 | --- | --- |
 | [Codex 0.171.0](https://registry.npmjs.org/@openai/codex/0.171.0), [Claude Code 2.1.326](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.326), [OpenCode 2.0.6](https://registry.npmjs.org/@opencode/cli/2.0.6) | No matching native binary in the listed npm packages. Installing a JavaScript launcher alone cannot establish a working Agent. |
 | [Pi 1.5.1](https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.5.1) | Requires Node.js 22.19.0 or later and compatible package dependencies. Check the local extension and native session before relying on actions. |
+| [Antigravity CLI](https://antigravity.google/cli/install.sh) | The installer supports 64-bit macOS and glibc Linux. FreeBSD and Linux ARMv7 have no matching build. |
 | [Herdr 0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5) | No matching release asset. Use a supported local build or tmux. |
 | [tmux](https://github.com/tmux/tmux/releases) | Use a local package or source build with client and server 3.2 or later and a verifiable socket and process identity. |
 
@@ -61,6 +62,7 @@ action unavailable.
 | Claude Code | 2.1.326 | [2.1.353](https://github.com/anthropics/claude-code/releases/tag/v2.1.353) |
 | OpenCode V2 | 2.0.6 | [2.6.6](https://github.com/anomalyco/opencode/releases/tag/v2.6.6) |
 | Pi coding-agent | 1.5.1 | [1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) |
+| Antigravity CLI | 1.5.22 | [1.6.4](https://antigravity.google/docs/changelog/?tab=cli&version=1.6.4) |
 
 OpenCode checks both the TUI version and the running server’s version. If a
 server check times out, later activity in the same session can retry. Replacing
@@ -74,12 +76,16 @@ can finish a UI wait or turn already recorded for its original terminal and
 session. This updates the existing run without creating a completion alert or
 a new reply opportunity.
 
-The [production minimums](../adapters/minimums.json) drive the CLI and its
-installed adapters. When a new integrated feature needs a later stable release,
+The CLI [version policy](../internal/cli/compatibility.go) includes the
+[shared adapter floors](../adapters/minimums.json) and the standalone
+Antigravity CLI floor. When a new integrated feature needs a later stable release,
 update the Agent's single minimum, its boundary evidence and the test samples.
 These fixed references identify tested releases, not the latest releases or
 an upper bound.
 
+- Antigravity CLI 1.5.22 added the [root conversation ID](https://antigravity.google/docs/hooks/)
+  needed to distinguish top-level stops from subagent stops. It also supports
+  [ACP](https://antigravity.google/docs/cli/acp/) for managed sessions.
 - Codex 0.170 already exposed the shared daemon queue. [0.171's turn reconciliation](https://github.com/openai/codex/pull/61801)
   keeps a delayed terminal event from an old turn from cancelling the new turn's approval.
   Append requires a verified original thread and native queue. A shared
@@ -123,9 +129,8 @@ official platform tarballs for each tested architecture. Gatekeeper assesses
 the selected file on the host at test time.
 
 Only whole official output forms `codex-cli X.Y.Z`, `X.Y.Z (Claude Code)`,
-`opencode vX.Y.Z`, and Pi plain `X.Y.Z` are
-recognized. Outer whitespace, an optional `v` immediately before the number and
-SemVer build metadata (`+build.7`) are accepted. Numeric components have no leading zeros. Build metadata does
+`opencode vX.Y.Z`, and plain `X.Y.Z` for Pi and Antigravity CLI are
+recognized. Outer whitespace and SemVer build metadata (`+build.7`) are accepted. Codex and Claude also allow an optional `v` before the number. Numeric components have no leading zeros. Build metadata does
 not affect comparison. A prerelease of the minimum sorts below that release;
 a prerelease of a higher core version passes the version floor. Invalid forms
 such as `1.2.3-01`, empty identifiers, banners, or multiple versions fail.
@@ -134,7 +139,7 @@ Probe output is bounded by the
 20-second budget, bounded by the calling context, with bounded pipe cleanup.
 `hooks install` and `status --agents-json` allow 25 seconds for the probe and
 local cleanup; hook removal and installation-identity lookup retain ten seconds.
-Status probes the four independent Agents concurrently to retain time for pair
+Status probes registered Agents concurrently to retain time for pair
 readback within the full status command's 125-second context; deadline failures are reported
 as `probe_timeout` without exposing command output.
 
@@ -361,6 +366,34 @@ the effective root `notify` when troubleshooting. With shared mode, an
 unattributable event is never queued for later delivery to another terminal.
 Other agents continue to use their existing verified terminal and source rules.
 
+## Antigravity CLI completion notifications
+
+Dedicated discovery includes Antigravity even when `agy` is absent. Full
+`status --json` omits it on hosts with neither the executable nor a managed
+integration so older clients can still read their four health entries.
+Update the App before installing Antigravity. If you later remove `agy`,
+the integration stays visible for cleanup.
+
+Discovery runs `agy --version` with auto-update disabled in a disposable
+home. When PATH has no `agy`, the host also checks the official installer’s
+`~/.local/bin/agy` using the same ownership checks as the Codex fallback.
+
+`hooks install --agent antigravity` adds one named `mobterm-cli` bundle
+to `~/.gemini/config/hooks.json`. Restart the CLI after installation.
+The [Stop hook](https://antigravity.google/docs/hooks/) forwards one completion
+when the verified CLI reports `fullyIdle: true`, `NO_TOOL_CALL`, no error and
+the same root and current conversation IDs. Child agents, cancellations,
+unfinished background work and MobTerm-managed turns produce no hook alert.
+The callback never reads the transcript path or forwards the last user input.
+A verified foreground tmux or Herdr owner can supply a terminal destination.
+A shared CLI service without a verified terminal can only send a v2
+installation-scoped completion to devices supporting that capability.
+
+The hook registers no permission handler and offers no terminal reply.
+Managed workspace actions use a separate private ACP session. Edited or
+disabled bundles require user review. Reconciliation preserves unrelated
+entries and will not restore a removed bundle.
+
 ## OpenCode / Pi TUI adapters (2026-10-20)
 
 OpenCode 2.0.0 (`63f7ceecbed2d7d9a627518d935dd963b9d4ac9f`) and 2.1.0
@@ -457,7 +490,7 @@ the former configuration is gone, the CLI checks the live entries at the new
 location and updates the saved path. Explicit removal also supports this move.
 If two configurations still exist, remove the managed integration from the
 original location first. An interrupted operation stays bound to its original
-target. Codex and Claude use a version 5 journal for relocations, so finish any
+target. Codex, Claude and Antigravity use a version 5 journal for relocations, so finish any
 interrupted relocation with a CLI that supports that format.
 
 After moving the CLI, run the same install command from the intended binary.

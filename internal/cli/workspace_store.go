@@ -185,7 +185,7 @@ func readWorkspaceIndex(s Store, q workspaceRequestFrame) (workspaceIndex, error
 		return idx, errWorkspaceStore
 	}
 	for id, r := range idx.Rows {
-		if r == nil || !bodyHashPattern.MatchString(id) || r.Session.ID != id || !interactionAgent(r.Session.Agent) || r.NativeID != "" && !validConversationID(r.Session.Agent, r.NativeID) || r.Session.Source != "external" && r.Session.Source != "managed" {
+		if r == nil || !bodyHashPattern.MatchString(id) || r.Session.ID != id || !registeredAgent(r.Session.Agent) || r.NativeID != "" && !validConversationID(r.Session.Agent, r.NativeID) || r.Session.Source != "external" && r.Session.Source != "managed" {
 			return idx, errWorkspaceStore
 		}
 	}

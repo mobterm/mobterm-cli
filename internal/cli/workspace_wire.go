@@ -89,7 +89,7 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 	delete(fields, "action")
 	if q.Limit < 0 || q.Limit > 100 || q.Offset < 0 || q.Offset > workspaceFileLimit || len(q.Cursor) > 256 ||
 		q.Model != "" && !workspaceModelName.MatchString(q.Model) || len(q.Text) > workspaceTextLimit || cleanTerminalText(q.Text) != q.Text ||
-		q.Agent != "" && !interactionAgent(q.Agent) || q.Directory != "" && !sessionDirectoryValid(q.Directory) || len(q.Attachments) > 4 {
+		q.Agent != "" && !registeredAgent(q.Agent) || q.Directory != "" && !sessionDirectoryValid(q.Directory) || len(q.Attachments) > 4 {
 		return q, invalid
 	}
 	for _, id := range q.Attachments {

@@ -388,7 +388,7 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			if _, err := readAccess(s); err != nil {
 				return err
 			}
-		case name == "codex-hook-version.json" || name == "claude-hook-version.json":
+		case name == "codex-hook-version.json" || name == "claude-hook-version.json" || name == "antigravity-hook-version.json":
 			var cache classicVersionCache
 			if err := doctorReadJSON(path, 4096, &cache); err != nil || id == "" || cache.Installation != id || !bodyHashPattern.MatchString(cache.Image) || !agentVersionToken.MatchString(cache.Version) {
 				return errors.New("hook_version_cache_unverified")
@@ -625,7 +625,7 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 		p.Retained = append(p.Retained, agent+" "+target+": "+code)
 		return nil
 	}
-	if !slices.Contains([]string{"codex", "claude", "opencode", "pi"}, agent) {
+	if !registeredAgent(agent) {
 		agent = "hooks"
 		return retain("pending_hook_transaction")
 	}
@@ -666,8 +666,8 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 				return retain("hook_ownership_unverified")
 			}
 			executable = argv[0]
-		case "claude":
-			executable = recordedClaudeExecutable(r.Managed)
+		case "claude", "antigravity":
+			executable = recordedNotifierExecutable(r.Managed, agent)
 			if !sameInstalledPath(executable, p.Binary) {
 				return retain("hook_ownership_unverified")
 			}
@@ -699,6 +699,10 @@ func (p *uninstallInventory) scanHook(s Store, name string) error {
 			}
 			if other != nil {
 				input.secondary = uninstallConfigStamp(other)
+			}
+		} else if agent == "antigravity" {
+			if _, _, e := editAntigravity(raw, "uninstall", path, executable, classic); e != nil {
+				return retain("hook_edited")
 			}
 		} else if _, _, e := editClaude(raw, "uninstall", path, executable, classic); e != nil {
 			return retain("hook_edited")

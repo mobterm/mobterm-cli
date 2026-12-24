@@ -318,6 +318,8 @@ func planClassic(r HookRecord, executable string, data, jsonData []byte, file ho
 	activation := "restart_required"
 
 	switch r.Agent {
+	case "antigravity":
+		return tx, antigravityHookState(data, executable, r)
 	case "codex":
 		current, e := currentCodexHooks(data, jsonData, r, executable)
 		if e != nil {

@@ -55,7 +55,8 @@ func TestManagedHookChangeKeepsOriginalReceipt(t *testing.T) {
 		}
 		return value
 	}
-	for _, agent := range []string{"codex", "claude", "opencode", "pi"} {
+	for _, spec := range agentAdapters {
+		agent := spec.name
 		for _, action := range []string{"install", "uninstall"} {
 			f := runtimeIntegrationFrame{V: 1, Agent: agent, Action: action}
 			f.Plan = call("inspect", f).(map[string]any)["plan"].(string)

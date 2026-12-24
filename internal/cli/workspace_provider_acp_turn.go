@@ -14,7 +14,7 @@ import (
 var errWorkspaceACPUnavailable = errors.New("acp_not_supported")
 
 func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) {
-	text, files, err := workspaceTurnFiles(q, "opencode")
+	text, files, err := workspaceTurnFiles(q, c.agent)
 	if err != nil {
 		return nil, err
 	}
@@ -29,6 +29,10 @@ func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) 
 				return nil, errProviderAction
 			}
 			parts = append(parts, map[string]string{"type": "image", "mimeType": image.MIME, "data": base64.StdEncoding.EncodeToString(data)})
+			continue
+		}
+		if c.inputAudio && workspaceMediaKind(f.MIME) == "audio" {
+			parts = append(parts, map[string]string{"type": "audio", "mimeType": f.MIME, "data": base64.StdEncoding.EncodeToString(data)})
 			continue
 		}
 		if !c.inputResource {
@@ -50,11 +54,19 @@ func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) 
 
 func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage)) (workspaceProviderResult, error) {
 	out := workspaceProviderResult{Session: w}
+	project := conversationWorkspace(w.Directory)
+	if project == "" || w.NativeID != "" && !workspaceBindingMatches(w, project) {
+		return out, errProviderChanged
+	}
+	if w.Agent == "antigravity" && (w.Source != "managed" || w.Storage != "") {
+		// An on-disk AGY transcript cannot prove that its TUI is no longer active.
+		return out, errProviderAction
+	}
 	if w.NativeID != "" && w.Storage != "" {
 		if hasWorkspaceOwner(s, w) {
 			return out, errors.New("session_busy")
 		}
-		if !workspaceBindingMatches(w, conversationWorkspace(w.Directory)) || workspaceOpenCodeDB() != w.Storage {
+		if workspaceOpenCodeDB() != w.Storage {
 			return out, errProviderChanged
 		}
 	}
@@ -80,7 +92,7 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	if err = c.init(prep); err != nil {
 		// Only an unsupported handshake may fall back. Once a session or
 		// message has been submitted, ambiguity cannot cause a second run.
-		if ctx.Err() == nil && (errors.Is(err, errProviderUnknown) || errors.Is(err, errProviderUnavailable)) {
+		if w.Agent == "opencode" && ctx.Err() == nil && (errors.Is(err, errProviderUnknown) || errors.Is(err, errProviderUnavailable)) {
 			return out, errWorkspaceACPUnavailable
 		}
 		return out, err
@@ -95,10 +107,13 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	if w.Source == "external" && checkWorkspaceHistory(ctx, w) != nil {
 		return out, errProviderChanged
 	}
+	if conversationWorkspace(w.Directory) != project {
+		return out, errProviderChanged
+	}
 	if err = c.attach(prep, &out.Session, q.Model); err != nil {
 		return out, err
 	}
-	if out.Session.Storage == "" {
+	if w.Agent == "opencode" && out.Session.Storage == "" {
 		if path := workspaceOpenCodeDB(); path != "" {
 			for _, row := range discoverOpenCodeWorkspace(ctx) {
 				if row.NativeID == out.Session.NativeID && row.Directory == w.Directory {
@@ -108,7 +123,7 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 			}
 		}
 	}
-	if w.Storage != "" && (!workspaceBindingMatches(w, conversationWorkspace(w.Directory)) || hasWorkspaceOwner(s, w)) {
+	if conversationWorkspace(w.Directory) != project || w.Storage != "" && (!workspaceBindingMatches(w, project) || hasWorkspaceOwner(s, w)) {
 		return out, errProviderChanged
 	}
 	turn := &workspaceACPTurn{
@@ -194,6 +209,11 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 			return errProviderUnknown
 		}
 		id := t.operation + "/assistant/" + u.MessageID
+		if u.MessageID == "" {
+			// agy can omit the optional message ID across multiple text/tool
+			// segments. Keep each segment under its own stable streaming key.
+			id = t.key()
+		}
 		if t.textID != "" && t.textID != id {
 			t.flush()
 		}

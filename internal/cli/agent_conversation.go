@@ -23,7 +23,7 @@ func (q agentSessionRequest) validConversation(op string) bool {
 	if op == "status" || op == "inspect" {
 		return q == (agentSessionRequest{agentSessionID: q.agentSessionID})
 	}
-	if !interactionAgent(q.Agent) {
+	if !registeredAgent(q.Agent) {
 		return false
 	}
 	if op != "close" && (len(q.Text) > 4096 || strings.TrimSpace(q.Text) == "" || cleanTerminalText(q.Text) != q.Text) {
@@ -85,7 +85,7 @@ func readConversations(s Store, installation string) (conversationLog, error) {
 	for id, r := range log {
 		if id != r.Operation || !r.agentSessionID.valid() || r.V != 2 || r.Installation != installation ||
 			r.Created <= 0 || !bodyHashPattern.MatchString(r.Binding) || !bodyHashPattern.MatchString(r.Request) ||
-			!interactionAgent(r.Agent) || !runtimeBusinessUUID(r.Start) || r.Next != "" && !runtimeBusinessUUID(r.Next) ||
+			!registeredAgent(r.Agent) || !runtimeBusinessUUID(r.Start) || r.Next != "" && !runtimeBusinessUUID(r.Next) ||
 			r.Native != "" && !validConversationID(r.Agent, r.Native) || r.Locator != nil ||
 			!sessionDirectoryValid(r.Directory) || !filepath.IsAbs(r.Directory) || !bodyHashPattern.MatchString(r.Workspace) {
 			return nil, invalid
@@ -343,7 +343,7 @@ func (srv *agentSessionService) conversation(ctx context.Context, api API, p Pai
 		defer srv.jobs.Done()
 		defer srv.turns.Delete(r.Operation)
 		defer cancel()
-		_, writeErr := pipe.Write([]byte(q.Text))
+		_, writeErr := pipe.Write(conversationInput(q.Agent, q.Text))
 		_ = pipe.Close()
 		srv.completeTurn(r, cmd, out, writeErr)
 	}()
