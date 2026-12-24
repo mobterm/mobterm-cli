@@ -252,7 +252,7 @@ func commandTimeout(args []string) time.Duration {
 			return 45 * time.Second
 		}
 		if len(args) > 1 && args[1] == "adopt-install" {
-			return 30*time.Second + reconcileTimeout
+			return 30 * time.Second
 		}
 	case "job", "agent-session", "agent-workspace":
 		return 20 * time.Second
@@ -372,6 +372,27 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	if args[0] == "uninstall" {
 		return runUninstall(s, args[1:], in, out, diagnostic)
 	}
+	// Wait for user input before taking an installation lock or starting
+	// a command deadline. No pipe, CI run or JSON command can opt in by EOF.
+	var upgradePlan upgradeRequest
+	if args[0] == "upgrade" {
+		upgradePlan, err = parseUpgrade(args[1:])
+		if err == nil && human && upgradePlan.agents == nil && (upgradePlan.version == "" || releaseVersion.MatchString(upgradePlan.version)) {
+			upgradePlan.agents = requestIntegrations(in, humanResult{out, stdout})
+		}
+	}
+	if len(args) == 2 && args[0] == "hooks" && args[1] == "choose" {
+		if !human {
+			printJSON(out, map[string]any{"skipped": true, "agents": []string{}})
+			return 0
+		}
+		selected := requestIntegrations(in, humanResult{out, stdout})
+		if len(selected) == 0 {
+			humanResult{out, stdout}.line("hint", skippedIntegrationHint)
+			return 0
+		}
+		args = []string{"hooks", "reconcile", "--agents", strings.Join(selected, ",")}
+	}
 	admissionCtx, stopAdmission := context.WithTimeout(context.Background(), 2*time.Second)
 	releaseAdmission, admissionErr := beginInstallCommand(admissionCtx, s, args)
 	stopAdmission()
@@ -416,27 +437,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	var progress *upgradeProgress
 	switch args[0] {
 	case "daemon":
-		adopting := len(args) > 1 && args[1] == "adopt-install"
-		daemonCtx := ctx
-		if adopting {
-			var done context.CancelFunc
-			daemonCtx, done = context.WithTimeout(ctx, 30*time.Second)
-			defer done()
-		}
-		value, err = runtimeCommand(daemonCtx, s, args[1:], in)
-		if err == nil && adopting && os.Getenv(deferIntegrationEnv) != "1" && os.Geteuid() != 0 {
-			if status, ok := value.(runtimeStatus); ok {
-				if executable, e := os.Executable(); e == nil && !legacyUpgradeOptOut(upgradeParent(ctx, executable)) {
-					setup, done := context.WithTimeout(ctx, reconcileTimeout)
-					receipt := reconcileAgents(setup, s, executable, false, true)
-					done()
-					value = struct {
-						runtimeStatus
-						Integrations reconcileReceipt `json:"integrations"`
-					}{status, receipt}
-				}
-			}
-		}
+		value, err = runtimeCommand(ctx, s, args[1:], in)
 		if err != nil {
 			if len(args) > 1 && args[1] == "adopt-install" {
 				systemInstallDiagnostic(diagnostic, err)
@@ -734,11 +735,11 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			break
 		}
 		if len(args) < 2 {
-			err = errors.New("hooks requires install, uninstall or reconcile")
+			err = errors.New("hooks requires choose, install, uninstall or reconcile")
 			break
 		}
 		if args[1] == "reconcile" {
-			check, all, valid := reconcileOptions(args[2:])
+			check, all, selected, valid := reconcileOptions(args[2:])
 			if !valid {
 				err = errors.New("invalid reconcile arguments")
 				break
@@ -748,10 +749,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 				err = e
 				break
 			}
-			if len(args) == 3 && args[2] == "--json" && !check && !all {
-				all = legacyUpgradeSetup(ctx, s, executable, upgradeParent(ctx, executable))
-			}
-			receipt := reconcileAgents(ctx, s, executable, check, all)
+			receipt := reconcileAgents(ctx, s, executable, check, all, selected)
 			if receipt.Overall == "attention" {
 				exitCode = 2
 			}
@@ -818,23 +816,11 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		}
 		return 0
 	case "upgrade":
-		var target string
-		var withIntegrations bool
-		f, e := flags("upgrade", args[1:], func(f *flag.FlagSet) {
-			f.Func("version", "", func(tag string) error {
-				if tag == "" {
-					return errors.New("empty release tag")
-				}
-				target = tag
-				return nil
-			})
-			f.BoolVar(&withIntegrations, "with-integrations", true, "")
-			f.Bool("json", false, "")
-		})
-		if e != nil || f.NArg() != 0 {
-			err = errors.New("invalid upgrade arguments")
+		if err != nil {
 			break
 		}
+		target := upgradePlan.version
+		withIntegrations := len(upgradePlan.agents) > 0
 		dest, e := os.Executable()
 		if e != nil {
 			err = e
@@ -853,7 +839,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 			return 1
 		}
 		if err == nil && withIntegrations {
-			result := upgradeIntegrations(ctx, dest, target)
+			result := upgradeSelectedIntegrations(ctx, dest, target, upgradePlan.agents)
 			result.Upgraded = upgraded
 			if len(rtReport.Scopes) > 0 {
 				result.Runtime = &rtReport
@@ -872,9 +858,13 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 				}
 				fmt.Fprintln(out, stdout.style("success", wrapCells(message, stdout.Width)))
 				fmt.Fprintln(out, wrapCells("Path: "+terminalText(dest), stdout.Width))
+				humanResult{out, stdout}.line("hint", skippedIntegrationHint)
 			}
 		} else {
 			receipt := map[string]any{"version": target, "upgraded": upgraded}
+			if err == nil {
+				receipt["integration_state"] = "skipped"
+			}
 			if len(rtReport.Scopes) > 0 {
 				receipt["runtime"] = rtReport
 			}

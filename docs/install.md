@@ -131,8 +131,8 @@ Configure its PATH separately or use an absolute executable path in that
 environment. With a nonempty PATH, MobTerm also checks the account's
 `~/.local/bin` for a missing [Agent launcher](compatibility.md#notification-version-policy-and-fixed-samples).
 Installation leaves shell and SSH configuration and pairing state untouched.
-It checks all supported Agent launchers in the installing account and
-[configures their integrations](#updating-existing-agent-integrations).
+You can [select optional Agent integrations](#updating-existing-agent-integrations)
+for that account during installation or later.
 Use the same Agent configuration environment you use in interactive shells.
 Continue with [pairing and Agent setup](usage.md).
 
@@ -159,8 +159,8 @@ single line for that exact filename in `checksums.txt`. Verify before extracting
 executable with mode 0755 in a user-owned directory and read back its version.
 Copying a binary does not register a service. For manual builds or archives,
 run `mobterm-cli daemon start --origin https://api.mobterm.app --json` as the
-same user to start the local daemon. Run `mobterm-cli hooks reconcile --all`
-to configure your Agents after a manual copy. Use the verified installer
+same user to start the local daemon. Run `mobterm-cli hooks choose`
+to select optional Agent integrations after a manual copy. Use the verified installer
 for managed automatic startup.
 
 ## Build from source
@@ -214,8 +214,7 @@ Plain upgrade verifies the platform archive and atomically replaces the running
 CLI's executable. A download, checksum, extraction or pre-replacement write
 failure leaves the old executable in place. Upgrade executes no remote
 scripts. It preserves pairing, user settings and third-party hooks. After
-replacement it updates MobTerm integrations and adds missing ones for the
-supported Agents it can find.
+replacement it only updates or adds the [Agent integrations you selected](#updating-existing-agent-integrations).
 For progress and JSON output see [Terminal output](cli-reference.md#terminal-output).
 
 When this account has started runtimes for the installed executable, upgrade
@@ -437,37 +436,72 @@ See the [management commands](cli-reference.md#local-remote-runtime-management).
 
 ## Updating existing Agent integrations
 
-The installer and `mobterm-cli upgrade` automatically configure detected
-Agents meeting the [minimum versions](compatibility.md). This includes
-the Codex notifier and native hooks, Claude hooks and reply Mod, OpenCode
-TUI plugin, Pi and Oh My Pi extensions and Antigravity Stop hook. An unavailable Agent
-is never installed by MobTerm. Missing launchers with no existing record
-are skipped. Inspect the per-component result for version, ownership,
-restart and Codex trust requirements. No remote grants are enabled by setup.
+The installer and `mobterm-cli upgrade` offer the same optional selection
+as `mobterm-cli hooks choose`. The prompt lists all six integrations with
+their effects on manually started terminals. Press **Enter** to install or
+update all eligible entries. To select just Claude Code and Pi, type `2,4`,
+press **Enter** to review, then **Enter** again to apply. Type `a` to select
+all or `0` to skip. Skipping or deselecting leaves existing files in place.
 
-For a current or newer installed CLI, `upgrade` still runs integration setup.
-The CLI verifies the new executable and its advertised capabilities before
-using its templates. `--with-integrations` is still accepted.
-Use `--with-integrations=false` to skip this step. The installer's local
-`daemon adopt-install` performs the same setup after successful service
-adoption. Ordinary daemon starts and restarts leave Agent files alone.
-A client that completes setup separately with the interactive Agent
-environment can set `MOBTERM_DEFER_INTEGRATIONS=1` for installer adoption.
+| Name | What changes | Features that depend on this integration |
+| --- | --- | --- |
+| `codex` | Hooks and notifier | Detailed terminal events, hook approvals and follow-ups |
+| `claude` | Hooks and reply Mod | Detailed alerts, permissions, questions, forms and replies |
+| `opencode` | TUI plugin | Terminal alerts, permissions, forms and replies |
+| `pi` | Extension | Terminal alerts and replies. The tool gate requires separate consent. |
+| `antigravity` | Stop hook | Terminal completion alerts |
+| `omp` | Extension | Terminal completion alerts |
 
-Run the same setup after installing another Agent or replacing a binary
-manually. The preview is read-only.
+SSH, pairing, Quick Commands and App-created chats work independently.
+With workspace permission the daemon may still report
+[basic events for Codex, Claude Code and OpenCode](agent-workspace-providers.md#notifications-for-manually-started-sessions).
+An integration adds no remote grants. The CLI checks the selected launchers
+against the [minimum versions](compatibility.md), skips missing Agents and
+never installs an Agent itself. Restart updated Agents and review Codex trust
+in `/hooks`.
+
+For `curl ... | sh` the installer reads the choice from the controlling
+terminal. A missing terminal, redirected output, CI, `upgrade --json` or
+end of input skips optional setup by default. For scripts, pass an exact
+comma-separated list, `all` or `none` to the installer or upgrade command.
 
 ```sh
-mobterm-cli hooks reconcile --all --check
-mobterm-cli hooks reconcile --all
+sh install.sh --agents codex,claude
+mobterm-cli upgrade --agents none
+mobterm-cli upgrade --agents opencode,pi --json
 ```
 
-`hooks uninstall --agent NAME` records an opt-out in the private store.
-Automatic setup and background observations respect this choice. Use
-`hooks install --agent NAME` to explicitly enable it again.
-On the first upgrade from a release that did not record opt-outs, a
-fully removed integration with no remaining ownership evidence looks
-like an Agent that was never configured.
+The CLI verifies the target even if the installed version is already current.
+The daemon's adoption, start and restart commands never install or update
+integrations. Clients handling setup separately can suppress the installer's
+prompt with `MOBTERM_DEFER_INTEGRATIONS=1`.
+
+To preview a subset and then apply it, use the following commands.
+Use `--all` instead of `--agents LIST` to include all supported Agents.
+
+```sh
+mobterm-cli hooks reconcile --agents codex,claude --check
+mobterm-cli hooks reconcile --agents codex,claude
+```
+
+### Remove one Agent integration
+
+To remove only Codex hooks and restore its previous notifier, run the
+following command with the same account and configuration paths.
+
+```sh
+mobterm-cli hooks uninstall --agent codex
+```
+
+Replace `codex` with any name in the table above. The CLI removes only
+verified MobTerm entries for that Agent and preserves third-party changes,
+other integrations and pairing. Restart the Agent to unload its integration.
+Removal records an opt-out in the private store. Even if you select all
+during the next upgrade, that Agent stays excluded from batch setup and
+background observation. To enable it again, run
+`mobterm-cli hooks install --agent codex`.
+
+### Inspect and repair integrations
 
 To inspect only existing integrations, run
 `mobterm-cli hooks reconcile --check`. It reads the
@@ -476,7 +510,7 @@ installation, repairing pending writes or contacting the notification API.
 Use `mobterm-cli hooks reconcile` to apply safe updates. Components without
 ownership records or journals are skipped. Review missing, disabled, edited
 or ambiguous owned components. Reconciliation preserves third-party settings
-and existing Codex notify chains. The all-Agent pass can also migrate verified
+and existing Codex notify chains. Setup for selected Agents can also migrate verified
 notify-only Codex setups, add events to older complete Claude hook sets and
 install a Claude Mod for direct launches while preserving a verified earlier
 private copy used with `--plugin-dir`. It leaves manually removed owned

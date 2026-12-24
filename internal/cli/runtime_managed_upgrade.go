@@ -78,6 +78,11 @@ func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeR
 	return nil
 }
 
+// An empty array explicitly skips setup. Omitted and null selections fail closed.
+func validUpgradeSelection(agents *[]string) bool {
+	return agents != nil && *agents != nil && (len(*agents) == 0 || validAgentSelection(*agents))
+}
+
 type managedUpgrade struct {
 	key   string
 	api   API
@@ -89,7 +94,7 @@ type managedUpgrade struct {
 func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r runtimeRecord, p Pair, image installProvenance, work lifecycleWork) lifecycleResult {
 	f := work.Frame
 	res := lifecycleResult{V: 1, ID: f.ID, State: "failed", Error: "runtime_upgrade_unavailable"}
-	if f.CurrentVersion != version || f.InstallGeneration != image.Generation || !r.Grants[p.PairID].Confirmed {
+	if !validUpgradeSelection(f.SelectedAgents) || f.CurrentVersion != version || f.InstallGeneration != image.Generation || !r.Grants[p.PairID].Confirmed {
 		return res
 	}
 	if err := eligibleRuntimeUpgrade(ctx, s, key, r, bin, image); err != nil {
@@ -120,12 +125,16 @@ func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r
 		return res
 	}
 	res.State, res.Error, res.Host, res.IntegrationState = "completed", "", claim.host, "unconfirmed"
+	if len(*f.SelectedAgents) == 0 {
+		res.IntegrationState = "complete"
+		return res
+	}
 	// Only the verified replacement can configure or migrate integrations.
 	// A partial hook repair cannot make a successful binary swap disappear.
 	if current, err := verifiedUpgradeImage(bin); err == nil && current.Hash == nativeDigest(binary) &&
 		current.Generation == image.Generation && claim.host != nil {
 		if _, err := claim.authorize(ctx, s, claim.host.Status.Epoch, claim.host.Status.Generation); err == nil {
-			res.IntegrationState = upgradeIntegrations(ctx, bin, f.TargetVersion).IntegrationState
+			res.IntegrationState = upgradeSelectedIntegrations(ctx, bin, f.TargetVersion, *f.SelectedAgents).IntegrationState
 		}
 	}
 	return res

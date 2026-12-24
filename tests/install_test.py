@@ -447,6 +447,28 @@ exit 1
         self.assert_preserved()
         self.assertFalse(Path(self.env["REQUESTS"]).exists())
 
+    def test_optional_agent_selection(self):
+        # The foreign image fixture cannot execute. Record the exact additional
+        # command the installer would run after successful daemon adoption.
+        self.installer.write_text(self.installer.read_text().replace(
+            '"$destination" hooks ', 'echo hooks '))
+        for args, expected in (((), None), (("--agents", "none"), None),
+                               (("--agents", "claude,pi"), "claude,pi"),
+                               (("--agents", "all"), "codex,claude,opencode,pi,antigravity,omp")):
+            output = self.run_install(*args, stdin=True).stdout.decode()
+            commands = [line for line in output.splitlines() if line.startswith("hooks ")]
+            self.assertEqual(commands, [] if expected is None else ["hooks reconcile --agents " + expected])
+            if expected is None:
+                self.assertIn("hooks choose", output)
+        self.env["MOBTERM_DEFER_INTEGRATIONS"] = "1"
+        self.assertNotIn(b"hooks reconcile", self.run_install("--agents","all").stdout)
+
+    def test_invalid_agent_selection(self):
+        for names in ("", ",pi", "pi,", "pi,pi", "pi,all", "codex,unknown", "pi, claude", "codex;true"):
+            with self.subTest(names=names):
+                self.run_install("--agents", names, success=False, stdin=True)
+                self.assertFalse(Path(self.env["REQUESTS"]).exists())
+
     def test_invalid_arguments_and_versions(self):
         self.old_binary()
         if platform.system() == "Darwin":
@@ -1569,11 +1591,22 @@ if kind.endswith(".tar.gz"):
                                 env=self.env, input=(ROOT / "install.sh").read_bytes(), capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         installed = json.loads(next(line for line in result.stdout.splitlines() if line.startswith(b"{")))
-        integrations = installed["integrations"]
+        self.assertNotIn("integrations", installed)
+        self.assertIn(b"hooks choose", result.stdout)
+        self.assertEqual((self.home / ".codex/config.toml").read_text(), "notify=['other-notifier']\n")
+        self.assertEqual((self.home / ".claude/settings.json").read_text(), '{"language":"zh"}')
+        self.assertFalse((Path(self.env["MOBTERM_CONFIG_DIR"]) / "hooks-codex.json").exists())
+        # Reinstallation can opt in to exactly two integrations in automation.
+        result = subprocess.run([shutil.which("sh"), "-s", "--", "--user-service", "--version", DIST_VERSION,
+                                 "--runtime-origin", origin, "--agents", "codex,pi"],
+                                env=self.env, input=(ROOT / "install.sh").read_bytes(), capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        receipts = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b"{")]
+        self.assertEqual(len(receipts), 2)
+        integrations = receipts[1]
         self.assertEqual(integrations["overall"], "complete", integrations)
-        self.assertEqual({a["agent"] for a in integrations["agents"] if a["status"] == "updated"},
-                         {"codex", "claude", "opencode", "pi", "antigravity", "omp"})
-        self.assertEqual(json.loads((self.home / ".claude/settings.json").read_bytes())["language"], "zh")
+        self.assertEqual([a["agent"] for a in integrations["agents"] if a["status"] == "updated"], ["codex", "pi"])
+        self.assertEqual((self.home / ".claude/settings.json").read_text(), '{"language":"zh"}')
         self.assertEqual(json.loads((Path(self.env["MOBTERM_CONFIG_DIR"]) / "hooks-codex.json").read_bytes())["chain"],
                          ["other-notifier"])
         status = daemon("status")
@@ -1603,12 +1636,13 @@ if kind.endswith(".tar.gz"):
         self.assertEqual(list(directory.iterdir()), [])
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o555)
 
-        # The App can defer setup until it has selected the Agent environment.
+        # Direct adoption has no Agent side effects even without a deferral flag.
         deferred = subprocess.run(
             [self.destination, "daemon", "adopt-install", "--user-service", "--origin", origin, "--json"],
-            env=dict(self.env, MOBTERM_DEFER_INTEGRATIONS="1"), capture_output=True, timeout=30)
+            env=self.env, capture_output=True, timeout=30)
         self.assertEqual(deferred.returncode, 0, deferred.stdout + deferred.stderr)
         self.assertNotIn("integrations", json.loads(deferred.stdout))
+        self.assertEqual((self.home / ".claude/settings.json").read_text(), '{"language":"zh"}')
 
     def test_real_packages(self):
         self.arm_cpu_fixture()

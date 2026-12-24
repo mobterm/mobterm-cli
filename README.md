@@ -28,8 +28,8 @@ contains the MIT-licensed Go CLI and its public protocols. The MobTerm App
 and notification service are separate components. Ordinary SSH and Mosh
 work without the CLI. The installer starts the [MobTerm daemon](docs/usage.md#optional-remote-runtime)
 and registers it for automatic startup where the host permits. Installation
-and upgrade [configure supported Agent integrations](docs/install.md#updating-existing-agent-integrations)
-under the installing account. A new daemon stays local until paired.
+and upgrade let you [choose optional Agent integrations](docs/install.md#updating-existing-agent-integrations).
+Without a selection, Agent settings stay untouched. A new daemon stays local until paired.
 The App enrolls each Pair for the relay over trusted SSH. Its outbound
 connection can also carry previously authorized management operations,
 Agent interactions and existing job recovery. You can explicitly authorize
@@ -52,6 +52,14 @@ curl -fsSL https://raw.githubusercontent.com/mobterm/mobterm-cli/main/install.sh
 "$HOME/.local/bin/mobterm-cli" version
 "$HOME/.local/bin/mobterm-cli" daemon status --origin https://api.mobterm.app --json
 ```
+
+When the installer shows the six Agent integrations, press Enter to install
+all eligible ones, type numbers such as `1,3` and confirm to select a subset,
+or enter `0` to skip. Run `mobterm-cli hooks choose` to decide later.
+Automation skips this step unless you specify `--agents`. To remove just
+Codex, run `mobterm-cli hooks uninstall --agent codex`. Other integrations
+stay in place. Future batch installs skip Codex until you re-enable it with
+`mobterm-cli hooks install --agent codex`.
 
 Check for `state=running`. The `service_level` field tells you whether the daemon
 will start at boot (`boot`), at login (`login`) or needs a manual start after

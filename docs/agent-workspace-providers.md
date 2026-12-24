@@ -20,8 +20,7 @@ The client rechecks an exact request on submission. For a shared Codex question 
 
 ## Notifications for manually started sessions
 
-The installer sets up the integrations for supported Agents present on the
-host. See [installation and upgrades](install.md) for ownership checks and
+The installer offers optional integrations for manually started Agents. See [installation and upgrades](install.md) for ownership checks and
 activation. App-created sessions use the native providers above. Private
 stdio connections only carry events from their own process.
 

@@ -523,7 +523,7 @@ A trusted Pair may separately grant `management.integrations/v1`. Its request an
 Use `send` once with the same fields plus the original plan, UUID `operation_id` and `expires_at` (Unix seconds, within 30 seconds). The host resolves its own executable and configuration, checks installation and ownership, and claims the operation under the native configuration lock. `status` accepts the same frozen frame to retrieve the original `completed`, `unknown`, `not_seen` or `expired` result. A completed result carries the existing hook change receipt. Applications inspect the current configuration again before presenting success. Trusted SSH can present the same identity using `hooks operation inspect|send|status --stdin-frame` with the Pair and inner frame.
 
 The host includes the local opt-out marker in the confirmation plan.
-Uninstall disables automatic setup and observation for that Agent. A successful
+Uninstall disables batch setup and observation for that Agent. A successful
 explicit install or reinstall clears this preference.
 
 ## Directory, account settings and existing jobs
@@ -717,7 +717,11 @@ grant is confirmed. Request and receipt domains are
 2. Confirm the specific newer official release. Send one `send` frame with
    `v:1`, `action:"upgrade"`, `operation_id`, `installation_id`, `runtime_id`,
    `run_epoch`, `stop_generation`, `expires_at`, `current_version`,
-   `install_generation`, `target_version` and `release_id`. The operation ID
+   `install_generation`, `target_version`, `release_id` and `selected_agents`.
+   The required `selected_agents` array lists the user-confirmed integrations
+   in registry order (`codex`, `claude`, `opencode`, `pi`, `antigravity`, `omp`).
+   Use `[]` to skip all integration changes. The host rejects unknown names,
+   duplicates and out-of-order entries. The operation ID
    is a lowercase UUID. The release ID is the positive integer from the
    official release record, at most 2^53−1. Both version fields are stable
    `vX.Y.Z` tags. Admission and helper claim require a live signed envelope
@@ -762,11 +766,10 @@ Results carry `v:1`, the original `operation_id` and a `state` of
 Completion includes `host` with the new verified status and
 `integration_state` of `complete`, `attention`, `unsupported` or
 `unconfirmed`. Integration reconciliation follows the verified replacement
-and uses the installed CLI's advertised capabilities. With
-`hooks_reconcile_all: 1`, setup adds missing integrations for detected,
-supported Agents and updates verified MobTerm entries. The host preserves
-explicit opt-outs, user changes and native trust decisions. An older target
-can support owned components only. A failed result includes an `error`
+and requires `hooks_reconcile_agents: 1` on the installed CLI. Only selected
+Agents are eligible for installation or updates. An empty selection returns
+`complete` without running reconciliation. The host preserves explicit
+opt-outs, user changes and native trust decisions. A failed result includes an `error`
 code. `runtime_upgrade_rolled_back` confirms restoration.
 `runtime_upgrade_rollback_unconfirmed` requires inspection of the installed
 image and service. A worker crash or loss of the service can leave the

@@ -295,7 +295,7 @@ func uninstallAdmissionRequired(args []string) bool {
 		return false
 	case "hooks":
 		if len(args) > 1 && args[1] == "reconcile" {
-			check, _, valid := reconcileOptions(args[2:])
+			check, _, _, valid := reconcileOptions(args[2:])
 			return valid && !check
 		}
 		return len(args) > 1 && args[1] != "uninstall"

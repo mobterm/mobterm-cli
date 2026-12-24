@@ -372,7 +372,7 @@ func upgradeWithProgress(ctx context.Context, requested, destination string, pro
 		return requested, e
 	}
 	if requested == "" && releaseAtLeast(version, release.version) {
-		// --with-integrations can run this image even when no swap is needed.
+		// An explicit Agent selection can run this image even when no swap is needed.
 		if current, err := localUpgradeImage(destination); err != nil || current != prior {
 			return version, errors.New("install_image_changed")
 		}

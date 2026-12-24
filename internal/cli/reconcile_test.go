@@ -101,9 +101,10 @@ func TestReplacedCLIReconcile(t *testing.T) {
 	s, _ := discoveryEnvironment(t)
 	path := filepath.Join(t.TempDir(), "custom cli")
 	const target = "v1.2.3"
-	capabilities := fmt.Sprintf(`{"v":1,"version":"v1.2.3","hooks_reconcile":1,"hooks_reconcile_path":%q}`, path)
+	capabilities := fmt.Sprintf(`{"v":1,"version":"v1.2.3","hooks_reconcile_agents":1,"hooks_reconcile_path":%q}`, path)
 	r := reconcile(context.Background(), s, path, false)
 	r.CLIVersion = target
+	r.Agents = []reconcileAgent{r.Agents[0], r.Agents[3]}
 	receipt, _ := json.Marshal(r)
 	r.Agents[0].Components[0] = reconcileComponent{"hooks", "attention", "ownership_conflict", "unknown", nil, ""}
 	r.summarize()
@@ -117,7 +118,8 @@ func TestReplacedCLIReconcile(t *testing.T) {
 		{"old", target, `{"v":1,"version":"v1.2.3"}`, "", 0, true, "unsupported"},
 		{"different-version", "v1.0.0", capabilities, "", 0, false, "unconfirmed"},
 		{"different-capability-path", target, strings.Replace(capabilities, path, "/other", 1), string(receipt), 0, true, "unconfirmed"},
-		{"all", target, strings.Replace(capabilities, "{", `{"hooks_reconcile_all":1,`, 1), string(receipt), 0, true, "complete"},
+		{"old-unscoped", target, strings.Replace(capabilities, `"hooks_reconcile_agents":1`, `"hooks_reconcile":1,"hooks_reconcile_all":1`, 1), string(receipt), 0, true, "unsupported"},
+		{"wrong-scope", target, capabilities, strings.Replace(string(receipt), `"pi"`, `"omp"`, 1), 0, true, "unconfirmed"},
 		{"complete", target, capabilities, string(receipt), 0, true, "complete"},
 		{"partial", target, capabilities, string(partial), 2, true, "attention"},
 		{"broken-output", target, capabilities, "{", 2, true, "unconfirmed"},
@@ -125,12 +127,9 @@ func TestReplacedCLIReconcile(t *testing.T) {
 		{"bad-exit", target, capabilities, string(receipt), 1, true, "unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\nversion) echo 'mobterm-cli %s commit %s/%s';;\n'capabilities --json') echo %s;;\n'hooks reconcile --json') echo %s; exit %d;;\n*) exit 1;;\nesac\n", tc.banner, platformOS, platformArch, shellQuote(tc.caps), shellQuote(tc.receipt), tc.exit)
-			if tc.name == "all" {
-				source = strings.Replace(source, "hooks reconcile --json", "hooks reconcile --all --json", 1)
-			}
+			source := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\nversion) echo 'mobterm-cli %s commit %s/%s';;\n'capabilities --json') echo %s;;\n'hooks reconcile --agents codex,pi --json') echo %s; exit %d;;\n*) exit 1;;\nesac\n", tc.banner, platformOS, platformArch, shellQuote(tc.caps), shellQuote(tc.receipt), tc.exit)
 			writeLayoutFile(t, path, []byte(source), 0700)
-			result := upgradeIntegrations(context.Background(), path, target)
+			result := upgradeSelectedIntegrations(context.Background(), path, target, []string{"codex", "pi"})
 			if !result.Upgraded || result.Verified != tc.verified || result.IntegrationState != tc.state {
 				t.Fatal(result)
 			}

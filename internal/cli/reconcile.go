@@ -22,13 +22,14 @@ const (
 
 // Installation admission and execution must agree on the final check flag,
 // including explicit boolean values and repeated arguments.
-func reconcileOptions(args []string) (check, all, valid bool) {
+func reconcileOptions(args []string) (check, all bool, agents []string, valid bool) {
 	f, err := flags("hooks reconcile", args, func(f *flag.FlagSet) {
 		f.BoolVar(&check, "check", false, "")
 		f.BoolVar(&all, "all", false, "")
+		f.Func("agents", "", integrationListFlag(&agents))
 		f.Bool("json", false, "")
 	})
-	return check, all, err == nil && f.NArg() == 0
+	return check, all || agents != nil, agents, err == nil && f.NArg() == 0 && (agents == nil || !all)
 }
 
 type reconcileComponent struct {
@@ -119,19 +120,23 @@ func reconcileCandidate(s Store, agent, component string) (bool, error) {
 }
 
 func reconcile(ctx context.Context, s Store, executable string, check bool) reconcileReceipt {
-	return reconcileAgents(ctx, s, executable, check, false)
+	return reconcileAgents(ctx, s, executable, check, false, nil)
 }
 
-// Include unconfigured components only during installation and explicit
-// --all runs. Older clients and Doctor can still inspect owned entries alone.
-func reconcileAgents(ctx context.Context, s Store, executable string, check, all bool) reconcileReceipt {
+// Scope before reading preferences, probing launchers or inspecting ownership.
+// A scoped receipt always contains exactly the selected rows, in registry order.
+func reconcileAgents(ctx context.Context, s Store, executable string, check, all bool, selected []string) reconcileReceipt {
 	result := reconcileReceipt{V: 1, Operation: "reconcile", CLIPath: reconcileInvocationPath(executable, os.Args[0]), CLIVersion: version}
 	if check {
 		result.Operation = "check"
 	}
 	probes := make([]agentProbe, len(agentAdapters))
 	var pending sync.WaitGroup
-	for i, spec := range agentAdapters {
+	for _, spec := range agentAdapters {
+		if selected != nil && !slices.Contains(selected, spec.name) {
+			continue
+		}
+		i := len(result.Agents)
 		agent := reconcileAgent{Agent: spec.name}
 		needsProbe := false
 		disabled, prefErr := integrationOptedOut(s, spec.name)
@@ -147,6 +152,8 @@ func reconcileAgents(ctx context.Context, s Store, executable string, check, all
 			case disabled && exists:
 				row.Status, row.Reason = "attention", "disabled"
 				row = row.withDiagnostic("user_disabled", "agent_settings")
+			case disabled && selected != nil:
+				row.Status, row.Reason = "skipped", "opted_out"
 			case disabled || !exists && !all:
 				row.Status, row.Reason = "skipped", "unmanaged"
 			case !exists:
@@ -178,6 +185,9 @@ func reconcileAgents(ctx context.Context, s Store, executable string, check, all
 			switch {
 			case p.status == probeNotFound && row.Reason == firstInstall:
 				row.Status, row.Reason = "skipped", "unmanaged"
+				if selected != nil {
+					row.Reason = "not_detected"
+				}
 				a.MinimumVersion = ""
 			case p.status == probeNotFound:
 				row.Status, row.Reason = "skipped", "missing_agent"
@@ -199,10 +209,14 @@ func reconcileAgents(ctx context.Context, s Store, executable string, check, all
 	// Keep legacy receipts at four agents when the optional integrations
 	// are absent. Filter after probing so each row retains its probe index.
 	result.Agents = slices.DeleteFunc(result.Agents, func(a reconcileAgent) bool {
-		return agentCompatibilities[a.Agent].optional && a.Components[0].Reason == "unmanaged" && a.ActualVersion == ""
+		return selected == nil && agentCompatibilities[a.Agent].optional && a.Components[0].Reason == "unmanaged" && a.ActualVersion == ""
 	})
 	result.summarize()
 	return result
+}
+
+func (c reconcileComponent) neutralSkip() bool {
+	return c.Status == "skipped" && (c.Reason == "unmanaged" || c.Reason == "not_detected" || c.Reason == "opted_out")
 }
 
 func (r *reconcileReceipt) summarize() {
@@ -217,7 +231,7 @@ func (r *reconcileReceipt) summarize() {
 				a.Status = "attention"
 				attention = true
 			case "skipped":
-				attention = attention || c.Reason != "unmanaged"
+				attention = attention || !c.neutralSkip()
 			case "updated", "available":
 				done = true
 				a.Status = c.Status
@@ -241,18 +255,62 @@ func (r *reconcileReceipt) summarize() {
 }
 
 func (r reconcileReceipt) display(h humanResult) {
-	h.line("title", "Agent integrations ("+r.Operation+")")
+	if r.Operation == "check" {
+		h.line("title", "Agent integration preview")
+	} else {
+		h.line("title", "Agent integration results")
+	}
 	for _, a := range r.Agents {
-		for _, c := range a.Components {
+		name := integrationChoices[a.Agent].label
+		if a.Status == "skipped" && len(a.Components) > 0 && !slices.ContainsFunc(a.Components, func(c reconcileComponent) bool {
+			return c.Reason != a.Components[0].Reason
+		}) {
+			switch a.Components[0].Reason {
+			case "not_detected":
+				h.line("", name+" skipped. Agent not detected.")
+				continue
+			case "opted_out":
+				h.line("", name+" skipped. Previously removed. To enable it again, run")
+				h.installCommand(a.Agent)
+				continue
+			}
+		}
+		parts := a.Components
+		// Claude hooks and its reply Mod often share one activation step.
+		if a.Agent == "claude" && len(parts) == 2 && (a.Status == "updated" || a.Status == "current") &&
+			parts[0].Status == parts[1].Status && parts[0].Activation == parts[1].Activation {
+			parts = []reconcileComponent{parts[0]}
+			parts[0].Component = "hooks and reply Mod"
+		}
+		for _, c := range parts {
 			label := strings.ReplaceAll(c.Reason, "_", " ")
 			if c.Diagnostic != nil {
 				label = integrationDiagnostics[c.Diagnostic.Code].description
 			} else if c.Reason == "unsupported" && a.ActualVersion != "" {
-				label = fmt.Sprintf("update %s; %s requires >=%s for integration", a.Agent, a.ActualVersion, a.MinimumVersion)
+				label = fmt.Sprintf("update %s from %s to >=%s", a.Agent, a.ActualVersion, a.MinimumVersion)
 			} else if c.Reason == "ownership_conflict" {
 				label = "Integration ownership is unclear. Run Doctor to check whether an update is safe."
 			}
-			line := fmt.Sprintf("%s %s: %s (%s)", a.Agent, c.Component, c.Status, label)
+			line := fmt.Sprintf("%s %s: %s", name, c.Component, c.Status)
+			role := ""
+			switch c.Status {
+			case "updated", "current":
+				role = "success"
+			case "available":
+				role = "hint"
+			default:
+				switch c.Reason {
+				case "unmanaged":
+					label = "no active installation to update"
+				case "not_detected":
+					label = "Agent not detected"
+				case "opted_out":
+					label = "previously removed"
+				default:
+					role = "warning"
+				}
+				line += " (" + label + ")"
+			}
 			if c.Status == "attention" && c.Reason != "write_failed" && c.Reason != "maintenance_in_progress" {
 				if r.Operation == "check" {
 					line += " This component is ineligible for automatic update."
@@ -260,20 +318,24 @@ func (r reconcileReceipt) display(h humanResult) {
 					line += " Check the component before attempting another update."
 				}
 			}
+			switch c.Activation {
+			case "native_review_required":
+				line += ". Review trust in Codex /hooks before use."
+			case "restart_required":
+				if r.Operation == "check" {
+					line += ". Restart " + name + " after installation."
+				} else {
+					line += ". Restart " + name + " to load it."
+				}
+			default:
+				if c.Status == "current" {
+					line += " on disk. Runtime loading unconfirmed."
+				}
+			}
 			if c.Enablement == "unknown" && a.Agent == "pi" {
 				line += " Pi extension rules could not confirm enablement."
 			}
-			switch c.Activation {
-			case "native_review_required":
-				line += " Verify trust in Codex /hooks. Runtime loading unknown."
-			case "restart_required":
-				line += " Restart the Agent."
-			default:
-				if c.Reason != "unmanaged" {
-					line += " Agent configuration loading has not been confirmed."
-				}
-			}
-			h.line("", line)
+			h.line(role, line)
 		}
 	}
 }

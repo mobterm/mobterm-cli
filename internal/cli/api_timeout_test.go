@@ -97,7 +97,7 @@ func TestNetworkAndLocalCommandBudgets(t *testing.T) {
 	if got := commandTimeout([]string{"hooks", "reconcile", "--all"}); got != reconcileTimeout {
 		t.Fatalf("setup budget changed: %s", got)
 	}
-	if got := commandTimeout([]string{"daemon", "adopt-install"}); got != 30*time.Second+reconcileTimeout {
+	if got := commandTimeout([]string{"daemon", "adopt-install"}); got != 30*time.Second {
 		t.Fatalf("adoption budget changed: %s", got)
 	}
 	if got := commandTimeout([]string{"upgrade"}); got != 2*time.Minute+reconcileTimeout+12*time.Second {

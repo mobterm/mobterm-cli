@@ -45,15 +45,16 @@ separate consent because it can block tools while waiting for a decision.
 ## Activate your Agent
 
 Open the Agent page after pairing to browse sessions or start a conversation.
-Installation and CLI upgrades automatically set up native terminal integrations
-for supported Agents found in the installing account. Review the results,
+During installation or CLI upgrades, choose which
+[native terminal integrations](install.md#updating-existing-agent-integrations)
+to enable. You can skip all and run `mobterm-cli hooks choose` later. Review the results,
 restart any updated Agent and approve Codex hooks in `/hooks` when prompted.
 If you install an Agent later, use these commands in the same account
 and environment to preview and apply setup.
 
 ```sh
-mobterm-cli hooks reconcile --all --check
-mobterm-cli hooks reconcile --all
+mobterm-cli hooks reconcile --agents codex,claude --check
+mobterm-cli hooks reconcile --agents codex,claude
 ```
 
 To see detected Agents, run the following command. Discovery works before
@@ -259,7 +260,7 @@ See the [Doctor contract](doctor-v1.md).
 
 Use `mobterm-cli status --agents-json` to inspect the current files after
 manual changes. Removing an integration with `mobterm-cli hooks uninstall --agent NAME`
-also disables automatic setup and observation for that Agent on future upgrades.
+also excludes that Agent from batch setup and background observation.
 To enable it again, use
 `mobterm-cli hooks install --agent NAME`. The same command repairs missing
 parts, including deleted Codex event groups and OpenCode plugin references.

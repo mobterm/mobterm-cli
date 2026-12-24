@@ -15,7 +15,7 @@ fail() {
     fi
     exit 1
 }
-usage() { fail 'Usage: sh install.sh [--adopt] [--user-service] [--version vX.Y.Z [--expected-release-id ID]] [--expected-platform OS/ARCH] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
+usage() { fail 'Usage: sh install.sh [--adopt] [--user-service] [--agents all|none|NAME[,NAME...]] [--version vX.Y.Z [--expected-release-id ID]] [--expected-platform OS/ARCH] [--runtime-origin HTTPS_ORIGIN] [--request-id UUID] [--expected-install-dir PATH] [--expected-install-state absent|SHA256]'; }
 
 version=
 expected_id=
@@ -26,6 +26,8 @@ expected_install_state=
 recovering_checkpoint=0
 user_service=0
 adopt=0
+chosen_agents=
+supported_agents=codex,claude,opencode,pi,antigravity,omp
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --user-service ]; then
         [ "$user_service" = 0 ] || usage
@@ -41,6 +43,21 @@ while [ "$#" -gt 0 ]; do
     fi
     [ "$#" -ge 2 ] && [ -n "$2" ] || usage
     case $1 in
+        --agents)
+            [ -z "$chosen_agents" ] || usage
+            case $2 in
+                all) chosen_agents=$supported_agents ;;
+                none) chosen_agents=none ;;
+                *)
+                    case $2 in *[!a-z,]*) usage ;; esac
+                    LC_ALL=C awk -v known="$supported_agents" -v names="$2" 'BEGIN {
+                        n=split(known, list, ",")
+                        for (i=1; i<=n; i++) allowed[list[i]]=1
+                        n=split(names, list, ",")
+                        for (i=1; i<=n; i++) if (!allowed[list[i]] || seen[list[i]]++) exit 1
+                    }' || fail "Choose distinct Agents from $supported_agents, all or none."
+                    chosen_agents=$2 ;;
+            esac ;;
         --version)
             [ -z "$version" ] || usage
             case $2 in *[!v0-9.]*) usage ;; esac
@@ -1031,11 +1048,10 @@ if [ -n "$runtime_guard" ]; then
     rm -f "$runtime_guard" || fail 'Cannot release replacement guard.'
     runtime_guard=
 fi
-if [ "${MOBTERM_DEFER_INTEGRATIONS:-}" = 1 ]; then
-    printf 'Applying local runtime policy for this installation.\n'
-else
-    printf 'Applying local runtime policy and configuring supported Agent integrations.\n'
-fi
+# Even older release images must leave Agent settings alone during adoption.
+if [ "${MOBTERM_DEFER_INTEGRATIONS:-}" = 1 ]; then chosen_agents=none; fi
+export MOBTERM_DEFER_INTEGRATIONS=1
+printf 'Applying local runtime policy for this installation.\n'
 if [ "$system" = freebsd ]; then
     "$destination" daemon adopt-locked-install --origin "${runtime_origin:-https://api.mobterm.app}" --json
 elif [ "$system" = linux ] && [ "$user_service" = 1 ]; then
@@ -1048,8 +1064,18 @@ case :${PATH:-}: in
     *:"$logical_dir":*) ;;
     *) printf 'PATH does not include %s. Add it to your interactive and non-interactive SSH PATH, or use the absolute path above.\n' "$logical_dir" ;;
 esac
-if [ "${MOBTERM_DEFER_INTEGRATIONS:-}" != 1 ]; then
-    printf 'Review Agent results above. Restart updated Agents and check Codex /hooks for trust prompts.\n'
+# A piped installer owns stdin. Read a choice only from a controlling
+# terminal, with the verified image still protected by the shared lock.
+agent_status=0
+if [ -z "$chosen_agents" ] && [ -t 1 ] && [ -z "${CI:-}" ] && ( : </dev/tty ) 2>/dev/null; then
+    "$destination" hooks choose </dev/tty 7<&- || agent_status=$?
+elif [ -n "$chosen_agents" ] && [ "$chosen_agents" != none ]; then
+    "$destination" hooks reconcile --agents "$chosen_agents" 7<&- || agent_status=$?
+else
+    printf 'Optional Agent hooks skipped. To choose later: "%s" hooks choose\n' "$logical_dir/mobterm-cli"
+fi
+if [ "$agent_status" != 0 ]; then
+    printf 'CLI installed. Review Agent results before retrying. Check with "%s" hooks reconcile --all --check\n' "$logical_dir/mobterm-cli" >&2
 fi
 printf 'Continue pairing in the corresponding Mobterm App connection.\n'
 }

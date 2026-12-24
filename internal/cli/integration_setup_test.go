@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func allIntegrationReceipt(t *testing.T, check bool, code int) reconcileReceipt {
@@ -230,82 +229,6 @@ func TestAllIntegrationSetupLegacy(t *testing.T) {
 	}
 }
 
-func TestAllIntegrationSetupLegacyUpgradeClaim(t *testing.T) {
-	s, exe := testUninstallInstall(t)
-	previous := version
-	version = "v1.2.3"
-	t.Cleanup(func() { version = previous })
-	installation, err := s.installation()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := testPair(installation, "https://upgrade.invalid")
-	if err := s.savePair(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	key := digest(p.APIURL)
-	if err := ensureRuntimeRecord(t.Context(), s, key, runtimeRequest{V: 1, APIURL: p.APIURL, InstallationID: installation}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := readRuntimeRecord(s, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Executable, r.Epoch = exe, newRuntimeUUID()
-	r.Grants[p.PairID] = runtimeGrant{Generation: 1, Confirmed: true, KeyDigest: digest(p.EncryptionKey), OperationID: newRuntimeUUID(), Capabilities: []string{runtimeUpgradeCapability}}
-	if err := saveRuntimeRecord(s, key, r); err != nil {
-		t.Fatal(err)
-	}
-	image, err := verifiedUpgradeImage(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().Unix()
-	frame := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Installation: installation, Runtime: r.ID, Epoch: newRuntimeUUID(), Generation: &r.Generation, Expires: now + 15, ReleaseID: 10, TargetVersion: version, CurrentVersion: "v1.2.2", InstallGeneration: image.Generation}
-	envelope := runtimeBusinessEnvelope{Capability: runtimeUpgradeCapability, Operation: "send", RuntimeID: r.ID, PairID: p.PairID, InstallationID: installation, CredentialGeneration: r.CredentialGeneration, GrantGeneration: 1}
-	work := lifecycleWork{Frame: frame, Envelope: envelope, Image: "old", Result: lifecycleResult{V: 1, ID: frame.ID, State: "executing"}}
-	claim := newManagementClaim[lifecycleWork](s, API{}, p, lifecycleJournalKind, frame.ID, frame.Expires, frame)
-	j := managementJournal[lifecycleWork]{V: 1, Kind: lifecycleJournalKind, Entries: map[string]managementEntry[lifecycleWork]{claim.id: {Owner: claim.owner, Digest: claim.input, Created: now, Receipt: &work}}}
-	assertClaim := func(want bool) {
-		t.Helper()
-		if err := j.save(s, key, lifecycleJournalKind); err != nil {
-			t.Fatal(err)
-		}
-		if got := currentUpgradeClaim(t.Context(), s, exe, key, claim.id); got != want {
-			t.Fatalf("expected claim=%v got=%v", want, got)
-		}
-	}
-	assertClaim(true)
-	command := exe + " daemon maintenance-worker " + s.Dir + " " + key + " " + claim.id
-	if !legacyUpgradeSetup(t.Context(), s, exe, command) ||
-		legacyUpgradeSetup(t.Context(), s, exe, command+" extra") ||
-		legacyUpgradeSetup(t.Context(), s, exe, "other"+command) {
-		t.Fatal("expected only the exact maintenance worker invocation")
-	}
-	if upgradeParent(t.Context(), exe) != "" {
-		t.Fatal("unlocked ordinary invocation detected as upgrade")
-	}
-	unlock, err := lockImageCommand(t.Context(), []string{"upgrade"}, exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	if legacyUpgradeSetup(t.Context(), s, exe, upgradeParent(t.Context(), exe)) {
-		t.Fatal("unrelated parent detected as upgrade worker")
-	}
-	work.Frame.TargetVersion = "v2.0.0"
-	assertClaim(false)
-	work.Frame.TargetVersion = version
-	work.Result.State = "completed"
-	assertClaim(false)
-	work.Result.State = "executing"
-	delete(r.Grants, p.PairID)
-	if err := saveRuntimeRecord(s, key, r); err != nil {
-		t.Fatal(err)
-	}
-	assertClaim(false)
-}
-
 func TestAllIntegrationSetupPurge(t *testing.T) {
 	s, bin := testUninstallInstall(t)
 	if err := registerInstallScope(t.Context(), installMetadataDir(bin), s); err != nil {
@@ -325,22 +248,6 @@ func TestAllIntegrationSetupPurge(t *testing.T) {
 	plan = inventoryUninstall(t.Context(), s, bin, "purge", newRuntimeUUID())
 	if len(plan.Blockers) == 0 || plan.remove[path] != "" {
 		t.Fatal("unrecognized file included in purge plan")
-	}
-}
-
-func TestAllIntegrationSetupLegacyUpgradePreference(t *testing.T) {
-	for command, want := range map[string]bool{
-		"mobterm-cli upgrade":                         false,
-		"mobterm-cli upgrade --with-integrations":     false,
-		"mobterm-cli upgrade --version v1.2.3 --json": false,
-		"/home/user with spaces/.local/bin/mobterm-cli upgrade --with-integrations=false --version v1.2.3": true,
-		"./mobterm-cli upgrade -with-integrations=0":                                                       true,
-		"mobterm-cli upgrade --with-integrations=false --with-integrations":                                false,
-		"other upgrade --with-integrations=false":                                                          false,
-	} {
-		if got := legacyUpgradeOptOut(command); got != want {
-			t.Fatalf("%s: got %t", command, got)
-		}
 	}
 }
 

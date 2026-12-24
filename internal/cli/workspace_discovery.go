@@ -39,11 +39,11 @@ func readCapabilities(s Store) (map[string]any, error) {
 		"runtime_lifecycle_protocols":          []int{1},
 		"runtime_business_protocols":           []int{1},
 		"runtime_capabilities":                 runtimeBusinessCapabilities,
-		"hooks_reconcile":                      1,
-		"hooks_reconcile_all":                  1,
-		"remote_access_protocols":              []int{1},
-		"approval_receipt_protocols":           []int{1},
-		"doctor_protocols":                     []int{1},
+		// Older clients treat the unscoped capabilities as install-time consent.
+		"hooks_reconcile_agents":     1,
+		"remote_access_protocols":    []int{1},
+		"approval_receipt_protocols": []int{1},
+		"doctor_protocols":           []int{1},
 		"limits": map[string]int{"frame_bytes": maxFrame, "response_bytes": maxDiscoveryOutput,
 			"tmux_sessions": maxDiscoverySessions, "panes_per_session": maxPanesPerSession},
 	}

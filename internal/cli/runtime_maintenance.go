@@ -18,19 +18,20 @@ const runtimeLifecycleCapability = "management.lifecycle/v1"
 const runtimeUpgradeCapability = "management.upgrade/v1"
 
 type lifecycleFrame struct {
-	PlanDigest        string `json:"plan_digest,omitempty"`
-	V                 int    `json:"v"`
-	Action            string `json:"action"`
-	ID                string `json:"operation_id,omitempty"`
-	Installation      string `json:"installation_id,omitempty"`
-	Runtime           string `json:"runtime_id,omitempty"`
-	Epoch             string `json:"run_epoch,omitempty"`
-	Generation        *int64 `json:"stop_generation,omitempty"`
-	Expires           int64  `json:"expires_at,omitempty"`
-	TargetVersion     string `json:"target_version,omitempty"`
-	CurrentVersion    string `json:"current_version,omitempty"`
-	InstallGeneration string `json:"install_generation,omitempty"`
-	ReleaseID         int64  `json:"release_id,omitempty"`
+	PlanDigest        string    `json:"plan_digest,omitempty"`
+	V                 int       `json:"v"`
+	Action            string    `json:"action"`
+	ID                string    `json:"operation_id,omitempty"`
+	Installation      string    `json:"installation_id,omitempty"`
+	Runtime           string    `json:"runtime_id,omitempty"`
+	Epoch             string    `json:"run_epoch,omitempty"`
+	Generation        *int64    `json:"stop_generation,omitempty"`
+	Expires           int64     `json:"expires_at,omitempty"`
+	TargetVersion     string    `json:"target_version,omitempty"`
+	CurrentVersion    string    `json:"current_version,omitempty"`
+	InstallGeneration string    `json:"install_generation,omitempty"`
+	ReleaseID         int64     `json:"release_id,omitempty"`
+	SelectedAgents    *[]string `json:"selected_agents,omitempty"`
 }
 
 func parseLifecycleFrame(op string, raw []byte) (*lifecycleFrame, error) {
@@ -59,13 +60,13 @@ func parseMaintenanceFrame(capability, op string, raw []byte) (*lifecycleFrame, 
 		return nil, invalid
 	}
 	if upgrade {
-		if f.Action != "upgrade" || f.PlanDigest != "" || f.ReleaseID < 1 || f.ReleaseID > 1<<53-1 ||
+		if f.Action != "upgrade" || !validUpgradeSelection(f.SelectedAgents) || f.PlanDigest != "" || f.ReleaseID < 1 || f.ReleaseID > 1<<53-1 ||
 			len(f.TargetVersion) > 128 || len(f.CurrentVersion) > 128 || !releaseVersion.MatchString(f.TargetVersion) ||
 			!releaseVersion.MatchString(f.CurrentVersion) || releaseAtLeast(f.CurrentVersion, f.TargetVersion) ||
 			len(f.InstallGeneration) > 90 || !strings.HasPrefix(f.InstallGeneration, ".mobterm-cli-install.") {
 			return nil, invalid
 		}
-	} else if f.TargetVersion != "" || f.CurrentVersion != "" || f.InstallGeneration != "" || f.ReleaseID != 0 ||
+	} else if f.SelectedAgents != nil || f.TargetVersion != "" || f.CurrentVersion != "" || f.InstallGeneration != "" || f.ReleaseID != 0 ||
 		!(((f.Action == "restart" || f.Action == "stop" || f.Action == "disable-supervision" || f.Action == "enable-supervision") && f.PlanDigest == "") ||
 			f.Action == "uninstall" && bodyHashPattern.MatchString(f.PlanDigest)) {
 		return nil, invalid

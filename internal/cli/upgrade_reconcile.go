@@ -21,8 +21,7 @@ type integrationUpgrade struct {
 	Receipt          *reconcileReceipt    `json:"integrations,omitempty"`
 }
 
-// The App and multi-origin upgrader complete one explicit setup in the
-// selected Agent environment after the daemon has adopted the installation.
+// A previous release may still automatically install hooks on adoption.
 const deferIntegrationEnv = "MOBTERM_DEFER_INTEGRATIONS"
 
 // Only inspect the freshly installed binary. Do not consult PATH or use the
@@ -49,8 +48,11 @@ func installedCLI(ctx context.Context, path string, args ...string) ([]byte, int
 	return out.Bytes(), 0
 }
 
-func upgradeIntegrations(ctx context.Context, path, target string) integrationUpgrade {
+func upgradeSelectedIntegrations(ctx context.Context, path, target string, agents []string) integrationUpgrade {
 	result := integrationUpgrade{Version: target, Path: path, Upgraded: true, IntegrationState: "unconfirmed"}
+	if !validAgentSelection(agents) {
+		return result
+	}
 	query, cancel := context.WithTimeout(ctx, 10*time.Second)
 	banner, code := installedCLI(query, path, "version")
 	fields := strings.Fields(string(banner))
@@ -64,8 +66,7 @@ func upgradeIntegrations(ctx context.Context, path, target string) integrationUp
 	var caps struct {
 		V        int    `json:"v"`
 		Version  string `json:"version"`
-		Protocol int    `json:"hooks_reconcile"`
-		All      int    `json:"hooks_reconcile_all"`
+		Protocol int    `json:"hooks_reconcile_agents"`
 		Path     string `json:"hooks_reconcile_path"`
 	}
 	if code != 0 || json.Unmarshal(wire, &caps) != nil || caps.V != 1 || caps.Version != target {
@@ -80,13 +81,9 @@ func upgradeIntegrations(ctx context.Context, path, target string) integrationUp
 	}
 	migrate, stop := context.WithTimeout(ctx, reconcileTimeout+2*time.Second)
 	defer stop()
-	args := []string{"hooks", "reconcile"}
-	if caps.All == 1 {
-		args = append(args, "--all")
-	}
-	wire, code = installedCLI(migrate, path, append(args, "--json")...)
+	wire, code = installedCLI(migrate, path, "hooks", "reconcile", "--agents", strings.Join(agents, ","), "--json")
 	var receipt reconcileReceipt
-	if !decodeUpgradeReceipt(wire, &receipt) || !receipt.validUpgrade(path, target, code) {
+	if !decodeUpgradeReceipt(wire, &receipt) || !receipt.validUpgrade(path, target, code, agents...) {
 		return result
 	}
 	result.Receipt = &receipt
@@ -134,17 +131,20 @@ func exactReceiptFields(obj *jsoncNode, names ...string) bool {
 	return true
 }
 
-func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
+func (r reconcileReceipt) validUpgrade(path, target string, code int, selected ...string) bool {
 	if r.V != 1 || r.Operation != "reconcile" || r.CLIPath != path || r.CLIVersion != target ||
 		!(code == 0 && r.Overall == "complete" || code == 2 && r.Overall == "attention") {
 		return false
 	}
-	// Optional entries may be absent independently. Retain registry order
-	// and require all original rows, without accepting extra or repeated rows.
+	// Only unscoped legacy receipts may omit optional rows. A selected
+	// upgrade must report every requested Agent and no additional ones.
 	i := 0
 	for _, spec := range agentAdapters {
+		if selected != nil && !slices.Contains(selected, spec.name) {
+			continue
+		}
 		if i == len(r.Agents) || r.Agents[i].Agent != spec.name {
-			if spec.optional {
+			if selected == nil && spec.optional {
 				continue
 			}
 			return false
@@ -179,7 +179,7 @@ func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
 func (c reconcileComponent) validUpgrade(agent string) bool {
 	switch c.Status {
 	case "skipped":
-		return c.Activation == "unknown" && slices.Contains([]string{"unmanaged", "missing_agent", "probe_failed", "unsupported"}, c.Reason)
+		return c.Activation == "unknown" && (c.neutralSkip() || slices.Contains([]string{"missing_agent", "probe_failed", "unsupported"}, c.Reason))
 	case "attention":
 		return c.Activation == "unknown" && slices.Contains([]string{"ownership_conflict", "disabled", "pending_conflict", "unsupported", "write_failed", "maintenance_in_progress"}, c.Reason)
 	case "current":

@@ -36,7 +36,7 @@ func integrationOptedOut(s Store, agent string) (bool, error) {
 	return true, nil
 }
 
-// Stop automatic setup before removing any component. Clear the marker only
+// Stop batch setup before removing any component. Clear the marker only
 // after an explicit install succeeds. Whole-CLI uninstall uses its own journal.
 func setIntegrationOptOut(ctx context.Context, s Store, agent string, disabled bool) error {
 	if !disabled {

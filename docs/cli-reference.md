@@ -94,8 +94,11 @@ Pair. A failed check always exits nonzero, even when another Pair is active.
 
 When status reports `continue_install`, `mobterm-cli hooks install --agent NAME --finish-pending --json` finishes only the recorded transaction. Its success receipt includes `recovered: true`. It can run after an Agent downgrade, refuses a missing or conflicting transaction, and leaves other unconfigured components alone. Use ordinary uninstall for a pending removal.
 
+`mobterm-cli hooks choose` lets you [select optional integrations](install.md#updating-existing-agent-integrations)
+in a terminal. Without interactive input and output, the selection is skipped.
 `mobterm-cli hooks reconcile --check --json` returns bounded component
-results. Add `--all` to include missing integrations for detected Agents.
+results. Add `--agents codex,pi` to include only those two Agents, including
+their missing integrations. Use `--all` to include every detected Agent.
 Omit `--check` to apply the selected changes.
 `mobterm-cli doctor --scope agent --agent codex` provides local
 guidance for the same Agent configuration. Detailed ownership, path, format
@@ -113,8 +116,12 @@ replacement when that authorization or a supporting release is missing.
 
 JSON reports the resolved `version` and whether the binary was replaced
 (`upgraded`). When the installed stable version is current or newer, the
-default command returns that version and `upgraded: false`. The default
-includes integration setup. Use `--with-integrations=false` to skip it.
+default command returns that version and `upgraded: false`. In a terminal,
+choose optional integrations before upgrading. In automation and JSON mode,
+Agent settings stay unchanged unless you set `--agents all` or give an exact
+list such as `--agents codex,pi`. Use `--agents none` to skip the prompt.
+A successful upgrade without setup returns `integration_state: "skipped"`
+and no integration receipt.
 Exit 2 preserves the replacement result when integrations need review or
 the result could not be confirmed. A failed latest lookup has an empty
 `version`, and a runtime recovery failure can occur after replacement.
@@ -144,7 +151,7 @@ for their independent lifetimes.
 | `agent-session`, `agent-workspace` | 20 seconds total, including a 14-second host handler budget |
 | One notification API request | 60 seconds across DNS, connection, TLS, headers and body; TLS negotiation is included, not added |
 | Agent version probe | 20 seconds |
-| `daemon adopt-install` | 30 seconds for runtime adoption and up to 60 seconds for integration setup |
+| `daemon adopt-install` | 30 seconds for runtime adoption |
 | `hooks reconcile` | 60 seconds total; parallel candidate probes up to 20 seconds, then up to 8 seconds per Agent for local planning, locking and writing |
 | `hooks install`, `status --agents-json` | 25 seconds including probe and cleanup |
 | `status --installation-json`, hook removal and other default local commands | 10 seconds |
@@ -164,7 +171,7 @@ The API transport verifies certificates, respects proxy rules, supports HTTP/2
 and refuses redirects. A shorter parent deadline or cancellation takes precedence.
 Each request reserves the final second for persistence, or one fifth of the
 remaining time if less than five seconds remain. Installed hooks can impose a
-shorter timeout. An upgrade may update MobTerm-owned hook timeouts
+shorter timeout. An approved integration update may change MobTerm-owned hook timeouts
 when applying the new templates.
 
 Completion reminders and explicit outbox flushes share the network budget

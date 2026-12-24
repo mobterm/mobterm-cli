@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -287,7 +288,8 @@ func TestUpgradeTransferredRepository(t *testing.T) {
 	}
 }
 
-func TestUpgradeLatestKeepsCurrentOrNewerRelease(t *testing.T) {
+func mockLatestUpgradeRelease(t *testing.T) {
+	t.Helper()
 	const base = repositoryAPI + "example-org/renamed-cli"
 	repo := []byte(releaseFixture(t, "release-repository.json"))
 	previous, build := http.DefaultTransport, version
@@ -297,6 +299,10 @@ func TestUpgradeLatestKeepsCurrentOrNewerRelease(t *testing.T) {
 		base:                        {body: repo},
 		base + "/releases/latest":   {body: []byte(releaseFixture(t, "release-stable.json"))},
 	}.transport(t)
+}
+
+func TestUpgradeLatestKeepsCurrentOrNewerRelease(t *testing.T) {
+	mockLatestUpgradeRelease(t)
 	for _, current := range []string{"v1.2.3", "v1.2.10", "v1.10.0", "v2.0.0"} {
 		_, dest := testUninstallInstall(t)
 		version = current
@@ -312,10 +318,49 @@ func TestUpgradeLatestKeepsCurrentOrNewerRelease(t *testing.T) {
 	}
 }
 
+func TestUpgradeSkipsIntegrationsInAutomation(t *testing.T) {
+	// The upgrade command requires an actual executable named mobterm-cli.
+	// Run the dispatcher under that name with the release lookup stubbed.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(exe) != "mobterm-cli" {
+		copyPath := filepath.Join(t.TempDir(), "mobterm-cli")
+		image, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(copyPath, image, 0700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), copyPath, "-test.run=^TestUpgradeSkipsIntegrationsInAutomation$")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		return
+	}
+	mockLatestUpgradeRelease(t)
+	s, _ := discoveryEnvironment(t)
+	version = "v1.2.3"
+	for _, args := range [][]string{{"upgrade"}, {"upgrade", "--json"}, {"upgrade", "--agents", "none"}} {
+		var out, diag bytes.Buffer
+		var receipt map[string]any
+		if run(args, forbiddenHelpInput{}, &out, &diag) != 0 || diag.Len() != 0 ||
+			json.Unmarshal(out.Bytes(), &receipt) != nil || receipt["upgraded"] != false ||
+			receipt["integration_state"] != "skipped" || receipt["integrations"] != nil {
+			t.Fatalf("%v: %s / %s", args, &out, &diag)
+		}
+		if _, err := os.Lstat(s.Dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("unattended upgrade initialized settings", err)
+		}
+	}
+}
+
 func TestUpgradeLatestFailureReceipt(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("MOBTERM_CONFIG_DIR", t.TempDir())
-	for _, args := range [][]string{{"upgrade"}, {"upgrade", "--json"}, {"upgrade", "--with-integrations"}} {
+	for _, args := range [][]string{{"upgrade"}, {"upgrade", "--json"}, {"upgrade", "--agents", "codex,pi"}} {
 		var out, diag bytes.Buffer
 		code := run(args, nil, &out, &diag)
 		var receipt map[string]any

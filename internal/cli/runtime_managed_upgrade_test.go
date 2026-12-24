@@ -237,7 +237,7 @@ func TestRuntimeUpgradeUnusedOrigin(t *testing.T) {
 func TestRuntimeUpgradeGrantScope(t *testing.T) {
 	generation := int64(3)
 	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Epoch: newRuntimeUUID(), Generation: &generation,
-		Runtime: newRuntimeUUID(), Installation: randomID(), CurrentVersion: "v1.0.0", TargetVersion: "v1.2.3", InstallGeneration: ".mobterm-cli-install.fixture", ReleaseID: 74, Expires: time.Now().Unix() + 29}
+		Runtime: newRuntimeUUID(), Installation: randomID(), CurrentVersion: "v1.0.0", TargetVersion: "v1.2.3", InstallGeneration: ".mobterm-cli-install.fixture", ReleaseID: 74, Expires: time.Now().Unix() + 29, SelectedAgents: &[]string{}}
 	raw, _ := json.Marshal(f)
 	for _, op := range []string{"send", "status"} {
 		if _, err := parseMaintenanceFrame(runtimeUpgradeCapability, op, raw); err != nil {
@@ -245,6 +245,22 @@ func TestRuntimeUpgradeGrantScope(t *testing.T) {
 		}
 		if _, err := parseLifecycleFrame(op, raw); err == nil {
 			t.Fatal("lifecycle accepted upgrade")
+		}
+	}
+	for _, selected := range [][]string{{"claude"}, {"codex", "pi", "omp"}} {
+		other := f
+		other.SelectedAgents = &selected
+		body, _ := json.Marshal(other)
+		for _, op := range []string{"send", "status"} {
+			if _, err := parseMaintenanceFrame(runtimeUpgradeCapability, op, body); err != nil {
+				t.Fatal(op, err)
+			}
+		}
+		claim := func(frame lifecycleFrame) *managementClaim[lifecycleWork] {
+			return newManagementClaim[lifecycleWork](Store{}, API{}, Pair{}, lifecycleJournalKind, frame.ID, frame.Expires, frame)
+		}
+		if claim(f).input == claim(other).input {
+			t.Fatal("selection not bound to original upgrade claim")
 		}
 	}
 	for _, change := range []func(*lifecycleFrame){
@@ -256,6 +272,12 @@ func TestRuntimeUpgradeGrantScope(t *testing.T) {
 		func(v *lifecycleFrame) { v.InstallGeneration = "untracked" },
 		func(v *lifecycleFrame) { v.ReleaseID = 0 },
 		func(v *lifecycleFrame) { v.ReleaseID = 1 << 53 },
+		func(v *lifecycleFrame) { v.SelectedAgents = nil },
+		func(v *lifecycleFrame) { v.SelectedAgents = new([]string) },
+		func(v *lifecycleFrame) { v.SelectedAgents = &[]string{"all"} },
+		func(v *lifecycleFrame) { v.SelectedAgents = &[]string{"codex", "codex"} },
+		func(v *lifecycleFrame) { v.SelectedAgents = &[]string{"codex,claude"} },
+		func(v *lifecycleFrame) { v.SelectedAgents = &[]string{"pi", "claude"} },
 	} {
 		other := f
 		change(&other)
@@ -377,7 +399,7 @@ func TestRuntimeUpgradeInstalledService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"success", "relay-unavailable"} {
+	for _, scenario := range []string{"success", "skip-agents", "relay-unavailable"} {
 		t.Run(scenario, func(t *testing.T) { testManagedUpgrade(t, target, false, scenario) })
 	}
 }
@@ -402,6 +424,16 @@ func TestRuntimeUpgradeSystemService(t *testing.T) {
 
 func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario string) {
 	s, bin := testUninstallInstall(t)
+	// A compatible, unselected launcher exposes accidental all-Agent setup.
+	if !system {
+		t.Setenv("PATH", filepath.Dir(bin)+":/usr/bin:/bin:/usr/sbin:/sbin")
+		t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), ".codex"))
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(os.Getenv("HOME"), ".claude"))
+		for _, name := range []string{"codex", "claude"} {
+			banner := agentOutput(name, agentCompatibilities[name].reference)
+			writeLayoutFile(t, filepath.Join(filepath.Dir(bin), name), []byte("#!/bin/sh\necho "+shellQuote(banner)+"\n"), 0700)
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -604,7 +636,10 @@ func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario strin
 		}
 	}
 	checkBoot(host.Status)
-	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Installation: id, Runtime: original.ID, Epoch: original.Epoch, Generation: &original.Generation, Expires: time.Now().Unix() + 29, TargetVersion: "v1.2.3", CurrentVersion: "v1.0.0", InstallGeneration: generation, ReleaseID: 74}
+	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), Installation: id, Runtime: original.ID, Epoch: original.Epoch, Generation: &original.Generation, Expires: time.Now().Unix() + 29, TargetVersion: "v1.2.3", CurrentVersion: "v1.0.0", InstallGeneration: generation, ReleaseID: 74, SelectedAgents: &[]string{}}
+	if !system && scenario != "skip-agents" {
+		f.SelectedAgents = &[]string{"codex"}
+	}
 	if scenario == "success" {
 		mismatch := f
 		mismatch.ID = newRuntimeUUID()
@@ -636,7 +671,7 @@ func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario strin
 		t.Fatal("malformed receipt")
 	}
 	want := "v1.2.3"
-	if scenario != "success" {
+	if scenario != "success" && scenario != "skip-agents" {
 		want = "v1.0.0"
 		if result.State != "failed" || result.Error != "runtime_upgrade_rolled_back" {
 			t.Fatal("missing rollback", result.State, result.Error)
@@ -645,6 +680,14 @@ func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario strin
 		t.Fatal("missing upgrade", result.State, result.Error, result.IntegrationState)
 	} else {
 		checkBoot(result.Host.Status)
+	}
+	if !system {
+		for _, name := range []string{"codex", "claude"} {
+			expected := name == "codex" && scenario == "success"
+			if found, err := reconcileCandidate(s, name, "hooks"); err != nil || found != expected {
+				t.Fatal("unexpected hook ownership after upgrade", name, found, err)
+			}
+		}
 	}
 	conn = next()
 	now := load()

@@ -43,7 +43,7 @@ func resultOptions(args []string) ([]string, displayOptions, bool) {
 	maintenance := false
 	switch args[0] {
 	case "hooks":
-		if len(args) < 2 || args[1] != "install" && args[1] != "uninstall" && args[1] != "reconcile" {
+		if len(args) < 2 || args[1] != "choose" && args[1] != "install" && args[1] != "uninstall" && args[1] != "reconcile" {
 			return args, options, false
 		}
 		start = 2
@@ -74,7 +74,7 @@ func resultOptions(args []string) ([]string, displayOptions, bool) {
 		clean = append(clean, arg)
 		name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
 		switch name {
-		case "pair", "version", "agent", "scope":
+		case "pair", "version", "agent", "agents", "scope":
 			if !hasValue && i+1 < len(args) {
 				i++
 				clean = append(clean, args[i])

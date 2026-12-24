@@ -151,6 +151,13 @@ func (r humanResult) pair(pair map[string]any) (needsReview bool) {
 	return pair["action"] == "reconcile_or_abandon_pending" || pair["action"] == "reconcile_credentials"
 }
 
+// Let the terminal soft-wrap the command so narrow panes can copy it intact.
+func (r humanResult) installCommand(agent string) {
+	if registeredAgent(agent) {
+		fmt.Fprintln(r.out, "  mobterm-cli hooks install --agent "+agent)
+	}
+}
+
 func (r humanResult) hooks(result map[string]any) {
 	name, _ := result["agent"].(string)
 	if _, known := agentCompatibilities[name]; !known {
@@ -161,7 +168,9 @@ func (r humanResult) hooks(result map[string]any) {
 		return
 	}
 	if result["action"] == "uninstall" {
-		r.line("success", name+" hook configuration removed.")
+		r.line("success", integrationChoices[name].label+" hook configuration removed.")
+		r.line("hint", "Future batch installs skip this Agent. To enable it again, run")
+		r.installCommand(name)
 		return
 	}
 	if result["recovered"] == true {

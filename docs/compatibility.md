@@ -20,7 +20,7 @@ The next inspection checks the installed version and integration status.
 Before delivering a reply or approval, the host also checks protocol support,
 verifies the original session and confirms local consent.
 
-During an upgrade, MobTerm CLI compares the hashes of managed files even
+When updating selected integrations, MobTerm CLI compares the hashes of managed files even
 when the record format stays the same. It preserves the host credential
 when updating a verified template and flags local edits for review. If the
 receipt says `restart_required`, the files are already on disk. Reload the

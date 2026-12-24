@@ -82,7 +82,7 @@ describes the separate evidence needed for a live native action.
 Run the focused ownership checks from the repository root:
 
 ```sh
-go test -race ./internal/cli -run '^TestAllIntegrationSetup' -count=1
+go test -race ./internal/cli -run '^Test(IntegrationChoice|AllIntegrationSetup|ReplacedCLIReconcile|UpgradeSkipsIntegrationsInAutomation)' -count=1
 go test -race ./internal/cli -run 'Test(HooksAfterManual|DiscoveryUsesParsedNotifier|CodexRepairKeepsNativeState|UninstallAfterManualHookRemoval|ManagedHookChangeKeepsOriginalReceipt)' -count=1
 go test ./internal/cli -run 'Test(CodexOwnershipAfterFormatting|CodexTOMLUpgradePreservesSourceAndOrder|CodexHandlerExecutionScopeAndTrust|CodexJSONUpdatesOnlyOwnedGroup|ClaudeEquivalentEncodingKeepsUserBytes|CurrentAdapterPreservesPostInstallSettings|UninstallHookOwnershipAndCapturedRoot)$'
 go test -race ./internal/cli -run 'Test(CodexMoved|OwnershipRecordFieldAliases|ClaudeStatusAndCheck|ClassicPlanChecksExistingLocks)'
@@ -160,8 +160,11 @@ account. It uses synthetic release metadata, a local TLS relay and a
 separately built replacement CLI. The first run verifies rejection of a
 mismatched release ID, successful WSS upgrade after a temporary configuration
 was removed and an unused origin was queried, retained enrollment and
-the original operation lookup on the new run. The second run refuses the
-replacement connection and verifies rollback of both image and service.
+the original operation lookup on the new run. Only the selected Codex
+integration is installed alongside the upgrade. The second run selects
+no Agents and verifies that both Codex and Claude Code remain untouched.
+The final run refuses the replacement connection and verifies rollback
+of both image and service.
 
 ```sh
 fixture=$(mktemp -d) || exit 1
