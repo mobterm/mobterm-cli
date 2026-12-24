@@ -72,7 +72,7 @@ func reconcileNativeMode(ctx context.Context, s Store, agent, executable string,
 	} else if disabled {
 		return nativeComponent("attention", "disabled").withDiagnostic("user_disabled", "agent_settings")
 	}
-	if agent == "pi" {
+	if extensionAdapter(agent) {
 		unlock, e := lockUserConfig(ctx, path)
 		if e != nil {
 			return nativeComponent("attention", "write_failed")

@@ -59,6 +59,12 @@ func nativeConfigPath(agent string) (string, error) {
 		root = filepath.Join(root, "cli.json")
 	case "claude":
 		return configPath("claude")
+	case "omp":
+		root, err = ompAgentDirectory()
+		if err != nil {
+			return "", err
+		}
+		root = filepath.Join(root, "extensions", "mobterm-omp.ts")
 	case "pi":
 		root = os.Getenv("PI_CODING_AGENT_DIR")
 		if root == "" {
@@ -148,9 +154,11 @@ func nativeRenderedFiles(s Store, agent, path, executable string) (map[string][]
 	return record.renderAssets(s, agent, path, executable, record.HostToken)
 }
 
-// Keep the logical extension path for Pi settings and fingerprint the actual
+func extensionAdapter(agent string) bool { return agent == "pi" || agent == "omp" }
+
+// Keep the logical extension path for settings and fingerprint the actual
 // file in the selected directory. Never follow a link at the credential itself.
-func piAssetPath(path string) (string, error) {
+func extensionAssetPath(path string) (string, error) {
 	if nativeRealParents(path) == nil {
 		return path, nil
 	}
@@ -249,12 +257,16 @@ func renderNativeAssets(s Store, agent, path, executable, hostToken string) (map
 			}
 			files[filepath.Join(reference, target)] = b
 		}
-	} else if agent == "pi" {
-		b, err := render("pi/mobterm-jumpto.ts")
+	} else if extensionAdapter(agent) {
+		name := "pi/mobterm-jumpto.ts"
+		if agent == "omp" {
+			name = "omp/mobterm-omp.ts"
+		}
+		b, err := render(name)
 		if err != nil {
 			return nil, "", err
 		}
-		asset, err := piAssetPath(path)
+		asset, err := extensionAssetPath(path)
 		if err != nil {
 			return nil, "", err
 		}
@@ -382,13 +394,13 @@ func relocateNativeRecord(r *nativeHookRecord, path string) bool {
 	if r.Pending != "" || !formerConfigAbsent(r.Agent, r.Path) {
 		return false
 	}
-	if r.Agent == "pi" {
-		asset, err := piAssetPath(path)
+	if extensionAdapter(r.Agent) {
+		asset, err := extensionAssetPath(path)
 		if err != nil || len(r.Files) != 1 {
 			return false
 		}
 		for old, file := range r.Files {
-			if !formerConfigAbsent("pi", old) {
+			if !formerConfigAbsent(r.Agent, old) {
 				return false
 			}
 			r.Files = map[string]nativeOwnedFile{asset: file}
@@ -520,31 +532,31 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 		// after the effective root has changed.
 		path = r.Path
 	}
-	var piTarget string
-	if agent == "pi" {
-		piTarget, err = piAssetPath(path)
+	var extensionTarget string
+	if extensionAdapter(agent) {
+		extensionTarget, err = extensionAssetPath(path)
 		if err != nil {
 			return err
 		}
-		if err = nativeMigrationNode(piTarget); err != nil {
+		if err = nativeMigrationNode(extensionTarget); err != nil {
 			return err
 		}
-		// A verified, current extension needs no write in Pi's directory.
+		// A verified, current extension needs no write in the Agent directory.
 		if action == "install" && owned && originalPath == path && r.Executable == executable &&
 			r.Pending == "" && r.ReconcileVersion == "" && r.Revision == nativeAdapterRevision && r.HostToken != "" {
 			files, _, err := renderNativeAssets(s, agent, path, executable, r.HostToken)
 			if err != nil {
 				return err
 			}
-			if expected := files[piTarget]; expected != nil && nativeDigest(expected) == r.Files[piTarget].SHA {
-				current, exists, _, err := nativeRead(piTarget)
+			if expected := files[extensionTarget]; expected != nil && nativeDigest(expected) == r.Files[extensionTarget].SHA {
+				current, exists, _, err := nativeRead(extensionTarget)
 				if err == nil && exists && bytes.Equal(current, expected) {
 					return nil
 				}
 			}
 		}
 		if !preview {
-			configUnlock, err := lockUserConfig(ctx, piTarget)
+			configUnlock, err := lockUserConfig(ctx, extensionTarget)
 			if err != nil {
 				return err
 			}
@@ -597,12 +609,12 @@ func changeNativeHooksConfirmed(ctx context.Context, s Store, agent, action, pat
 	if err != nil {
 		return err
 	}
-	if agent == "pi" {
-		if _, ok := files[piTarget]; !ok {
-			return errors.New("Pi extensions directory changed")
+	if extensionAdapter(agent) {
+		if _, ok := files[extensionTarget]; !ok {
+			return errors.New("Agent extensions directory changed")
 		}
-		if _, ok := r.Files[piTarget]; owned && !ok {
-			return errors.New("Pi extension target changed")
+		if _, ok := r.Files[extensionTarget]; owned && !ok {
+			return errors.New("Agent extension target changed")
 		}
 	}
 	if owned {
@@ -788,10 +800,10 @@ func commitNativeInstall(ctx context.Context, s Store, r nativeHookRecord, files
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if r.Agent == "pi" {
-		asset, err := piAssetPath(r.Path)
+	if extensionAdapter(r.Agent) {
+		asset, err := extensionAssetPath(r.Path)
 		if err != nil || len(r.Files) != 1 || len(files) != 1 || files[asset] == nil || r.Files[asset].SHA != nativeDigest(files[asset]) {
-			return errors.New("Pi extension target changed before publication")
+			return errors.New("Agent extension target changed before publication")
 		}
 	}
 	if r.Agent == "opencode" && !bytes.Equal(config, result) {

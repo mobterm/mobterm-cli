@@ -54,6 +54,25 @@
       "state_validation_reference": "0.179.0",
       "native_trust": "review_required"
     },
+    "omp": {
+      "actual_version": "omp/19.8.14",
+      "installed": true,
+      "minimum_version": "19.8.14",
+      "mobile_approval": "unsupported",
+      "needs_input": false,
+      "probe_status": "ok",
+      "reason": "No verified external human-wait event",
+      "run_state": "requires_v2_and_loaded_adapter",
+      "state_validation_reference": "19.8.14",
+      "supported": true,
+      "supported_range": ">=19.8.14",
+      "turn_completed": "agent_end: completed main TUI run only",
+      "validation_reference": "19.8.14",
+      "version": "19.8.14",
+      "version_role": "validation_reference",
+      "managed_hooks": true,
+      "adapter_revision": 2
+    },
     "opencode": {
       "actual_version": "opencode v2.6.6",
       "adapter_revision": 2,
@@ -140,6 +159,19 @@
       "restart_required": false,
       "state": "not_configured"
     },
+    "omp": {
+      "configuration_state": "not_configured",
+      "issues": [
+        {
+          "capability": "all",
+          "code": "ownership_unavailable",
+          "event": "all"
+        }
+      ],
+      "loaded": "unknown",
+      "restart_required": false,
+      "state": "not_configured"
+    },
     "opencode": {
       "configuration_state": "not_configured",
       "issues": [
@@ -171,6 +203,7 @@
     "antigravity": false,
     "claude": false,
     "codex": false,
+    "omp": false,
     "opencode": false,
     "pi": false
   },

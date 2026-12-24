@@ -114,23 +114,32 @@ func resolveAgentLaunch(ctx context.Context, agent string, budget *int) (agentLa
 		return agentLaunch{}, err
 	}
 	launch := agentLaunch{executable: entry, path: searchPath}
-	// Official npm entry points use this shebang, including through npm symlinks.
-	// Pin the interpreter too: env node must not re-enter a shim after HOME/cwd
+	// Pin the interpreter of npm entry points, including symlinks.
+	// Neither env node nor OMP’s env bun may re-enter a shim after HOME/cwd
 	// change. For an Agent shim, use asdf's execution PATH, not a competing Node.
 	header, err := probeHeader(entry)
 	if err != nil {
 		return agentLaunch{}, err
 	}
-	if strings.SplitN(header, "\n", 2)[0] == "#!/usr/bin/env node" {
-		node, err := probeLookPath("node", searchPath)
+	interpreter := ""
+	switch strings.SplitN(header, "\n", 2)[0] {
+	case "#!/usr/bin/env node":
+		interpreter = "node"
+	case "#!/usr/bin/env bun":
+		if agent == "omp" {
+			interpreter = "bun"
+		}
+	}
+	if interpreter != "" {
+		runtime, err := probeLookPath(interpreter, searchPath)
 		if err != nil {
 			return agentLaunch{}, err
 		}
-		node, searchPath, err = resolveAsdfEntry(ctx, node, searchPath, budget)
+		runtime, searchPath, err = resolveAsdfEntry(ctx, runtime, searchPath, budget)
 		if err != nil {
 			return agentLaunch{}, err
 		}
-		launch = agentLaunch{executable: node, args: []string{entry}, path: searchPath}
+		launch = agentLaunch{executable: runtime, args: []string{entry}, path: searchPath}
 	}
 	return launch, nil
 }

@@ -15,6 +15,7 @@ type agentAdapter struct {
 	inputReason    string
 	mobileApproval string
 	nativeReview   bool
+	optional       bool // Omit from legacy status and upgrade receipts when absent.
 }
 
 func (a agentAdapter) launcher() string {
@@ -62,10 +63,20 @@ var agentAdapters = [...]agentAdapter{
 	},
 	{
 		name:               "antigravity",
+		optional:           true,
 		command:            "agy",
 		components:         []string{"hooks"},
 		agentCompatibility: agentCompatibility{minimums["antigravity"], "1.6.4", "", ""},
 		completion:         "Stop: fully idle root conversation only",
+		mobileApproval:     "unsupported",
+		inputReason:        "No verified external human-wait event",
+	},
+	{
+		name:               "omp",
+		optional:           true,
+		components:         []string{"adapter"},
+		agentCompatibility: agentCompatibility{minimums["omp"], "19.8.14", "omp/", ""},
+		completion:         "agent_end: completed main TUI run only",
 		mobileApproval:     "unsupported",
 		inputReason:        "No verified external human-wait event",
 	},

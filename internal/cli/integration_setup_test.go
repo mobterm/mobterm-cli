@@ -98,6 +98,9 @@ func TestAllIntegrationSetup(t *testing.T) {
 
 func TestAllIntegrationSetupPreservesDisabledAndMissing(t *testing.T) {
 	s, bin := discoveryEnvironment(t)
+	if err := os.Remove(filepath.Join(bin, "omp")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(bin, "agy")); err != nil {
 		t.Fatal(err)
 	}

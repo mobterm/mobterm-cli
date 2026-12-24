@@ -14,6 +14,8 @@ func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.R
 	provider := "OpenCode"
 	if agy {
 		provider = "Antigravity CLI"
+	} else if t.out.Session.Agent == "omp" {
+		provider = "Oh My Pi"
 	}
 	if !validWorkspaceRPCID(id) || len(raw) > 32<<10 || !uniqueJSONKeys(raw) || t.seen[string(id)] || len(t.seen) >= 512 || len(liveWorkspaceRequests(t.out.Session)) >= 32 {
 		return errProviderUnknown
@@ -30,6 +32,10 @@ func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.R
 	var answer func(workspaceRequestFrame) (any, error)
 	switch method {
 	case "session/request_permission":
+		if t.out.Session.Agent == "omp" {
+			// OMP uses a form for tool approval. Do not inherit OpenCode's IDs.
+			return errProviderAction
+		}
 		var tool struct {
 			Name, Title, ToolCallID string
 			RawInput                map[string]json.RawMessage
@@ -101,7 +107,11 @@ func (t *workspaceACPTurn) request(id json.RawMessage, method string, raw json.R
 		}
 		r.Kind, r.Title, r.Detail = "elicitation", provider, p.Message
 		var err error
-		answer, err = workspaceElicitation(&r, workspaceACPSchema(p.RequestedSchema))
+		if t.out.Session.Agent == "omp" && strings.HasPrefix(p.Message, "Allow tool: ") {
+			answer, err = workspaceOMPApproval(&r, p.RequestedSchema)
+		} else {
+			answer, err = workspaceElicitation(&r, workspaceACPSchema(p.RequestedSchema))
+		}
 		if err != nil {
 			return err
 		}
@@ -202,5 +212,54 @@ func workspaceAntigravityQuestion(r *workspaceRequest, title string, options []w
 			return nil, errProviderInvalid
 		}
 		return map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": choices[label]}}, nil
+	}, nil
+}
+
+// OMP labels a single call "Approve" even with a session option. It uses
+// "Approve Once" when it also offers scoped grants. Never forward the menu.
+func workspaceOMPApproval(r *workspaceRequest, schema json.RawMessage) (func(workspaceRequestFrame) (any, error), error) {
+	fields, err := elicitationFields(schema)
+	if err != nil || len(fields) != 1 || fields[0].ID != "value" || !fields[0].Required || fields[0].Type != "string" {
+		return nil, errProviderAction
+	}
+	var options []string
+	for _, option := range fields[0].Options {
+		options = append(options, option.ID)
+	}
+	if !slices.Contains(options, "Deny") {
+		return nil, errProviderAction
+	}
+	r.Kind = "approval"
+	header, detail, _ := strings.Cut(r.Detail, "\n")
+	tool := strings.TrimPrefix(header, "Allow tool: ")
+	once := ""
+	if slices.Equal(options, []string{"Approve", "Deny"}) ||
+		slices.Equal(options, []string{"Approve", "Approve " + tool + " for this session", "Deny"}) {
+		once = "Approve"
+	} else if slices.Contains(options, "Approve Once") {
+		once = "Approve Once"
+	}
+	// The header can include an origin and an approval reason even when the
+	// tool supplied no arguments. Neither identifies what will be executed.
+	hasInput := false
+	for line := range strings.SplitSeq(detail, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "Reason:") && !strings.HasPrefix(line, "Origin:") {
+			hasInput = true
+			break
+		}
+	}
+	if once != "" && nativeInteractionID(strings.TrimSpace(tool)) && hasInput && !strings.Contains(detail, "ch elided…]") {
+		r.Actions = append(r.Actions, "allow_once")
+	}
+	r.Actions = append(r.Actions, "deny")
+	return func(q workspaceRequestFrame) (any, error) {
+		if len(q.Answers) != 0 || !slices.Contains(r.Actions, q.Decision) {
+			return nil, errProviderInvalid
+		}
+		if q.Decision == "deny" {
+			return map[string]string{"action": "decline"}, nil
+		}
+		return map[string]any{"action": "accept", "content": map[string]string{"value": once}}, nil
 	}, nil
 }

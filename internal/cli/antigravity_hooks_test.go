@@ -13,6 +13,9 @@ import (
 
 func TestAntigravityDiscoveryAndHookLifecycle(t *testing.T) {
 	s, bin := discoveryEnvironment(t)
+	if err := os.Remove(filepath.Join(bin, "omp")); err != nil {
+		t.Fatal(err)
+	}
 	home := os.Getenv("HOME")
 	fallback := filepath.Join(home, ".local", "bin", "agy")
 	if err := os.MkdirAll(filepath.Dir(fallback), 0700); err != nil {
@@ -69,7 +72,7 @@ func TestAntigravityDiscoveryAndHookLifecycle(t *testing.T) {
 		t.Fatal("claimed an unowned bundle")
 	}
 	r := runReconcileTest(t, false, 0)
-	if len(r.Agents) != len(agentAdapters) || r.Agents[4].Status != "current" || !r.validUpgrade(r.CLIPath, r.CLIVersion, 0) {
+	if len(r.Agents) != 5 || r.Agents[4].Status != "current" || !r.validUpgrade(r.CLIPath, r.CLIVersion, 0) {
 		t.Fatal(r)
 	}
 	for _, edited := range [][]byte{
@@ -147,12 +150,18 @@ func TestAntigravityVerifiedStopDelivery(t *testing.T) {
 	if err := changeHooks(ctx, s, "antigravity", "install", "", exe, true); err != nil {
 		t.Fatal(err)
 	}
+	verifyTerminalCompletions(t, s, "antigravity", agyStop, agyStop)
+}
+
+func verifyTerminalCompletions(t *testing.T, s Store, agent string, events ...string) {
+	t.Helper()
+	ctx := t.Context()
 	id, err := s.installation()
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := testPair(id, "")
-	deliveries := make(chan Envelope, 2)
+	deliveries := make(chan Envelope, len(events))
 	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/capabilities") {
 			caps := activityCaps(p)
@@ -174,8 +183,8 @@ func TestAntigravityVerifiedStopDelivery(t *testing.T) {
 	if err := s.savePair(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := notify(ctx, s, API{relay.Client()}, "antigravity", []byte(agyStop)); err != nil {
+	for _, event := range events {
+		if err := notify(ctx, s, API{relay.Client()}, agent, []byte(event)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,7 +195,7 @@ func TestAntigravityVerifiedStopDelivery(t *testing.T) {
 	for range 2 {
 		e := <-deliveries
 		payload := summaryPlaintext(t, p, e)
-		if payload["agent"] != "antigravity" || payload["installation_id"] != id || payload["locator"] != nil || payload["source"] == nil || payload["run_id"] == run || e.Kind != "turn_completed" {
+		if payload["agent"] != agent || payload["installation_id"] != id || payload["locator"] != nil || payload["source"] == nil || payload["run_id"] == run || e.Kind != "turn_completed" {
 			t.Fatal("unexpected completion")
 		}
 		run, _ = payload["run_id"].(string)

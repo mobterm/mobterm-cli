@@ -115,7 +115,7 @@ every request. Installing a newer binary keeps existing grants intact.
 | Operation | Encrypted frame | Success result |
 | --- | --- | --- |
 | `inspect` | `{"v":1,"scope":"all"}` | Doctor v1 report for the host and the requesting Pair |
-| `inspect` | `{"v":1,"scope":"agent","agent":"codex"}` | Scoped Doctor v1 report for Codex, Claude, OpenCode, Pi or Antigravity |
+| `inspect` | `{"v":1,"scope":"agent","agent":"codex"}` | Scoped Doctor v1 report for Codex, Claude, OpenCode, Pi, Antigravity or Oh My Pi (`omp`) |
 | `inspect` | `{"v":1,"scope":"agents"}` | Existing `status --agents-json` discovery, including local versions and integration health |
 | `inspect` | `{"v":1,"scope":"diagnostics"}` | Integration health, selected Pair status and its own outbox counts for the advanced maintenance page |
 | `inspect` | `{"v":1,"scope":"integrations"}` | Existing `hooks reconcile --check --json` inventory |
@@ -518,7 +518,7 @@ preserve all native decisions, receipts and replay fences.
 
 ## Managed Agent integrations
 
-A trusted Pair may separately grant `management.integrations/v1`. Its request and receipt key domains use `integrations`. A preview uses outer operation `inspect` and frame `{v:1,agent,action}`, where the agent is Codex, Claude, OpenCode, Pi or Antigravity (lowercase wire names) and the action is `install`, `reinstall`, `uninstall` or `finish_pending_install`. The result includes `v`, the host-generated opaque `plan` and the existing Agent `discovery` object.
+A trusted Pair may separately grant `management.integrations/v1`. Its request and receipt key domains use `integrations`. A preview uses outer operation `inspect` and frame `{v:1,agent,action}`, where the agent is Codex, Claude, OpenCode, Pi, Antigravity or Oh My Pi (`omp`) (lowercase wire names) and the action is `install`, `reinstall`, `uninstall` or `finish_pending_install`. The result includes `v`, the host-generated opaque `plan` and the existing Agent `discovery` object.
 
 Use `send` once with the same fields plus the original plan, UUID `operation_id` and `expires_at` (Unix seconds, within 30 seconds). The host resolves its own executable and configuration, checks installation and ownership, and claims the operation under the native configuration lock. `status` accepts the same frozen frame to retrieve the original `completed`, `unknown`, `not_seen` or `expired` result. A completed result carries the existing hook change receipt. Applications inspect the current configuration again before presenting success. Trusted SSH can present the same identity using `hooks operation inspect|send|status --stdin-frame` with the Pair and inner frame.
 

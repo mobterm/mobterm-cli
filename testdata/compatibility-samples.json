@@ -4,13 +4,15 @@
     "claude": "2.1.326",
     "opencode": "2.0.6",
     "pi": "1.5.1",
-    "antigravity": "1.5.22"
+    "antigravity": "1.5.22",
+    "omp": "19.8.14"
   },
   "current": {
     "codex": "0.179.0",
     "claude": "2.1.353",
     "opencode": "2.6.6",
     "pi": "1.10.0",
-    "antigravity": "1.6.4"
+    "antigravity": "1.6.4",
+    "omp": "19.8.14"
   }
 }

@@ -1,7 +1,7 @@
 # mobterm-cli
 
 The remote companion CLI for MobTerm. Install it on the host where you run
-Codex, Claude Code, OpenCode, Pi or Antigravity CLI (`agy`). A paired App can discover conversations,
+Codex, Claude Code, OpenCode, Pi, Antigravity CLI (`agy`) or [Oh My Pi](docs/compatibility.md#oh-my-pi) (`omp`). A paired App can discover conversations,
 read history and work with an Agent directly from the Agent page.
 
 - **Use the [Agent workspace](docs/agent-workspace-v1.md).** Find sessions

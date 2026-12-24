@@ -26,6 +26,10 @@ func TestConversationProviderResults(t *testing.T) {
 {"type":"text","sessionID":"ID","part":{"type":"text","text":"he"}}
 {"type":"text","sessionID":"ID","part":{"type":"text","text":"llo"}}
 {"type":"step_finish","sessionID":"ID"}`},
+		{"omp", "01960ce1-2065-7e7d-815d-24f58ce5d81a", `{"type":"session","id":"ID","version":3}
+{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"intermediate"}]}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"hello"}]}}
+{"type":"agent_end","messages":[]}`},
 		{"pi", uuid, `{"type":"session","id":"ID"}
 {"type":"message_end","message":{"role":"system","content":"fixture instruction"}}
 {"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","text":"private"},{"type":"text","text":"hello"}]}}`},
@@ -136,7 +140,7 @@ func TestConversationFinishingWorker(t *testing.T) {
 }
 
 func TestConversationLifecycle(t *testing.T) {
-	for _, agent := range []string{"codex", "antigravity"} {
+	for _, agent := range []string{"codex", "antigravity", "omp"} {
 		t.Run(agent, func(t *testing.T) { testConversationLifecycle(t, agent) })
 	}
 }
@@ -167,6 +171,26 @@ echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}'
 echo '{"type":"turn.completed"}'
 `
+	if agent == "omp" {
+		script = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "omp/19.8.14"; exit; fi
+[ "$MOBTERM_MANAGED_AGENT" = "omp" ] || exit 2
+flags="--print --mode json --no-extensions --no-tools"
+if [ -f calls ]; then
+ sid=$(cat calls)
+ [ "$*" = "$flags --resume $sid" ] || exit 3
+else
+ sid=$7
+ [ -n "$sid" ] && [ "$*" = "$flags --session-id $sid" ] || exit 3
+ echo "$sid" > calls
+fi
+prompt=$(cat)
+if [ "$prompt" = "wait" ]; then exec /bin/sleep 90; fi
+[ "$prompt" = '--help $(touch unsafe)' ] || exit 4
+printf '{"type":"session","id":"%s"}\n' "$sid"
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"answer"}]}}'
+`
+	}
 	if agent == "antigravity" {
 		script = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "1.6.4"; exit; fi

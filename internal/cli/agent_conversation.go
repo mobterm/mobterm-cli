@@ -307,7 +307,7 @@ func (srv *agentSessionService) conversation(ctx context.Context, api API, p Pai
 	}
 	// Do not bind the model process to an HTTP or SSH request's lifetime.
 	run, cancel := context.WithTimeout(srv.ctx, time.Hour)
-	cmd := launch.conversationCommand(run, s, r)
+	cmd := launch.conversationCommand(run, s, &r)
 	out := &limitBuffer{limit: 16 << 20}
 	cmd.Stdout = out
 	pipe, err := cmd.StdinPipe()

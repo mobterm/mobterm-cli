@@ -68,7 +68,7 @@ const waitFor = async (condition, message, budget = 5000) => {
 let diagnostics = 0;
 globalThis.__mobtermFixture = { Plugin: { define: x => x }, createEffect, createRoot, spawn };
 async function load(source, version = '1.5.1', executable = recorder) {
-  let text = await readFile(new URL(`../adapters/${source === 'pi' ? 'pi/mobterm-jumpto.ts' : 'opencode/tui.js'}`, import.meta.url), 'utf8');
+  let text = await readFile(new URL(`../adapters/${source === 'omp' ? 'omp/mobterm-omp.ts' : source === 'pi' ? 'pi/mobterm-jumpto.ts' : 'opencode/tui.js'}`, import.meta.url), 'utf8');
   text = text.replace('__MOBTERM_MINIMUM_JS__', await readFile(new URL('../adapters/shared/minimum.js', import.meta.url), 'utf8'))
     .replace('__MOBTERM_REPLY_JS__', await readFile(new URL('../adapters/shared/reply.js', import.meta.url), 'utf8'));
   text = text.replace('__MOBTERM_MINIMUMS_JSON__', await readFile(new URL('../adapters/minimums.json', import.meta.url), 'utf8'));
@@ -615,7 +615,35 @@ process.stdin.on('end',()=>{
   const interrupted=(await allEvents()).filter(e=>e.session_id===piSession&&e.event==='agent_settled').at(-1);
   assert.equal(interrupted.aborted,true);assert.equal(interrupted.summary,undefined,'aborted does not imply completed response');
   pe('session_shutdown');
-  console.log('PASS native adapter contracts: ownership, pending, lifecycle, reload, identity, Pi settled/mode, bridge metadata');
+  {
+    const ompAdapter = await load('omp'), ompHandlers = new Map();
+    const omp = {pi:{VERSION:'19.8.14'},on:(name,handler)=>ompHandlers.set(name,handler)};
+    (await load('pi'))(omp);
+    assert.equal(ompHandlers.size,0,'Pi must ignore OMP compatibility imports in shared roots');
+    ompAdapter({on:()=>assert.fail('OMP must ignore a Pi host')});
+    ompAdapter(omp);
+    assert.deepEqual([...ompHandlers.keys()], ['agent_end']);
+    const ompEnd = ompHandlers.get('agent_end');
+    const ompContext = {mode:'tui',agent:{kind:'main'},hasPendingMessages:()=>false,
+      sessionManager:{getSessionId:()=> 'omp-session',getLeafId:()=> 'leaf'}};
+    const answer = {role:'assistant',stopReason:'stop',content:[{type:'text',text:'private answer'}]};
+    const done = {messages:[{role:'user',content:'private prompt'},answer]};
+    const beforeOMP = (await allEvents()).length;
+    for (const extra of [{mode:'rpc'},{mode:'print'},{mode:'json'},{agent:{kind:'sub'}},{hasPendingMessages:()=>true}]) {
+      ompEnd(done,{...ompContext,...extra});
+    }
+    for (const extra of [{willContinue:true},{awaitingAsyncWork:true},{messages:[]}]) {
+      ompEnd({...done,...extra},ompContext);
+    }
+    for (const change of [{stopReason:'aborted'},{stopReason:'error'},{content:[{type:'toolCall'}]},{role:'toolResult'}]) {
+      ompEnd({messages:[answer,{...answer,...change}]},ompContext);
+    }
+    assert.equal((await allEvents()).length,beforeOMP,'ignore subagents, continuations and incomplete runs');
+    ompEnd(done,ompContext);
+    assert.deepEqual((await allEvents()).slice(beforeOMP), [{event:'agent_end',session_id:'omp-session',
+      leaf_id:'leaf',runtime_version:'19.8.14',host_token:'__MOBTERM_HOST_TOKEN__'}]);
+  }
+  console.log('PASS native adapter contracts: OMP main TUI completion, ownership, pending, lifecycle, reload, identity, Pi settled/mode, bridge metadata');
 } finally {
   for (const child of children) child.kill('SIGKILL');
   await settleChildren();

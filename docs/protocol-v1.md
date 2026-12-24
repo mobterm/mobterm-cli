@@ -95,7 +95,7 @@ not promise fast diagnostics or turn a real network failure into success.
 Full status and installation-only/agents-only retain their existing roles.
 
 `status --json` adds Agent compatibility diagnostics under `capabilities.codex`
-and `capabilities.claude`, plus `capabilities.opencode`, `capabilities.pi` and `capabilities.antigravity`: `minimum_version`, `supported_range`, and (on refusal)
+and `capabilities.claude`, plus `capabilities.opencode`, `capabilities.pi`, `capabilities.antigravity` and `capabilities.omp`: `minimum_version`, `supported_range`, and (on refusal)
 `version_rejection`. `supported` is the version decision for the complete Agent integration,
 not proof of native-event or phone delivery. `version` is a validation reference,
 identified by `version_role: "validation_reference"`; it is not a version gate.
@@ -119,8 +119,9 @@ write. Managed integration receipts use the same fields.
 
 `mobterm-cli status --agents-json` returns a single JSON line with required
 `v:1`, `scope:"agents"`, `discovery_version:1`, build `version`/`commit`, and
-`capabilities`, `hooks`, `health` objects containing all five registered Agent keys.
-Older hosts omit `antigravity`. Treat its absence as unavailable on that host.
+`capabilities`, `hooks`, `health` objects containing all six registered Agent keys.
+Older hosts can omit `omp` or both `antigravity` and `omp`. Treat omitted
+Agents as unavailable. Require each key to occur in all three objects or none.
 The cross-client response fixture is
 [agents-discovery-v1.json](../testdata/agents-discovery-v1.json).
 
@@ -227,10 +228,10 @@ the Agent environment. Integration attention leaves adoption successful.
 `v`, `operation` (check or reconcile), `cli_version`, `cli_path`, `overall`,
 `requires_action`, and `agents`. Each Agent has an `agent`, a `status`, and
 `components` (Codex hooks, Claude hooks and adapter, OpenCode adapter, Pi
-adapter and Antigravity CLI hooks). The Antigravity row is appended only
+adapter, Antigravity CLI hooks and Oh My Pi adapter). Each of the last two rows is appended only
 when the host has an ownership record, a pending transaction, an
 inspection error or a detected launcher in all-Agent mode. This preserves the four-entry receipt when an older CLI
-upgrades an installation with no managed Antigravity hooks. Each component carries its `component`, `status`, `reason` and
+upgrades an installation with neither optional integration. Each component carries its `component`, `status`, `reason` and
 `activation`. Reasons are codes and contain no hook payloads.
 
 | Component status | Reason | Interpretation |
@@ -672,7 +673,7 @@ does not establish phone delivery or navigation.
 
 These additions preserve the v1 public envelope and exact AES-GCM AAD above.
 The plaintext remains a **top-level locator**, with optional `agent` restricted to
-`codex`, `claude`, `opencode`, `pi`, `antigravity`. Missing agent means “Agent”. Display metadata
+`codex`, `claude`, `opencode`, `pi`, `antigravity`, `omp`. Missing agent means “Agent”. Display metadata
 is not a target identity field. Before `target verify` or `target resolve`, callers
 must encode only the locator field whitelist; never forward decrypted display metadata such as agent/summary
 field to the strict stdin decoder. The original golden vector is unchanged;

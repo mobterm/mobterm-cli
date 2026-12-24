@@ -21,8 +21,8 @@ func (r *workspaceRow) matchNative(w workspaceSession) bool {
 	if !workspaceProjectRoot(r) || workspaceProviderBinding(w, r.Project) != w.Binding {
 		return false
 	}
-	if w.Agent == "antigravity" {
-		// AGY rotates transcript files. The managed session is bound to its
+	if w.Agent == "antigravity" || w.Agent == "omp" {
+		// Both providers can rotate files. The managed session is bound to its
 		// project and ACP ID. An external transcript adds a notification route
 		// only, never new write authority or a dependency on one log inode.
 		if !workspaceBindingMatches(r.native(), r.Project) {

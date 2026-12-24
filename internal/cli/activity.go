@@ -689,7 +689,7 @@ func payloadForRun(r StoredRun, stream string) RunPayload {
 		}
 	}
 	p := RunPayload{Summary: r.Summary, V: 2, Locator: r.Locator, Agent: r.Agent, SessionID: r.Session, RunID: r.Run, StreamID: stream, Revision: r.Revision, State: r.State, OccurredAt: r.Updated, Tools: tools, Approval: r.Approval, Interaction: r.Interaction, ActiveToolCount: active}
-	if installationOnly(r.Locator) && (r.Agent == "antigravity" || nativeCompletionAgent(r.Agent) || r.Agent == "codex" && r.CodexRoot) {
+	if installationOnly(r.Locator) && (r.Agent == "antigravity" || r.Agent == "omp" || nativeCompletionAgent(r.Agent) || r.Agent == "codex" && r.CodexRoot) {
 		p.InstallationID, p.Locator = r.Locator.InstallationID, Locator{}
 	}
 	if r.CodexRuntime != nil && r.Locator == (Locator{}) {
@@ -1000,7 +1000,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 		if intent.Envelope == nil {
 			var c RunCapabilities
 			var e error
-			nativeCompletion := intent.Payload.InstallationID != "" && (nativeCompletionAgent(intent.Payload.Agent) || intent.Payload.Agent == "antigravity")
+			nativeCompletion := intent.Payload.InstallationID != "" && (nativeCompletionAgent(intent.Payload.Agent) || intent.Payload.Agent == "antigravity" || intent.Payload.Agent == "omp")
 			if intent.Payload.Interaction != nil || intent.Payload.Approval != nil || nativeCompletion {
 				// A new grant may postdate the observation cache. Never strip a
 				// freshly registered request using a stale authorization clock.

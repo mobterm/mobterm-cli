@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -156,11 +157,6 @@ func reconcileAgents(ctx context.Context, s Store, executable string, check, all
 			}
 			agent.Components = append(agent.Components, row)
 		}
-		// Older upgraders validate exactly the four original entries. Do not
-		// add a fifth row to a legacy installation until it owns this hook.
-		if spec.name == "antigravity" && agent.Components[0].Reason == "unmanaged" {
-			continue
-		}
 		result.Agents = append(result.Agents, agent)
 		if needsProbe {
 			pending.Go(func() { probes[i] = probeAgent(ctx, spec.name) })
@@ -200,9 +196,11 @@ func reconcileAgents(ctx context.Context, s Store, executable string, check, all
 		}
 		cancel()
 	}
-	if n := len(result.Agents); n > 0 && result.Agents[n-1].Agent == "antigravity" && result.Agents[n-1].Components[0].Reason == "unmanaged" && result.Agents[n-1].ActualVersion == "" {
-		result.Agents = result.Agents[:n-1]
-	}
+	// Keep legacy receipts at four agents when the optional integrations
+	// are absent. Filter after probing so each row retains its probe index.
+	result.Agents = slices.DeleteFunc(result.Agents, func(a reconcileAgent) bool {
+		return agentCompatibilities[a.Agent].optional && a.Components[0].Reason == "unmanaged" && a.ActualVersion == ""
+	})
 	result.summarize()
 	return result
 }

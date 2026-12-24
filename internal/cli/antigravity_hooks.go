@@ -150,6 +150,12 @@ func notifyAntigravity(ctx context.Context, s Store, api API, payload []byte) er
 	if _, _, err = classicHookHost(ctx, s, a.Agent); err != nil {
 		return err
 	}
+	return publishTerminalCompletion(ctx, s, api, pid, a)
+}
+
+// Completion-only adapters have no reply or approval authority. Attach a
+// terminal only when its foreground process and pane both match the caller.
+func publishTerminalCompletion(ctx context.Context, s Store, api API, pid int, a Activity) error {
 	id, err := s.existingInstallation()
 	if err != nil {
 		return err

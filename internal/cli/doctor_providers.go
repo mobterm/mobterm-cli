@@ -265,7 +265,7 @@ func missingToolDetails(name, system, arch string) map[string]string {
 		return nil
 	}
 	switch name {
-	case "codex", "claude", "opencode", "antigravity", "herdr":
+	case "codex", "claude", "opencode", "antigravity", "omp", "herdr":
 		return map[string]string{"platform": system + "/" + arch, "reference_package": "no_matching_native_binary"}
 	}
 	return nil

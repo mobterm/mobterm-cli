@@ -218,13 +218,16 @@ func allPairStatus(ctx context.Context, s Store, a API, installation string, pai
 func addStatusDiagnostics(ctx context.Context, s Store, pairID string, result map[string]any) {
 	diagnostics := agentDiagnostics(ctx, s)
 	// Legacy clients bound full status to four health rows. Keep that
-	// shape on hosts without agy, but never hide an orphaned integration.
+	// shape on hosts without optional providers, but never hide an orphaned integration.
 	// Dedicated --agents-json discovery always includes all providers.
 	health := diagnostics["health"].(map[string]agentHealth)
-	if h := health["antigravity"]; h.State == "not_installed" && h.ConfigurationState == "not_configured" {
-		delete(health, "antigravity")
-		delete(diagnostics["hooks"].(map[string]bool), "antigravity")
-		delete(diagnostics["capabilities"].(map[string]any), "antigravity")
+	for _, spec := range agentAdapters {
+		agent := spec.name
+		if h := health[agent]; spec.optional && h.State == "not_installed" && h.ConfigurationState == "not_configured" {
+			delete(health, agent)
+			delete(diagnostics["hooks"].(map[string]bool), agent)
+			delete(diagnostics["capabilities"].(map[string]any), agent)
+		}
 	}
 	for key, value := range diagnostics {
 		result[key] = value
@@ -793,7 +796,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 				err = errors.New("invalid_activity")
 			}
 			payload = message
-		} else if (source == "claude" || source == "opencode" || source == "pi") && f.NArg() == 0 {
+		} else if (source == "claude" || source == "opencode" || source == "pi" || source == "omp") && f.NArg() == 0 {
 			payload, err = readHook(in)
 		} else {
 			err = errors.New("invalid hook invocation")
@@ -806,7 +809,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		}
 		if err != nil {
 			fmt.Fprintln(diagnostic, "mobterm-cli: notification unavailable (agent continues):", safeCode(err.Error()))
-			if source == "opencode" || source == "pi" {
+			if source == "opencode" || source == "pi" || source == "omp" {
 				return 1
 			}
 		}

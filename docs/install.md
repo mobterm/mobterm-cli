@@ -440,7 +440,7 @@ See the [management commands](cli-reference.md#local-remote-runtime-management).
 The installer and `mobterm-cli upgrade` automatically configure detected
 Agents meeting the [minimum versions](compatibility.md). This includes
 the Codex notifier and native hooks, Claude hooks and reply Mod, OpenCode
-TUI plugin, Pi extension and Antigravity Stop hook. An unavailable Agent
+TUI plugin, Pi and Oh My Pi extensions and Antigravity Stop hook. An unavailable Agent
 is never installed by MobTerm. Missing launchers with no existing record
 are skipped. Inspect the per-component result for version, ownership,
 restart and Codex trust requirements. No remote grants are enabled by setup.
@@ -634,6 +634,7 @@ mobterm-cli hooks uninstall --agent claude --json
 mobterm-cli hooks uninstall --agent opencode --json
 mobterm-cli hooks uninstall --agent pi --json
 mobterm-cli hooks uninstall --agent antigravity --json
+mobterm-cli hooks uninstall --agent omp --json
 ```
 
 These commands remove CLI-owned additions and retain later user edits.

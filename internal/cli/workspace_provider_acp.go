@@ -15,7 +15,7 @@ import (
 )
 
 func workspaceUsesACP(agent string) bool {
-	return agent == "opencode" || agent == "antigravity"
+	return agent == "opencode" || agent == "antigravity" || agent == "omp"
 }
 
 // Each provider starts a private ACP service. Keep its stdio connection between
@@ -121,7 +121,15 @@ func openWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q worksp
 		e := g.Envelope
 		generation = runtimeWatchHash([]any{e.RuntimeID, e.CredentialGeneration, e.GrantGeneration, e.RunEpoch, e.StopGeneration, accessBinding(g.Pair)})
 	}
-	identity := runtimeWatchHash([]any{s.Dir, q.Pair, q.Installation, q.Origin, generation, w.Agent, w.Directory, project, os.Getenv("HOME"), os.Getenv("XDG_DATA_HOME"), os.Getenv("OPENCODE_CONFIG_DIR"), os.Getenv("OPENCODE_DB")})
+	var ompRoot string
+	if w.Agent == "omp" {
+		var err error
+		ompRoot, err = ompSessionsDirectory()
+		if err != nil {
+			return nil, errProviderUnavailable
+		}
+	}
+	identity := runtimeWatchHash([]any{ompRoot, s.Dir, q.Pair, q.Installation, q.Origin, generation, w.Agent, w.Directory, project, os.Getenv("HOME"), os.Getenv("XDG_DATA_HOME"), os.Getenv("OPENCODE_CONFIG_DIR"), os.Getenv("OPENCODE_DB")})
 	if c := takeWorkspaceACP(w.ID, nil); c != nil {
 		if c.identity == identity && c.service == srv && w.NativeID != "" && c.native == w.NativeID && c.idle() {
 			return c, nil
@@ -137,7 +145,12 @@ func openWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q worksp
 		owner = srv.ctx
 	}
 	life, cancel := context.WithCancel(owner)
-	cmd := exec.CommandContext(life, launcher.executable, append(launcher.args, "acp")...)
+	args := append(launcher.args, "acp")
+	if w.Agent == "omp" {
+		// OMP otherwise defaults to yolo and discovers the TUI extension.
+		args = append(args, "--approval-mode", "always-ask", "--no-extensions")
+	}
+	cmd := exec.CommandContext(life, launcher.executable, args...)
 	cmd.Env = workspaceCLIEnvironment(s, w, launcher)
 	cmd.Dir = w.Directory
 	cmd.WaitDelay = time.Second
@@ -207,6 +220,9 @@ func (c *workspaceACP) idle() bool {
 
 func workspaceCLIEnvironment(s Store, w workspaceSession, launcher agentLaunch) []string {
 	env := append(runtimeEnvironment(s), "PATH="+launcher.path, "PWD="+w.Directory, "NO_COLOR=1")
+	if w.Agent == "omp" {
+		env = append(env, "MOBTERM_MANAGED_AGENT=omp")
+	}
 	if w.Agent == "antigravity" {
 		env = append(env, "MOBTERM_MANAGED_AGENT=antigravity", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	}
@@ -298,18 +314,7 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 					return nil, errProviderUnknown
 				}
 				if len(packet.Error) > 0 {
-					if c.agent == "antigravity" {
-						var failure struct{ Code int }
-						if json.Unmarshal(packet.Error, &failure) == nil {
-							switch failure.Code {
-							case -32000:
-								return nil, errProviderUnavailable
-							case -32002:
-								return nil, errProviderChanged
-							}
-						}
-					}
-					return nil, errors.New("turn_failed")
+					return nil, c.callError(method, params, packet.Error)
 				}
 				if len(packet.Result) == 0 {
 					return nil, errProviderUnknown
@@ -343,6 +348,36 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 			}
 		}
 	}
+}
+
+func (c *workspaceACP) callError(method string, params any, raw json.RawMessage) error {
+	var failure struct {
+		Code int
+		Data json.RawMessage
+	}
+	if (c.agent == "antigravity" || c.agent == "omp") && json.Unmarshal(raw, &failure) == nil {
+		switch failure.Code {
+		case -32000:
+			return errProviderUnavailable
+		case -32002:
+			return errProviderChanged
+		case -32003:
+			if c.agent == "omp" {
+				return errors.New("session_busy")
+			}
+		case -32603:
+			// OMP wraps a missing saved session in a transport error.
+			if c.agent == "omp" && (method == "session/resume" || method == "session/load") {
+				var data struct{ Details string }
+				args, _ := params.(map[string]any)
+				id, _ := args["sessionId"].(string)
+				if id != "" && json.Unmarshal(failure.Data, &data) == nil && data.Details == "ACP session not found: "+id {
+					return errProviderChanged
+				}
+			}
+		}
+	}
+	return errors.New("turn_failed")
 }
 
 func (c *workspaceACP) init(ctx context.Context) error {

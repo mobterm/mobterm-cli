@@ -122,6 +122,9 @@ function bridge(source, warn) {
 import { VERSION } from "@earendil-works/pi-coding-agent";
 
 export default function mobtermJumpTo(pi) {
+  // OMP can load this module through its Pi compatibility shim if both
+  // agents share PI_CODING_AGENT_DIR. Never register Pi grants on that host.
+  if (pi.pi?.VERSION) return;
   const supported = atLeast(VERSION, minimums.pi);
   let alive = true, epoch = 0, round, context;
   const instance = randomUUID();

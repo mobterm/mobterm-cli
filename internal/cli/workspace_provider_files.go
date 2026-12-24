@@ -31,6 +31,12 @@ func workspaceProviderRoot(agent string) string {
 			return ""
 		}
 		path = filepath.Dir(filepath.Dir(config))
+	case "omp":
+		sessions, err := ompSessionsDirectory()
+		if err != nil {
+			return ""
+		}
+		path = filepath.Dir(sessions)
 	case "antigravity":
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -77,7 +83,7 @@ func workspaceNativeLog(agent, path string) (*os.File, os.FileInfo, error) {
 		if len(parts) != 3 || parts[0] != "projects" {
 			return nil, nil, errProviderTarget
 		}
-	case "pi":
+	case "pi", "omp":
 		if len(parts) != 3 || parts[0] != "sessions" {
 			return nil, nil, errProviderTarget
 		}
@@ -246,6 +252,47 @@ func workspaceClaudeHeader(row *workspaceSession, file string, line []byte) erro
 	return nil
 }
 
+func workspacePiHeader(row *workspaceSession, file string, line []byte) error {
+	var h struct {
+		Type, ID, Cwd, Origin, ForkTrigger workspaceHeaderField[string]
+		AdditionalDirectories              []string
+	}
+	if json.Unmarshal(line, &h) != nil || h.Type.value != "session" || h.ID.value == "" ||
+		!(strings.HasSuffix(file, "_"+h.ID.value+".jsonl") || file == h.ID.value+".jsonl") {
+		return errProviderTarget
+	}
+	if row.Agent == "omp" && (h.Origin.value != "" || h.ForkTrigger.value == "task" || len(h.AdditionalDirectories) != 0) {
+		return errProviderTarget
+	}
+	row.NativeID, row.Directory = h.ID.value, h.Cwd.value
+	return nil
+}
+
+// During discovery, read only display text. Inline media and tool data
+// are decoded separately when the user actually opens a conversation.
+func workspacePiSummary(raw json.RawMessage) string {
+	var m struct {
+		Role    string
+		Content json.RawMessage
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Role != "user" {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(m.Content, &text) == nil {
+		return cleanMessageSummary(text)
+	}
+	var parts []struct{ Type, Text string }
+	if json.Unmarshal(m.Content, &parts) == nil {
+		for _, part := range parts {
+			if part.Type == "text" && part.Text != "" {
+				return cleanMessageSummary(part.Text)
+			}
+		}
+	}
+	return ""
+}
+
 func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
 	extra := int64(workspaceClaudeHeaderBytes - workspaceHeaderBytes)
 	return inspectWorkspaceFileBudget(context.Background(), agent, path, &extra)
@@ -273,11 +320,12 @@ func inspectWorkspaceFileBudget(ctx context.Context, agent, path string, extra *
 		// Hitting a byte budget in the middle of a row is never an EOF.
 		return bufio.ScanLines(data, eof && limit == fi.Size())
 	})
+	var ompSlot bool
 headers:
 	for scan.Scan() {
 		line := scan.Bytes()
 		var h struct {
-			Type, ID, Cwd    string
+			Type             string
 			Message, Payload json.RawMessage
 		}
 		if agent != "claude" && json.Unmarshal(line, &h) != nil {
@@ -293,17 +341,30 @@ headers:
 				}
 				return row, errProviderTarget
 			}
-		case "pi":
-			if h.Type == "session" {
-				if !(strings.HasSuffix(fi.Name(), "_"+h.ID+".jsonl") || fi.Name() == h.ID+".jsonl") {
+		case "pi", "omp":
+			if row.NativeID == "" {
+				if err := workspacePiHeader(&row, fi.Name(), line); err != nil {
+					return row, err
+				}
+			} else if h.Type == "session" {
+				return row, errProviderTarget
+			} else if h.Type == "title" {
+				// OMP v3 writes a fixed title slot after the session header.
+				// Pi and OMP can both inherit PI_CODING_AGENT_DIR.
+				if agent == "pi" {
 					return row, errProviderTarget
 				}
-				row.NativeID, row.Directory = h.ID, h.Cwd
-			} else if h.Type == "message" {
-				var m struct{ Role, Content string }
-				if json.Unmarshal(h.Message, &m) == nil && m.Role == "user" {
-					row.Summary = cleanMessageSummary(m.Content)
+				var slot struct {
+					V     int
+					Title string
 				}
+				if json.Unmarshal(line, &slot) != nil || slot.V != 1 {
+					return row, errProviderTarget
+				}
+				ompSlot = true
+				row.Summary = cleanMessageSummary(slot.Title)
+			} else if h.Type == "message" {
+				row.Summary = workspacePiSummary(h.Message)
 			}
 		case "codex":
 			switch h.Type {
@@ -355,7 +416,14 @@ headers:
 		return row, errProviderTarget
 	}
 	row.Revision = digest(fmt.Sprintf("%s/%d/%d", row.Binding, fi.ModTime().UnixNano(), fi.Size()))
-	if project != "" {
+	if agent == "omp" {
+		// In a shared store only the OMP title slot distinguishes the
+		// otherwise compatible Pi v3 journal from an OMP session.
+		if !ompSlot && workspaceProviderRoot("pi") == workspaceProviderRoot("omp") {
+			return row, errProviderTarget
+		}
+		row.State = "unknown"
+	} else if project != "" {
 		row.Actions = []string{"resume"}
 	}
 	return row, nil
@@ -399,8 +467,8 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 		return nil, errProviderTarget
 	}
 	var out []workspaceMessage
-	if session.Agent == "pi" {
-		raw = workspacePiBranch(raw)
+	if session.Agent == "pi" || session.Agent == "omp" {
+		raw = workspacePiBranch(raw, session.Agent == "omp")
 	}
 	for line := range bytes.Lines(raw) {
 		if err := ctx.Err(); err != nil {
@@ -437,7 +505,7 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 				key = session.NativeID + "/" + e.UUID
 			}
 			m = providerConversationMessage(key, e.Message, at)
-		case "pi":
+		case "pi", "omp":
 			if e.Type != "message" {
 				continue
 			}
@@ -471,9 +539,10 @@ func workspaceReadTail(f *os.File, fi os.FileInfo) ([]byte, int64, error) {
 	return raw, start, err
 }
 
-func workspacePiBranch(raw []byte) []byte {
+func workspacePiBranch(raw []byte, omp bool) []byte {
 	type link struct {
 		ID, ParentID string
+		ActiveLeafID json.RawMessage
 		Line         []byte
 	}
 	nodes := map[string]link{}
@@ -484,6 +553,14 @@ func workspacePiBranch(raw []byte) []byte {
 			n.Line = line
 			nodes[n.ID] = n
 			last = n.ID
+			// OMP can append late usage for a different branch without
+			// selecting it. An explicit null clears the active leaf.
+			if omp && n.ActiveLeafID != nil {
+				last = ""
+				if json.Unmarshal(n.ActiveLeafID, &last) != nil {
+					return nil
+				}
+			}
 		}
 	}
 	var branch [][]byte

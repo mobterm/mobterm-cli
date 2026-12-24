@@ -63,6 +63,9 @@ func startClaudeCycle(ctx context.Context, s Store, p activityInput) error {
 }
 
 func notify(ctx context.Context, s Store, a API, source string, payload []byte) error {
+	if source == "omp" {
+		return notifyOMP(ctx, s, a, payload)
+	}
 	if source == "antigravity" {
 		return notifyAntigravity(ctx, s, a, payload)
 	}

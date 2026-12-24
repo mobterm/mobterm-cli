@@ -44,7 +44,7 @@ def path_checks(path):
             checks.add("macos")
         if name.startswith(("runtime", "install", "uninstall", "upgrade", "user_config", "target")):
             checks.add("installer")
-        if name.startswith(("agent", "api", "compatibility", "discovery", "codex_", "claude_", "opencode_", "pi_", "antigravity_",
+        if name.startswith(("agent", "api", "compatibility", "discovery", "codex_", "claude_", "opencode_", "pi_", "antigravity_", "omp_",
                             "hook", "reconcile", "outbox", "activity", "events", "interaction_codex", "doctor_agent",
                             "classic_runtime", "runtime_integrations")) or "native" in name.split("_"):
             checks.add("agents")

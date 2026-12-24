@@ -18,6 +18,9 @@ func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) 
 	if err != nil {
 		return nil, err
 	}
+	if c.agent == "omp" {
+		text = ompPrompt(text)
+	}
 	parts := []any{map[string]string{"type": "text", "text": text}}
 	for _, f := range files {
 		data, err := secureRead(f.Path, workspaceFileLimit)
@@ -41,6 +44,14 @@ func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) 
 		resource := map[string]string{"uri": "mobterm://attachment/" + url.PathEscape(f.Name), "mimeType": f.MIME}
 		if strings.HasPrefix(f.MIME, "text/") && utf8.Valid(data) && len(data) <= 256<<10 {
 			resource["text"] = string(data)
+			if c.agent == "omp" {
+				// OMP concatenates text resources before dispatching commands,
+				// even when the user sends an attachment without a prompt.
+				resource["text"] = ompPrompt(resource["text"])
+			}
+		} else if c.agent == "omp" {
+			// OMP replaces non-image blobs with an opaque URI placeholder.
+			return nil, errProviderAction
 		} else {
 			resource["blob"] = base64.StdEncoding.EncodeToString(data)
 		}
@@ -58,8 +69,8 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	if project == "" || w.NativeID != "" && !workspaceBindingMatches(w, project) {
 		return out, errProviderChanged
 	}
-	if w.Agent == "antigravity" && (w.Source != "managed" || w.Storage != "") {
-		// An on-disk AGY transcript cannot prove that its TUI is no longer active.
+	if (w.Agent == "antigravity" || w.Agent == "omp") && (w.Source != "managed" || w.Storage != "") {
+		// A transcript cannot prove that another process no longer owns it.
 		return out, errProviderAction
 	}
 	if w.NativeID != "" && w.Storage != "" {

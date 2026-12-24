@@ -45,9 +45,10 @@ var minimums = func() map[string]stableVersion {
 	if err := json.Unmarshal([]byte(adapters.MinimumJSON), &policy); err != nil {
 		panic(err)
 	}
-	// The standalone Stop hook ships no JavaScript. Keep this floor out
-	// of the embedded JS policy to preserve existing adapter hashes.
+	// These adapters check versions in Go. Keep their floors out of the
+	// shared JS policy to preserve existing adapter hashes.
 	policy["antigravity"] = stableVersion{1, 5, 22}
+	policy["omp"] = stableVersion{19, 8, 14}
 	return policy
 }()
 
@@ -61,7 +62,7 @@ func (p agentCompatibility) evaluate(output string) string {
 		return "unknown_output"
 	}
 	token := strings.TrimSuffix(strings.TrimPrefix(output, p.prefix), p.suffix)
-	if (p.prefix == "opencode v" || (p.prefix == "" && p.suffix == "")) && strings.HasPrefix(token, "v") {
+	if (p.prefix == "omp/" || p.prefix == "opencode v" || (p.prefix == "" && p.suffix == "")) && strings.HasPrefix(token, "v") {
 		return "unknown_output"
 	}
 	m := agentVersionToken.FindStringSubmatch(token)
@@ -182,10 +183,13 @@ func probeSelectedAgent(ctx context.Context, agent, piPackage string, launch age
 	if agent == "antigravity" {
 		env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	}
-	if agent == "opencode" || agent == "pi" {
+	if agent == "opencode" || agent == "pi" || agent == "omp" {
 		filtered := make([]string, 0, len(env))
 		for _, entry := range env {
 			key, _, _ := strings.Cut(entry, "=")
+			if agent == "omp" && (strings.HasPrefix(key, "OMP_") || strings.HasPrefix(key, "PI_")) {
+				continue
+			}
 			if strings.HasPrefix(key, "OPENCODE_") || strings.HasPrefix(key, "OTEL_") || key == "PI_MANAGED_INSTALL_ROOT" {
 				continue
 			}
@@ -259,7 +263,7 @@ func hookVersions(ctx context.Context, agent string) error {
 	if probe.reason != "" {
 		p, ok := agentCompatibilities[agent]
 		if !ok {
-			return fmt.Errorf("agent must be codex, claude, opencode, pi or antigravity")
+			return fmt.Errorf("agent must be codex, claude, opencode, pi, antigravity or omp")
 		}
 		if probe.reason == "below_minimum" {
 			return fmt.Errorf("%s %s is below the full integration minimum; update %s (requires >=%s)", agent, probe.actual, agent, p.minimum)

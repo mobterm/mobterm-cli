@@ -336,6 +336,11 @@ ships as a separate native binary. The [isolated ACP fixture](agent-workspace-pr
 checks its reference build. Run `go test ./internal/cli -run '^TestAntigravity'`
 for its synthetic version, configuration and notification checks.
 
+Run `go test -race ./internal/cli -run 'Test(OMP|WorkspaceProviderOMP|ConversationProviderResults)'`
+for synthetic Oh My Pi profile selection, terminal completions, ACP turns,
+permission decisions, history isolation and headless output. Run
+`node scripts/test-native-adapters.mjs` for the extension callback contract.
+
 To reproduce the minimum Linux lifecycle or macOS configuration load/unload
 check with isolated Agent installations:
 

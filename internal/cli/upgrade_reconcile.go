@@ -136,12 +136,22 @@ func exactReceiptFields(obj *jsoncNode, names ...string) bool {
 
 func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
 	if r.V != 1 || r.Operation != "reconcile" || r.CLIPath != path || r.CLIVersion != target ||
-		(len(r.Agents) != 4 && len(r.Agents) != len(agentAdapters)) || !(code == 0 && r.Overall == "complete" || code == 2 && r.Overall == "attention") {
+		!(code == 0 && r.Overall == "complete" || code == 2 && r.Overall == "attention") {
 		return false
 	}
-	for i, a := range r.Agents {
-		spec := agentAdapters[i]
-		if spec.name != a.Agent || len(spec.components) != len(a.Components) {
+	// Optional entries may be absent independently. Retain registry order
+	// and require all original rows, without accepting extra or repeated rows.
+	i := 0
+	for _, spec := range agentAdapters {
+		if i == len(r.Agents) || r.Agents[i].Agent != spec.name {
+			if spec.optional {
+				continue
+			}
+			return false
+		}
+		a := r.Agents[i]
+		i++
+		if len(spec.components) != len(a.Components) {
 			return false
 		}
 		for j, c := range a.Components {
@@ -149,6 +159,9 @@ func (r reconcileReceipt) validUpgrade(path, target string, code int) bool {
 				return false
 			}
 		}
+	}
+	if i != len(r.Agents) {
+		return false
 	}
 	expected := reconcileReceipt{Agents: slices.Clone(r.Agents)}
 	expected.summarize()

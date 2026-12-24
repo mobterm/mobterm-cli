@@ -38,6 +38,7 @@ below impose separate constraints.
 | [Codex 0.171.0](https://registry.npmjs.org/@openai/codex/0.171.0), [Claude Code 2.1.326](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.326), [OpenCode 2.0.6](https://registry.npmjs.org/@opencode/cli/2.0.6) | No matching native binary in the listed npm packages. Installing a JavaScript launcher alone cannot establish a working Agent. |
 | [Pi 1.5.1](https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.5.1) | Requires Node.js 22.19.0 or later and compatible package dependencies. Check the local extension and native session before relying on actions. |
 | [Antigravity CLI](https://antigravity.google/cli/install.sh) | The installer supports 64-bit macOS and glibc Linux. FreeBSD and Linux ARMv7 have no matching build. |
+| [Oh My Pi](https://github.com/can1357/oh-my-pi) | Check the native build for your OS and CPU. The npm launcher also needs Bun and compatible native modules. |
 | [Herdr 0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5) | No matching release asset. Use a supported local build or tmux. |
 | [tmux](https://github.com/tmux/tmux/releases) | Use a local package or source build with client and server 3.2 or later and a verifiable socket and process identity. |
 
@@ -63,6 +64,7 @@ action unavailable.
 | OpenCode V2 | 2.0.6 | [2.6.6](https://github.com/anomalyco/opencode/releases/tag/v2.6.6) |
 | Pi coding-agent | 1.5.1 | [1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) |
 | Antigravity CLI | 1.5.22 | [1.6.4](https://antigravity.google/docs/changelog/?tab=cli&version=1.6.4) |
+| Oh My Pi | 19.8.14 | [19.8.14](https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/19.8.14) |
 
 OpenCode checks both the TUI version and the running server’s version. If a
 server check times out, later activity in the same session can retry. Replacing
@@ -78,7 +80,7 @@ a new reply opportunity.
 
 The CLI [version policy](../internal/cli/compatibility.go) includes the
 [shared adapter floors](../adapters/minimums.json) and the standalone
-Antigravity CLI floor. When a new integrated feature needs a later stable release,
+Antigravity CLI and Oh My Pi floors. When a new integrated feature needs a later stable release,
 update the Agent's single minimum, its boundary evidence and the test samples.
 These fixed references identify tested releases, not the latest releases or
 an upper bound.
@@ -129,7 +131,7 @@ official platform tarballs for each tested architecture. Gatekeeper assesses
 the selected file on the host at test time.
 
 Only whole official output forms `codex-cli X.Y.Z`, `X.Y.Z (Claude Code)`,
-`opencode vX.Y.Z`, and plain `X.Y.Z` for Pi and Antigravity CLI are
+`opencode vX.Y.Z`, `omp/X.Y.Z`, and plain `X.Y.Z` for Pi and Antigravity CLI are
 recognized. Outer whitespace and SemVer build metadata (`+build.7`) are accepted. Codex and Claude also allow an optional `v` before the number. Numeric components have no leading zeros. Build metadata does
 not affect comparison. A prerelease of the minimum sorts below that release;
 a prerelease of a higher core version passes the version floor. Invalid forms
@@ -367,6 +369,23 @@ configuration or trust state. Check it alongside `outbox status --json` and
 the effective root `notify` when troubleshooting. With shared mode, an
 unattributable event is never queued for later delivery to another terminal.
 Other agents continue to use their existing verified terminal and source rules.
+
+## Oh My Pi
+
+Use the `omp` executable and configure a model on the host. Version 19.8.14
+is the baseline for the [extension](../adapters/omp/mobterm-omp.ts) and
+[workspace provider](agent-workspace-providers.md). Install the terminal
+integration with `mobterm-cli hooks install --agent omp --json` and restart
+OMP. The default file is `~/.omp/agent/extensions/mobterm-omp.ts`.
+Use the same profile and directory settings for setup and the daemon.
+The default profile honors `PI_CODING_AGENT_DIR`, which Pi can also inherit.
+A named `OMP_PROFILE` selects its own agent directory.
+
+The extension checks for a final, successful main TUI response with no
+continuation or pending work. It sends identifiers for deduplication and
+terminal verification. Message text and tool data stay out of the event.
+External terminal reminders grant no reply, approval or close authority.
+The managed ACP process and its permission requests run independently.
 
 ## Antigravity CLI completion notifications
 

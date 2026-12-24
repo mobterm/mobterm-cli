@@ -212,6 +212,22 @@ func runtimeEnvironment(s Store) []string {
 			environment = append(environment, name+"="+path)
 		}
 	}
+	// OMP config names are relative to HOME. Named profiles ignore the
+	// shared PI_CODING_AGENT_DIR override. Keep the resolved precedence.
+	if root := os.Getenv("PI_CONFIG_DIR"); validOMPConfig(root) {
+		environment = append(environment, "PI_CONFIG_DIR="+root)
+	}
+	if _, err := ompAgentDirectory(); err != nil {
+		// Pass a rejected profile instead of selecting another account
+		// when the configured location cannot be safely forwarded.
+		environment = append(environment, "OMP_PROFILE=.")
+	} else if profile, _ := ompProfile(); profile != "" {
+		environment = append(environment, "OMP_PROFILE="+profile)
+	} else if legacy, _ := normalizeOMPProfile(os.Getenv("PI_PROFILE")); legacy != "" {
+		// Retain the legacy name so OMP can recognize and ignore a
+		// PI_CODING_AGENT_DIR inherited from this now-inactive profile.
+		environment = append(environment, "OMP_PROFILE=default", "PI_PROFILE="+legacy)
+	}
 	// Named databases are relative to OpenCode's data root. Never let
 	// an unsupported selection silently select the user's default database.
 	if db := os.Getenv("OPENCODE_DB"); db != "" {

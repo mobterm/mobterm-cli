@@ -163,7 +163,7 @@ func changeManagedHooks(ctx context.Context, s Store, agent, action string, fini
 func changeHooks(ctx context.Context, s Store, agent, action, path, executable string, checkVersion bool) error {
 	spec, ok := agentCompatibilities[agent]
 	if !ok {
-		return errors.New("agent must be codex, claude, opencode, pi or antigravity")
+		return errors.New("agent must be codex, claude, opencode, pi, antigravity or omp")
 	}
 	if agent == "codex" && action == "uninstall" {
 		// An explicit hooks uninstall removes the verified historical wrapper.

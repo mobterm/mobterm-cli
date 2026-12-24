@@ -77,7 +77,7 @@ mobterm-cli hooks install --agent codex --json
 mobterm-cli status --json
 ```
 
-The other Agent names are `claude`, `opencode`, `pi` and `antigravity`.
+The other Agent names are `claude`, `opencode`, `pi`, `antigravity` and `omp`.
 Herdr uses the same Agent hooks as
 tmux. For Claude ordinary replies, also load the managed Mod in the interactive
 host as described in [native interactions](native-interactions.md). Check the
@@ -87,7 +87,8 @@ Use the same configuration roots in the SSH session and the running Agent.
 Codex and Claude respect `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. OpenCode uses
 `cli.json` in `OPENCODE_CONFIG_DIR` or the `opencode` directory under
 `XDG_CONFIG_HOME` (default `~/.config`). Pi loads extensions under
-`PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Antigravity CLI uses
+`PI_CODING_AGENT_DIR` (default `~/.pi/agent`). [Oh My Pi](compatibility.md#oh-my-pi) defaults to
+`~/.omp/agent/extensions/mobterm-omp.ts`. Antigravity CLI uses
 `~/.gemini/config/hooks.json` for [completion notifications](compatibility.md#antigravity-cli-completion-notifications).
 MobTerm keeps its own private
 state under `~/.config/mobterm` unless you set `MOBTERM_CONFIG_DIR` to a

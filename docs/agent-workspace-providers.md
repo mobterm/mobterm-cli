@@ -9,9 +9,10 @@ The [workspace API](agent-workspace-v1.md) uses one provider layer for the authe
 | Codex shared App Server | Existing user-owned Unix rendezvous, verified peer image and birth, resolved home, `thread/loaded/list` and `thread/read`. `thread/turns/list` returns chronological items after pagination. | Idle threads accept `turn/start` on the same ID. A working thread with native direct input can accept a text queue entry. Waiting threads expose eligible native requests. Interrupt targets a verified turn ID. |
 | Codex embedded terminal | A local rollout held by a Codex process remains under that process's control. | Only a verified foreground terminal with the same queue database and a completed last turn can receive a text queue entry. The helper checks the original executable and never resumes the open thread. |
 | Claude Code, Pi and OpenCode terminals | Native session records and the current registered adapter owner identify a live session. | The adapter can receive text on its authenticated current opportunity. Routing and approval are independent of notification delivery. Missing or ambiguous ownership does not authorize terminal input. |
+| Oh My Pi terminal | Top-level OMP JSONL sessions in a single project, following the active message branch. | Read history, fork or hand off to a new managed session. A second OMP writer can automatically fork to a different native ID. |
 | Antigravity CLI terminal | Local summaries and transcripts with one verified project. | Read history, or explicitly fork or hand off the visible conversation to a new managed session. A transcript cannot establish exclusive ownership of the original terminal. |
 | Persisted history | Codex rollouts, Claude project logs, the selected Pi message branch, and local OpenCode SQLite session tables. | Explicit resume opens the selected native session. The daemon checks project identity, file identity and revision before accepting a restored conversation. |
-| Created or resumed in the app | The host stores typed updates and final replies under a stable session ID. | Codex uses App Server RPC. Claude uses bidirectional stream JSON. OpenCode and Antigravity CLI each run a private Agent Client Protocol (ACP) service. Pi uses a private RPC process whose built-in tools each require approval. |
+| Created or resumed in the app | The host stores typed updates and final replies under a stable session ID. | Codex uses App Server RPC. Claude uses bidirectional stream JSON. OpenCode, Oh My Pi and Antigravity CLI each run a private Agent Client Protocol (ACP) service. Pi uses a private RPC process whose built-in tools each require approval. |
 
 Discovery does not launch an agent or resume dormant conversations. A Codex thread that is already loaded and waiting has to be subscribed to before its native requests can be replayed. Opening its details can establish this subscription. It sends no decision.
 
@@ -33,7 +34,7 @@ support for this feature. Coverage depends on what each service exposes.
 | Codex | [App Server](https://developers.openai.com/codex/app-server/) on the existing account socket | Check loaded threads, follow status changes and verify the latest turn on a user TUI root. Observation never calls `thread/resume`. An embedded TUI has no shared broadcast. |
 | Claude Code | [Agent view](https://code.claude.com/docs/en/agent-view#list-sessions-as-json) via `claude agents --json --all` | Check active sessions about every five seconds and idle interactive sessions about every 15 seconds. With no live sessions the interval increases to two minutes, shortened by changes to the registration directory. A transition to idle requires a fresh, final assistant record in the matching local transcript. Short turns between samples can be missed. |
 | OpenCode V2 | [Shared service event stream](opencode-service.md) | Verify the loopback peer, local registration, root session, database and execution. Private servers need the TUI plugin. |
-| Pi and Antigravity CLI | No account-wide event source | Independently started sessions use the Pi extension or Antigravity Stop hook. |
+| Pi, Oh My Pi and Antigravity CLI | No account-wide event source | Independently started sessions use their respective extensions or the Antigravity Stop hook. |
 
 The daemon gives the installed integrations time to supply richer events.
 It correlates events per Pair and session using a native turn, Claude prompt
@@ -53,6 +54,7 @@ and terminal escape sequences never trigger a reminder.
 - Claude control requests support one-time decisions, single and multiple choice questions, and complete plans. A plan with missing text or additional grants cannot be approved through the workspace.
 - OpenCode [ACP](https://opencode.ai/docs/cli/acp/) starts through `opencode acp` and uses stdio. Each idle child belongs to a single Runtime, Pair, project and session. Up to eight are retained for 90 seconds. The next turn reuses that child or attaches to the saved session via `session/resume` or `session/load`. Closing or archiving an idle session releases its child. A failed initialization can fall back to `run --standalone --format json` before submission. No fallback replays a submitted prompt.
 - OpenCode's own project policies determine which operations need permission. The app can choose a native one-time decision for a tool with visible input. A rejection can affect other waiting permissions in that private session. The provider never selects `allow_always`. It supports typed `elicitation/create` forms with validated single or multiple choice and custom fields. Interrupt sends `session/cancel`.
+- [Oh My Pi](compatibility.md#oh-my-pi) uses `omp acp --approval-mode always-ask --no-extensions` under the same private lease limits. The host uses the original ACP session ID on resume and sends leading slash commands as ordinary text. OMP applies its native tool policies. For an OMP tool approval form the workspace offers only a one-time approval with visible details or a denial. It never selects a remembered grant. Interrupt uses `session/cancel`.
 - Antigravity CLI (`antigravity`) requires an existing sign-in on the host. For a trusted project, start [`agy acp`](https://antigravity.google/docs/ide/extensions/acp/) over stdio under the same lease and identity checks as OpenCode. The host sends the exact session ID on resume, negotiates attachments and applies an explicit model selection. An authentication failure returns `agent_unavailable`. A missing session returns `session_changed`. Neither starts a replacement conversation.
 - Antigravity honors the account's permission settings. The workspace can display typed forms and single-choice questions. For permissions it only offers native single-use options, with approval requiring visible tool input. A tool reference without its input can only be denied. Interrupt sends `session/cancel`. Queued prompts wait for the preceding turn to finish because sending a concurrent prompt would steer the running turn.
 - Pi [RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md) checks `get_state`, the requested session file and the native ID before submitting the prompt. Stream completion needs a prompt acknowledgment and `agent_settled`. Retryable errors and intermediate `agent_end` events leave the turn open. Interrupt sends `abort` and cancels pending dialogs.
@@ -70,10 +72,11 @@ A finalized upload belongs to the sending Pair. The host verifies the upload dig
 | Codex | Local images and recognized native audio, plus UTF-8 documents |
 | Claude Code | Base64 image or PDF blocks, plus UTF-8 documents |
 | Pi | Inline RPC images and quoted UTF-8 documents |
+| Oh My Pi | Negotiated ACP images and embedded UTF-8 text up to 256 KiB per file. Other blobs would arrive as placeholders and are rejected. |
 | Antigravity CLI | Negotiated ACP image, audio and embedded text or blob resources. |
 | OpenCode | ACP image or embedded text/blob resources. The standalone fallback uses `--file`. |
 
-Each file is limited to 16 MiB. A quoted UTF-8 document is limited to 256 KiB with a 512 KiB combined limit per turn. Only its sanitized display name and quoted content enter the prompt. Claude and Pi input frames must fit in 32 MiB. OpenCode and Antigravity ACP prompt blocks must fit in 30 MiB after encoding. Unsupported or excessive files reject the turn before dispatch. A text-only route cannot send a model override or an attachment.
+Each file is limited to 16 MiB. A quoted UTF-8 document is limited to 256 KiB with a 512 KiB combined limit per turn. Only its sanitized display name and quoted content enter the prompt. Claude and Pi input frames must fit in 32 MiB. OpenCode, Oh My Pi and Antigravity ACP prompt blocks must fit in 30 MiB after encoding. Unsupported or excessive files reject the turn before dispatch. A text-only route cannot send a model override or an attachment.
 
 ## Read limits and validation
 
@@ -82,6 +85,15 @@ History reads are bounded. The discovery walker inspects up to 8,192 directory e
 File readers use up to the last 32 MiB. When matching these records to a managed history, the host first uses shared message IDs. For streams with separate IDs, it aligns complete turns by matching the prompt and final reply in order. The host reads the original files and checks OpenCode session ownership in the same read-only query as the messages.
 
 Codex App Server history reads up to 256 turns and resolves up to eight deferred images per request within a 64 MiB RPC budget. The OpenCode reader uses the [local database path](https://opencode.ai/docs/cli/#paths), [V2 tables](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/sql.ts) and [message schema](https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/session-message.ts). It also understands legacy `session`, `message` and `part` tables. Its fixed read-only queries require the system SQLite shell or isolated system Python with SQLite. No server is started by those reads.
+
+Oh My Pi defaults to `~/.omp/agent/sessions/<project>/<timestamp>_<uuid>.jsonl`.
+The provider follows the configured profile and migrated XDG data root.
+When Pi and OMP share a directory, the OMP v3 title slot distinguishes
+their journals. Discovery excludes nested subagent logs, task forks,
+other client origins and multi-root projects. History follows `parentId`
+and honors an explicit `activeLeafId` on late usage entries. Reading a file
+never starts ACP or opens a writer. Managed sessions retain their own ACP
+binding and saved messages when OMP rewrites the underlying journal.
 
 For Antigravity, the host reads up to 256 recent top-level rows in
 `~/.gemini/antigravity-cli/conversation_summaries.db`. Each must have a

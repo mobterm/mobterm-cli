@@ -13,7 +13,7 @@ class SelectAgentSamplesTest(unittest.TestCase):
 
     def test_fixed_platform_samples(self):
         minimum = select_samples(self.samples, "minimum", "Linux")
-        self.assertEqual(set(minimum), {"codex", "claude", "opencode", "pi", "antigravity"})
+        self.assertEqual(set(minimum), {"codex", "claude", "opencode", "pi", "antigravity", "omp"})
         for group in ("minimum", "current"):
             self.assertEqual(select_samples(self.samples, group, "Darwin"), self.samples[group])
 

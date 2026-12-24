@@ -47,7 +47,7 @@ func noteWorkspaceObserver(s Store, p Pair) {
 // most recent providers and their directories while the App has a lease.
 func (b *workspaceController) observeNativeFiles(rows []workspaceSession) {
 	set := map[string]bool{}
-	for _, agent := range []string{"pi", "codex", "claude"} {
+	for _, agent := range []string{"pi", "omp", "codex", "claude"} {
 		root := workspaceProviderRoot(agent)
 		if root == "" {
 			continue

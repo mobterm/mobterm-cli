@@ -132,7 +132,7 @@ func inspectHook(s Store, agent string) agentHealth {
 			h.ReplyAdapter = "installed_load_unverified"
 		}
 	}
-	if agent == "pi" || agent == "opencode" {
+	if agent == "pi" || agent == "omp" || agent == "opencode" {
 		return inspectNativeHook(s, agent, h)
 	}
 

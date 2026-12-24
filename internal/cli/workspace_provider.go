@@ -39,7 +39,7 @@ func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession
 		agent string
 		rows  []workspaceSession
 	}
-	agents := []string{"codex", "pi", "claude", "opencode", "antigravity"}
+	agents := []string{"codex", "pi", "claude", "opencode", "antigravity", "omp"}
 	ch := make(chan scan, len(agents))
 	for _, agent := range agents {
 		go func() {
@@ -144,6 +144,11 @@ func actWorkspaceSession(ctx context.Context, s Store, session workspaceSession,
 	if q.Action != "create" {
 		if !workspaceBindingMatches(session, project) {
 			return out, errProviderTarget
+		}
+		if session.Source == "external" && session.Agent == "omp" {
+			// A second writer can silently fork the OMP journal. Only a
+			// managed ACP session may receive input under the same ID.
+			return out, errProviderAction
 		}
 		if session.Source == "external" && session.Agent != "codex" {
 			if q.Action == "reply" {

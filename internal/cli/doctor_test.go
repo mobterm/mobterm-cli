@@ -22,7 +22,7 @@ func TestDoctorOfflineNoInitializationAndProtocol(t *testing.T) {
 		t.Fatal(code, out.String(), diag.String())
 	}
 	var r doctor.Report
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil || len(r.Checks) != 11 || !r.Complete || !bodyHashPattern.MatchString(r.Target) || len(r.Actions) != 0 {
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || len(r.Checks) != 13 || !r.Complete || !bodyHashPattern.MatchString(r.Target) || len(r.Actions) != 0 {
 		t.Fatal(err, r)
 	}
 	if _, err := os.Lstat(s.Dir); !os.IsNotExist(err) {

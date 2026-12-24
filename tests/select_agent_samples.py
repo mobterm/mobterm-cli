@@ -24,7 +24,7 @@ def select_samples(samples, group, system):
     if system == "Darwin":
         require_macos_codex_version(selected["codex"])
     for agent, version in selected.items():
-        if (agent not in ("codex", "claude", "opencode", "pi", "antigravity")
+        if (agent not in ("codex", "claude", "opencode", "pi", "antigravity", "omp")
                 or not isinstance(version, str) or not STABLE_VERSION.fullmatch(version)):
             raise ValueError(f"expected fixed stable Agent versions in {group}")
     return selected

@@ -49,6 +49,14 @@ func conversationArgs(agent, resume string) []string {
 			args = append(args, "--session", resume)
 		}
 		return args
+	case "omp":
+		// The legacy text-only endpoint has no dialogs. Select a fresh ID to
+		// override autoResume, and never create a replacement on continuation.
+		args := []string{"--print", "--mode", "json", "--no-extensions", "--no-tools"}
+		if resume != "" {
+			args = append(args, "--resume", resume)
+		}
+		return args
 	case "pi":
 		// The interactive extension's execution gate does not authorize
 		// unattended tool execution. Never silently enable it in print mode.
@@ -77,19 +85,38 @@ func conversationLauncher(ctx context.Context, agent string) (agentLaunch, bool)
 	return l, err == nil && agentCompatibilities[agent].evaluate(string(version)) == ""
 }
 
-func (l agentLaunch) conversationCommand(ctx context.Context, s Store, r conversationTurn) *exec.Cmd {
+func (l agentLaunch) conversationCommand(ctx context.Context, s Store, r *conversationTurn) *exec.Cmd {
 	args := append(l.args, conversationArgs(r.Agent, r.Native)...)
+	if r.Agent == "omp" && r.Native == "" {
+		r.Native = newRuntimeUUID()
+		args = append(args, "--session-id", r.Native)
+	}
 	cmd := exec.CommandContext(ctx, l.executable, args...)
 	cmd.Dir = r.Directory
 	cmd.Env = append(runtimeEnvironment(s), "PATH="+l.path, "PWD="+r.Directory, "NO_COLOR=1")
+	if r.Agent == "omp" || r.Agent == "antigravity" {
+		cmd.Env = append(cmd.Env, "MOBTERM_MANAGED_AGENT="+r.Agent)
+	}
 	if r.Agent == "antigravity" {
-		cmd.Env = append(cmd.Env, "MOBTERM_MANAGED_AGENT=antigravity", "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+		cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	}
 	cmd.WaitDelay = time.Second
 	return cmd
 }
 
+// OMP also dispatches slash commands in headless modes, including commands
+// that change sessions or settings. Deliver those inputs as ordinary prose.
+func ompPrompt(text string) string {
+	if strings.HasPrefix(strings.TrimSpace(text), "/") {
+		return "User message:\n" + text
+	}
+	return text
+}
+
 func conversationInput(agent, prompt string) []byte {
+	if agent == "omp" {
+		return []byte(ompPrompt(prompt))
+	}
 	if agent == "antigravity" {
 		// One JSON line, even for prompts containing newlines or quotes.
 		raw, _ := json.Marshal(map[string]any{
@@ -210,7 +237,7 @@ func conversationAnswer(agent, expected string, data []byte) (conversationOutput
 			if event.Type == "step_finish" {
 				finished = true
 			}
-		case "pi":
+		case "pi", "omp":
 			if event.Type == "session" && !bind(event.ID) {
 				return result, false
 			}

@@ -72,7 +72,7 @@ func TestCompatibilitySamplesMatchPolicy(t *testing.T) {
 func TestStableAgentVersions(t *testing.T) {
 	for agent, p := range agentCompatibilities {
 		t.Run(agent, func(t *testing.T) {
-			below := map[string]string{"codex": "0.99.0", "claude": "2.0.35", "opencode": "1.99.0", "pi": "1.0.99", "antigravity": "1.5.21"}[agent]
+			below := map[string]string{"codex": "0.99.0", "claude": "2.0.35", "opencode": "1.99.0", "pi": "1.0.99", "antigravity": "1.5.21", "omp": "19.8.13"}[agent]
 			for _, token := range []string{p.minimum.String(), p.reference, "99.10.10", p.minimum.String() + "+build.7"} {
 				if got := p.evaluate(" \t" + agentOutput(agent, token) + "\r\n"); got != "" {
 					t.Fatalf("stable %q refused: %s", token, got)

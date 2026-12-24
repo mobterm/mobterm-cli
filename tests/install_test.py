@@ -1553,7 +1553,7 @@ if kind.endswith(".tar.gz"):
         # Exercise the actual installer with every supported Agent and no
         # access to a user installation, model, pairing or remote service.
         for name, version in (("codex", "codex-cli 0.179.0"), ("claude", "2.1.353 (Claude Code)"),
-                              ("opencode", "opencode v2.6.6"), ("pi", "1.10.0"), ("agy", "1.6.4")):
+                              ("opencode", "opencode v2.6.6"), ("pi", "1.10.0"), ("agy", "1.6.4"), ("omp", "omp/19.8.14")):
             self.write_tool(name, f'import sys\nassert sys.argv[1:] == ["--version"]\nprint({version!r})\n')
         (self.home / ".codex/config.toml").write_text("notify=['other-notifier']\n")
         (self.home / ".claude/settings.json").write_text('{"language":"zh"}')
@@ -1572,7 +1572,7 @@ if kind.endswith(".tar.gz"):
         integrations = installed["integrations"]
         self.assertEqual(integrations["overall"], "complete", integrations)
         self.assertEqual({a["agent"] for a in integrations["agents"] if a["status"] == "updated"},
-                         {"codex", "claude", "opencode", "pi", "antigravity"})
+                         {"codex", "claude", "opencode", "pi", "antigravity", "omp"})
         self.assertEqual(json.loads((self.home / ".claude/settings.json").read_bytes())["language"], "zh")
         self.assertEqual(json.loads((Path(self.env["MOBTERM_CONFIG_DIR"]) / "hooks-codex.json").read_bytes())["chain"],
                          ["other-notifier"])
