@@ -202,12 +202,13 @@ func TestNativeCapabilityMinimums(t *testing.T) {
 	for agent, minimum := range minimums {
 		next := minimum
 		next[2]++
-		for _, v := range []string{minimum.String(), minimum.String() + "+build.04", next.String(), next.String() + "-rc.3+build", "15.2.0-preview"} {
+		higher := next.String()
+		for _, v := range []string{minimum.String(), minimum.String() + "+build.04", higher, higher + "-rc.3+build", higher + "-preview"} {
 			if !runtimeVersionSupported(agent, v) {
 				t.Fatalf("%s refused %s", agent, v)
 			}
 		}
-		for _, v := range []string{"", "0.0.1", minimum.String() + "-rc.1", "15.2.0-alpha.01", "15.2.0-preview..7", "v15.2.0", "15.2.0+", "15.2.0\n"} {
+		for _, v := range []string{"", "0.0.1", minimum.String() + "-rc.1", higher + "-alpha.01", higher + "-preview..7", "v" + higher, higher + "+", higher + "\n"} {
 			if runtimeVersionSupported(agent, v) {
 				t.Fatalf("%s accepted %q", agent, v)
 			}
