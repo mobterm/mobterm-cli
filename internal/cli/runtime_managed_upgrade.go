@@ -50,7 +50,11 @@ func exclusiveUpgradeScope(ctx context.Context, s Store, key, bin string) bool {
 // A remote Pair can change only the executable used by its own registered
 // configuration and API origin. Never adopt an unmanaged installation here.
 func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeRecord, bin string, image installProvenance) error {
-	scope := runtimeUpdateScope{store: s, key: key, record: r, version: version}
+	return eligibleUpgradeSource(ctx, s, key, r, bin, image, version)
+}
+
+func eligibleUpgradeSource(ctx context.Context, s Store, key string, r runtimeRecord, bin string, image installProvenance, sourceVersion string) error {
+	scope := runtimeUpdateScope{store: s, key: key, record: r, version: sourceVersion}
 	if r.PolicySource == "administrator" || scope.systemUnit() {
 		if platformOS != "linux" || os.Geteuid() == 0 || !scope.systemIntent(r) || r.Executable != bin ||
 			!verifiedRuntimeManager(bin, image.Hash) {
@@ -58,7 +62,7 @@ func eligibleRuntimeUpgrade(ctx context.Context, s Store, key string, r runtimeR
 		}
 	}
 	if r.ManualStop || r.PendingRotation != nil || r.Retirement != nil || r.RetiredService != "" || r.SystemInstallPending ||
-		!releaseVersion.MatchString(version) || !strings.HasPrefix(image.Generation, ".mobterm-cli-install.") ||
+		!releaseVersion.MatchString(sourceVersion) || !strings.HasPrefix(image.Generation, ".mobterm-cli-install.") ||
 		!sameInstalledPath(bin, r.Executable) || !officialInstallPath(bin) || checkRuntimeInstallerGuard(bin) != nil {
 		return errors.New("runtime_upgrade_unavailable")
 	}
@@ -84,14 +88,15 @@ func validUpgradeSelection(agents *[]string) bool {
 }
 
 type managedUpgrade struct {
-	key   string
-	api   API
-	frame lifecycleFrame
-	gate  runtimeBusinessGate
-	host  *lifecycleHost
+	candidate string
+	key       string
+	api       API
+	frame     lifecycleFrame
+	gate      runtimeBusinessGate
+	host      *lifecycleHost
 }
 
-func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r runtimeRecord, p Pair, image installProvenance, work lifecycleWork) lifecycleResult {
+func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r runtimeRecord, p Pair, image installProvenance, work lifecycleWork, locks imageCommandLocks) lifecycleResult {
 	f := work.Frame
 	res := lifecycleResult{V: 1, ID: f.ID, State: "failed", Error: "runtime_upgrade_unavailable"}
 	if !validUpgradeSelection(f.SelectedAgents) || f.CurrentVersion != version || f.InstallGeneration != image.Generation || !r.Grants[p.PairID].Confirmed {
@@ -119,8 +124,17 @@ func runManagedUpgrade(ctx context.Context, s Store, api API, key, bin string, r
 		res.Error = "runtime_upgrade_download_failed"
 		return res
 	}
-	claim := managedUpgrade{key: key, api: api, frame: f, gate: runtimeBusinessGate{Key: key, Pair: p, Envelope: work.Envelope, Capability: runtimeUpgradeCapability}}
-	if err = replaceRuntimeBinaryWithClaim(run, s, bin, binary, 0, f.TargetVersion, nil, image, &claim, false); err != nil {
+	c := newManagementClaim[lifecycleWork](s, api, p, lifecycleJournalKind, f.ID, f.Expires, f)
+	deadline, _ := run.Deadline()
+	h := upgradeHandoff{V: 1, Key: key, ID: c.id, Request: upgradeRequestDigest(work), Nonce: randomID(),
+		Prior: image.Hash, Target: nativeDigest(binary), Deadline: deadline.UnixMilli()}
+	return handoffManagedUpgrade(ctx, s, bin, binary, h, f.ID, locks)
+}
+
+func (claim *managedUpgrade) apply(ctx, run context.Context, s Store, bin string, binary []byte, image installProvenance) lifecycleResult {
+	f := claim.frame
+	res := lifecycleResult{V: 1, ID: f.ID, State: "failed"}
+	if err := replaceRuntimeBinaryWithClaim(run, s, bin, binary, 0, f.TargetVersion, nil, image, claim, false); err != nil {
 		res.Error = safeCode(err.Error())
 		return res
 	}
@@ -232,7 +246,7 @@ func (u *managedUpgrade) swap(ctx context.Context, s Store, bin string, prior in
 		return err
 	}
 	defer unlock()
-	if err := eligibleRuntimeUpgrade(ctx, s, u.key, scope.record, bin, prior); err != nil {
+	if err := eligibleUpgradeSource(ctx, s, u.key, scope.record, bin, prior, u.frame.CurrentVersion); err != nil {
 		return err
 	}
 	old, mode, err := secureReadWithMode(bin, 64<<20)
@@ -265,7 +279,7 @@ func (u *managedUpgrade) swap(ctx context.Context, s Store, bin string, prior in
 	}
 	hash := nativeDigest(binary)
 	// The post-drain check covers revocation while waiting for the old process.
-	if err = eligibleRuntimeUpgrade(ctx, s, u.key, current, bin, prior); err == nil {
+	if err = eligibleUpgradeSource(ctx, s, u.key, current, bin, prior, u.frame.CurrentVersion); err == nil {
 		err = u.install(ctx, s, bin, current, prior, binary, hash, mode)
 	}
 	run := []runtimeUpdateScope{{store: s, key: u.key, record: current, version: u.frame.CurrentVersion, relayConnected: true}}

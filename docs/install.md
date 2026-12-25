@@ -184,9 +184,11 @@ and one managing API origin. An absent configuration directory or an
 unused identity created by a status query does not count as a second owner.
 Supported installations include user-managed runtimes and
 [Linux system services](#system-service-upgrades). Choose a newer stable
-release and confirm it once. The host keeps the original pairing and
-checks the replacement process and relay connection. If the check fails,
-it attempts to restore the previous binary and service. A lost connection
+release and confirm it once. The current CLI downloads and verifies the
+release. The downloaded CLI then checks compatibility, replaces the
+executable and verifies the new service and relay connection. The host
+keeps the original pairing. If the new service fails verification, the host
+attempts to restore the previous binary and service. A lost connection
 requires checking the original operation before taking further action.
 
 Run this command as the account that installed the CLI to upgrade to the

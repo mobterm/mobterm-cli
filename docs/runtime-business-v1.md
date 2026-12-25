@@ -731,11 +731,16 @@ grant is confirmed. Request and receipt domains are
    repeat the upgrade. Local claims remain queryable for 24 hours.
 
 A same-account worker can finish an accepted transfer after the admission
-deadline. It verifies the repository identity, stable tag and release ID,
-checks the archive and platform, and probes the staged CLI for service and
-grant compatibility. The worker rechecks local and cloud authorization
-before draining the old process and immediately before replacement. The
-installed path, installation generation, Pair keys and grants remain in
+deadline. It verifies the repository identity, stable tag, release ID,
+archive and platform, then runs the downloaded CLI in a private staging
+directory. The new CLI inherits the installation locks and consumes a
+one-time handoff bound to the original claim, old image, verified release
+bytes and transfer deadline. It checks service and grant compatibility
+and rechecks local and cloud authorization before draining the old process
+and immediately before replacement. It saves the outcome in the original
+operation journal before the worker delivers the receipt. A failed handoff
+never triggers a second download or an alternative installation attempt.
+The installed path, installation generation, Pair keys and grants remain in
 place. The host verifies a new epoch, higher stop generation, running
 version and relay connection. If verification fails it attempts to restore
 the original image and service. A changed owner, explicit stop or other

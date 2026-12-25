@@ -84,6 +84,7 @@ type lifecycleResult struct {
 	Error            string         `json:"error,omitempty"`
 }
 type lifecycleWork struct {
+	Handoff  string                  `json:"handoff,omitempty"`
 	Frame    lifecycleFrame          `json:"frame"`
 	Envelope runtimeBusinessEnvelope `json:"envelope"`
 	Image    string                  `json:"image"`
@@ -245,7 +246,7 @@ func handleManagedLifecycle(ctx context.Context, s Store, api API, p Pair, op st
 			unlock()
 			return nil, errors.New("runtime_upgrade_unavailable")
 		}
-		work := lifecycleWork{f, e, image.FileID, lifecycleResult{V: 1, ID: f.ID, State: "accepted"}}
+		work := lifecycleWork{Frame: f, Envelope: e, Image: image.FileID, Result: lifecycleResult{V: 1, ID: f.ID, State: "accepted"}}
 		entry, _, err = c.record(&work, true)
 	}
 	unlock()
@@ -351,14 +352,19 @@ func retireDarwinMaintenance(id string) {
 	}
 }
 
-func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key, id, action string) error {
-	args := []string{r.Executable, "daemon", "maintenance-worker", s.Dir, key, id}
-	label := "com.mobterm.maintenance." + id[:32]
-	var cmd *exec.Cmd
+func maintenanceEnvironment(s Store) []string {
 	env := runtimeEnvironment(s)
 	if platformOS == "linux" {
 		env = append(env, "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Geteuid()))
 	}
+	return env
+}
+
+func launchMaintenanceWorker(ctx context.Context, s Store, r runtimeRecord, key, id, action string) error {
+	args := []string{r.Executable, "daemon", "maintenance-worker", s.Dir, key, id}
+	label := "com.mobterm.maintenance." + id[:32]
+	var cmd *exec.Cmd
+	env := maintenanceEnvironment(s)
 	// A boot service may have no user manager or login session. Its maintenance
 	// worker stays unprivileged, with its own session. The worker verifies
 	// the manager's effective KillMode again before stopping the service.
@@ -424,7 +430,7 @@ func claimMaintenanceWorker(ctx context.Context, s Store, key, id string) (lifec
 	return work, j.save(s, key, lifecycleJournalKind)
 }
 
-func finishMaintenanceWorker(ctx context.Context, s Store, key, id string, work lifecycleWork, result lifecycleResult) error {
+func finishMaintenanceWorker(ctx context.Context, s Store, key, id string, work lifecycleWork, result *lifecycleResult) error {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return err
@@ -435,10 +441,28 @@ func finishMaintenanceWorker(ctx context.Context, s Store, key, id string, work 
 		return err
 	}
 	entry := j.Entries[id]
-	if entry.Receipt == nil || entry.Receipt.Result.State != "executing" || entry.Receipt.Frame.ID != work.Frame.ID {
+	if entry.Receipt == nil || entry.Receipt.Frame.ID != work.Frame.ID || entry.Receipt.Envelope != work.Envelope {
 		return errors.New("runtime_maintenance_owner_changed")
 	}
-	entry.Receipt.Result = result
+	// The candidate persists its own outcome before exiting. The parent
+	// relays that same receipt, even if it lost the child's exit status.
+	if work.Frame.Action == "upgrade" && result.State == "executing" {
+		switch entry.Receipt.Result.State {
+		case "completed", "failed", "partial":
+			*result = entry.Receipt.Result
+			return nil
+		case "executing":
+			result.State, result.Error = "failed", "runtime_upgrade_unavailable"
+			if entry.Receipt.Handoff == "consumed" {
+				result.State, result.Error = "partial", "runtime_upgrade_rollback_unconfirmed"
+			}
+		}
+	}
+	if entry.Receipt.Result.State != "executing" {
+		return errors.New("runtime_maintenance_owner_changed")
+	}
+	entry.Receipt.Handoff = ""
+	entry.Receipt.Result = *result
 	j.Entries[id] = entry
 	return j.save(s, key, lifecycleJournalKind)
 }
@@ -470,6 +494,7 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 	if upgrade != (e.Capability == runtimeUpgradeCapability) || !upgrade && e.Capability != runtimeLifecycleCapability {
 		return errors.New("runtime_maintenance_invalid")
 	}
+	var locks imageCommandLocks
 	if work.Frame.Action != "uninstall" {
 		args := []string{"daemon", "maintenance-worker"}
 		if upgrade {
@@ -478,11 +503,11 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 		if err := checkUninstallFence(s); err != nil {
 			return err
 		}
-		release, err := lockImageCommand(ctx, args, bin)
+		locks, err = lockImageCommand(ctx, args, bin)
 		if err != nil {
 			return err
 		}
-		defer release()
+		defer locks.release()
 		if locked, err := verifiedUpgradeImage(bin); err != nil || locked != image {
 			return errors.New("install_image_changed")
 		}
@@ -535,7 +560,7 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 	q := runtimeRequest{V: 1, APIURL: r.APIURL, InstallationID: r.Installation, RuntimeID: r.ID, Generation: work.Frame.Generation, OperationID: work.Frame.ID}
 	res := lifecycleResult{V: 1, ID: work.Frame.ID, State: "completed"}
 	if upgrade {
-		res = runManagedUpgrade(ctx, s, api, key, bin, r, p, image, work)
+		res = runManagedUpgrade(ctx, s, api, key, bin, r, p, image, work, locks)
 	} else if work.Frame.Action == "uninstall" {
 		confirm := uninstallConfirm{V: 1, Mode: "standard", Operation: work.Frame.ID, Digest: work.Frame.PlanDigest, Confirm: true, AllowPartial: true, RetireRoutes: true}
 		plan := executeUninstallWithClient(run, s, bin, confirm, api.Client)
@@ -558,7 +583,7 @@ func runMaintenanceWorker(ctx context.Context, s Store, key, id string, api API)
 	}
 	persist, done := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 	defer done()
-	if err = finishMaintenanceWorker(persist, s, key, id, work, res); err != nil {
+	if err = finishMaintenanceWorker(persist, s, key, id, work, &res); err != nil {
 		return err
 	}
 	if e.RequestID == "" || work.Frame.Action == "uninstall" {

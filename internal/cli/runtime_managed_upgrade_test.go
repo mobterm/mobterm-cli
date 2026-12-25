@@ -32,11 +32,11 @@ func TestRuntimeUpgradeRejectsUnverifiedScopeIndex(t *testing.T) {
 	if _, err := s.installation(); err != nil {
 		t.Fatal(err)
 	}
-	release, err := lockImageCommand(ctx, []string{"upgrade"}, bin)
+	locks, err := lockImageCommand(ctx, []string{"upgrade"}, bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release()
+	locks.release()
 	if owners, err := readScopeOwners(meta); err != nil || len(owners) != 0 {
 		t.Fatal("worker registered an unclaimed installation", err)
 	}
@@ -715,4 +715,157 @@ func testManagedUpgrade(t *testing.T, target []byte, system bool, scenario strin
 	if json.Unmarshal(exchange("status", f), &recovered) != nil || recovered.State != result.State || recovered.ID != f.ID || load().Epoch != now.Epoch {
 		t.Fatal("status replayed or lost the operation")
 	}
+}
+
+func TestRuntimeUpgradeHandoff(t *testing.T) {
+	previous := version
+	t.Cleanup(func() { version = previous })
+	version = "v1.0.0"
+	s := testStore(t)
+	if err := os.MkdirAll(filepath.Join(s.Dir, "runtime-v1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	key, id := digest("origin"), digest("worker")
+	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID(), CurrentVersion: version, TargetVersion: "v1.2.3", SelectedAgents: &[]string{}}
+	work := lifecycleWork{
+		Frame: f, Envelope: runtimeBusinessEnvelope{Operation: "send", Capability: runtimeUpgradeCapability},
+		Image: "test-image", Result: lifecycleResult{V: 1, ID: f.ID, State: "executing"},
+	}
+	j := managementJournal[lifecycleWork]{V: 1, Kind: lifecycleJournalKind, Entries: map[string]managementEntry[lifecycleWork]{
+		id: {Owner: digest("owner"), Digest: digest("request"), Created: time.Now().Unix(), Receipt: &work},
+	}}
+	if err := j.save(s, key, lifecycleJournalKind); err != nil {
+		t.Fatal(err)
+	}
+	h := upgradeHandoff{V: 1, Key: key, ID: id, Nonce: randomID(), Prior: digest("prior"), Target: digest("target"),
+		Request: upgradeRequestDigest(work), Deadline: time.Now().Add(time.Minute).UnixMilli()}
+	if _, err := h.transfer(t.Context(), s, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.transfer(t.Context(), s, false); err == nil {
+		t.Fatal("already issued")
+	}
+	if _, err := h.transfer(t.Context(), s, true); err == nil {
+		t.Fatal("old image accepted the handoff")
+	}
+	version = f.TargetVersion
+	for _, mutate := range []func(*upgradeHandoff){
+		func(h *upgradeHandoff) { h.Prior = digest("changed source") },
+		func(h *upgradeHandoff) { h.Target = digest("changed package") },
+		func(h *upgradeHandoff) { h.Nonce = randomID() },
+		func(h *upgradeHandoff) { h.Deadline++ },
+		func(h *upgradeHandoff) {
+			other := work
+			other.Frame.SelectedAgents = &[]string{"codex"}
+			h.Request = upgradeRequestDigest(other)
+		},
+	} {
+		other := h
+		mutate(&other)
+		if _, err := other.transfer(t.Context(), s, true); err == nil {
+			t.Fatal("accepted a changed handoff")
+		}
+	}
+	won := make(chan bool, 2)
+	for range 2 {
+		go func() {
+			_, err := h.transfer(t.Context(), s, true)
+			won <- err == nil
+		}()
+	}
+	if <-won == <-won {
+		t.Fatal("exactly one candidate must consume the handoff")
+	}
+	if _, err := h.transfer(t.Context(), s, true); err == nil {
+		t.Fatal("accepted a replay")
+	}
+}
+
+func TestRuntimeUpgradeHandoffResult(t *testing.T) {
+	s := testStore(t)
+	if err := os.MkdirAll(filepath.Join(s.Dir, "runtime-v1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	key, id := digest("origin"), digest("worker")
+	f := lifecycleFrame{V: 1, Action: "upgrade", ID: newRuntimeUUID()}
+	for _, tc := range []struct{ handoff, outcome, want, code string }{
+		{digest("offered"), "", "failed", "runtime_upgrade_unavailable"},
+		{"consumed", "", "partial", "runtime_upgrade_rollback_unconfirmed"},
+		{"consumed", "completed", "completed", ""},
+		{"consumed", "failed", "failed", "runtime_upgrade_rolled_back"},
+	} {
+		work := lifecycleWork{
+			Frame: f, Envelope: runtimeBusinessEnvelope{Operation: "send", Capability: runtimeUpgradeCapability},
+			Handoff: tc.handoff, Result: lifecycleResult{V: 1, ID: f.ID, State: "executing"},
+		}
+		j := managementJournal[lifecycleWork]{V: 1, Kind: lifecycleJournalKind, Entries: map[string]managementEntry[lifecycleWork]{
+			id: {Owner: digest("owner"), Digest: digest("request"), Created: time.Now().Unix(), Receipt: &work},
+		}}
+		if err := j.save(s, key, lifecycleJournalKind); err != nil {
+			t.Fatal(err)
+		}
+		if tc.outcome != "" {
+			child := lifecycleResult{V: 1, ID: f.ID, State: tc.outcome, Error: tc.code}
+			if err := finishMaintenanceWorker(t.Context(), s, key, id, work, &child); err != nil {
+				t.Fatal(err)
+			}
+		}
+		parent := work.Result
+		if err := finishMaintenanceWorker(t.Context(), s, key, id, work, &parent); err != nil {
+			t.Fatal(err)
+		}
+		if parent.State != tc.want || parent.Error != tc.code {
+			t.Fatalf("got %s %s, want %s %s", parent.State, parent.Error, tc.want, tc.code)
+		}
+		stored, err := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, time.Now().Unix())
+		if err != nil || stored.Entries[id].Receipt == nil || stored.Entries[id].Receipt.Handoff != "" || stored.Entries[id].Receipt.Result.State != tc.want {
+			t.Fatal("missing terminal result", err)
+		}
+	}
+}
+
+func TestRuntimeUpgradeHandoffLocksSurviveWorkerExit(t *testing.T) {
+	_, bin := testUninstallInstall(t)
+	locks, err := lockImageCommand(t.Context(), []string{"upgrade"}, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locks.release()
+	if len(locks) != 2 {
+		t.Fatal("missing installation locks")
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/cat")
+	cmd.ExtraFiles = locks
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	locks.release()
+	meta := installMetadataDir(bin)
+	for _, path := range []string{meta, filepath.Join(meta, ".upgrade-lock")} {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != syscall.EWOULDBLOCK {
+			t.Error("candidate lost an inherited lock", err)
+		}
+		file.Close()
+	}
+	input.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	again, err := lockImageCommand(ctx, []string{"upgrade"}, bin)
+	if err != nil {
+		t.Fatal("lock survived both processes", err)
+	}
+	again.release()
 }

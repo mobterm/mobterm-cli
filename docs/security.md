@@ -540,9 +540,12 @@ commands or increases in host permissions. Only an explicit
 [upgrade grant](runtime-business-v1.md#managed-upgrades) permits a verified
 update of an eligible installation. It accepts a newer stable release tag
 and its official numeric ID. The host chooses the repository, platform
-archive and installation path. The worker verifies the original account,
-installation and grants again before replacement. It retains the original
-binary for rollback until service verification ends. For a Linux system
+archive and installation path. The verified release takes over under
+the same installation locks. Its one-use input arrives over stdin and
+must match the original operation and both executable digests. The new
+CLI verifies the original account, installation and grants again before
+replacement. It retains the original binary for rollback until service
+verification ends. For a Linux system
 service the old executable keeps its file identity in a private staging
 directory. Online success requires a verified relay reconnection.
 The authenticated running process advertises its supported operations through

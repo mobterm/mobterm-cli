@@ -217,14 +217,23 @@ func replaceRuntimeBinaryWithClaim(ctx context.Context, s Store, dest string, da
 	if len(running) > 0 {
 		// Old target versions can still be installed after an explicit stop.
 		// Probe only the verified release image, before disturbing a live scope.
-		staging, err := os.MkdirTemp(filepath.Dir(dest), ".runtime-upgrade-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(staging)
-		candidate = filepath.Join(staging, "mobterm-cli")
-		if err := atomicWrite(candidate, data, 0700); err != nil {
-			return err
+		if claim != nil {
+			// The admitted parent already staged the authenticated image and
+			// owns its cleanup through both system-service swap and rollback.
+			candidate = claim.candidate
+			if hash, err := runtimeBinaryDigest(candidate); err != nil || hash != nativeDigest(data) {
+				return errors.New("install_image_changed")
+			}
+		} else {
+			staging, err := os.MkdirTemp(filepath.Dir(dest), ".runtime-upgrade-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(staging)
+			candidate = filepath.Join(staging, "mobterm-cli")
+			if err := atomicWrite(candidate, data, 0700); err != nil {
+				return err
+			}
 		}
 		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 		wire, code := installedCLI(probe, candidate, "capabilities", "--json")

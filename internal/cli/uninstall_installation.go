@@ -322,9 +322,9 @@ func beginInstallCommand(ctx context.Context, s Store, args []string) (func(), e
 }
 
 func admitImageCommand(ctx context.Context, s Store, args []string, bin string) (func(), error) {
-	release, err := lockImageCommand(ctx, args, bin)
+	locks, err := lockImageCommand(ctx, args, bin)
 	if err != nil || filepath.Base(bin) != "mobterm-cli" {
-		return release, err
+		return locks.release, err
 	}
 	// Registration describes potential future cleanup. Don't let a restored
 	// store or a busy index veto a command or consume its admission budget.
@@ -333,20 +333,29 @@ func admitImageCommand(ctx context.Context, s Store, args []string, bin string) 
 		_ = registerInstallScope(indexCtx, installMetadataDir(bin), s)
 		cancel()
 	}
-	return release, nil
+	return locks.release, nil
+}
+
+// The directory lock precedes the exclusive upgrade lock. An admitted
+// worker passes both descriptors to the replacement process in this order.
+type imageCommandLocks []*os.File
+
+func (locks imageCommandLocks) release() {
+	for i := len(locks) - 1; i >= 0; i-- {
+		_ = locks[i].Close()
+	}
 }
 
 // An online worker can lock an existing installation, but must never add
 // its own configuration to the ownership index it is about to verify.
-func lockImageCommand(ctx context.Context, args []string, bin string) (func(), error) {
-	nop := func() {}
+func lockImageCommand(ctx context.Context, args []string, bin string) (imageCommandLocks, error) {
 	if filepath.Base(bin) != "mobterm-cli" {
-		return nop, nil
+		return nil, nil
 	}
 	meta := installMetadataDir(bin)
 	var err error
 	if _, err = os.Lstat(meta); errors.Is(err, os.ErrNotExist) {
-		return nop, nil
+		return nil, nil
 	}
 	// The directory inode remains stable when an upgrade replaces the image.
 	d, err := openInstallDirectory(meta)
@@ -364,7 +373,7 @@ func lockImageCommand(ctx context.Context, args []string, bin string) (func(), e
 		}
 		return nil, errors.New("installation_busy")
 	}
-	deferOnError := func(err error) (func(), error) { d.Close(); return nil, err }
+	deferOnError := func(err error) (imageCommandLocks, error) { d.Close(); return nil, err }
 	if _, e := os.Lstat(filepath.Join(meta, "maintenance")); !errors.Is(e, os.ErrNotExist) {
 		return deferOnError(errors.New("uninstall_in_progress"))
 	}
@@ -378,18 +387,22 @@ func lockImageCommand(ctx context.Context, args []string, bin string) (func(), e
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return deferOnError(err)
 	}
-	release := func() { d.Close() }
+	locks := imageCommandLocks{d}
 	if args[0] == "upgrade" {
 		// Keep the installed image and its provenance in the same upgrade
 		// transaction. The shared directory lock still lets this upgrader
 		// call the verified replacement to reconcile Agent integrations.
-		unlock, e := lockFile(ctx, filepath.Join(meta, ".upgrade-lock"))
+		lock, e := os.OpenFile(filepath.Join(meta, ".upgrade-lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if e != nil {
 			return deferOnError(errors.New("installation_busy"))
 		}
-		release = func() { unlock(); d.Close() }
+		if waitFlock(ctx, lock, syscall.LOCK_EX, 20*time.Millisecond) != nil {
+			lock.Close()
+			return deferOnError(errors.New("installation_busy"))
+		}
+		locks = append(locks, lock)
 	}
-	return release, nil
+	return locks, nil
 }
 
 // The last field is mtime. It is useful for detecting changes within a
