@@ -175,22 +175,31 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 
 type workspaceACPTurn struct {
 	workspaceCLIStream
-	pair, textID string
-	media        []workspaceBlock
-	seen         map[string]bool
-	tools        map[string]string
+	pair, messageID       string
+	blocks                []workspaceBlock
+	textBytes, mediaCount int
+	seen                  map[string]bool
+	tools                 map[string]string
+}
+
+// A provider can resume a message after an intervening tool event. Each
+// contiguous segment owns the next stream position until flush publishes it.
+// Use that same key for every preview, even when messageId is absent.
+func (t *workspaceACPTurn) segment() workspaceMessage {
+	blocks := t.blocks
+	if t.partial != "" {
+		// Don't let future media mutate a preview retained by the live reader.
+		blocks = append(blocks[:len(blocks):len(blocks)], providerTextBlock("assistant", t.partial))
+	}
+	return providerMsg(t.key(), "assistant", 0, blocks...)
 }
 
 func (t *workspaceACPTurn) flush() {
-	if t.partial != "" || len(t.media) != 0 {
-		blocks := []workspaceBlock{}
-		if t.partial != "" {
-			blocks = append(blocks, providerTextBlock("assistant", t.partial))
-		}
-		blocks = append(blocks, t.media...)
-		t.publish(providerMsg(t.textID, "assistant", 0, blocks...))
+	if t.partial != "" || len(t.blocks) != 0 {
+		t.publish(t.segment())
 	}
-	t.textID, t.partial, t.media = "", "", nil
+	t.messageID, t.partial, t.blocks = "", "", nil
+	t.textBytes, t.mediaCount = 0, 0
 }
 
 func (t *workspaceACPTurn) update(raw json.RawMessage) error {
@@ -219,24 +228,26 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		if json.Unmarshal(u.Content, &block) != nil {
 			return errProviderUnknown
 		}
-		id := t.operation + "/assistant/" + u.MessageID
-		if u.MessageID == "" {
-			// agy can omit the optional message ID across multiple text/tool
-			// segments. Keep each segment under its own stable streaming key.
-			id = t.key()
-		}
-		if t.textID != "" && t.textID != id {
+		if t.messageID != u.MessageID {
 			t.flush()
+			t.messageID = u.MessageID
 		}
-		t.textID = id
-		if block.Type == "text" && len(t.partial)+len(block.Text) <= 512<<10 {
+		if block.Type == "text" && t.textBytes+len(block.Text) <= 512<<10 {
+			t.textBytes += len(block.Text)
 			t.partial += block.Text
-			if t.emit != nil && time.Since(t.last) > 150*time.Millisecond {
+			if t.partial != "" && t.emit != nil && time.Since(t.last) > 150*time.Millisecond {
 				t.last = time.Now()
-				t.emit(providerMsg(id, "assistant", 0, providerTextBlock("assistant", t.partial)))
+				t.emit(t.segment())
 			}
-		} else if b, ok := block.media(); ok && len(t.media) < 16 {
-			t.media = append(t.media, b)
+		} else if t.mediaCount < 16 {
+			if b, ok := block.media(); ok {
+				if t.partial != "" {
+					t.blocks = append(t.blocks, providerTextBlock("assistant", t.partial))
+					t.partial = ""
+				}
+				t.blocks = append(t.blocks, b)
+				t.mediaCount++
+			}
 		}
 	case "tool_call", "tool_call_update":
 		if !nativeInteractionID(u.ToolCallID) {

@@ -58,7 +58,7 @@ func TestAgentWorkspaceStatusLookupRetainsOriginalClaim(t *testing.T) {
 	}
 }
 
-func TestAgentWorkspaceEarlierToolChangeResetsHistory(t *testing.T) {
+func TestAgentWorkspaceEarlierToolChangeReplaysInPlace(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	w := workspaceSession{ID: digest("tools")}
 	h := f.frame("history", &w)
@@ -66,25 +66,31 @@ func TestAgentWorkspaceEarlierToolChangeResetsHistory(t *testing.T) {
 		{ID: digest("a"), Role: "tool", Blocks: []workspaceBlock{{Kind: "tool", State: "running"}}},
 		{ID: digest("b"), Role: "tool", Blocks: []workspaceBlock{{Kind: "tool", State: "running"}}},
 	}
-	read := func() workspaceReceipt { return workspaceHistoryPage(f.srv.store, h, w, messages, nil) }
+	var timeline workspaceTimeline
+	read := func() workspaceReceipt { return timeline.page(f.srv.store, h, w, messages, nil) }
 	initial := read()
-	h.AfterID, h.AfterDigest = initial.LatestID, initial.LatestDigest
+	h.AfterEpoch, h.AfterSequence = initial.Epoch, &initial.Sequence
 	messages[0].Blocks[0].State = "completed"
 	changed := read()
-	if changed.Delta || len(changed.Messages) != 2 || changed.Messages[0].Blocks[0].State != "completed" || changed.LatestDigest == initial.LatestDigest {
-		t.Fatal("older tool edit hidden")
+	if !changed.Delta || len(changed.Messages) != 1 || changed.Messages[0].Blocks[0].State != "completed" ||
+		changed.Messages[0].Position != 1 || changed.Messages[0].Revision <= initial.Sequence ||
+		*changed.BaseSequence != initial.Sequence || changed.TailPosition != 2 {
+		t.Fatal("earlier tool was hidden or moved")
 	}
-	h.AfterDigest = changed.LatestDigest
-	if stable := read(); !stable.Delta || len(stable.Messages) != 0 {
+	h.AfterSequence = &changed.Sequence
+	if stable := read(); !stable.Delta || len(stable.Messages) != 0 || stable.Sequence != changed.Sequence {
 		t.Fatal("unchanged history was resent")
 	}
 	messages[1].Blocks[0].State = "completed"
-	if last := read(); !last.Delta || len(last.Messages) != 1 || last.Messages[0].ID != h.AfterID {
+	if last := read(); !last.Delta || len(last.Messages) != 1 || last.Messages[0].ID != messages[1].ID {
 		t.Fatal("last item did not stream")
 	}
-	h.AfterDigest = runtimeWatchHash(messages[1])
-	if old := read(); old.Delta {
-		t.Fatal("legacy single-item anchor did not refresh")
+	h.AfterSequence = &initial.Sequence
+	messages[0].Blocks[0].State = "failed"
+	replay := read()
+	if !replay.Delta || len(replay.Messages) != 2 || replay.Messages[0].Revision <= replay.Messages[1].Revision ||
+		replay.Messages[0].Position != 1 || replay.Messages[1].Position != 2 || replay.Messages[0].Blocks[0].State != "failed" {
+		t.Fatal("replay must coalesce by identity and preserve position, not update order")
 	}
 }
 
@@ -117,7 +123,7 @@ func TestAgentWorkspaceRequestPagesTrackLiveSnapshot(t *testing.T) {
 	if len(second.Requests) != 1 || second.NextRequestCursor != "" || second.Requests[0].ID == first.Requests[0].ID || len(second.Messages) != 0 {
 		t.Fatal("incorrect second page", second.Error)
 	}
-	for _, key := range []string{"cursor", "after_id", "limit"} {
+	for _, key := range []string{"cursor", "after_epoch", "limit"} {
 		b, _ := json.Marshal(h)
 		var obj map[string]any
 		_ = json.Unmarshal(b, &obj)

@@ -23,9 +23,9 @@ type workspaceReceipt struct {
 	ClaimFound        bool   `json:"claim_found,omitempty"`
 	NextRequestCursor string `json:"next_request_cursor,omitempty"`
 	DirectoryDigest   string `json:"directory_digest,omitempty"`
-	LatestID          string `json:"latest_id,omitempty"`
-	LatestDigest      string `json:"latest_digest,omitempty"`
-	Delta             bool   `json:"delta,omitempty"`
+	*WorkspaceWatermark
+	BaseSequence *int64 `json:"base_sequence,omitempty"`
+	Delta        bool   `json:"delta,omitempty"`
 	agentSessionID
 	State        string              `json:"state"`
 	Error        string              `json:"error,omitempty"`
@@ -114,11 +114,12 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 				return q, invalid
 			}
 			keys = []string{"request_cursor"}
-		} else if _, present := fields["after_id"]; present || q.AfterDigest != "" {
-			if q.Cursor != "" || !workspaceMessageID(q.AfterID) || !bodyHashPattern.MatchString(q.AfterDigest) {
+		} else if _, present := fields["after_epoch"]; present || q.AfterSequence != nil {
+			if _, paging := fields["cursor"]; paging || !runtimeBusinessUUID(q.AfterEpoch) ||
+				q.AfterSequence == nil || *q.AfterSequence < 0 || *q.AfterSequence > 1<<53-1 {
 				return q, invalid
 			}
-			keys = append(keys, "after_id", "after_digest")
+			keys = []string{"limit", "after_epoch", "after_sequence"}
 		}
 	case "providers":
 		required, session = "inspect", false

@@ -180,30 +180,33 @@ func TestAgentWorkspaceDeltaAndPartialFork(t *testing.T) {
 	w := page.Sessions[0]
 	h := f.frame("history", &w)
 	head := f.relay(t, "inspect", h)
-	if len(head.Messages) != 4 || head.LatestID != head.Messages[3].ID || !bodyHashPattern.MatchString(head.LatestDigest) || head.Delta {
-		t.Fatal("wrong initial anchor", head.Error, len(head.Messages))
+	if len(head.Messages) != 4 || head.WorkspaceWatermark == nil || !runtimeBusinessUUID(head.Epoch) ||
+		head.TailPosition != 4 || head.Delta || head.Messages[3].Position != 4 {
+		t.Fatal("wrong initial snapshot", head.Error, len(head.Messages))
 	}
-	h.Operation, h.AfterID, h.AfterDigest = newRuntimeUUID(), head.LatestID, head.LatestDigest
-	if delta := f.relay(t, "inspect", h); !delta.Delta || len(delta.Messages) != 0 || delta.LatestDigest != h.AfterDigest || delta.Session == nil {
+	h.Operation, h.AfterEpoch, h.AfterSequence = newRuntimeUUID(), head.Epoch, &head.Sequence
+	if delta := f.relay(t, "inspect", h); !delta.Delta || len(delta.Messages) != 0 ||
+		delta.Sequence != head.Sequence || delta.Session == nil || *delta.BaseSequence != head.Sequence {
 		t.Fatal("unchanged snapshot retransmitted", delta.Error)
 	}
-	prior := slices.Clone(head.Messages)
-	prior[3].Blocks = []workspaceBlock{{Kind: "text", Text: "previous stream contents"}}
-	h.AfterDigest = workspaceHistoryPage(f.srv.store, f.frame("history", &w), w, prior, nil).LatestDigest
-	if delta := f.call(t, "inspect", h); !delta.Delta || len(delta.Messages) != 1 || delta.Messages[0].ID != head.LatestID {
-		t.Fatal("changed last message missing", delta.Error)
+	// Long replies split into separate positions but share a single turn.
+	for i, m := range head.Messages {
+		if m.Position != int64(i+1) || m.TurnID != head.Messages[0].ID || m.Revision <= 0 {
+			t.Fatal("fragment lost its turn or position")
+		}
 	}
-	h.AfterID, h.AfterDigest = head.Messages[1].ID, workspaceHistoryPage(f.srv.store, f.frame("history", &w), w, head.Messages[:2], nil).LatestDigest
+	base := head.Messages[1].Revision
+	h.AfterSequence = &base
 	if delta := f.call(t, "inspect", h); !delta.Delta || len(delta.Messages) != 2 || delta.Messages[0].ID != head.Messages[2].ID {
 		t.Fatal("delta lost new messages", delta.Error)
 	}
 	h.Limit = 1
-	if full := f.call(t, "inspect", h); full.Delta || len(full.Messages) != 1 || full.Next == "" {
+	if full := f.call(t, "inspect", h); full.Delta || len(full.Messages) != 1 || full.Next == "" || full.BaseSequence != nil {
 		t.Fatal("truncated delta was accepted", full.Error)
 	}
-	h.Limit, h.AfterID = 0, digest("evicted")
+	h.Limit, h.AfterEpoch = 0, newRuntimeUUID()
 	if full := f.call(t, "inspect", h); full.Delta || len(full.Messages) != 4 {
-		t.Fatal("unknown anchor did not reset", full.Error)
+		t.Fatal("unknown epoch did not reset", full.Error)
 	}
 	h.Cursor = head.Messages[2].ID
 	b, _ := json.Marshal(h)

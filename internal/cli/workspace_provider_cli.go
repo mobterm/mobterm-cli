@@ -239,6 +239,7 @@ type workspaceCLIStream struct {
 	operation string
 	finished  bool
 	partial   string
+	preview   string
 	last      time.Time
 	sequence  int
 	positions map[string]int
@@ -275,8 +276,20 @@ func (s *workspaceCLIStream) publish(m workspaceMessage) {
 func (s *workspaceCLIStream) key() string {
 	return fmt.Sprintf("%s/%d", s.operation, s.sequence)
 }
+
+// Subsequent tool events can advance the stream before the provider closes
+// this assistant message. Keep the preview's identity through that boundary.
+func (s *workspaceCLIStream) finishText() string {
+	key := s.preview
+	s.preview, s.partial, s.last = "", "", time.Time{}
+	if key == "" {
+		return s.key()
+	}
+	return key
+}
+
 func (s *workspaceCLIStream) delta(text string) {
-	if len(s.partial)+len(text) > 512<<10 || s.emit == nil {
+	if text == "" || len(s.partial)+len(text) > 512<<10 || s.emit == nil {
 		return
 	}
 	s.partial += text
@@ -284,7 +297,10 @@ func (s *workspaceCLIStream) delta(text string) {
 		return
 	}
 	s.last = time.Now()
-	s.emit(providerMsg(s.key(), "assistant", 0, providerTextBlock("assistant", s.partial)))
+	if s.preview == "" {
+		s.preview = s.key() + "/preview"
+	}
+	s.emit(providerMsg(s.preview, "assistant", 0, providerTextBlock("assistant", s.partial)))
 }
 
 func (s *workspaceCLIStream) consume(data []byte) error {
@@ -357,8 +373,7 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 			if w.NativeID == "" {
 				return errProviderUnknown
 			}
-			s.publish(providerConversationMessage(s.key(), e.Message, 0))
-			s.partial = ""
+			s.publish(providerConversationMessage(s.finishText(), e.Message, 0))
 		case "result":
 			if s.finished || !bind(e.Session) || e.Subtype != "" && e.Subtype != "success" {
 				return errProviderUnknown
@@ -373,8 +388,8 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 				// terminal result. Avoid duplicating an existing reply.
 				at, previous := latestWorkspaceReply(s.out.Messages)
 				block := providerTextBlock("assistant", text)
-				if previous == "" || at < len(s.out.Messages)-1 && previous != block.Text {
-					s.publish(providerMsg(s.key(), "assistant", 0, block))
+				if s.preview != "" || previous == "" || at < len(s.out.Messages)-1 && previous != block.Text {
+					s.publish(providerMsg(s.finishText(), "assistant", 0, block))
 				}
 			}
 		}

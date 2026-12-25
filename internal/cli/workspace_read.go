@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +65,9 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 	if q.Action == "project" && q.SessionID == "" {
 		return srv.workspaceProjectResult(ctx, q, workspaceSession{})
 	}
+	if q.Action == "history" {
+		return srv.inspectWorkspaceHistory(ctx, p, q)
+	}
 	idx, e := srv.loadWorkspace(q)
 	if e != nil {
 		return failure(e)
@@ -76,24 +77,6 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		return q.result("failed", "session_unavailable")
 	}
 	switch q.Action {
-	case "history":
-		history, requests, e := srv.workspaceHistory(ctx, r)
-		if e != nil {
-			return failure(e)
-		}
-		public := r.public(p)
-		if !r.Closed && r.Active == "" && r.Session.Source == "external" && nativeCompletionAgent(r.Session.Agent) {
-			if held := workspacePendingPrompt(srv.store, p, r.native()); held != nil {
-				requests = append(requests, held.request)
-			}
-		}
-		if len(requests) > 0 {
-			public.State = "waiting"
-			if !slices.Contains(public.Actions, "respond") {
-				public.Actions = append(public.Actions, "respond")
-			}
-		}
-		return workspaceHistoryPage(srv.store, q, public, history, requests)
 	case "attachment":
 		return srv.readWorkspaceAttachment(q)
 	default:
@@ -315,7 +298,100 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 	return out
 }
 
+// Serialize readers for this session through publication of the watermark.
+// The worker never waits on a slow provider read. If it advanced while the
+// read was in progress, discard both halves and start with the new index.
+func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p Pair, q workspaceRequestFrame) workspaceReceipt {
+	timeline, release := srv.board.timelines.acquire(ctx, q.SessionID)
+	if timeline == nil {
+		return q.result("failed", "session_busy")
+	}
+	defer release()
+	for range 3 {
+		idx, err := srv.loadWorkspace(q)
+		if err != nil {
+			return q.result("failed", safeCode(err.Error()))
+		}
+		r := idx.Rows[q.SessionID]
+		if r == nil {
+			return q.result("failed", "session_unavailable")
+		}
+		history, requests, err := srv.workspaceHistory(ctx, r)
+		if errors.Is(err, errWorkspaceAdvanced) {
+			continue
+		}
+		if err != nil {
+			return q.result("failed", safeCode(err.Error()))
+		}
+		latest, err := srv.loadWorkspace(q)
+		if err != nil {
+			return q.result("failed", safeCode(err.Error()))
+		}
+		current := latest.Rows[q.SessionID]
+		if current == nil || current.Active != r.Active || current.public(p).Revision != r.public(p).Revision {
+			continue
+		}
+		public := r.public(p)
+		if !r.Closed && r.Active == "" && r.Session.Source == "external" && nativeCompletionAgent(r.Session.Agent) {
+			if held := workspacePendingPrompt(srv.store, p, r.native()); held != nil {
+				requests = append(requests, held.request)
+			}
+		}
+		if len(requests) > 0 {
+			public.State = "waiting"
+			if !slices.Contains(public.Actions, "respond") {
+				public.Actions = append(public.Actions, "respond")
+			}
+		}
+		return timeline.page(srv.store, q, public, history, requests)
+	}
+	return q.result("failed", "session_changed")
+}
+
+var errWorkspaceAdvanced = errors.New("session_changed")
+
+// A new turn can install its continuation on disk before emitting its first
+// user message. A read spanning that transition must also reload the prefix.
+func (b *workspaceController) historyStart(r *workspaceRow) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	job := b.active[r.Session.ID]
+	if job == nil {
+		if r.Active != "" {
+			return false, errWorkspaceAdvanced
+		}
+		return false, nil
+	}
+	if job.op != r.Active {
+		return false, errWorkspaceAdvanced
+	}
+	return len(job.messages) > 0, nil
+}
+
+func (b *workspaceController) withLiveHistory(r *workspaceRow, started bool, history []workspaceMessage) ([]workspaceMessage, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	job := b.active[r.Session.ID]
+	if job == nil {
+		if r.Active != "" {
+			return nil, errWorkspaceAdvanced
+		}
+		return history, nil
+	}
+	if job.op != r.Active || started != (len(job.messages) > 0) {
+		return nil, errWorkspaceAdvanced
+	}
+	for _, m := range job.messages {
+		history = upsertWorkspaceMessage(history, m)
+	}
+	return history, nil
+}
+
 func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspaceRow) ([]workspaceMessage, []workspaceRequest, error) {
+	started, err := srv.board.historyStart(r)
+	if err != nil {
+		return nil, nil, err
+	}
 	w := r.native()
 	var history []workspaceMessage
 	var requests []workspaceRequest
@@ -344,7 +420,7 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 				turn := log[id]
 				delete(previous, turn.Next)
 				if turn.Answer != "" {
-					history = append(history, workspaceMessage{ID: turn.Operation, Role: "assistant", Created: turn.Created, Blocks: []workspaceBlock{{Kind: "markdown", Text: turn.Answer}}})
+					history = append(history, workspaceMessage{ID: turn.Operation, TurnID: turn.Operation, Role: "assistant", Created: turn.Created, Blocks: []workspaceBlock{{Kind: "markdown", Text: turn.Answer}}})
 				}
 			}
 			slices.Reverse(history)
@@ -362,13 +438,10 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 			}
 		}
 	}
-	srv.board.mu.Lock()
-	if active := srv.board.active[w.ID]; active != nil {
-		for _, m := range active.messages {
-			history = upsertWorkspaceMessage(history, m)
-		}
+	history, err = srv.board.withLiveHistory(r, started, history)
+	if err != nil {
+		return nil, nil, err
 	}
-	srv.board.mu.Unlock()
 	if live := liveWorkspaceRequests(w); len(live) > 0 {
 		requests = live
 	}
@@ -453,78 +526,4 @@ func workspaceRequestPage(q workspaceRequestFrame, out *workspaceReceipt, reques
 		}
 	}
 	return nil
-}
-
-// The two halves of this opaque change token track the preceding history
-// and the streaming item independently. Only the latter may be replaced
-// in place by a delta. Hash the prefix incrementally to bound allocation.
-func workspaceHistoryDigest(prefix []workspaceMessage, anchor workspaceMessage) string {
-	h := sha256.New()
-	encoder := json.NewEncoder(h)
-	for i := range prefix {
-		_ = encoder.Encode(&prefix[i])
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16]) + runtimeWatchHash(anchor)[:32]
-}
-
-func workspaceHistoryPage(s Store, q workspaceRequestFrame, w workspaceSession, messages []workspaceMessage, requests []workspaceRequest) workspaceReceipt {
-	out := q.result("completed", "")
-	out.Session = &w
-	if err := workspaceRequestPage(q, &out, requests); err != nil {
-		return q.result("failed", err.Error())
-	}
-	if q.RequestCursor != "" {
-		return out
-	}
-	var all []workspaceMessage
-	for _, m := range messages {
-		all = append(all, workspaceFragments(m)...)
-	}
-	if q.Cursor != "" {
-		at := slices.IndexFunc(all, func(m workspaceMessage) bool { return m.ID == q.Cursor })
-		if at < 0 {
-			return q.result("failed", "cursor_expired")
-		}
-		all = all[:at]
-	} else if len(all) > 0 {
-		latest := freezeWorkspaceMessage(s, w, all[len(all)-1])
-		all[len(all)-1] = latest
-		out.LatestID, out.LatestDigest = latest.ID, workspaceHistoryDigest(all[:len(all)-1], latest)
-		if q.AfterID != "" {
-			at := slices.IndexFunc(all, func(m workspaceMessage) bool { return m.ID == q.AfterID })
-			if at >= 0 {
-				token := out.LatestDigest
-				if at != len(all)-1 {
-					token = workspaceHistoryDigest(all[:at], freezeWorkspaceMessage(s, w, all[at]))
-				}
-				if len(q.AfterDigest) == len(token) && token[:32] == q.AfterDigest[:32] {
-					if token == q.AfterDigest {
-						at++
-					}
-					all = all[at:]
-					out.Delta = true
-				}
-			}
-		}
-	}
-	limit := q.Limit
-	if limit == 0 {
-		limit = 40
-	}
-	for i := len(all) - 1; i >= 0; i-- {
-		msg := freezeWorkspaceMessage(s, w, all[i])
-		out.Messages = append(out.Messages, msg)
-		b, e := json.Marshal(out)
-		if e != nil || len(b) > workspaceFrameLimit-512 || len(out.Messages) > limit {
-			out.Messages = out.Messages[:len(out.Messages)-1]
-			if len(out.Messages) == 0 {
-				return q.result("failed", "message_too_large")
-			}
-			out.Delta = false
-			out.Next = out.Messages[len(out.Messages)-1].ID
-			break
-		}
-	}
-	slices.Reverse(out.Messages)
-	return out
 }

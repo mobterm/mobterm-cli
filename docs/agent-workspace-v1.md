@@ -44,7 +44,7 @@ resolve the operation. A session alone cannot establish that match.
 | action | Additional request fields | Receipt fields |
 | --- | --- | --- |
 | list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100) | `sessions` newest first including archived items, optional `next_cursor` and `directory_digest` |
-| history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_id,after_digest` | `session`, `messages` oldest first within page, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
+| history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
@@ -66,8 +66,11 @@ integer `width` and `height` in pixels.
 When a managed conversation is idle, history and search can include later
 turns from its verified native transcript. The host checks the original
 project, session and physical storage. Managed turns keep their message IDs,
-media and tool details. If the host cannot safely align the histories, the
-saved managed messages remain available. A native notification for the same
+media and tool details. Shared message IDs anchor the alignment. Without
+a shared ID, the host uses matching prompts and answers only when their
+order identifies an unambiguous overlap. Repeated exchanges in a clipped
+native log can leave a continuation hidden until stronger evidence is
+available. The saved managed messages remain available. A native notification for the same
 conversation can resolve to its managed ID. The receipt returns the exact
 Pair-scoped `notification_session` that matched. Reading the transcript
 does not transfer control of a running Agent.
@@ -90,16 +93,54 @@ the latest history page. Only offer decisions on a complete, current
 snapshot. Notification links select a specific request ID and confer no
 decision authority.
 
-Absent optional arrays are empty. Dates are Unix seconds. An initial history
-read with messages includes `latest_id` and `latest_digest`. On a change,
-send both values as `after_id` and `after_digest` without a paging cursor.
-When the receipt has `delta:true`, merge by message ID. A changed streaming
-message is sent again using its existing ID. An unchanged history can have
-an empty delta. Always replace the session and the request list. Save the
-new latest values. The digest covers earlier items as well as the last
-message. A changed earlier item, a missing anchor or an oversized delta returns a
-regular newest page without `delta:true`. Replace the previous snapshot and
-load older messages on demand with `next_cursor`.
+### History order and recovery
+
+Use matching App and daemon builds. Dates are Unix seconds and optional
+arrays default to empty. For the first read, send `session_id` and an optional
+`limit` (default 40). A history response, excluding approval-only pages, has
+three coordinates:
+
+- `epoch` is a lowercase UUID for the current ordering of this session.
+- `sequence` is the high-water mark for changes published by the daemon.
+  It starts at zero on an empty timeline.
+- `tail_position` is the last position in the whole timeline, including
+  on an older page. It is zero when the timeline is empty.
+
+Each row has a stable `id`, an opaque `turn_id`, a one-based `position`
+within the epoch, and a positive `revision` equal to the sequence at which
+that row last changed. A long reply can span multiple positions. Each
+fragment has its own ID and shares its turn ID. A tool result updates its
+original position. Text before and after a tool has separate positions
+even when the provider reuses a message ID. Order content blocks as received.
+
+To resume, send the last applied `epoch` and `sequence` as `after_epoch` and
+`after_sequence`. A response with `delta:true` repeats the requested
+`base_sequence` and includes the latest complete version of **every** row
+changed after it, in position order. This covers older edits as well as
+new rows. Repeated edits coalesce, so revisions can skip numbers and need
+not increase in display order. An unchanged timeline returns an empty delta.
+Always refresh the session and pending requests, even on an empty delta.
+
+Apply a delta only against its exact epoch and base sequence. Replace matching
+IDs at their existing positions, checking the turn and newer revision.
+Ignore edits below the loaded range and require contiguous new positions
+through `tail_position`. Advance the cursor only after the whole update has
+been checked. On a mismatch, discard the batch and read a fresh snapshot.
+An unknown epoch, future sequence or replay exceeding the row or byte
+limit returns a complete latest page without `delta:true`.
+
+Use `next_cursor` alone with the session and optional limit to page back.
+The opaque cursor binds the Pair, session, epoch and boundary row.
+Prepend only an adjacent page at the same epoch and sequence. On a change
+or `cursor_expired`, refresh the latest history and retry from its boundary.
+The separate session `revision` continues to protect actions.
+
+The daemon serializes publication per session and rechecks the active
+operation across disk and live reads. It retains only row fingerprints,
+identities and revisions for up to 32 recently read timelines. Restart,
+eviction, truncation or changes to existing positions start a new epoch.
+The client can reconstruct the view from the latest snapshot without
+resubmitting any operation. No token-by-token event log is stored.
 
 A stale revision requires
 a refresh and a new explicit decision. Do not infer permissions from origin.
@@ -114,8 +155,11 @@ a refresh and a new explicit decision. Do not infer permissions from origin.
     "pinned":true,"archived":false,"muted":false,"unread":true,"queued":1,
     "usage":{"input_tokens":10,"output_tokens":5,"context_tokens":193,"context_limit":8000,"cost_usd":0.01}
   },
+  "epoch":"21003d66-016e-41df-bfc5-a34e996085c1","sequence":3,"tail_position":2,
   "messages":[
-    {"id":"opaque","role":"assistant","created_at":1797900000,"blocks":[
+    {"id":"first","turn_id":"first","position":1,"revision":1,"role":"user",
+     "created_at":1797900000,"blocks":[{"kind":"text","text":"Fix layout"}]},
+    {"id":"second","turn_id":"first","position":2,"revision":3,"role":"assistant","created_at":1797900000,"blocks":[
       {"kind":"markdown","text":"**Result**"},
       {"kind":"image","name":"result.png","mime":"image/png","bytes":173,"attachment_id":"opaque"}
     ]}

@@ -220,6 +220,73 @@ func TestWorkspaceProviderMergeManagedTurns(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProviderRepeatedTurnAlignment(t *testing.T) {
+	turns := func(source string, prompts ...string) []workspaceMessage {
+		var messages []workspaceMessage
+		for i, prompt := range prompts {
+			key := fmt.Sprintf("%s/%d", source, i)
+			messages = append(messages,
+				providerMsg(key+"/q", "user", 1, providerTextBlock("user", prompt)),
+				providerMsg(key+"/a", "assistant", 1, providerTextBlock("assistant", "done")))
+		}
+		return messages
+	}
+	saved := turns("mobile", "again", "check", "again")
+	next := turns("desktop", "next")
+	want := append(append([]workspaceMessage{}, saved...), next...)
+	t.Run("truncated repeat has no identity", func(t *testing.T) {
+		native := append(turns("native", "again"), next...)
+		if got := mergeWorkspaceTurns(saved, native); !reflect.DeepEqual(got, saved) {
+			t.Fatal("ambiguous clipped text imported a continuation")
+		}
+		native[1].ID = saved[5].ID
+		if got := mergeWorkspaceTurns(saved, native); !reflect.DeepEqual(got, want) {
+			t.Fatal("shared assistant identity did not disambiguate a clipped repeat")
+		}
+	})
+	t.Run("neighboring turn identifies the suffix", func(t *testing.T) {
+		native := append(turns("native", "check", "again"), next...)
+		if got := mergeWorkspaceTurns(saved, native); !reflect.DeepEqual(got, want) {
+			t.Fatal("unique ordered overlap lost the continuation")
+		}
+	})
+	t.Run("native repeat cannot duplicate a managed turn", func(t *testing.T) {
+		native := append(turns("native", "again", "other", "again"), next...)
+		if got := mergeWorkspaceTurns(saved[:2], native); !reflect.DeepEqual(got, saved[:2]) {
+			t.Fatal("chose the first matching text and duplicated a managed turn")
+		}
+		native[4].ID = saved[0].ID
+		if got := mergeWorkspaceTurns(saved[:2], native); !reflect.DeepEqual(got, append(saved[:2:2], next...)) {
+			t.Fatal("earlier identical text overrode the native ID")
+		}
+	})
+	t.Run("ambiguous interior leaves the exact tail intact", func(t *testing.T) {
+		native := append(turns("native", "again", "check", "check", "again"), next...)
+		native[0].ID, native[6].ID = saved[0].ID, saved[4].ID
+		if got := mergeWorkspaceTurns(saved, native); !reflect.DeepEqual(got, want) {
+			t.Fatal("ambiguous interior introduced a duplicate or hid a verified suffix")
+		}
+	})
+	t.Run("crossing identities", func(t *testing.T) {
+		native := append(turns("native", "again", "again"), next...)
+		native[0].ID, native[2].ID = saved[4].ID, saved[0].ID
+		if got := mergeWorkspaceTurns(saved, native); !reflect.DeepEqual(got, saved) {
+			t.Fatal("reordered stable identities")
+		}
+	})
+	t.Run("partial managed prefix", func(t *testing.T) {
+		native := append(append([]workspaceMessage{}, saved...), next...)
+		if got := mergeWorkspaceTurns(saved[1:], native); !reflect.DeepEqual(got, want[1:]) {
+			t.Fatal("clipped prompt suppressed a verified continuation")
+		}
+		native = append(append([]workspaceMessage{}, saved[2:]...), next...)
+		native[len(native)-1].ID = saved[1].ID
+		if got := mergeWorkspaceTurns(saved[1:], native); !reflect.DeepEqual(got, saved[1:]) {
+			t.Fatal("reimported an ID from a clipped prefix")
+		}
+	})
+}
+
 func TestAgentWorkspaceReplyKeepsNativeContinuation(t *testing.T) {
 	f, w, after, _ := workspaceContinuationFixture(t)
 	script := fmt.Sprintf(`#!/bin/sh

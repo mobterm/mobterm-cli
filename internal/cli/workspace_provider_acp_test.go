@@ -13,12 +13,88 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestWorkspaceProviderACPSegmentOrder(t *testing.T) {
+	for _, tc := range []struct{ name, first, second string }{
+		{"same", "m", "m"}, {"distinct", "m", "n"}, {"missing", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := workspaceProviderResult{Session: workspaceSession{NativeID: "ses_test"}}
+			var live []workspaceMessage
+			turn := workspaceACPTurn{
+				workspaceCLIStream: workspaceCLIStream{out: &out, operation: newRuntimeUUID(), emit: func(m workspaceMessage) {
+					live = upsertWorkspaceMessage(live, m)
+				}},
+				tools: make(map[string]string),
+			}
+			update := func(payload string) {
+				t.Helper()
+				turn.last = time.Time{} // Observe every preview without depending on wall time.
+				if err := turn.update(json.RawMessage(`{"sessionId":"ses_test","update":` + payload + `}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chunk := func(id, text string) {
+				update(fmt.Sprintf(`{"sessionUpdate":"agent_message_chunk","messageId":%q,"content":{"type":"text","text":%q}}`, id, text))
+			}
+			chunk(tc.first, "A")
+			if len(live) != 1 {
+				t.Fatal("missing initial preview")
+			}
+			first := live[0].ID
+			update(`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"read","status":"pending"}`)
+			chunk(tc.second, "B")
+			chunk(tc.second, "C")
+			if len(live) != 3 || live[0].ID != first || live[0].Blocks[0].Text != "A" || live[2].Blocks[0].Text != "BC" {
+				t.Fatal("a later preview replaced or displaced an earlier segment")
+			}
+			second := live[2].ID
+			update(`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}`)
+			chunk(tc.second, "D")
+			turn.flush()
+			if len(live) != 4 || live[0].ID != first || live[2].ID != second || live[3].Blocks[0].Text != "D" ||
+				live[1].Role != "tool" || live[1].Blocks[0].State != "completed" || live[1].Blocks[0].Name != "read" {
+				t.Fatal("late tool update changed the order or dropped the continuation")
+			}
+			if !reflect.DeepEqual(live, out.Messages) || !reflect.DeepEqual(mergeWorkspaceTurn(live, out.Messages), out.Messages) {
+				t.Fatal("live and committed ACP histories diverged")
+			}
+		})
+	}
+}
+
+func TestWorkspaceProviderACPInterleavedMedia(t *testing.T) {
+	out := workspaceProviderResult{Session: workspaceSession{NativeID: "ses_test"}}
+	var previews []workspaceMessage
+	turn := workspaceACPTurn{workspaceCLIStream: workspaceCLIStream{out: &out, operation: newRuntimeUUID(),
+		emit: func(m workspaceMessage) { previews = append(previews, m) }}}
+	for _, content := range []string{
+		`{"type":"text","text":"before"}`,
+		`{"type":"image","data":"` + providerFixturePNG + `"}`,
+		`{"type":"text","text":"after"}`,
+	} {
+		turn.last = time.Time{}
+		if err := turn.update(json.RawMessage(`{"sessionId":"ses_test","update":{"sessionUpdate":"agent_message_chunk","messageId":"m","content":` + content + `}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn.flush()
+	if len(out.Messages) != 1 || len(previews) < 2 || len(previews[0].Blocks) != 1 || previews[0].Blocks[0].Text != "before" {
+		t.Fatal("preview was mutated or split")
+	}
+	blocks := out.Messages[0].Blocks
+	if len(blocks) != 3 || blocks[0].Text != "before" || blocks[1].Kind != "image" || blocks[2].Text != "after" ||
+		!reflect.DeepEqual(blocks, previews[len(previews)-2].Blocks) {
+		t.Fatal("streamed or committed content moved across inline media")
+	}
+}
 
 func TestWorkspaceProviderACPRequest(t *testing.T) {
 	w := workspaceSession{Agent: "opencode", ID: randomID(), NativeID: "ses_test"}

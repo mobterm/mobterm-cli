@@ -177,7 +177,7 @@ func TestAgentWorkspaceStreamRetainsTextAcrossWindowChanges(t *testing.T) {
 	}
 }
 
-func TestAgentWorkspaceStreamWindowInvalidatesPreviousAnchor(t *testing.T) {
+func TestAgentWorkspaceStreamWindowInvalidatesPreviousEpoch(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	w := workspaceSession{ID: digest("window"), Agent: "codex", State: "working", Source: "managed"}
 	q := f.frame("history", &w)
@@ -191,21 +191,22 @@ func TestAgentWorkspaceStreamWindowInvalidatesPreviousAnchor(t *testing.T) {
 	for i := 0; i < workspaceTurnLimit; i++ {
 		stream.publish(providerMsg(stream.key(), "tool", 2, workspaceBlock{Kind: "tool", State: "completed"}))
 	}
+	var timeline workspaceTimeline
 	page := func() workspaceReceipt {
-		got := workspaceHistoryPage(f.srv.store, q, w, live, nil)
-		q.AfterID, q.AfterDigest = got.LatestID, got.LatestDigest
+		got := timeline.page(f.srv.store, q, w, live, nil)
+		q.AfterEpoch, q.AfterSequence = got.Epoch, &got.Sequence
 		return got
 	}
 	first := page()
 	stream.publish(providerMsg("reply", "assistant", 3, providerTextBlock("assistant", "Draft")))
 	next := page()
-	if next.Delta || len(next.Messages) != 3 || next.Messages[1].ID != first.LatestID || !turnTruncationNotice(live[1]) {
+	if next.Delta || len(next.Messages) != 3 || next.Epoch == first.Epoch || next.Messages[1].ID != first.Messages[2].ID || !turnTruncationNotice(live[1]) {
 		t.Fatal("a removed history prefix must invalidate the old delta")
 	}
 	stream.publish(providerMsg("reply", "assistant", 3, providerTextBlock("assistant", "Done")))
 	live = mergeWorkspaceTurn(live, out.Messages)
 	final := page()
-	if !final.Delta || len(final.Messages) != 1 || final.Messages[0].ID != next.LatestID || final.Messages[0].Blocks[0].Text != "Done" || live[0].ID != prompt.ID || !turnTruncationNotice(live[1]) {
+	if !final.Delta || len(final.Messages) != 1 || final.Messages[0].ID != next.Messages[2].ID || final.Messages[0].Blocks[0].Text != "Done" || live[0].ID != prompt.ID || !turnTruncationNotice(live[1]) {
 		t.Fatal("finishing the reply changed message identity or order")
 	}
 }
@@ -347,5 +348,43 @@ func TestAgentWorkspaceFailedEnqueueLeavesOtherMessagesIntact(t *testing.T) {
 	recovered, err := readWorkspaceIndex(f.srv.store, first)
 	if err != nil || recovered.Rows[id].Active != first.Operation || recovered.Claims[first.Operation].State != "working" || recovered.Claims[waiting.Operation].State != "queued" || recovered.Rows[id].Session.Queued != 1 {
 		t.Fatal("unrelated worker or queued message changed", err)
+	}
+}
+
+func TestAgentWorkspaceToolDuringAssistantPreview(t *testing.T) {
+	for _, agent := range []string{"claude", "pi"} {
+		t.Run(agent, func(t *testing.T) {
+			out := workspaceProviderResult{Session: workspaceSession{Agent: agent, NativeID: newRuntimeUUID()}}
+			var live []workspaceMessage
+			stream := workspaceCLIStream{out: &out, operation: newRuntimeUUID(), emit: func(m workspaceMessage) {
+				live = upsertWorkspaceMessage(live, m)
+			}}
+			stream.delta("Draft")
+			id := live[0].ID
+			if agent == "pi" {
+				p := workspacePiRPC{started: true}
+				for _, event := range []string{
+					`{"type":"tool_execution_start","toolCallId":"read_1","toolName":"read"}`,
+					`{"type":"message_end","message":{"role":"assistant","content":"Final"}}`,
+				} {
+					if err := p.receive(t.Context(), &stream, []byte(event), nil, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				for _, event := range []string{
+					`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","data":"` + providerFixturePNG + `"}]}]}}`,
+					`{"type":"assistant","message":{"role":"assistant","content":"Final"}}`,
+				} {
+					if err := stream.consume([]byte(event)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			got := mergeWorkspaceTurn(live, out.Messages)
+			if len(got) != 2 || got[0].ID != id || got[0].Blocks[0].Text != "Final" || got[1].Role != "tool" {
+				t.Fatal("a tool consumed the preview ID or left a duplicate draft")
+			}
+		})
 	}
 }

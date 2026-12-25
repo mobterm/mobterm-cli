@@ -274,10 +274,10 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 		}
 		if m.Role == "assistant" {
 			p.stopReason = m.StopReason
+			key := s.finishText()
 			if m.StopReason != "error" {
-				s.publish(providerConversationMessage(s.key(), e.Message, 0))
+				s.publish(providerConversationMessage(key, e.Message, 0))
 			}
-			s.partial = ""
 		}
 	case "tool_execution_start", "tool_execution_end":
 		if !p.started || !nativeInteractionID(e.ToolCallID) || !nativeInteractionID(e.ToolName) {

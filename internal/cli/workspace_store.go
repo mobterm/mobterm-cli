@@ -28,6 +28,7 @@ var errWorkspaceStore = errors.New("workspace_store_unavailable")
 // with Pair retirement and uninstall. Only the active stream lives in memory.
 // A previous daemon's in-flight turns are never submitted by its successor.
 type workspaceController struct {
+	timelines   workspaceTimelines
 	files       []string
 	mu          sync.Mutex
 	active      map[string]*workspaceJob

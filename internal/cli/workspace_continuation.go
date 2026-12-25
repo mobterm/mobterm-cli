@@ -160,22 +160,49 @@ func workspaceTurnStarts(messages []workspaceMessage) []int {
 	return append(starts, len(messages))
 }
 
-// The streaming adapters use operation-scoped IDs, whereas their native
-// transcripts often use independent message IDs. Align turns by shared IDs
-// first, then by the exact prompt AND final answer in chronological order.
-// Keep each aligned turn in its original managed representation, including
-// rich tool state, media handles and stable IDs. Fill only gaps between two
-// consecutive anchors or the suffix following the last managed turn.
+// The native window can begin halfway through a conversation. Find the
+// longest managed suffix present in order, allowing intervening desktop
+// turns. Only trust a pair if the earliest and latest placements agree in
+// both histories. Otherwise an identical exchange could be an older turn
+// in the clipped prefix, or a newer desktop repeat.
+func alignWorkspaceText(managed, native []workspaceExchange, matches []int, offset int) {
+	start := len(managed)
+	for i := len(native) - 1; i >= 0 && start > 0; i-- {
+		key := native[i]
+		if key.prompt != "" && key.answer != "" && key == managed[start-1] {
+			start--
+			matches[start] = i + offset
+		}
+	}
+	// The backwards pass already proved an embedding in each direction,
+	// so neither forward scan can run past the end of its window.
+	m, n := 0, 0
+	for i := start; i < len(managed); i++ {
+		for managed[m] != managed[i] {
+			m++
+		}
+		for native[n] != managed[i] {
+			n++
+		}
+		if m != i || n+offset != matches[i] {
+			matches[i] = -1
+		}
+		m++
+		n++
+	}
+}
+
+// ID matches must agree before any weaker text evidence is considered.
+// Partition the histories at those anchors so a repeated prompt cannot
+// move across a known native turn.
 func mergeWorkspaceTurns(saved, native []workspaceMessage) []workspaceMessage {
 	if len(native) == 0 {
 		return saved
 	}
 	managedStarts, nativeStarts := workspaceTurnStarts(saved), workspaceTurnStarts(native)
-	// Prefer stable identifiers even when the same exchange was repeated.
-	// A truncated transcript may start at any later managed turn.
 	byID := make(map[string]int, len(native))
 	for _, m := range native {
-		if _, exists := byID[m.ID]; exists {
+		if _, exists := byID[m.ID]; exists || m.ID == "" {
 			return saved
 		}
 		byID[m.ID] = -1
@@ -183,61 +210,72 @@ func mergeWorkspaceTurns(saved, native []workspaceMessage) []workspaceMessage {
 	if len(saved) == 0 {
 		return native
 	}
-	byText := make(map[workspaceExchange][]int)
-	for i := 0; i < len(managedStarts)-1; i++ {
+	managedKeys := make([]workspaceExchange, len(managedStarts)-1)
+	nativeKeys := make([]workspaceExchange, len(nativeStarts)-1)
+	matches := make([]int, len(managedKeys))
+	for i := range managedKeys {
 		turn := saved[managedStarts[i]:managedStarts[i+1]]
-		exact := false
+		managedKeys[i] = workspaceExchangeKey(turn)
+		matches[i] = -1
 		for _, m := range turn {
-			if _, ok := byID[m.ID]; ok {
-				exact = true
+			if previous, ok := byID[m.ID]; ok {
+				if previous >= 0 {
+					return saved
+				}
 				byID[m.ID] = i
 			}
 		}
-		if !exact {
-			if key := workspaceExchangeKey(turn); key.prompt != "" && key.answer != "" {
-				byText[key] = append(byText[key], i)
-			}
-		}
 	}
-	lastManaged, lastNative, copied := -1, -1, 0
-	var result []workspaceMessage
-	for i := 0; i < len(nativeStarts)-1; i++ {
+	managedBase, nativeBase := 0, 0
+	for i := range nativeKeys {
 		turn := native[nativeStarts[i]:nativeStarts[i+1]]
+		nativeKeys[i] = workspaceExchangeKey(turn)
 		match := -1
 		for _, m := range turn {
 			if j := byID[m.ID]; j >= 0 {
-				if match != -1 && match != j || j <= lastManaged {
+				if match != -1 && match != j || j < managedBase {
 					return saved
 				}
 				match = j
 			}
 		}
-		if match == -1 {
-			key := workspaceExchangeKey(turn)
-			choices := byText[key]
-			for len(choices) > 0 && choices[0] <= lastManaged {
-				choices = choices[1:]
-			}
-			if len(choices) == 0 {
-				continue
-			}
-			byText[key] = choices[1:]
-			match = choices[0]
+		if match >= 0 {
+			alignWorkspaceText(managedKeys[managedBase:match], nativeKeys[nativeBase:i], matches[managedBase:match], nativeBase)
+			matches[match] = i
+			managedBase, nativeBase = match+1, i+1
 		}
-		if lastNative >= 0 && match == lastManaged+1 && i > lastNative+1 {
-			result = append(result, saved[copied:managedStarts[match]]...)
-			result = append(result, native[nativeStarts[lastNative+1]:nativeStarts[i]]...)
-			copied = managedStarts[match]
+	}
+	alignWorkspaceText(managedKeys[managedBase:], nativeKeys[nativeBase:], matches[managedBase:], nativeBase)
+
+	// Keep managed representations and IDs. Import only intervals between
+	// consecutive verified turns and the suffix after the last verified turn.
+	var result []workspaceMessage
+	copied := 0
+	for i, match := range matches {
+		if i > 0 && matches[i-1] >= 0 && match > matches[i-1]+1 {
+			result = append(result, saved[copied:managedStarts[i]]...)
+			result = append(result, native[nativeStarts[matches[i-1]+1]:nativeStarts[match]]...)
+			copied = managedStarts[i]
 		}
-		lastManaged, lastNative = match, i
 	}
 	if len(result) == 0 {
 		result = saved[:len(saved):len(saved)]
 	} else {
 		result = append(result, saved[copied:]...)
 	}
-	if lastNative >= 0 && lastManaged == len(managedStarts)-2 {
-		result = append(result, native[nativeStarts[lastNative+1]:]...)
+	if len(matches) > 0 && matches[len(matches)-1] >= 0 {
+		result = append(result, native[nativeStarts[matches[len(matches)-1]+1]:]...)
+	}
+	// A clipped managed prefix has no user message to anchor it. Check
+	// that the imported intervals did not duplicate a retained fragment.
+	if managedStarts[0] > 0 && len(result) > len(saved) {
+		clear(byID)
+		for _, m := range result {
+			if _, exists := byID[m.ID]; exists {
+				return saved
+			}
+			byID[m.ID] = 0
+		}
 	}
 	return result
 }

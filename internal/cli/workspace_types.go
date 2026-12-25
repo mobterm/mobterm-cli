@@ -41,11 +41,15 @@ type workspaceUsage struct {
 }
 
 type workspaceMessage struct {
-	ID      string           `json:"id"`
-	Role    string           `json:"role"`       // user, assistant, tool, system
-	Created int64            `json:"created_at"` // Unix seconds
-	Blocks  []workspaceBlock `json:"blocks"`
-	Usage   *workspaceUsage  `json:"usage,omitempty"`
+	// Public timeline coordinates. Legacy answer-only turns supply their own ID.
+	TurnID   string           `json:"turn_id,omitempty"`
+	Position int64            `json:"position,omitempty"`
+	Revision int64            `json:"revision,omitempty"`
+	ID       string           `json:"id"`
+	Role     string           `json:"role"`       // user, assistant, tool, system
+	Created  int64            `json:"created_at"` // Unix seconds
+	Blocks   []workspaceBlock `json:"blocks"`
+	Usage    *workspaceUsage  `json:"usage,omitempty"`
 }
 
 type workspaceBlock struct {
@@ -92,8 +96,8 @@ type workspaceProviderResult struct {
 type workspaceRequestFrame struct {
 	RequestCursor       string `json:"request_cursor,omitempty"`
 	Through             string `json:"through_message_id,omitempty"`
-	AfterID             string `json:"after_id,omitempty"`
-	AfterDigest         string `json:"after_digest,omitempty"`
+	AfterEpoch          string `json:"after_epoch,omitempty"`
+	AfterSequence       *int64 `json:"after_sequence,omitempty"`
 	uploadBlocks        []workspaceBlock
 	NotificationSession string `json:"notification_session,omitempty"`
 	agentSessionID
