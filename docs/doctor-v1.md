@@ -14,6 +14,15 @@ is present when available. A below-minimum diagnosis calls for updating the Agen
 Configuration files, component ownership, native trust and activation are
 diagnosed independently.
 
+In `doctor --scope workspace`, the `workspace.executable` check reports
+the default tools visible to the Doctor process. It does not read or execute
+custom Runtime bindings from `workspace-tools.json`. For Herdr, Doctor searches
+the process PATH first. If the command is absent, it also checks
+`$HOME/.local/bin/herdr` using the
+[Runtime ownership checks](runtime-business-v1.md#workspace-directory).
+An accepted user installation yields `tool_in_user_bin`. A deep check also
+verifies the selected version unless `--offline` is set.
+
 ## Discovery and read-only diagnosis
 
 Check for integer 1 in `capabilities --json` field `doctor_protocols`. When

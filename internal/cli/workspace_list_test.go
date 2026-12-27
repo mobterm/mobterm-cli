@@ -277,6 +277,117 @@ func TestWorkspaceListLimits(t *testing.T) {
 	}
 }
 
+func TestRuntimeWorkspaceListUserHerdr(t *testing.T) {
+	fx := newReplyFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := businessRuntimeFixture(t, fx, []string{runtimeWorkspaceCapability})
+		// A supervised process can have a smaller PATH than an SSH login.
+		tools := listFixture(t)
+		home, search := filepath.Dir(tools.Herdr), t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("PATH", search)
+		bin := filepath.Join(home, ".local", "bin")
+		if err := os.MkdirAll(bin, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(tools.Herdr, filepath.Join(bin, "herdr")); err != nil {
+			t.Fatal(err)
+		}
+		read := func(frame any) []byte {
+			t.Helper()
+			request := watchRequest(t, r, fx.pairs[0], runtimeWorkspaceCapability, "read", frame)
+			_, reply, _ := callBusinessFixture(t, fx, r, request)
+			var page struct {
+				Data   []byte
+				Digest string
+			}
+			if !reply.OK || json.Unmarshal(reply.Result, &page) != nil || page.Digest != digest(string(page.Data)) {
+				t.Fatal("missing authenticated directory page", reply.Error)
+			}
+			return page.Data
+		}
+		frame := listFrame("tmux", "herdr", true)
+		delete(frame["tmux"].(map[string]string), "socket")
+		checkWorkspaceList(t, read(frame), "not_installed", "")
+		single := runtimeWorkspaceFrame{V: 1, Operation: "herdr.list", Tool: "herdr", Namespace: "team"}
+		var directory struct {
+			Operation, Version string
+			Sessions           []directorySession
+		}
+		if json.Unmarshal(read(single), &directory) != nil || directory.Operation != "herdr.list" ||
+			directory.Version != "herdr 0.9.3" || len(directory.Sessions) != 1 || directory.Sessions[0].Name != "team" {
+			t.Fatal("user installation missing from single-tool read")
+		}
+		want := runtimeDirectoryDigest(map[string]any{"sessions": directory.Sessions})
+		if got := watchDirectory(t.Context(), fx.s, single); got != want || os.Getenv("PATH") != search {
+			t.Fatal("directory watch lost the user installation or changed PATH")
+		}
+	})
+}
+
+func TestWorkspaceListHerdrSelection(t *testing.T) {
+	home, search := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", search)
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(bin, "herdr")
+	primary := filepath.Join(search, "herdr")
+	f := runtimeWorkspaceFrame{V: 1, Operation: "herdr.list", Tool: "herdr", Namespace: "default"}
+	checkError := func(selection string, tools workspaceTools, code string) {
+		t.Helper()
+		frame := f
+		frame.Tool = selection
+		q, err := frame.query(tools)
+		if err == nil {
+			_, err = q.discover(t.Context(), frame.Operation)
+		}
+		if err == nil || err.Error() != code {
+			t.Fatalf("expected %s, got %v", code, err)
+		}
+	}
+	checkError("herdr", workspaceTools{}, "not_installed")
+	writeLayoutFile(t, local, []byte("#!/bin/sh\necho 'herdr 0.9.5'\n"), 0700)
+	if got := doctorWorkspaceTool(t.Context(), "herdr", true); got.Status != "pass" ||
+		got.Reason != "tool_in_user_bin" || got.Details["version"] != "0.9.5" {
+		t.Fatal("Doctor failed to find the user installation")
+	}
+	checkError("/unbound", workspaceTools{}, "workspace_binding_invalid")
+	checkError(local, workspaceTools{}, "workspace_binding_invalid")
+	checkError("herdr", workspaceTools{Herdr: filepath.Join(home, "missing")}, "not_installed")
+	if err := os.Symlink("missing", primary); err != nil {
+		t.Fatal(err)
+	}
+	checkError("herdr", workspaceTools{}, "permission_denied")
+	if err := os.Remove(primary); err != nil {
+		t.Fatal(err)
+	}
+	writeLayoutFile(t, primary, []byte("#!/bin/sh\necho 'herdr 0.9.0'\n"), 0600)
+	checkError("herdr", workspaceTools{}, "permission_denied")
+	if err := os.Chmod(primary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	checkError("herdr", workspaceTools{}, "target_version_below_minimum")
+	checkError("herdr", workspaceTools{Herdr: filepath.Join(home, "missing")}, "not_installed")
+	if got := doctorWorkspaceTool(t.Context(), "herdr", true); got.Reason != "target_version_below_minimum" {
+		t.Fatal("Doctor masked the PATH version")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := os.Chmod(local, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkError("herdr", workspaceTools{}, "permission_denied")
+	if err := os.Chmod(local, 0770); err != nil {
+		t.Fatal(err)
+	}
+	checkError("herdr", workspaceTools{}, "permission_denied")
+	if got := doctorWorkspaceTool(t.Context(), "herdr", false); got.Reason != "tool_unavailable" {
+		t.Fatal("Doctor accepted an unsafe user installation")
+	}
+}
+
 func TestRuntimeWorkspaceListMissingTools(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)

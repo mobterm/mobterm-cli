@@ -90,18 +90,16 @@ func (f runtimeWorkspaceFrame) query(tools workspaceTools) (workspaceQuery, erro
 		return workspaceQuery{}, errors.New("workspace_binding_invalid")
 	}
 	if bound == "" {
-		path, err := exec.LookPath(name)
+		path, _, err := workspaceExecutable(name, f.Tool == name)
 		if err != nil {
-			if f.Tool != name || !errors.Is(err, exec.ErrNotFound) {
+			switch {
+			case f.Tool != name || errors.Is(err, exec.ErrDot):
 				return workspaceQuery{}, errors.New("workspace_binding_invalid")
+			case errors.Is(err, exec.ErrNotFound):
+				return workspaceQuery{}, errors.New("not_installed")
+			default:
+				return workspaceQuery{}, errors.New("permission_denied")
 			}
-			// LookPath also reports ErrNotFound for a non-executable file.
-			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-				if _, statErr := os.Stat(filepath.Join(dir, name)); !errors.Is(statErr, os.ErrNotExist) {
-					return workspaceQuery{}, errors.New("permission_denied")
-				}
-			}
-			return workspaceQuery{}, errors.New("not_installed")
 		}
 		bound = path
 	}

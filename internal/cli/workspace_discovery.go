@@ -67,6 +67,28 @@ func readCapabilities(s Store) (map[string]any, error) {
 	return result, nil
 }
 
+// The service may start without the user's bin directory on PATH. Only
+// the default Herdr selector can use that fallback. Never expand the PATH
+// inherited by a tool or retry a different install after a failed query.
+func workspaceExecutable(name string, allowUserBin bool) (path string, userBin bool, err error) {
+	path, err = exec.LookPath(name)
+	if !errors.Is(err, exec.ErrNotFound) {
+		return path, false, err
+	}
+	// LookPath reports ErrNotFound even for unusable files. An inaccessible
+	// directory, a non-executable file or a dangling link is not absence.
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return "", false, os.ErrPermission
+		}
+	}
+	if name == "herdr" && allowUserBin {
+		path, err = userLocalEntry(name)
+		return path, true, err
+	}
+	return "", false, exec.ErrNotFound
+}
+
 type workspaceQuery struct {
 	V          int    `json:"v"`
 	Executable string `json:"executable"`

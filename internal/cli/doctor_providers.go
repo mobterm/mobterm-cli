@@ -272,13 +272,19 @@ func missingToolDetails(name, system, arch string) map[string]string {
 }
 
 func doctorWorkspaceTool(ctx context.Context, name string, deep bool) doctor.Result {
-	path, err := exec.LookPath(name)
+	path, userBin, err := workspaceExecutable(name, true)
 	if err != nil {
+		if !errors.Is(err, exec.ErrNotFound) {
+			return doctorFact("warn", "tool_unavailable", "filesystem")
+		}
 		r := doctorFact("skipped", "tool_not_found", "process_path")
 		r.Details = missingToolDetails(name, platformOS, platformArch)
 		return r
 	}
 	r := doctorFact("pass", "tool_on_path", "process_path")
+	if userBin {
+		r = doctorFact("pass", "tool_in_user_bin", "filesystem")
+	}
 	if doctorSafeDetail(path) {
 		r.Details = map[string]string{"executable": path}
 	}

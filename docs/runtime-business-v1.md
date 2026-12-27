@@ -568,12 +568,22 @@ Send the same digest and a byte offset in multiples of 48 KiB for subsequent
 pages. Verify the full directory within 4 MiB. Refresh on `server_changed`.
 The host projects only directory fields from a Herdr snapshot.
 
-The host resolves the standard tool under its service PATH. For a custom
-executable or tmux socket, the account owner can create `workspace-tools.json`
-in the CLI configuration directory with mode 0600. The optional fields are
-`tmux` and `herdr` (absolute paths) and `tmux_sockets` (an array of absolute
-socket paths). A caller can select a bound tool or socket. See also
-[SSH discovery](workspace-discovery.md). Attachment still uses SSH or Mosh.
+For a custom executable or tmux socket, the account owner can create
+`workspace-tools.json` in the CLI configuration directory with mode 0600.
+The optional fields are `tmux` and `herdr` (absolute paths) and `tmux_sockets`
+(an array of absolute socket paths). A configured executable takes precedence
+over the service PATH. A caller can select a bound socket or specify the
+exact executable path selected by the binding or service PATH.
+
+If `herdr` is unbound and absent from the service PATH, Runtime checks
+`$HOME/.local/bin/herdr` for the default `herdr` selector during directory
+reads and change watches. The launcher must resolve to a regular executable
+inside the account's home directory, owned by the account and writable by
+neither group nor others. A broken PATH entry, permission failure or
+unsupported version remains visible.
+Runtime preserves the service PATH and does not source shell profiles.
+See also [SSH discovery](workspace-discovery.md). Attachment still uses
+SSH or Mosh.
 
 ### Native access
 
@@ -586,9 +596,11 @@ requires trusted configuration over SSH.
 ### Foreground and background QuickCommand execution
 
 Each submission grant permits **arbitrary command execution under the
-installation account**. Require separate, explicit consent through trusted SSH,
-host enrollment confirmation and `quick.result/v1` alongside each capability.
-Old grants retain their original scope. Use `quick.execute/v1` for foreground
+installation account**. Disclose this authority before pairing. MobTerm includes
+supported execution grants by default during trusted SSH enrollment and
+respects later withdrawals on that Pair. Each grant requires host enrollment
+confirmation and `quick.result/v1`. Changing an existing grant requires a
+new enrollment. Use `quick.execute/v1` for foreground
 tracking and `quick.submit/v2` for detached work. Both accept one `send`
 with [submit protocol 3](quick-command-job-v1.md#submit-protocol-3).
 The encrypted frame omits `challenge` and `submit_until`. Their values come
@@ -628,9 +640,9 @@ See the [foreground](../testdata/runtime-quick-execute-v1.json),
 ### Background QuickCommand submission
 
 The explicit `quick.submit/v1` grant allows **arbitrary shell commands as
-the installation account**. Enroll it over trusted SSH only after separate
-user consent. It requires `quick.result/v1` in the same grant and successful
-host confirmation. Existing result or management grants remain unchanged.
+the installation account**. It follows the same trusted SSH enrollment
+rules as the foreground and background grants above. It requires
+`quick.result/v1` in the same grant and successful host confirmation.
 
 Use `send` once. Its encrypted `frame` is the [native submission
 object](quick-command-job-v1.md#preparation-and-submission) with `v:1` and

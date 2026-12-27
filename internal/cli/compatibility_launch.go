@@ -50,9 +50,9 @@ func agentEntry(agent, searchPath string) (string, error) {
 		}
 	}
 	if searchPath != "" && registeredAgent(agent) {
-		entry, err = userAgentEntry(command)
+		entry, err = userLocalEntry(command)
 		if alias != "" && errors.Is(err, exec.ErrNotFound) {
-			return userAgentEntry(alias)
+			return userLocalEntry(alias)
 		}
 		return entry, err
 	}
@@ -62,7 +62,7 @@ func agentEntry(agent, searchPath string) (string, error) {
 // Noninteractive SSH and supervised processes can lack ~/.local/bin. Check
 // only the supported per-user launchers, without sourcing a profile, expanding PATH
 // for other commands or selecting an arbitrary version from the package cache.
-func userAgentEntry(command string) (string, error) {
+func userLocalEntry(command string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", exec.ErrNotFound
