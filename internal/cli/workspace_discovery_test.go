@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -21,7 +22,8 @@ func TestWorkspaceCapabilitiesNoInitialization(t *testing.T) {
 		t.Fatal(diag.String())
 	}
 	var v map[string]any
-	if json.Unmarshal(out.Bytes(), &v) != nil || v["v"] != float64(1) || v["installation_id"] != nil || len(v["operations"].([]any)) != 4 {
+	if json.Unmarshal(out.Bytes(), &v) != nil || v["v"] != float64(1) || v["installation_id"] != nil ||
+		!slices.Equal(v["operations"].([]any), []any{"tmux.discovery", "herdr.list", "herdr.probe", "herdr.snapshot", "workspace.list"}) {
 		t.Fatal("invalid capability response")
 	}
 	if protocols, ok := v["runtime_persistent_service_protocols"].([]any); !ok || len(protocols) != 1 || protocols[0] != float64(1) {

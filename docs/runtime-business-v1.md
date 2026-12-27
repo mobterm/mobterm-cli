@@ -535,7 +535,31 @@ identity, request authentication and encryption.
 
 ### Workspace directory
 
-`workspace.directory/v1` accepts `read`. The inner frame contains `v:1`,
+`workspace.directory/v1` accepts `read`. The initial directory can use one
+authenticated request and one grant check for both tools. Its encrypted
+frame has the following shape.
+
+```json
+{
+  "v": 1,
+  "operation": "workspace.list",
+  "tmux": {"tool": "tmux"},
+  "herdr": {"tool": "herdr", "namespace": "default"},
+  "offset": 0
+}
+```
+
+The optional tmux `socket` belongs inside `tmux`. Both tools use the host
+bindings below. The reply contains a single digest-verified page of up to
+48 KiB with the [combined result](workspace-discovery.md#initial-workspace-list).
+Only successful directories renew their individual change watches. Use
+the original single-tool operation for each `page_required` result.
+An older Runtime may return an authenticated `runtime_workspace_invalid`
+error for this frame. Clients can then issue both individual reads on the
+same Runtime. A denial, timeout or unverifiable reply cannot authorize a
+retry over SSH.
+
+For a single-tool read, the inner frame contains `v:1`,
 `operation` (`tmux.discovery`, `herdr.list`, `herdr.probe` or `herdr.snapshot`),
 `tool`, `offset`, and the applicable `socket` or `namespace`. Start at offset
 zero without a digest. Each page returns `v:1`, `offset`, total `size`, the

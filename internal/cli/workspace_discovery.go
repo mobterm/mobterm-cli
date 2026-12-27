@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -21,7 +22,7 @@ const maxDiscoveryOutput = 4 * 1024 * 1024
 const maxDiscoverySessions = 64
 const maxPanesPerSession = 4096
 
-var workspaceOperations = []string{"tmux.discovery", "herdr.list", "herdr.probe", "herdr.snapshot"}
+var workspaceOperations = []string{"tmux.discovery", "herdr.list", "herdr.probe", "herdr.snapshot", "workspace.list"}
 
 func readCapabilities(s Store) (map[string]any, error) {
 	result := map[string]any{
@@ -77,6 +78,9 @@ func discoverWorkspace(ctx context.Context, operation string, in io.Reader) (map
 	if !slices.Contains(workspaceOperations, operation) {
 		return nil, errors.New("invalid_request")
 	}
+	if operation == "workspace.list" {
+		return readWorkspaceList(ctx, in)
+	}
 	var q workspaceQuery
 	// SSH exec sends EOF after the frame. Include the trailing-byte check in
 	// the same deadline as the header and body.
@@ -105,24 +109,31 @@ func discoverWorkspace(ctx context.Context, operation string, in io.Reader) (map
 	return q.discover(ctx, operation)
 }
 
-func (q workspaceQuery) discover(ctx context.Context, operation string) (map[string]any, error) {
+func (q workspaceQuery) valid(operation string) bool {
 	validPath := func(s string) bool {
 		return filepath.IsAbs(s) && len(s) <= 4096 && strings.IndexFunc(s, unicode.IsControl) < 0
 	}
 	if q.V != 1 || !validPath(q.Executable) {
+		return false
+	}
+	switch operation {
+	case "tmux.discovery":
+		return q.Namespace == "" && (q.Socket == "" || validPath(q.Socket))
+	case "herdr.list", "herdr.probe", "herdr.snapshot":
+		return q.Socket == "" && herdrSession.MatchString(q.Namespace) && q.Namespace != "." && q.Namespace != ".."
+	}
+	return false
+}
+
+func (q workspaceQuery) discover(ctx context.Context, operation string) (map[string]any, error) {
+	if !q.valid(operation) {
 		return nil, errors.New("invalid_request")
 	}
 	var result map[string]any
 	var err error
 	if operation == "tmux.discovery" {
-		if q.Namespace != "" || (q.Socket != "" && !validPath(q.Socket)) {
-			return nil, errors.New("invalid_request")
-		}
 		result, err = q.tmuxDiscovery(ctx)
 	} else {
-		if q.Socket != "" || !herdrSession.MatchString(q.Namespace) || q.Namespace == "." || q.Namespace == ".." {
-			return nil, errors.New("invalid_request")
-		}
 		result, err = q.herdrDiscovery(ctx, operation)
 	}
 	if err != nil {
@@ -145,6 +156,16 @@ func (q workspaceQuery) run(ctx context.Context, args ...string) ([]byte, error)
 		args = append([]string{"-S", q.Socket}, args...)
 	}
 	cmd := exec.CommandContext(ctx, q.Executable, args...)
+	// A user-selected executable can be a wrapper. Cancel only this query's
+	// process group, including helpers still holding its output pipes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "LC_ALL" || q.Namespace != "" && slices.Contains([]string{"HERDR_SESSION", "HERDR_SOCKET_PATH", "HERDR_CLIENT_SOCKET_PATH", "HERDR_PANE_ID", "HERDR_ENV"}, key)
@@ -159,6 +180,10 @@ func (q workspaceQuery) run(ctx context.Context, args ...string) ([]byte, error)
 		case errors.Is(err, os.ErrPermission):
 			return nil, errors.New("permission_denied")
 		case errors.Is(err, os.ErrNotExist):
+			if _, statErr := os.Stat(q.Executable); !errors.Is(statErr, os.ErrNotExist) {
+				// An installed wrapper can have a missing interpreter.
+				return nil, errors.New("query_failed")
+			}
 			return nil, errors.New("not_installed")
 		case err.Error() == "command output limit":
 			return nil, errors.New("output_limit")

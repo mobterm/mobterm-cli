@@ -22,6 +22,13 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## Terminal workspace directory
+
+Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(WorkspaceList|RuntimeWorkspaceList|LiveTmuxDirectory|RuntimeWatchNegotiatedTmuxWebSocket|WorkspaceCapabilitiesNoInitialization)' -count=1`.
+The tests cover framed SSH input, parallel reads, partial results, timeouts,
+cancellation, host bindings, grant checks, encrypted directory pages and
+change watches. The tmux tests use isolated sockets and a local relay.
+
 ## Agent workspace
 
 Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|WorkspaceProvider|RuntimeBusinessRoutesAndJournalKinds)' -count=1`

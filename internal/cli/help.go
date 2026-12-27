@@ -95,6 +95,7 @@ var helpGroups = []helpGroup{
 			{name: "worker", summary: "Internal worker started by the CLI."},
 		}},
 		{name: "discovery", summary: "Discover tmux and Herdr workspaces.", children: []helpTopic{
+			framedHelp("workspace.list", "List tmux and Herdr workspaces together."),
 			framedHelp("tmux.discovery", "Discover tmux sessions, windows and panes."),
 			framedHelp("herdr.list", "List Herdr workspaces."),
 			framedHelp("herdr.probe", "Probe a Herdr session."),

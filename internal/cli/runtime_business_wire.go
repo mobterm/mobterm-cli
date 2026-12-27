@@ -111,7 +111,7 @@ type runtimeBusinessRequest struct {
 	source         *runtimeSourceFrame
 	event          *runtimeEventFrame
 	lifecycle      *lifecycleFrame
-	workspace      *runtimeWorkspaceFrame
+	workspace      []runtimeWorkspaceRead
 	Capability     string     `json:"capability"`
 	Operation      string     `json:"operation"`
 	Frame          replyFrame `json:"frame"`

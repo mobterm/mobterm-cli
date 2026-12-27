@@ -61,8 +61,14 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	case q.Operation == "inspect" && g.watchDigest != "" &&
 		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):
 		w.topic, w.digest = "runtime", g.watchDigest
-	case q.workspace != nil && q.Operation == "read" && g.watchDigest != "":
-		w.topic, w.workspace, w.digest = "workspace", *q.workspace, g.watchDigest
+	case q.workspace != nil && q.Operation == "read":
+		for _, read := range q.workspace {
+			if read.watchDigest != "" {
+				w.topic, w.workspace, w.digest = "workspace", read.runtimeWorkspaceFrame, read.watchDigest
+				w.offer(sink)
+			}
+		}
+		return
 	case q.Operation == "inspect" && (q.doctorFrame != nil || q.integration != nil):
 		w.topic, w.digest = "agents", g.watchDigest
 		if q.doctorFrame != nil {
@@ -100,6 +106,10 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	default:
 		return
 	}
+	w.offer(sink)
+}
+
+func (w runtimeWatch) offer(sink runtimeWatchSink) {
 	w.expires = time.Now().Add(runtimeWatchLease)
 	select {
 	case sink <- w:

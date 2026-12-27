@@ -25,15 +25,46 @@ type runtimeWorkspaceFrame struct {
 	Digest    string `json:"digest,omitempty"`
 }
 
-func parseWorkspaceFrame(raw []byte) (*runtimeWorkspaceFrame, error) {
+// Both forms retain the original single-backend identity for each watch.
+type runtimeWorkspaceRead struct {
+	runtimeWorkspaceFrame
+	watchDigest string
+}
+
+func validWorkspaceTool(tool string) bool {
+	return tool != "" && len(tool) <= 4096 && utf8.ValidString(tool) && strings.IndexFunc(tool, unicode.IsControl) < 0
+}
+
+func parseWorkspaceFrame(raw []byte) ([]runtimeWorkspaceRead, error) {
+	invalid := errors.New("runtime_workspace_invalid")
+	var header struct{ Operation string }
+	if len(raw) > maxFrame || json.Unmarshal(raw, &header) != nil {
+		return nil, invalid
+	}
+	if header.Operation == "workspace.list" {
+		var f struct {
+			V         int    `json:"v"`
+			Operation string `json:"operation"`
+			Offset    *int   `json:"offset"`
+			workspaceListSelectors
+		}
+		if decodeQuickResultObject(raw, &f) != nil || f.V != 1 || f.Offset == nil || *f.Offset != 0 ||
+			!f.valid("tool") || !validWorkspaceTool(f.Tmux["tool"]) || !validWorkspaceTool(f.Herdr["tool"]) {
+			return nil, invalid
+		}
+		return []runtimeWorkspaceRead{
+			{runtimeWorkspaceFrame: runtimeWorkspaceFrame{V: 1, Operation: "tmux.discovery", Tool: f.Tmux["tool"], Socket: f.Tmux["socket"]}},
+			{runtimeWorkspaceFrame: runtimeWorkspaceFrame{V: 1, Operation: "herdr.list", Tool: f.Herdr["tool"], Namespace: f.Herdr["namespace"]}},
+		}, nil
+	}
 	var f runtimeWorkspaceFrame
 	if len(raw) > 12<<10 || decodeQuickResultObject(raw, &f) != nil || f.V != 1 ||
-		!slices.Contains(workspaceOperations, f.Operation) || f.Tool == "" || len(f.Tool) > 4096 || !utf8.ValidString(f.Tool) || strings.IndexFunc(f.Tool, unicode.IsControl) >= 0 ||
+		!slices.Contains(workspaceOperations, f.Operation) || !validWorkspaceTool(f.Tool) ||
 		f.Offset < 0 || f.Offset >= maxDiscoveryOutput || f.Offset%workspacePageBytes != 0 ||
 		(f.Offset == 0 && f.Digest != "") || (f.Offset > 0 && !bodyHashPattern.MatchString(f.Digest)) {
-		return nil, errors.New("runtime_workspace_invalid")
+		return nil, invalid
 	}
-	return &f, nil
+	return []runtimeWorkspaceRead{{runtimeWorkspaceFrame: f}}, nil
 }
 
 type workspaceTools struct {
@@ -42,11 +73,15 @@ type workspaceTools struct {
 	TmuxSockets []string `json:"tmux_sockets"`
 }
 
-func (f runtimeWorkspaceFrame) query(s Store) (workspaceQuery, error) {
+func readWorkspaceTools(s Store) (workspaceTools, error) {
 	var tools workspaceTools
 	if err := doctorReadJSON(filepath.Join(s.Dir, "workspace-tools.json"), 16<<10, &tools); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return workspaceQuery{}, errors.New("workspace_binding_invalid")
+		return workspaceTools{}, errors.New("workspace_binding_invalid")
 	}
+	return tools, nil
+}
+
+func (f runtimeWorkspaceFrame) query(tools workspaceTools) (workspaceQuery, error) {
 	name, bound := "herdr", tools.Herdr
 	if f.Operation == "tmux.discovery" {
 		name, bound = "tmux", tools.Tmux
@@ -57,6 +92,15 @@ func (f runtimeWorkspaceFrame) query(s Store) (workspaceQuery, error) {
 	if bound == "" {
 		path, err := exec.LookPath(name)
 		if err != nil {
+			if f.Tool != name || !errors.Is(err, exec.ErrNotFound) {
+				return workspaceQuery{}, errors.New("workspace_binding_invalid")
+			}
+			// LookPath also reports ErrNotFound for a non-executable file.
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				if _, statErr := os.Stat(filepath.Join(dir, name)); !errors.Is(statErr, os.ErrNotExist) {
+					return workspaceQuery{}, errors.New("permission_denied")
+				}
+			}
 			return workspaceQuery{}, errors.New("not_installed")
 		}
 		bound = path
@@ -104,15 +148,32 @@ func directorySnapshot(raw json.RawMessage) (map[string]any, error) {
 	return out, nil
 }
 
-func readWorkspacePage(ctx context.Context, s Store, f runtimeWorkspaceFrame) (any, error) {
-	q, err := f.query(s)
+func readWorkspacePage(ctx context.Context, s Store, reads []runtimeWorkspaceRead) (any, error) {
+	tools, err := readWorkspaceTools(s)
 	if err != nil {
 		return map[string]any{"v": 1, "error": err.Error()}, nil
+	}
+	var targets [2]workspaceQuery
+	var bindingErr [2]error
+	for i, read := range reads {
+		targets[i], bindingErr[i] = read.query(tools)
 	}
 	if err = checkFreshRuntimeBusinessGrant(ctx, s); err != nil {
 		return nil, err
 	}
-	result, err := q.discover(ctx, f.Operation)
+	f := reads[0].runtimeWorkspaceFrame
+	read := func(ctx context.Context, i int) (map[string]any, error) {
+		if bindingErr[i] != nil {
+			return nil, bindingErr[i]
+		}
+		return targets[i].discover(ctx, reads[i].Operation)
+	}
+	var result map[string]any
+	if len(reads) == 2 {
+		result, err = discoverWorkspaceList(ctx, workspacePageBytes, read)
+	} else {
+		result, err = read(ctx, 0)
+	}
 	if err != nil {
 		return map[string]any{"v": 1, "error": safeCode(err.Error())}, nil
 	}
@@ -133,8 +194,16 @@ func readWorkspacePage(ctx context.Context, s Store, f runtimeWorkspaceFrame) (a
 	if err = runtimeBusinessLocalCheck(ctx, s); err != nil {
 		return nil, err
 	}
-	if g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate); ok && f.Offset == 0 && ctx.Value(runtimeWatchContextKey{}) != nil {
-		g.watchDigest = runtimeDirectoryDigest(result)
+	if f.Offset == 0 && ctx.Value(runtimeWatchContextKey{}) != nil {
+		for i := range reads {
+			side := result
+			if len(reads) == 2 {
+				side = result[workspaceListBackends[i].key].(map[string]any)
+			}
+			if side["error"] == nil {
+				reads[i].watchDigest = runtimeDirectoryDigest(side)
+			}
+		}
 	}
 	return map[string]any{"v": 1, "offset": f.Offset, "size": len(data), "digest": hash,
 		"data": data[f.Offset:min(f.Offset+workspacePageBytes, len(data))]}, nil

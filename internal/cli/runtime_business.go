@@ -682,7 +682,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	} else if q.workspace != nil {
 		operationErr = refreshRuntimeBusinessGrant(requestCtx, s, api)
 		if operationErr == nil {
-			result, operationErr = readWorkspacePage(requestCtx, s, *q.workspace)
+			result, operationErr = readWorkspacePage(requestCtx, s, q.workspace)
 		}
 	} else if q.Capability == runtimeInventoryCapability {
 		result, operationErr = inspectRuntimeInventory(requestCtx, s, api, key)

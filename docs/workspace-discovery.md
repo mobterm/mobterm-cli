@@ -17,16 +17,62 @@ For SSH discovery the App checks this installation's daemon status for the
 selected API origin. A verified running or stopped installation can serve
 these direct reads without a Pair or relay. SSH discovery leaves a stopped
 daemon stopped. Ordinary SSH and Mosh shells remain available without the CLI.
-Open **Manage MobTerm CLI** to install it. If the CLI lacks the requested operation, update the
-installation. The App does not reconstruct the directory with direct shell
-commands. Existing workspace bindings still use their native checks.
+Open **Manage MobTerm CLI** to install it. Older installations can still
+answer separate tmux and Herdr reads. Missing required operations need an
+update. Existing workspace bindings still use their native checks.
 
 `discovery OP --stdin-frame` reads a four-byte big-endian JSON length (1–16384),
-then one UTF-8 JSON object and EOF. The request carries `v:1` and the absolute
+then one UTF-8 JSON object and EOF. Output JSON including the newline is
+limited to 4 MiB.
+
+## Initial workspace list
+
+When `operations` includes `workspace.list`, the App can read both directories
+with one `discovery workspace.list --stdin-frame` command. This example
+selects a tmux socket and the default Herdr namespace.
+
+```json
+{
+  "v": 1,
+  "tmux": {"executable": "/usr/bin/tmux", "socket": "/tmp/example.sock"},
+  "herdr": {"executable": "/usr/local/bin/herdr", "namespace": "default"}
+}
+```
+
+Both selectors are required. Omit `socket` to use the default tmux socket.
+Malformed frames are rejected before either command runs. The CLI checks
+each executable path, socket path and namespace before running that tool.
+An invalid value, such as a relative socket path, returns `invalid_request`
+for that tool alone.
+The CLI runs `tmux.discovery` and `herdr.list` in parallel. Each field holds its
+complete single-tool result or an object containing only an `error` code.
+
+```json
+{
+  "v": 1,
+  "operation": "workspace.list",
+  "tmux": {"v": 1, "operation": "tmux.discovery", "version": "tmux 3.5a", "panes": []},
+  "herdr": {"error": "query_timeout"}
+}
+```
+
+Local queries share a 1.5-second budget. If the first result succeeds and
+fits in the response alongside a timeout for the other tool, that tool gets
+up to 500 ms more within the shared budget. A result that requires pagination
+leaves the remaining budget intact. A user can retry a timed-out side
+with its original single-tool command. Only `not_installed` indicates a
+missing tool. If the combined response exceeds the transport limit, the
+largest successful result becomes `{"error":"page_required"}`. If necessary,
+both results carry that code. Repeat only the affected single-tool reads on
+the same transport. Runtime uses a [single encrypted page](runtime-business-v1.md#workspace-directory)
+for the combined response.
+
+## Single-tool queries
+
+Each single-tool request carries `v:1` and the absolute
 `executable` path already resolved by the App. The CLI invokes that exact
 program with argument arrays and bounds output. Results include `v:1`, the
-requested `operation` and the client version banner. Output JSON including
-newline is limited to 4 MiB.
+requested `operation` and the client version banner.
 
 | Operation | Arguments | Result |
 | --- | --- | --- |

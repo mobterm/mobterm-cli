@@ -75,7 +75,11 @@ func runtimeDirectoryDigest(result map[string]any) string {
 }
 
 func watchDirectory(ctx context.Context, s Store, f runtimeWorkspaceFrame) string {
-	q, err := f.query(s)
+	tools, err := readWorkspaceTools(s)
+	if err != nil {
+		return "unavailable"
+	}
+	q, err := f.query(tools)
 	if err != nil {
 		return "unavailable"
 	}
