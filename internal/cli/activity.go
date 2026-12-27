@@ -434,11 +434,10 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		r.CodexRuntime = a.CodexRuntime
 	}
 	if r.SourceOrder == 0 {
-		if db.LastSourceOrder < 0 || db.LastSourceOrder >= 1<<53-1 {
-			return key, r, false, errors.New("source_order_capacity")
+		r.SourceOrder, err = db.nextSourceOrder()
+		if err != nil {
+			return key, r, false, err
 		}
-		db.LastSourceOrder++
-		r.SourceOrder = db.LastSourceOrder
 		r.LogicalSession = a.LogicalSession
 	}
 	r.Locator = l

@@ -40,7 +40,11 @@ contains `installation_id`, `source.session` scoped to that Pair, positive
 180 seconds from occurrence. These links omit locators, approvals,
 interaction hints, tool contents, question previews and summaries.
 Open the [workspace](agent-workspace-v1.md) using `resolve` and verify
-the current request before presenting a decision.
+that the returned session ID equals the workspace handle. A native hook
+can have the same Pair-scoped source with a different native session ID.
+For reminder reads, match the workspace handle against the resolved row
+and check native hook identities separately. Verify the current request
+again before presenting a decision.
 
 A daemon observing an external wait can identify the session without
 knowing a workspace request ID. In this variant the three fields
@@ -137,6 +141,20 @@ Retries use the original envelope. Incompatible generations stop delivery.
 ## Latest visible notice
 
 New activity carries an encrypted `source` object with an opaque audience-specific `session` digest and positive `run_order`. A host assigns the order when it first records the run under its store lock. Within that run, `revision` orders events. An observed older run that finishes late retains its original order. The pair's visible head advances when a business reminder is frozen for that audience after policy negotiation. State-only activity, including a suppressed reminder, leaves it alone. The CLI checks the original event and envelope digest on new ordinary sends. The App retains the head independently of the archived row, including after the user deletes it. Old frozen decisions remain queryable.
+
+Hooks, daemon observations, workspace prompts and managed completions
+share one persistent counter. The first new allocation is at least
+`2^52`, above the Unix microseconds previously used for workspace links
+and within the exact JSON integer range. Existing sealed events keep
+their order. A prompt for the current external Codex turn advances that
+open root to the prompt's order so its next revision can supersede it.
+Other in-flight runs keep their original order. An old App may therefore
+still hide a legacy run behind a pre-upgrade workspace request until it
+receives a new allocation or the App is upgraded.
+When reading older mixed histories, keep the native counter and workspace
+timestamps (orders from `2^50` through `2^52 - 1`) separate. Compare
+authenticated occurrence times across those two ranges only. A same-second
+tie cannot prove which event occurred first.
 
 When a managed Pi, Claude or OpenCode adapter supplies a verified native session file, transcript or local database, the CLI includes its filesystem device and inode in the logical session digest. Moving the same file to another pane or opening a hard link preserves the head. A copy with identical contents and native IDs has an independent head. Once a Pair receives a reminder in a physically identified session, any older configuration-only head for that Pair and native session becomes ineligible, even if a pending old envelope is encoded later. Pair delivery to one device does not retire another Pair’s visible head. A physically identified business reminder carries the configuration-only audience digest in the optional encrypted `source.retires` field. App and CLI persist this retirement with the new visible head. The App removes the previous record’s action entry on receipt and preserves the retirement across deletion, restart and late older arrivals. State-only updates omit the field. File paths and native storage identities stay local.
 

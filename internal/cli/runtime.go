@@ -484,6 +484,13 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		if err != nil || enrolling.InstallationID != id || strings.TrimSuffix(enrolling.APIURL, "/") != r.APIURL {
 			return runtimeStatus{}, errors.New("runtime_pair_unavailable")
 		}
+		// A lost rotation response may have made the old connector unusable.
+		// Require positive proof before returning it in any enrollment receipt.
+		// If the old credential still holds, a first Pair can enroll even when
+		// the last Pair was removed before the pending POST could commit.
+		if r.PendingRotation != nil && !runtimeCredentialMatches(ctx, runtimeHTTPClient(), r, r.Connector, r.CredentialGeneration) {
+			return runtimeStatus{}, errors.New("runtime_rotation_unconfirmed")
+		}
 		keyHash = digest(enrolling.EncryptionKey)
 	}
 	if op == "enroll" || op == "revoke" {

@@ -21,18 +21,34 @@ func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQu
 	g.CloudChecked = time.Time{}
 	check := context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
 	p := g.Pair
-	current := func() (workspaceSession, bool) {
+	current := func() *workspaceRow {
 		idx, err := srv.loadWorkspace(q)
 		r := idx.Rows[id]
 		if err != nil || r == nil || r.Active != q.Operation || r.Epoch != srv.runtime.Epoch || r.Closed || r.Session.Muted ||
 			req.Expires != 0 && time.Now().Unix() >= req.Expires ||
 			!slices.ContainsFunc(liveWorkspaceRequests(r.Session), func(other workspaceRequest) bool { return other.ID == req.ID }) {
-			return workspaceSession{}, false
+			return nil
 		}
-		return r.public(p), true
+		return r
 	}
-	w, active := current()
-	if !active || !srv.workspaceAllowed(check, q) || refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
+	if !srv.workspaceAllowed(check, q) {
+		return
+	}
+	// Reserve before any network waits. Durable order is independent of
+	// capability latency, and a stale prompt never acquires a later slot.
+	unlock, err := srv.store.lock(ctx)
+	if err != nil {
+		return
+	}
+	row := current()
+	if row == nil {
+		unlock()
+		return
+	}
+	w := row.public(p)
+	order, err := reservePromptOrder(srv.store, row, req.nativeTurn)
+	unlock()
+	if err != nil || refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
 		return
 	}
 	c, err := runCapabilities(ctx, srv.store, api, p)
@@ -58,15 +74,31 @@ func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQu
 		V: 2, InstallationID: q.Installation, Agent: w.Agent, SessionID: w.ID, RunID: q.Operation,
 		StreamID: stream, Revision: 1, State: state, WorkspaceRequest: req.ID,
 		Tools: []RunTool{}, OccurredAt: now,
-		Source: &noticeSource{Session: w.NotificationSession, RunOrder: time.Now().UnixMicro()},
+		Source: &noticeSource{Session: w.NotificationSession, RunOrder: order},
 	}
 	event := digest(strings.Join([]string{"agent-workspace-prompt", q.Pair, q.Operation, id, req.ID}, "\x00"))
 	sealed, err := sealRun(key, Envelope{V: 2, PairID: p.PairID, EventID: event, Kind: "needs_input", StreamID: stream, Revision: 1, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: expires}, payload, nil)
 	if err != nil || !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
 		return
 	}
-	if _, active = current(); !active || time.Now().Unix() >= min(c.ExpiresAt, expires) || !srv.workspaceAllowed(check, q) {
+	if current() == nil || time.Now().Unix() >= min(c.ExpiresAt, expires) || !srv.workspaceAllowed(check, q) {
 		return
 	}
 	_, _ = api.pairQuery(ctx, srv.store, p, "POST", "/v2/pairs/"+p.PairID+"/events", sealed)
+}
+
+// The caller holds the store lock. Only persist the sequence, never the prompt.
+func reservePromptOrder(s Store, row *workspaceRow, turn string) (int64, error) {
+	db, err := loadRuns(s)
+	if err != nil {
+		return 0, err
+	}
+	order, err := db.nextSourceOrder()
+	if err != nil {
+		return 0, err
+	}
+	if row.Session.Source == "external" && row.Session.Agent == "codex" && row.Logical != "" && turn != "" {
+		db.advanceWaitingRun(row.Logical, "codex", turn, order)
+	}
+	return order, saveRuns(s, db)
 }

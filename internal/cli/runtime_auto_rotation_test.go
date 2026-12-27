@@ -131,3 +131,101 @@ func TestAutoConnectorRotationDefersDuringMaintenance(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeEnrollmentSerializesManualAndInterruptedConnectorRotation(t *testing.T) {
+	s, q, status := runtimeFixture(t, "https://relay.invalid")
+	key := digest(q.APIURL)
+	read := func() runtimeRecord {
+		t.Helper()
+		r, err := readRuntimeRecord(s, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	initial := read()
+	first := testPair(q.InstallationID, q.APIURL)
+	if err := s.savePair(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	q.PairID, q.OperationID, q.Generation, q.GrantGeneration = first.PairID, newRuntimeUUID(), &status.Generation, 1
+	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manageRuntime(t.Context(), s, "confirm-enrollment", q, false); err != nil {
+		t.Fatal(err)
+	}
+	second := testPair(q.InstallationID, q.APIURL)
+	second.PairID = randomID()
+	if err := s.savePair(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	status.Generation = read().Generation
+	q.PairID, q.OperationID = second.PairID, newRuntimeUUID()
+	receipt, err := manageRuntime(t.Context(), s, "enroll", q, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := read()
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	var reads int
+	next := randomID()
+	committed := false
+	http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/runtime/v1/connect/"+initial.ID+"/credential" {
+			t.Fatal("unexpected rotation POST during enrollment")
+		}
+		reads++
+		token, generation := initial.Connector, 1
+		if committed {
+			token, generation = next, 2
+		}
+		if req.Header.Get("Authorization") != "Bearer "+token {
+			return releaseResponse(401, nil), nil
+		}
+		data, _ := json.Marshal(map[string]any{"runtime_id": initial.ID, "credential_generation": generation})
+		return releaseResponse(200, data), nil
+	})
+	rotate := func() error {
+		_, err := manageRuntime(t.Context(), s, "rotate-connector", runtimeRequest{V: 1, APIURL: q.APIURL, InstallationID: q.InstallationID}, true)
+		return err
+	}
+	if err := rotate(); err == nil || err.Error() != "runtime_rotation_deferred" {
+		t.Fatal("manual rotation ignored an unconfirmed Pair")
+	}
+	if after := read(); reads != 0 || after.PendingRotation != nil || after.Connector != initial.Connector || after.Generation != before.Generation {
+		t.Fatal("a deferred rotation left side effects")
+	}
+	// Simulate an older CLI with both a durable proposal and an unconfirmed
+	// grant. Only positive proof of the installed token permits its receipt.
+	before.PendingRotation = &runtimeRotation{Token: next, Expected: 1}
+	if err := saveRuntimeRecord(s, key, before); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotate(); err == nil || err.Error() != "runtime_rotation_deferred" || reads != 1 {
+		t.Fatal("retried POST before enrollment confirmation")
+	}
+	if replay, err := manageRuntime(t.Context(), s, "enroll", q, false); err != nil || replay.ConnectorHash != receipt.ConnectorHash || reads != 2 {
+		t.Fatal("cannot recover an enrollment with the verified original credential", err)
+	}
+	committed = true
+	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err == nil || err.Error() != "runtime_rotation_unconfirmed" {
+		t.Fatal("replayed an obsolete enrollment descriptor")
+	}
+	replacement := q
+	replacement.PairID, replacement.OperationID, replacement.GrantGeneration, replacement.Generation = first.PairID, newRuntimeUUID(), 2, &before.Generation
+	if _, err := manageRuntime(t.Context(), s, "enroll", replacement, false); err == nil || err.Error() != "runtime_rotation_unconfirmed" ||
+		!read().Grants[first.PairID].Confirmed {
+		t.Fatal("issued a new grant before verifying the pending credential")
+	}
+	if err := rotate(); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := manageRuntime(t.Context(), s, "enroll", q, false)
+	if err != nil || replay.ConnectorHash != digest(next) || replay.CredentialGeneration != 2 ||
+		replay.EnrollmentID != receipt.EnrollmentID || replay.GrantGeneration != receipt.GrantGeneration ||
+		read().Grants[q.PairID].Confirmed {
+		t.Fatal("rotation failed to preserve the pending enrollment identity", err)
+	}
+}

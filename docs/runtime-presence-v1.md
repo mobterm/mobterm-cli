@@ -25,6 +25,17 @@ with the original enrollment identity and capability set. Mark setup complete
 after matching the host confirmation. A lost API or host receipt can be recovered
 by repeating the same transaction.
 
+If the connector rotated after the host receipt, read the binding with the
+original device's management credential. An already committed generation must
+use the original PUT, including its original connector hash. If the binding
+is still at the expected prior generation, or the first binding returns
+`404 binding_not_found`, repeat the identical host enrollment over trusted
+SSH. Verify the same installation, Runtime, Pair, operation, grant and scopes
+and the newer credential generation before persisting the refreshed receipt.
+Retain the original controller. A pending withdrawal only writes disabled
+generations. For an existing binding the device can use PATCH even when the
+connector has changed.
+
 The confirmation wakes a connector whose initial dial encountered an unregistered
 binding. A matching grant can trigger one wake across retries. A revoked,
 replaced or mismatched grant is rejected. A healthy shared socket continues
@@ -245,11 +256,19 @@ and grants. Each phone learns the new generation through presence and
 validates it against a fresh signed proof.
 
 The host checks the current generation before creating an automatic intent.
-It defers renewal during enrollment, active service changes and upgrades,
-or when no confirmed Pair remains. Interrupted attempts resume from the
-same local intent even if the old WSS credential no longer works. Retry
-delays increase from 30 seconds to 30 minutes. The control loop reconnects
-after verifying the replacement. Manual rotation remains available.
+Automatic rotation also waits for active service changes and upgrades.
+Both manual and automatic rotation defer a new POST until at least one
+local grant is active and every active grant has been confirmed. An
+interrupted attempt can still adopt a verified replacement. Retry delays
+increase from 30 seconds to 30 minutes. The control loop reconnects after
+verifying the replacement.
+
+While a rotation is pending, the host checks the current connector and
+generation with the credential endpoint before issuing an enrollment receipt.
+This permits a new Pair to enroll if the last Pair was removed before the
+rotation committed. If the old credential cannot be verified, finish the
+interrupted rotation and retry the same enrollment. Revocation remains
+available throughout.
 
 The relay retains the installation's Runtime identity and credential generation
 after cleanup of its last Pair. Before rotating, the host journals a proposed

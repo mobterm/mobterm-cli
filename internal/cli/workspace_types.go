@@ -75,6 +75,8 @@ type workspaceRequest struct {
 	Actions []string         `json:"actions"`
 	Fields  []workspaceField `json:"fields,omitempty"`
 	Expires int64            `json:"expires_at,omitempty"`
+
+	nativeTurn string // Local correlation with a Codex hook, never on the wire.
 }
 type workspaceField struct {
 	When     []InteractionCondition `json:"when,omitempty"`

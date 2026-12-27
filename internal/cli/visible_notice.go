@@ -15,6 +15,36 @@ type noticeSource struct {
 	Retires  string `json:"retires,omitempty"`
 }
 
+// Older workspace links used Unix microseconds while hooks used a counter.
+// Start above both ranges so even a previously installed App can advance
+// past its persisted head. Every value still fits an exact JSON integer.
+const sourceOrderBase int64 = 1 << 52
+
+// Called under the run store lock. Save the allocation with the observation
+// before delivery. A frozen intent or retry always keeps its original order.
+func (db *RunStore) nextSourceOrder() (int64, error) {
+	if db.LastSourceOrder < 0 || db.LastSourceOrder >= 1<<53-1 {
+		return 0, errors.New("source_order_capacity")
+	}
+	db.LastSourceOrder = max(db.LastSourceOrder+1, sourceOrderBase)
+	return db.LastSourceOrder, nil
+}
+
+// A waiting hint has revision 1. Let subsequent revisions of its open root
+// advance beyond it. Never promote an older or different Codex turn.
+func (db *RunStore) advanceWaitingRun(logical, agent, turn string, order int64) {
+	var latest string
+	for id, r := range db.Runs {
+		if r.LogicalSession == logical && r.ChildWait == nil && r.SourceOrder > db.Runs[latest].SourceOrder {
+			latest = id
+		}
+	}
+	if r, ok := db.Runs[latest]; ok && !terminalRun(r.State) && (agent != "codex" || r.Run == turn) {
+		r.SourceOrder = order
+		db.Runs[latest] = r
+	}
+}
+
 type visibleNotice struct {
 	LegacyAudience string `json:"legacy_audience,omitempty"`
 	RunOrder       int64  `json:"run_order"`

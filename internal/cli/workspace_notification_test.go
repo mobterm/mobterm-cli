@@ -14,6 +14,124 @@ import (
 	"time"
 )
 
+func TestAgentWorkspacePromptSharesHookAndObserverOrder(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	p, s := f.pair[0], f.srv.store
+	input, managed := f.completedSession(t)
+	api := f.interceptNotices(t)
+	old := f.api.Client.Transport
+	f.api.Client.Transport = releaseTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/capabilities") {
+			caps := activityCaps(p)
+			caps["workspace_requests_v1"] = true
+			caps["policy"].(map[string]any)["needs_input"] = true
+			data, _ := json.Marshal(caps)
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
+		}
+		return old.RoundTrip(r)
+	})
+	e := externalTestEvent()
+	w := workspaceSession{ID: digest("external-thread"), Agent: e.Agent, Source: "external", State: "working", NativeID: e.Session}
+	row := &workspaceRow{Active: input.q.Operation, Epoch: f.srv.runtime.Epoch, Logical: e.logical()}
+	row.setNative(w)
+	idx, err := f.srv.loadWorkspace(input.q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.Rows[w.ID] = row
+	if err = idx.save(s); err != nil {
+		t.Fatal(err)
+	}
+	run, end, err := newWorkspaceRun(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	req := workspaceRequest{ID: digest("question"), Kind: "question", nativeTurn: e.Run}
+	run.add(workspacePending{request: req})
+
+	// Simulate a hook already active before an upgrade. Its next revision
+	// must sort after the prompt in this exact native turn.
+	hook := Activity{Agent: e.Agent, Session: e.Session, Instance: e.Session, Run: e.Run, State: "running", Occurrence: randomID(), CodexRoot: true}
+	locator := Locator{InstallationID: p.InstallationID}
+	prior := hook
+	prior.Run, prior.Occurrence = newRuntimeUUID(), randomID()
+	olderKey, older, _, err := applyActivity(f.ctx, s, locator, prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, active, _, err := applyActivity(f.ctx, s, locator, hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := loadRuns(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older.SourceOrder, active.SourceOrder, db.LastSourceOrder = 7, 8, 8
+	db.Runs[olderKey], db.Runs[key] = older, active
+	if err = saveRuns(s, db); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.notifyWorkspacePrompt(f.api, input, w.ID, req)
+	f.api.Client.Transport = old
+	if len(api.posts) != 1 {
+		t.Fatal("missing targeted request")
+	}
+	body := summaryPlaintext(t, p, api.posts[0])
+	source := body["source"].(map[string]any)
+	order := int64(source["run_order"].(float64))
+	if body["session_id"] != w.ID || body["run_id"] != input.q.Operation || source["session"] != audienceSession(p, e.logical()) ||
+		order != sourceOrderBase || order <= time.Now().UnixMicro() {
+		t.Fatal("wrong workspace handle, route or sequence")
+	}
+	hook.State, hook.Reminder, hook.Occurrence = "turn_completed", "turn_completed", randomID()
+	_, done, _, err := applyActivity(f.ctx, Store{Dir: s.Dir}, locator, hook)
+	if err != nil || done.SourceOrder != order || done.Revision <= 1 {
+		t.Fatal("completion would be hidden by the prompt", err)
+	}
+	prior.State, prior.Reminder, prior.Occurrence = "turn_completed", "turn_completed", randomID()
+	_, late, _, err := applyActivity(f.ctx, s, locator, prior)
+	if err != nil || late.SourceOrder != 7 {
+		t.Fatal("late pre-upgrade run passed a newer turn", err)
+	}
+	e.Run = newRuntimeUUID()
+	f.srv.sendExternal(f.ctx, f.api, input.gate, e, e.logical(), nil)
+	db, err = loadRuns(s)
+	if err != nil || db.LastSourceOrder != order+1 {
+		t.Fatal("daemon observation did not advance the shared sequence", err)
+	}
+	api.capabilityStatus = 503
+	f.srv.notifyWorkspaceTurn(f.api, input, managed)
+	f.srv.notifyWorkspaceTurn(f.api, input, managed)
+	db, err = loadRuns(s)
+	if err != nil || db.LastSourceOrder != order+2 {
+		t.Fatal("managed completion must reserve exactly one durable order", err)
+	}
+	event := digest(strings.Join([]string{"agent-workspace", input.q.Pair, input.q.Operation}, "\x00"))
+	if intent := db.Intents[event]; intent.Payload.Source == nil || intent.Payload.Source.RunOrder != order+2 {
+		t.Fatal("retry changed the completion order")
+	}
+}
+
+func TestWorkspaceRequestOrderPreservesOtherTurnsAndRejectsExhaustion(t *testing.T) {
+	store := RunStore{Runs: map[string]StoredRun{
+		"earlier": {Run: "a", State: "running", LogicalSession: "session", SourceOrder: 1},
+		"latest":  {Run: "b", State: "running", LogicalSession: "session", SourceOrder: 2},
+	}}
+	store.advanceWaitingRun("session", "codex", "a", sourceOrderBase)
+	if store.Runs["earlier"].SourceOrder != 1 || store.Runs["latest"].SourceOrder != 2 {
+		t.Fatal("a late hint changed a different or obsolete run")
+	}
+	store.LastSourceOrder = 1<<53 - 2
+	if n, err := store.nextSourceOrder(); err != nil || n != 1<<53-1 {
+		t.Fatal("lost the final exact sequence", err)
+	}
+	if _, err := store.nextSourceOrder(); err == nil || store.LastSourceOrder != 1<<53-1 {
+		t.Fatal("unsafe JSON order")
+	}
+}
+
 func TestAgentWorkspacePromptNotification(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	p := f.pair[0]

@@ -77,6 +77,10 @@ func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent) (R
 	if len(db.Intents) >= 512 {
 		return intent, errors.New("activity_pending_capacity")
 	}
+	intent.Payload.Source.RunOrder, err = db.nextSourceOrder()
+	if err != nil {
+		return intent, err
+	}
 	db.Intents[intent.Key] = intent
 	return intent, saveRuns(s, db)
 }

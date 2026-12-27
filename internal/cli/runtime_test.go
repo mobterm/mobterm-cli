@@ -691,6 +691,9 @@ func TestRuntimeRotationRecoversConfirmedNewToken(t *testing.T) {
 	if _, err := manageRuntime(t.Context(), s, "enroll", q, false); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := manageRuntime(t.Context(), s, "confirm-enrollment", q, false); err != nil {
+		t.Fatal(err)
+	}
 	key := digest(server.URL)
 	r, err := readRuntimeRecord(s, key)
 	if err != nil {

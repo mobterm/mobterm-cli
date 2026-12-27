@@ -17,26 +17,27 @@ func rotateRuntimeConnector(ctx context.Context, s Store, key string, r *runtime
 	return rotateConnector(ctx, s, key, r, client, false)
 }
 
+func runtimeCredentialMatches(ctx context.Context, client *http.Client, r runtimeRecord, token string, generation int64) bool {
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	url := r.APIURL + "/runtime/v1/connect/" + r.ID + "/credential"
+	raw, err := runtimeCredentialRequest(checkCtx, client, http.MethodGet, url, token, nil)
+	var v struct {
+		ID         string `json:"runtime_id"`
+		Generation int64  `json:"credential_generation"`
+	}
+	return err == nil && decodeQuickResultObject(raw, &v) == nil && v.ID == r.ID && v.Generation == generation
+}
+
 func rotateConnector(ctx context.Context, s Store, key string, r *runtimeRecord, client *http.Client, automatic bool) error {
 	pending := r.PendingRotation
 	base := r.APIURL + "/runtime/v1/connect/" + r.ID
-	check := func(token string, generation int64) bool {
-		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		raw, err := runtimeCredentialRequest(checkCtx, client, http.MethodGet, base+"/credential", token, nil)
-		var v struct {
-			ID         string `json:"runtime_id"`
-			Generation int64  `json:"credential_generation"`
-		}
-		return err == nil && decodeQuickResultObject(raw, &v) == nil && v.ID == r.ID && v.Generation == generation
-	}
 	if pending == nil {
 		// Verify the active credential before starting an automatic rotation.
-		if automatic && !check(r.Connector, r.CredentialGeneration) {
+		if automatic && !runtimeCredentialMatches(ctx, client, *r, r.Connector, r.CredentialGeneration) {
 			return errors.New("runtime_credential_unconfirmed")
 		}
 		pending = &runtimeRotation{Token: randomID(), Expected: r.CredentialGeneration}
-		r.PendingRotation = pending
 		unlock, err := s.lock(ctx)
 		if err != nil {
 			return err
@@ -44,21 +45,27 @@ func rotateConnector(ctx context.Context, s Store, key string, r *runtimeRecord,
 		current, readErr := readRuntimeRecord(s, key)
 		if readErr != nil || current.Generation != r.Generation || current.Connector != r.Connector || current.PendingRotation != nil || current.Retirement != nil || current.Epoch != r.Epoch || current.ServiceToken != r.ServiceToken {
 			err = errors.New("runtime_generation_changed")
-		} else if automatic && !rotationWindowOpen(s, key, current, time.Now().Unix()) {
+		} else if !runtimeGrantsReadyForRotation(current) || automatic && !rotationWindowOpen(s, key, current, time.Now().Unix()) {
 			err = errors.New("runtime_rotation_deferred")
 		} else {
 			current.PendingRotation = pending
-			*r = current
 			err = saveRuntimeRecord(s, key, current)
+			if err == nil {
+				*r = current
+			}
 		}
 		unlock()
 		if err != nil {
 			return err
 		}
-	} else if check(pending.Token, pending.Expected+1) {
+	} else if runtimeCredentialMatches(ctx, client, *r, pending.Token, pending.Expected+1) {
 		r.ConnectorIssuedAt = time.Now().Unix()
 		r.Connector, r.CredentialGeneration, r.PendingRotation = pending.Token, pending.Expected+1, nil
 		return nil
+	} else if !runtimeGrantsReadyForRotation(*r) {
+		// A verified replacement can always be adopted, even after retirement
+		// of the last Pair. A new POST must wait for outstanding enrollments.
+		return errors.New("runtime_rotation_deferred")
 	}
 	data, err := json.Marshal(struct {
 		Expected int64  `json:"expected_generation"`
@@ -72,7 +79,7 @@ func rotateConnector(ctx context.Context, s Store, key string, r *runtimeRecord,
 	cancel()
 	// A lost HTTP acknowledgment is not evidence of failure. The only positive
 	// proof is a read authenticated with the proposed secret at the new generation.
-	if !check(pending.Token, pending.Expected+1) {
+	if !runtimeCredentialMatches(ctx, client, *r, pending.Token, pending.Expected+1) {
 		return errors.New("runtime_rotation_unconfirmed")
 	}
 	r.ConnectorIssuedAt = time.Now().Unix()
@@ -145,10 +152,7 @@ func runtimeCredentialRequest(ctx context.Context, client *http.Client, method, 
 // Pair keys. The deadline survives daemon restarts and binary replacements.
 const connectorLifetime = 30 * 24 * time.Hour
 
-func rotationWindowOpen(s Store, key string, r runtimeRecord, now int64) bool {
-	if checkUninstallFence(s) != nil || r.ManualStop || r.Retirement != nil {
-		return false
-	}
+func runtimeGrantsReadyForRotation(r runtimeRecord) bool {
 	active := false
 	for _, g := range r.Grants {
 		if g.KeyDigest == "" {
@@ -159,7 +163,11 @@ func rotationWindowOpen(s Store, key string, r runtimeRecord, now int64) bool {
 		}
 		active = true
 	}
-	if !active {
+	return active
+}
+
+func rotationWindowOpen(s Store, key string, r runtimeRecord, now int64) bool {
+	if checkUninstallFence(s) != nil || r.ManualStop || r.Retirement != nil || !runtimeGrantsReadyForRotation(r) {
 		return false
 	}
 	j, err := loadManagementOperations[lifecycleWork](s, key, lifecycleJournalKind, now)

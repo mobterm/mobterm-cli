@@ -374,7 +374,9 @@ interrupted rotation, repeat this command to recover the journaled operation.
 The result reports the active `credential_generation`. The host can
 [confirm a committed rotation](runtime-presence-v1.md#connector-rotation-recovery)
 after the last Pair is removed. Starting a new rotation still requires
-an enabled binding for an active Pair.
+an enabled binding for an active Pair. If the CLI reports
+`runtime_rotation_deferred`, finish or withdraw outstanding enrollments
+and ensure at least one confirmed Pair remains before trying again.
 
 During an upgrade with live processes, the JSON receipt adds a `runtime`
 section with each running version, verified IPC state and relay observation

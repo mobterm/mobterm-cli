@@ -310,7 +310,7 @@ func (srv *agentSessionService) notifyWorkspaceTurn(api API, input workspaceQueu
 	p := g.Pair
 	now := time.Now().Unix()
 	stream := randomID()
-	payload := RunPayload{V: 2, InstallationID: q.Installation, Agent: w.Agent, SessionID: w.ID, RunID: q.Operation, StreamID: stream, Revision: 1, State: "turn_completed", Summary: cleanMessageSummary(w.Summary), Tools: []RunTool{}, OccurredAt: now, Source: &noticeSource{Session: audienceSession(p, w.ID), RunOrder: time.Now().UnixMicro()}}
+	payload := RunPayload{V: 2, InstallationID: q.Installation, Agent: w.Agent, SessionID: w.ID, RunID: q.Operation, StreamID: stream, Revision: 1, State: "turn_completed", Summary: cleanMessageSummary(w.Summary), Tools: []RunTool{}, OccurredAt: now, Source: &noticeSource{Session: audienceSession(p, w.ID)}}
 	event := digest(strings.Join([]string{"agent-workspace", q.Pair, q.Operation}, "\x00"))
 	intent := RunIntent{Key: event, Occurrence: q.Operation, PairID: p.PairID, Kind: "turn_completed",
 		Payload: payload, ExpiresAt: now + 3600, Workspace: workspaceNoticeFor(g)}

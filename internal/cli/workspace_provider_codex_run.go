@@ -253,6 +253,7 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			req, ok := c.pending(ctx, session.NativeID, turn.ID, p)
 			c.deadline(ctx, time.Hour)
 			if ok {
+				req.request.nativeTurn = turn.ID
 				run.add(req)
 			} else if c.stdio != nil {
 				// Do not guess an answer or leave an owned child blocked on an

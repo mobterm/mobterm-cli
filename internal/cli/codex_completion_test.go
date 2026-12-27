@@ -219,7 +219,7 @@ func TestCodexCompletionFirstRegistrationOrder(t *testing.T) {
 	}
 	head := db.Visible[audienceSession(pair, a.LogicalSession)]
 	want := digest(b.Occurrence + "\x00" + pair.PairID)
-	if head.Event != want || head.RunOrder != 2 || db.LastSourceOrder != 2 {
+	if head.Event != want || head.RunOrder != sourceOrderBase+1 || db.LastSourceOrder != head.RunOrder {
 		t.Fatalf("latest is B=%t, run order=%d, allocated=%d", head.Event == want, head.RunOrder, db.LastSourceOrder)
 	}
 
@@ -236,7 +236,7 @@ func TestCodexCompletionFirstRegistrationOrder(t *testing.T) {
 		t.Fatalf("first A after B: %v", err)
 	}
 	db, err = loadRuns(bFirst)
-	if err != nil || len(db.Runs) != 1 || len(db.Intents) != 1 || db.LastSourceOrder != 1 {
+	if err != nil || len(db.Runs) != 1 || len(db.Intents) != 1 || db.LastSourceOrder != sourceOrderBase {
 		t.Fatalf("late first observation changed store: %v", err)
 	}
 }

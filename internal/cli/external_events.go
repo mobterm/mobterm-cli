@@ -418,24 +418,12 @@ func (srv *agentSessionService) claimExternal(ctx context.Context, p Pair, e ext
 	if !db.externalClaim(p.PairID, e.identity(logical), true, ttl, now) {
 		return false
 	}
-	if db.LastSourceOrder < 0 || db.LastSourceOrder >= 1<<53-1 {
+	source.RunOrder, err = db.nextSourceOrder()
+	if err != nil {
 		return false
 	}
-	db.LastSourceOrder++
-	source.RunOrder = db.LastSourceOrder
 	if e.waiting() {
-		// Keep subsequent hook revisions newer than this revision-1 hint.
-		// Only the most recent open root can advance, never an older run.
-		var latest string
-		for id, r := range db.Runs {
-			if r.LogicalSession == logical && r.ChildWait == nil && r.SourceOrder > db.Runs[latest].SourceOrder {
-				latest = id
-			}
-		}
-		if r, ok := db.Runs[latest]; ok && !terminalRun(r.State) && (e.Agent != "codex" || r.Run == e.Run) {
-			r.SourceOrder = source.RunOrder
-			db.Runs[latest] = r
-		}
+		db.advanceWaitingRun(logical, e.Agent, e.Run, source.RunOrder)
 	}
 	if intent != nil {
 		for k, i := range db.Intents {
