@@ -773,9 +773,13 @@ directory. The new CLI inherits the installation locks and consumes a
 one-time handoff bound to the original claim, old image, verified release
 bytes and transfer deadline. It checks service and grant compatibility
 and rechecks local and cloud authorization before draining the old process
-and immediately before replacement. It saves the outcome in the original
-operation journal before the worker delivers the receipt. A failed handoff
-never triggers a second download or an alternative installation attempt.
+and immediately before replacement. Each check allows one fresh grant GET
+after a transient read failure within the transfer deadline. The two-second
+freshness window starts when the successful GET begins. A retry never
+extends admission or repeats a service command. The new CLI saves the
+outcome in the original operation journal before the worker delivers the
+receipt. A failed handoff never triggers a second download or an
+alternative installation attempt.
 The installed path, installation generation, Pair keys and grants remain in
 place. The host verifies a new epoch, higher stop generation, running
 version and relay connection. If verification fails it attempts to restore

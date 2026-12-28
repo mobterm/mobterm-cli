@@ -160,7 +160,10 @@ func (claim *managedUpgrade) apply(ctx, run context.Context, s Store, bin string
 func (u *managedUpgrade) authorize(ctx context.Context, s Store, epoch string, generation int64) (context.Context, error) {
 	g := u.gate
 	g.Envelope.RunEpoch, g.Envelope.StopGeneration = epoch, generation
-	g.Envelope.Deadline = time.Now().Unix() + 3
+	// Budget both GETs and the bounded Retry-After, rounding up to Unix
+	// seconds. The worker context still limits the transfer and the grant
+	// must be fresh from the start of the successful GET at each claim.
+	g.Envelope.Deadline = time.Now().Add(3*runtimeGrantWindow).Unix() + 1
 	check := context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
 	if err := refreshRuntimeBusinessGrant(check, s, u.api); err != nil {
 		return check, err

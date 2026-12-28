@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -231,6 +232,66 @@ func TestRuntimeUpgradeUnusedOrigin(t *testing.T) {
 	}
 	if err := adoptUpgradedScopes(ctx, s, adopter); err == nil {
 		t.Fatal("adopted an invalid paired origin")
+	}
+}
+
+func TestRuntimeUpgradeGrantRetry(t *testing.T) {
+	fx := newReplyFixture(t)
+	p := fx.pairs[0]
+	r := businessRuntimeFixture(t, fx, []string{runtimeUpgradeCapability})
+	grant := r.Grants[p.PairID]
+	grant.Confirmed = true
+	r.Grants[p.PairID] = grant
+	key := digest(r.APIURL)
+	if err := saveRuntimeRecord(fx.s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		budget  time.Duration
+		success bool
+	}{
+		{"fresh retry", 10 * time.Second, true},
+		{"transfer deadline", 3 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				frame := lifecycleFrame{V: 1, Action: "upgrade", Epoch: r.Epoch, Generation: &r.Generation}
+				e := watchRequest(t, r, p, runtimeUpgradeCapability, "send", frame)
+				// The worker already claimed this operation before the download.
+				time.Sleep(31*time.Second + 900*time.Millisecond)
+				ctx, cancel := context.WithTimeout(t.Context(), tc.budget)
+				defer cancel()
+				calls := 0
+				transport := releaseTransport(func(req *http.Request) (*http.Response, error) {
+					calls++
+					if calls == 1 {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					select {
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					case <-time.After(1500 * time.Millisecond):
+						return fx.api.Client.Transport.RoundTrip(req)
+					}
+				})
+				u := managedUpgrade{api: API{Client: &http.Client{Transport: transport}},
+					gate: runtimeBusinessGate{Key: key, Pair: p, Envelope: e, Capability: runtimeUpgradeCapability}}
+				check, err := u.authorize(ctx, fx.s, r.Epoch, r.Generation)
+				if calls != 2 || (err == nil) != tc.success || u.gate.Envelope != e {
+					t.Fatalf("reads=%d, err=%v, original request changed=%t", calls, err, u.gate.Envelope != e)
+				}
+				if tc.success {
+					time.Sleep(501 * time.Millisecond)
+					if err := runtimeBusinessClaim(check, fx.s); err == nil || err.Error() != "runtime_cloud_grant_unconfirmed" {
+						t.Fatalf("expected stale grant after two seconds, got %v", err)
+					}
+				} else if ctx.Err() != context.DeadlineExceeded {
+					t.Fatal("failed before the transfer deadline")
+				}
+			})
+		})
 	}
 }
 
