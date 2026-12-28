@@ -20,15 +20,14 @@ common signs of service code entering the host build.
 
 A user can submit a [QuickCommand job](quick-command-job-v1.md) via
 authenticated SSH or a separately authorized [Runtime submission](runtime-business-v1.md#foreground-and-background-quickcommand-execution).
-Each grant (`quick.execute/v1`, `quick.submit/v1` or `quick.submit/v2`)
+Each grant (`quick.execute/v1` or `quick.submit/v2`)
 permits arbitrary command execution under the installation account, including
 access to its files and processes. A result grant alone permits no submission.
 The foreground lease limits tracking time after disconnection. An account
 allowed to run arbitrary code can independently launch other processes.
 
 SSH workers inherit the trusted session's directory and environment.
-Legacy Runtime submissions start in the account home with a minimal
-environment. [Protocol 3](quick-command-job-v1.md#submit-protocol-3) can
+Runtime [protocol 3](quick-command-job-v1.md#submit-protocol-3) can
 sample exported login paths and selected tool settings locally, use a
 requested working directory and apply non-secret variables. The probe
 runs account startup scripts, which can have side effects. Pair and grant
@@ -645,12 +644,12 @@ See [uninstall](install.md#uninstall).
 
 A `notification.source/v1` read joins the original notification evidence
 to its Pair and installation before probing its exact terminal. The
-`agent.interaction/v1` grant permits a human response to a named native
+`agent.interaction/v3` grant permits a human response to a named native
 question or form. It preserves the original Agent policy, waiter, target,
-expiry, answer schema, Decision identity and action-specific HMAC. The separate
-`agent.interaction/v2` grant also permits Claude form acceptance and OpenCode
+expiry, answer schema, Decision identity and action-specific HMAC. The same
+grant also permits Claude form acceptance and OpenCode
 group denial. The host rechecks the original schema or affected set.
-The `agent.interaction/v3` grant adds a single message to an accepted Codex
+The grant also permits a single message to an accepted Codex
 async question. It requires the original live waiter and its own native
 permission. Synchronous Codex questions stay read-only. Native
 tool execution approvals remain with the original Agent. The host records the selected Decision and its source fingerprint

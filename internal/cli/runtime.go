@@ -156,7 +156,13 @@ func readRuntimeRecord(s Store, key string) (runtimeRecord, error) {
 	if r.V != 1 || !bodyHashPattern.MatchString(r.Owner) || !opaqueID.MatchString(r.Installation) || !validRuntimeOrigin(r.APIURL) || digest(r.APIURL) != key || !opaqueID.MatchString(r.ID) || len(r.Connector) != 43 || r.Grants == nil || r.Generation < 0 || r.CredentialGeneration < 1 || r.ConnectorIssuedAt <= 0 || r.PendingRotation != nil && (r.PendingRotation.Expected != r.CredentialGeneration || len(r.PendingRotation.Token) != 43) {
 		return r, errors.New("runtime_identity_changed")
 	}
-	for _, grant := range r.Grants {
+	// Remove retired grants from persisted records before validation. Never
+	// translate them into broader permissions or accept them on the wire.
+	for pair, grant := range r.Grants {
+		grant.Capabilities = slices.DeleteFunc(grant.Capabilities, func(c string) bool {
+			return c == "agent.interaction/v1" || c == "agent.interaction/v2" || c == "quick.submit/v1"
+		})
+		r.Grants[pair] = grant
 		if !validRuntimeCapabilities(grant.Capabilities) {
 			return r, errors.New("runtime_grant_invalid")
 		}

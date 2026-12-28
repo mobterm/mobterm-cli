@@ -51,7 +51,7 @@ resolve the operation. A session alone cannot establish that match.
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
-| upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offset` for an incomplete window. |
+| upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offsets` array for an incomplete window. |
 | attachment (operation `download`) | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Native JSON uses padded standard Base64 for `data`. The last block includes `blob_header`. Verify the content ID when offset plus decoded size equals total bytes. |
 
 Oh My Pi uses `omp` for both its provider ID and executable.
@@ -267,7 +267,8 @@ Text is UTF-8 up to 16 KiB. Files are limited to 16 MiB and four per turn.
 Send full 256 KiB blocks except for the last block. Use the same upload
 ID, name, MIME type, total bytes and lowercase hex SHA-256 of the entire
 file (`source_sha256`) for every block. The host permits the current
-contiguous offset or one block ahead. It charges gaps to the storage
+contiguous offset or any of the next three blocks. Up to four adjacent
+blocks can arrive in any order. It charges gaps to the storage
 budget and cannot expose the upload to a turn until the entire file has
 been checked. Each upload receipt confirms its own operation and gives
 the next **contiguous** byte in `offset`. A reordered block can return zero.
@@ -275,8 +276,9 @@ A status lookup returns the original receipt even if more data arrived.
 
 After interruption, resolve each uncertain block using `status` and its
 original operation ID before using `inspect` with action `upload_status`.
-Resume at `offset`, skipping the one block already stored at
-`buffered_offset`, if any. The transfer belongs to the original Pair,
+Resume at `offset`, skipping any stored blocks listed in `buffered_offsets`.
+This sorted array contains up to three distinct offsets above the prefix
+and within the four-block window. It is omitted when empty. The transfer belongs to the original Pair,
 installation and source file for 24 hours. A missing status receipt never
 authorizes redispatch. Only finalized uploads for this Pair can be sent.
 

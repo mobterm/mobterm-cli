@@ -77,7 +77,7 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		if !ok || u.Binding != accessBinding(p) || u.SourceSHA256 != q.SourceSHA256 || time.Now().Unix()-u.Created > 86400 {
 			return q.result("failed", "upload_unavailable")
 		}
-		out.AttachmentID, out.Offset, out.Bytes, out.BufferedOffset, out.SourceSHA256 = q.AttachmentID, u.Next, u.Bytes, u.BufferedOffset, u.SourceSHA256
+		out.AttachmentID, out.Offset, out.Bytes, out.BufferedOffsets, out.SourceSHA256 = q.AttachmentID, u.Next, u.Bytes, u.BufferedOffsets, u.SourceSHA256
 		return out
 	}
 	r := idx.Rows[q.SessionID]

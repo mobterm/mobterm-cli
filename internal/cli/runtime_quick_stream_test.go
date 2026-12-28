@@ -37,7 +37,7 @@ func TestRuntimeQuickStreamWSS(t *testing.T) {
 	})
 	connect := func(e runtimeBusinessEnvelope, dst any) func() []byte {
 		t.Helper()
-		next := watchConnectorWithStream(t, fx, r, e, true, 2)
+		next := watchConnectorWithStream(t, fx, r, e, 2)
 		var response runtimeBusinessEnvelope
 		if json.Unmarshal(next(), &response) != nil || response.RequestID != e.RequestID {
 			t.Fatal("missing business receipt")
@@ -144,7 +144,7 @@ func TestRuntimeQuickStreamTailFollowCancel(t *testing.T) {
 	waitForLog()
 	frame := map[string]any{"identity": q.quickResultIdentity, "result_key": q.ResultKey, "offset": 0, "max_bytes": 4096, "tail": true, "stream_frames": 2}
 	request := watchRequest(t, r, p, runtimeJobCapability, "page", frame)
-	next := watchConnectorWithStream(t, fx, r, request, true, 4)
+	next := watchConnectorWithStream(t, fx, r, request, 4)
 	var envelope runtimeBusinessEnvelope
 	if json.Unmarshal(next(), &envelope) != nil || envelope.RequestID != request.RequestID {
 		t.Fatal("missing stream page")

@@ -1,7 +1,5 @@
 {
   "agent.append/v2": {"inspect": "query", "send": "mutation", "status": "query"},
-  "agent.interaction/v1": {"inspect": "query", "send": "mutation", "status": "query"},
-  "agent.interaction/v2": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.interaction/v3": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.reply/v1": {"inspect": "query", "send": "mutation", "status": "query"},
   "agent.session/v1": {"inspect": "query", "send": "mutation", "status": "query"},
@@ -17,7 +15,6 @@
   "notification.source/v1": {"read": "query"},
   "quick.execute/v1": {"send": "mutation"},
   "quick.result/v1": {"page": "output", "read": "query", "status": "query", "cancel": "mutation"},
-  "quick.submit/v1": {"send": "mutation"},
   "quick.submit/v2": {"send": "mutation"},
   "runtime.status/v1": {"status": "query"},
   "workspace.directory/v1": {"read": "directory"}

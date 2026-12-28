@@ -100,21 +100,14 @@ systems that purge the entire login cgroup can terminate the worker.
 
 ## Runtime execution
 
-The legacy [Runtime submission grant](runtime-business-v1.md#background-quickcommand-submission)
-permits the paired device to execute arbitrary commands as this account.
-It is separate from job recovery and notification delivery. The App selects
-the route before sending command data. Commands over 80 KiB of UTF-8 use
-the SSH path, allowing space for Base64 and metadata in the Runtime envelope.
-
-The shell starts in the account database's home directory. The initial
-shell environment supplies `HOME`, `USER`, `LOGNAME` and
-`PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`. The daemon's configuration,
-credentials, terminal selectors and custom tool paths are excluded. Normal
-shell initialization rules still apply. Use absolute executable paths and
-an explicit working directory in commands that depend on them.
+[Runtime submission](runtime-business-v1.md#foreground-and-background-quickcommand-execution)
+permits a paired device to execute arbitrary commands as this account.
+The App selects the route before sending command data. Runtime requires
+submit protocol 3 for both execution modes. SSH uses its own preparation
+exchange and submit protocol 2.
 
 Save the exact identity and result key before the first submission. Both
-paths share the original job digest, lock and worker. A disconnected client
+paths share the job store, lock and worker. A disconnected client
 recovers by querying that same job. Never switch channels to replay a command.
 
 ## Submit protocol 3

@@ -9,7 +9,7 @@ backends are advertised separately. The [one-shot native worker](quick-command-j
 An enrolled Pair can instead request [`quick.result/v1` `read`](runtime-business-v1.md#existing-quickcommand-jobs).
 That encrypted request includes the original lookup identity and result key.
 The host checks the key digest and any original notification or
-[Runtime submission](runtime-business-v1.md#background-quickcommand-submission)
+[Runtime submission](runtime-business-v1.md#foreground-and-background-quickcommand-execution)
 Pair binding before returning the same sealed receipt. A Runtime job keeps
 its submitting Pair even when completion notifications were disabled.
 
@@ -157,7 +157,7 @@ of 4096, the response starts at 95,904 and marks the gap. A cursor of
 99,900 returns only the final 100 bytes without a gap. Reset any partial
 decoder state across gaps. The next tail request can start at 100,000.
 Running tail reads renew the same lease and observe output changes.
-Omit `tail` for sequential or metadata-only reads and for older daemons.
+Omit `tail` for sequential or metadata-only reads.
 
 ### Subscribing to running samples
 

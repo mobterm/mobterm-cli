@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,17 +24,20 @@ import (
 )
 
 const (
-	workspaceFileLimit  = 16 << 20
-	workspaceChunk      = 256 << 10
-	workspaceMediaLimit = 256 << 20
+	workspaceFileLimit    = 16 << 20
+	workspaceChunk        = 256 << 10
+	workspaceUploadWindow = 4
+	workspaceMediaLimit   = 256 << 20
 )
 
 var workspaceMediaLock sync.Mutex
 var errWorkspaceAttachment = errors.New("attachment_unavailable")
 
 type workspaceUpload struct {
-	SourceSHA256   string `json:"source_sha256,omitempty"`
-	BufferedOffset int64  `json:"buffered_offset,omitempty"`
+	SourceSHA256    string  `json:"source_sha256,omitempty"`
+	BufferedOffsets []int64 `json:"buffered_offsets,omitempty"`
+	// Stored by releases with a single out-of-order block. Never sent over the wire.
+	PreviousOffset int64  `json:"buffered_offset,omitempty"`
 	Binding        string `json:"binding"`
 	Created        int64  `json:"created"`
 	Bytes          int64  `json:"bytes"`
@@ -94,7 +98,7 @@ func (idx *workspaceIndex) upload(s Store, q workspaceRequestFrame, binding stri
 	fail := func(reason string) workspaceReceipt { return q.result("failed", reason) }
 	key := workspaceUploadKey(q, q.AttachmentID)
 	data, e := base64.StdEncoding.Strict().DecodeString(q.Data)
-	if e != nil || len(data) == 0 || q.Offset%workspaceChunk != 0 || q.Offset >= q.Bytes || int64(len(data)) != min(workspaceChunk, q.Bytes-q.Offset) ||
+	if e != nil || len(data) == 0 || q.Offset < 0 || q.Offset%workspaceChunk != 0 || q.Offset >= q.Bytes || int64(len(data)) != min(workspaceChunk, q.Bytes-q.Offset) ||
 		!bodyHashPattern.MatchString(q.SourceSHA256) ||
 		base64.StdEncoding.EncodeToString(data) != q.Data || !workspaceSafeName(q.Name) || len(q.MIME) > 128 {
 		return fail("invalid_upload")
@@ -105,23 +109,23 @@ func (idx *workspaceIndex) upload(s Store, q workspaceRequestFrame, binding stri
 	now := time.Now().Unix()
 	u, ok := idx.Uploads[key]
 	if !ok {
-		if q.Offset > workspaceChunk || len(idx.Uploads) >= 1024 {
+		if q.Offset >= workspaceUploadWindow*workspaceChunk || len(idx.Uploads) >= 1024 {
 			return fail("upload_unavailable")
 		}
 		u = workspaceUpload{SourceSHA256: q.SourceSHA256, Binding: binding, Created: now, Bytes: q.Bytes, Name: q.Name, MIME: q.MIME}
 	}
 	if u.Binding != binding || u.Name != q.Name || u.Bytes != q.Bytes || u.MIME != q.MIME || u.SourceSHA256 != q.SourceSHA256 ||
-		(q.Offset != u.Next && (q.Offset != u.Next+workspaceChunk || u.BufferedOffset != 0)) || u.Hash != "" || now-u.Created > 86400 {
+		q.Offset < u.Next || q.Offset-u.Next >= workspaceUploadWindow*workspaceChunk || slices.Contains(u.BufferedOffsets, q.Offset) || u.Hash != "" || now-u.Created > 86400 {
 		return fail("upload_mismatch")
 	}
 	workspaceMediaLock.Lock()
 	defer workspaceMediaLock.Unlock()
-	// A two-block window may arrive in reverse order. Count the entire
+	// Blocks may arrive in any order. Count the entire
 	// extent (including the hole) against quota and acknowledge only the
 	// contiguous prefix. The store lock serializes index and file updates.
 	extent := u.Next
-	if u.BufferedOffset != 0 {
-		extent = min(u.Bytes, u.BufferedOffset+workspaceChunk)
+	if n := len(u.BufferedOffsets); n > 0 {
+		extent = min(u.Bytes, u.BufferedOffsets[n-1]+workspaceChunk)
 	}
 	end := q.Offset + int64(len(data))
 	if !workspaceMediaRoom(s, max(0, end-extent)) {
@@ -149,10 +153,14 @@ func (idx *workspaceIndex) upload(s Store, q workspaceRequestFrame, binding stri
 		return q.result("unknown", "upload_unconfirmed")
 	}
 	if q.Offset != u.Next {
-		u.BufferedOffset = q.Offset
+		u.BufferedOffsets = append(u.BufferedOffsets, q.Offset)
+		slices.Sort(u.BufferedOffsets)
 	} else {
-		u.Next = max(extent, end)
-		u.BufferedOffset = 0
+		u.Next = end
+		for len(u.BufferedOffsets) > 0 && u.BufferedOffsets[0] == u.Next {
+			u.Next = min(u.Bytes, u.Next+workspaceChunk)
+			u.BufferedOffsets = u.BufferedOffsets[1:]
+		}
 	}
 	if u.Next == u.Bytes {
 		raw, e := secureRead(path, workspaceFileLimit)

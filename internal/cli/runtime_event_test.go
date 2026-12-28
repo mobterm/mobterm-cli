@@ -79,7 +79,7 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 	s, api, pairs, question := interactionTestSetupWithServer(t, true)
 	p := pairs[0]
 	fx := replyFixture{s: s, api: api, pairs: pairs}
-	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeSourceCapability})
+	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionV3, runtimeSourceCapability})
 	key, _ := decode64(p.EncryptionKey, 32)
 	call := runtimeEventCaller(t, fx, r)
 	testEvent := "bound_event_00000000000000000001"
@@ -104,19 +104,19 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 	native := InteractionFrame{V: 1, PairID: p.PairID, RequestID: question.RequestID}
 	frame := func(command string, native any) runtimeEventFrame {
 		raw, _ := json.Marshal(native)
-		return runtimeEventFrame{V: 1, Family: "interaction", Command: command, Event: env.EventID, Envelope: original.EnvelopeDigest, Request: raw}
+		return runtimeEventFrame{V: 3, Family: "interaction", Command: command, Event: env.EventID, Envelope: original.EnvelopeDigest, Request: raw}
 	}
 	inspect := frame("inspect", native)
-	if reply := call(runtimeInteractionCapability, "inspect", inspect); !reply.OK {
+	if reply := call(runtimeInteractionV3, "inspect", inspect); !reply.OK {
 		t.Fatal("inspect", reply.Error)
 	}
 	forged := inspect
 	forged.Envelope = d.EnvelopeDigest
-	if reply := call(runtimeInteractionCapability, "inspect", forged); reply.OK {
+	if reply := call(runtimeInteractionV3, "inspect", forged); reply.OK {
 		t.Fatal("accepted unrelated notification")
 	}
 	signed := interactionTestFrame(p, question)
-	if reply := call(runtimeInteractionCapability, "send", frame("respond", signed)); !reply.OK {
+	if reply := call(runtimeInteractionV3, "send", frame("respond", signed)); !reply.OK {
 		t.Fatal("single answer refused", reply.Error)
 	}
 	saved, err := interactionRead(s, question.RequestID)
@@ -127,13 +127,13 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 	if err != nil || after.(map[string]any)["decision_id"] != signed.DecisionID {
 		t.Fatal("missing native SSH status", err)
 	}
-	if reply := call(runtimeInteractionCapability, "status", frame("status", native)); !reply.OK {
+	if reply := call(runtimeInteractionV3, "status", frame("status", native)); !reply.OK {
 		t.Fatal("missing WSS status", reply.Error)
 	}
-	if reply := call(runtimeInteractionCapability, "send", frame("respond", interactionTestFrame(p, question))); reply.OK {
+	if reply := call(runtimeInteractionV3, "send", frame("respond", interactionTestFrame(p, question))); reply.OK {
 		t.Fatal("duplicate responsibility accepted")
 	}
-	if reply := call(runtimeInteractionCapability, "send", frame("authorize", signed)); reply.OK {
+	if reply := call(runtimeInteractionV3, "send", frame("authorize", signed)); reply.OK {
 		t.Fatal("native callback exposed")
 	}
 	// Losing the reminder's short-lived outbox row does not erase the original native Decision or grant a query for another source.
@@ -159,26 +159,24 @@ func TestRuntimeBoundNotificationAndHumanQuestion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply := call(runtimeInteractionCapability, "status", frame("status", native)); !reply.OK {
+	if reply := call(runtimeInteractionV3, "status", frame("status", native)); !reply.OK {
 		t.Fatal("eviction erased original Decision", reply.Error)
 	}
 	bad := frame("status", native)
 	bad.Envelope = d.EnvelopeDigest
-	if reply := call(runtimeInteractionCapability, "status", bad); reply.OK {
+	if reply := call(runtimeInteractionV3, "status", bad); reply.OK {
 		t.Fatal("different envelope acquired the original Decision")
 	}
 	for _, kind := range []string{"approval", "planApproval", "followupMessage"} {
 		for _, action := range []string{"allow_once", "send_message"} {
-			for _, version := range []int{1, 2, 3} {
-				if runtimeInteractionAction(version, InteractionRecord{Kind: kind, Agent: "pi"}, action) {
-					t.Fatal("exposed native tool action", version, kind, action)
-				}
+			if runtimeInteractionAction(InteractionRecord{Kind: kind, Agent: "pi"}, action) {
+				t.Fatal("exposed native tool action", kind, action)
 			}
 		}
 	}
 }
 
-func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
+func TestRuntimeInteractionV3BoundResponses(t *testing.T) {
 	for _, tc := range []struct{ agent, kind, action, body string }{
 		{"claude", "elicitation", "accept", `{"answers":{"confirmed":false}}`},
 		{"opencode", "approval", "deny", "{}"},
@@ -216,7 +214,7 @@ func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
 				t.Fatal(err)
 			}
 			fx := replyFixture{s: s, api: api, pairs: pairs}
-			r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeInteractionV2})
+			r := businessRuntimeFixture(t, fx, []string{runtimeInteractionV3})
 			call := runtimeEventCaller(t, fx, r)
 			env, original := bindRuntimeInteraction(t, s, p, record)
 			signed := interactionTestFrame(p, record)
@@ -224,27 +222,23 @@ func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
 			signed.Proof, _ = interactionMAC(key, signed)
 			frame := runtimeEventFrame{V: 2, Family: "interaction", Command: "respond", Event: env.EventID, Envelope: original.EnvelopeDigest}
 			frame.Request, _ = json.Marshal(signed)
-			if call(runtimeInteractionCapability, "send", frame).OK {
-				t.Fatal("v1 accepted a v2 frame")
+			for _, retired := range []int{1, 2} {
+				frame.V = retired
+				if call(runtimeInteractionV3, "send", frame).OK {
+					t.Fatal("accepted an old interaction frame", retired)
+				}
 			}
-			frame.V = 1
-			if call(runtimeInteractionCapability, "send", frame).OK {
-				t.Fatal("v1 acquired expanded response")
-			}
-			if call(runtimeInteractionV2, "send", frame).OK {
-				t.Fatal("v2 accepted a v1 frame")
-			}
-			frame.V = 2
+			frame.V = 3
 			invalid := signed
 			invalid.ResponseJSON = `{"answers":{"extra":true}}`
 			invalid.ResponseDigest = digest(invalid.ResponseJSON)
 			invalid.Proof, _ = interactionMAC(key, invalid)
 			frame.Request, _ = json.Marshal(invalid)
-			if call(runtimeInteractionV2, "send", frame).OK {
+			if call(runtimeInteractionV3, "send", frame).OK {
 				t.Fatal("accepted unbound fields")
 			}
 			frame.Request, _ = json.Marshal(signed)
-			if reply := call(runtimeInteractionV2, "send", frame); !reply.OK {
+			if reply := call(runtimeInteractionV3, "send", frame); !reply.OK {
 				t.Fatal("response refused", reply.Error)
 			}
 			saved, err := interactionRead(s, record.RequestID)
@@ -257,7 +251,7 @@ func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
 			var receipt struct {
 				Decision string `json:"decision_id"`
 			}
-			if reply := call(runtimeInteractionV2, "status", frame); !reply.OK || json.Unmarshal(reply.Result, &receipt) != nil || receipt.Decision != signed.DecisionID {
+			if reply := call(runtimeInteractionV3, "status", frame); !reply.OK || json.Unmarshal(reply.Result, &receipt) != nil || receipt.Decision != signed.DecisionID {
 				t.Fatal("response not recoverable", reply.Error)
 			}
 		})
@@ -267,19 +261,17 @@ func TestRuntimeInteractionV2BoundResponses(t *testing.T) {
 func TestRuntimeInteractionV3Scope(t *testing.T) {
 	daemon := InteractionRecord{Agent: "codex", Kind: "followupMessage", CodexRuntime: &codexRuntimeSource{},
 		RequestJSON: `{"tool_name":"request_user_input_async"}`}
-	for _, version := range []int{1, 2, 3} {
-		if runtimeInteractionAction(version, daemon, "send_message") != (version == 3) ||
-			runtimeInteractionAction(version, InteractionRecord{Agent: "claude", Kind: "elicitation"}, "accept") != (version >= 2) ||
-			runtimeInteractionAction(version, InteractionRecord{Agent: "opencode", Kind: "approval"}, "deny") != (version >= 2) {
-			t.Fatal("wrong version scope", version)
-		}
+	if !runtimeInteractionAction(daemon, "send_message") ||
+		!runtimeInteractionAction(InteractionRecord{Agent: "claude", Kind: "elicitation"}, "accept") ||
+		!runtimeInteractionAction(InteractionRecord{Agent: "opencode", Kind: "approval"}, "deny") {
+		t.Fatal("missing v3 responses")
 	}
 	daemon.RequestJSON = `{"tool_name":"request_user_input"}`
-	if runtimeInteractionAction(3, daemon, "send_message") {
+	if runtimeInteractionAction(daemon, "send_message") {
 		t.Fatal("async message accepted for a blocking tool")
 	}
 	daemon.Kind = "question"
-	if runtimeInteractionAction(3, daemon, "answer") || runtimeInteractionAction(3, daemon, "cancel") {
+	if runtimeInteractionAction(daemon, "answer") || runtimeInteractionAction(daemon, "cancel") {
 		t.Fatal("daemon question accepted a synchronous response")
 	}
 }
@@ -303,7 +295,7 @@ func TestRuntimeInteractionV3CodexFollowup(t *testing.T) {
 	}
 
 	fx := replyFixture{s: s, api: api, pairs: pairs}
-	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeInteractionV2, runtimeInteractionV3})
+	r := businessRuntimeFixture(t, fx, []string{runtimeInteractionV3})
 	call := runtimeEventCaller(t, fx, r)
 	env, original := bindRuntimeInteraction(t, s, p, record)
 	signed := interactionTestFrame(p, record)
@@ -318,10 +310,10 @@ func TestRuntimeInteractionV3CodexFollowup(t *testing.T) {
 	if err = s.writeJSON("interaction-policy-v1.json", InteractionPolicy{p.PairID: {"codex": {"followupMessage": 3}}}); err != nil {
 		t.Fatal(err)
 	}
-	for i, capability := range []string{runtimeInteractionCapability, runtimeInteractionV2} {
-		frame.V = i + 1
-		if call(capability, "send", frame).OK || call(runtimeInteractionV3, "send", frame).OK {
-			t.Fatal("old grant or frame accepted a follow-up", capability)
+	for _, version := range []int{1, 2} {
+		frame.V = version
+		if call(runtimeInteractionV3, "send", frame).OK {
+			t.Fatal("old frame accepted a follow-up", version)
 		}
 	}
 	frame.V = 3

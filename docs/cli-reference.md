@@ -374,9 +374,11 @@ interrupted rotation, repeat this command to recover the journaled operation.
 The result reports the active `credential_generation`. The host can
 [confirm a committed rotation](runtime-presence-v1.md#connector-rotation-recovery)
 after the last Pair is removed. Starting a new rotation still requires
-an enabled binding for an active Pair. If the CLI reports
-`runtime_rotation_deferred`, finish or withdraw outstanding enrollments
-and ensure at least one confirmed Pair remains before trying again.
+an enabled binding for an active Pair. The command also works with a
+stopped daemon and leaves it stopped. If the CLI reports
+`runtime_rotation_deferred`, let pending maintenance finish, confirm
+or withdraw outstanding enrollments and ensure at least one confirmed
+Pair remains before trying again.
 
 During an upgrade with live processes, the JSON receipt adds a `runtime`
 section with each running version, verified IPC state and relay observation
@@ -391,7 +393,7 @@ the [operation table](runtime-business-v1.md#capabilities-and-operations)
 and the running daemon’s advertised support. Missing or empty means
 presence only. Each new generation replaces the complete set. Enrollment
 receipts echo the effective set, omitting it when empty. Adding
-`agent.interaction/v2` or `agent.interaction/v3` requires a new enrollment.
+`agent.interaction/v3` requires a new enrollment.
 All native policy and activation checks still apply.
 
 For an uncertain change, [query the original request or operation](runtime-business-v1.md#relay-and-execution-semantics).

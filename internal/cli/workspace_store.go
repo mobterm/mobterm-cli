@@ -190,6 +190,22 @@ func readWorkspaceIndex(s Store, q workspaceRequestFrame) (workspaceIndex, error
 			return idx, errWorkspaceStore
 		}
 	}
+	for id, u := range idx.Uploads {
+		if u.PreviousOffset != 0 {
+			if len(u.BufferedOffsets) != 0 {
+				return idx, errWorkspaceStore
+			}
+			u.BufferedOffsets, u.PreviousOffset = []int64{u.PreviousOffset}, 0
+			idx.Uploads[id] = u
+		}
+		previous := u.Next
+		for _, offset := range u.BufferedOffsets {
+			if offset <= previous || offset >= u.Bytes || offset%workspaceChunk != 0 || offset-u.Next >= workspaceUploadWindow*workspaceChunk {
+				return idx, errWorkspaceStore
+			}
+			previous = offset
+		}
+	}
 	for id, a := range idx.Claims {
 		if !runtimeBusinessUUID(id) || !bodyHashPattern.MatchString(a.Hash) || !bodyHashPattern.MatchString(a.Binding) || a.Created <= 0 {
 			return idx, errWorkspaceStore

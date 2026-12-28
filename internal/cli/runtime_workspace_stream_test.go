@@ -318,7 +318,7 @@ func TestRuntimeWorkspaceStreamConnector(t *testing.T) {
 	q.Stream = true
 	r := f.srv.runtime
 	request := watchRequest(t, r, f.pair[0], runtimeAgentWorkspace, "inspect", q)
-	next := watchConnectorContext(t, f.ctx, replyFixture{s: f.srv.store, api: f.api, pairs: f.pair[:]}, r, request, false, 2)
+	next := watchConnectorContext(t, f.ctx, replyFixture{s: f.srv.store, api: f.api, pairs: f.pair[:]}, r, request, 2)
 	var frame runtimeBusinessEnvelope
 	if decodeQuickResultObject(next(), &frame) != nil || frame.Type != "business_receipt" {
 		t.Fatal("missing initial receipt")

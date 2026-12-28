@@ -5,15 +5,14 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // The upgrade advertises a ceiling, not the number of workers to keep busy.
 // Requests spend much of their lifetime waiting for the provider or the relay.
-const runtimeMaxSlots = 12
+const runtimeMaxSlots = 24
 
 func runtimeHostCapacity(cpus int) int {
-	return min(runtimeMaxSlots, 6+2*max(1, cpus))
+	return min(runtimeMaxSlots, 8+4*max(1, cpus))
 }
 
 var runtimeBusinessSlots = runtimeHostCapacity(runtime.GOMAXPROCS(0))
@@ -86,14 +85,13 @@ func (l *runtimeLanes) release(lane int) {
 	l.used[lane] = false
 }
 
-// SSH and the relay share the service-time feedback for reads and transfers.
-// Only already bounded socket workers can wait here. Control, presence and the
-// socket's read loop never wait for a slow transfer.
+// The SSH and relay entry points have separate admission limits. Share a
+// single read and transfer budget across both, keeping a read slot available
+// during bulk transfers. Control and presence never wait behind file I/O.
 type runtimeLoad struct {
-	mu                             sync.Mutex
-	window, active, files, waiting int
-	cooldown                       time.Time
-	changed                        chan struct{}
+	mu            sync.Mutex
+	active, files int
+	changed       chan struct{}
 }
 
 func (l *runtimeLoad) acquire(ctx context.Context, work runtimeWork) (func(), error) {
@@ -102,70 +100,36 @@ func (l *runtimeLoad) acquire(ctx context.Context, work runtimeWork) (func(), er
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.window == 0 {
-		l.window = 3
-	}
-	// Probe one more slot per tick when a slow provider delays feedback.
-	// This prevents a simultaneous rush to the ceiling on the first tick.
-	var probe *time.Ticker
-	extra := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		limit := min(runtimeBusinessSlots-1, l.window+extra)
-		if work == runtimeRead {
-			// A window reduction must not let existing files block the
-			// last interactive read until the next transfer finishes.
-			limit = max(limit, l.files+1)
-		}
-		if l.active < limit && (work != runtimeFile || l.files < limit-1) {
+		if l.active < runtimeBusinessSlots-1 && (work != runtimeFile || l.files < runtimeBusinessSlots-2) {
 			l.active++
 			if work == runtimeFile {
 				l.files++
 			}
-			start := time.Now()
-			return func() { l.release(work, start) }, nil
+			return func() { l.release(work) }, nil
 		}
 		if l.changed == nil {
 			l.changed = make(chan struct{})
 		}
 		changed := l.changed
-		if probe == nil {
-			probe = time.NewTicker(150 * time.Millisecond)
-			defer probe.Stop()
-		}
-		l.waiting++
 		l.mu.Unlock()
 		select {
 		case <-ctx.Done():
-		case <-probe.C:
-			extra++
 		case <-changed:
 		}
 		l.mu.Lock()
-		l.waiting--
 	}
 }
 
-func (l *runtimeLoad) release(work runtimeWork, start time.Time) {
+func (l *runtimeLoad) release(work runtimeWork) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.active--
 	if work == runtimeFile {
 		l.files--
-	}
-	now := time.Now()
-	elapsed := now.Sub(start)
-	if !now.Before(l.cooldown) {
-		switch {
-		case elapsed >= 2*time.Second:
-			// Shrink once per slow wave. No running operation is displaced.
-			l.window = max(2, l.window/2)
-			l.cooldown = now.Add(time.Second)
-		case elapsed < time.Second && l.waiting > 0:
-			l.window = min(runtimeBusinessSlots-1, l.window+1)
-		}
 	}
 	if l.changed != nil {
 		close(l.changed)

@@ -11,7 +11,7 @@ import (
 )
 
 func TestRuntimeLanesNegotiation(t *testing.T) {
-	for cpus, want := range map[int]int{1: 8, 2: 10, 3: 12, 128: 12} {
+	for cpus, want := range map[int]int{1: 12, 2: 16, 3: 20, 128: 24} {
 		if got := runtimeHostCapacity(cpus); got != want {
 			t.Fatalf("capacity for %d CPUs = %d, want %d", cpus, got, want)
 		}
@@ -68,7 +68,7 @@ func TestRuntimeLanesReserveRecovery(t *testing.T) {
 	}
 }
 
-func TestRuntimeLanesGrowOnDemandAndBackOffUnderLoad(t *testing.T) {
+func TestRuntimeLanesUseFullWindowWithoutDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var load runtimeLoad
 		acquire := func(work runtimeWork) func() {
@@ -78,38 +78,32 @@ func TestRuntimeLanesGrowOnDemandAndBackOffUnderLoad(t *testing.T) {
 			}
 			return release
 		}
-		first, second := acquire(runtimeFile), acquire(runtimeFile)
 		start := time.Now()
+		first := acquire(runtimeFile)
+		for range runtimeBusinessSlots - 3 {
+			defer acquire(runtimeFile)()
+		}
+		defer acquire(runtimeRead)()
+		defer acquire(runtimeControl)()
+		if !time.Now().Equal(start) {
+			t.Fatal("delayed initial burst or reserved read/control")
+		}
 		waiting := make(chan func(), 1)
 		go func() {
 			release, _ := load.acquire(t.Context(), runtimeFile)
 			waiting <- release
 		}()
-		synctest.Wait()
-		if len(waiting) != 0 || load.waiting != 1 {
-			t.Fatal("no backpressure")
-		}
-		read, control := acquire(runtimeRead), acquire(runtimeControl)
-		if !time.Now().Equal(start) {
-			t.Fatal("transfer blocked reads or commands")
+		time.Sleep(4 * time.Second)
+		if len(waiting) != 0 {
+			t.Fatal("exceeded shared ceiling")
 		}
 		first()
-		third := <-waiting
-		if load.window != 4 || load.active != 3 {
-			t.Fatal("demand did not open capacity")
-		}
-		fourth := acquire(runtimeFile)
-		if !time.Now().Equal(start) {
-			t.Fatal("new capacity not used")
-		}
-		time.Sleep(2 * time.Second)
-		second()
-		third()
-		fourth()
-		read()
-		control()
-		if load.window != 2 || load.active != 0 || load.files != 0 {
-			t.Fatal("slow load or release accounting")
+		synctest.Wait()
+		select {
+		case release := <-waiting:
+			release()
+		default:
+			t.Fatal("slow provider delayed unrelated work")
 		}
 	})
 }
@@ -117,7 +111,7 @@ func TestRuntimeLanesGrowOnDemandAndBackOffUnderLoad(t *testing.T) {
 func TestRuntimeLanesWaitOnlyWithinBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var load runtimeLoad
-		for range 2 {
+		for range runtimeBusinessSlots - 2 {
 			release, err := load.acquire(t.Context(), runtimeFile)
 			if err != nil {
 				t.Fatal(err)
@@ -126,16 +120,10 @@ func TestRuntimeLanesWaitOnlyWithinBudget(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
-		if _, err := load.acquire(ctx, runtimeFile); err != context.DeadlineExceeded || load.waiting != 0 {
+		if _, err := load.acquire(ctx, runtimeFile); err != context.DeadlineExceeded {
 			t.Fatal("wait ignored deadline", err)
 		}
 		start := time.Now()
-		overflow, err := load.acquire(t.Context(), runtimeFile)
-		if err != nil || time.Since(start) != 150*time.Millisecond {
-			t.Fatal("stalled admitted transfer", err)
-		}
-		defer overflow()
-		start = time.Now()
 		read, err := load.acquire(t.Context(), runtimeRead)
 		if err != nil || !time.Now().Equal(start) {
 			t.Fatal("burst displaced the interactive read", err)
@@ -147,7 +135,7 @@ func TestRuntimeLanesWaitOnlyWithinBudget(t *testing.T) {
 		go func() { _, err := load.acquire(ctx, runtimeFile); done <- err }()
 		synctest.Wait()
 		cancel()
-		if err := <-done; err != context.Canceled || load.waiting != 0 {
+		if err := <-done; err != context.Canceled {
 			t.Fatal("did not drain on disconnect")
 		}
 	})
@@ -160,7 +148,7 @@ func TestRuntimeLanesJournalReservations(t *testing.T) {
 		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("frame"), Recorded: now,
 			Receipt: &runtimeBusinessEnvelope{PairID: "other", Ciphertext: strings.Repeat("a", 180000)}}
 	}
-	for i := range runtimeBusinessSlots - 1 {
+	for i := range runtimeMaxSlots - 1 {
 		j.Attempts[digest("in-flight"+strconv.Itoa(i))] = runtimeBusinessAttempt{PairID: "next", Digest: digest("frame"), Recorded: now}
 	}
 	if j.hasRoom("next", runtimeQueryJournal) || !j.hasRoom("next", runtimeSessionReads) {
@@ -195,7 +183,7 @@ func TestRuntimeLanesWorkspaceTransportsShareReadCapacity(t *testing.T) {
 			t.Fatal("no authenticated workspace read")
 		}
 		load.mu.Lock()
-		if load.active != 2 || load.waiting != 0 {
+		if load.active != 2 {
 			t.Error("read capacity leaked")
 		}
 		load.mu.Unlock()

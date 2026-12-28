@@ -26,7 +26,9 @@ The enrollment receipt echoes the effective capabilities; absence means empty.
 
 Relay binding consent and local consent must agree. Neither replaces the existing
 per-Agent policy, native activation, source eligibility, lease or native endpoint
-checks. A new controller credential is established when replacing the cloud grant.
+checks. Keep the controller credential across reconnections and changes to
+the same Pair’s permissions. Re-pairing creates a new Pair and controller.
+A grant generation change invalidates requests for the previous generation.
 Upgrading the CLI cannot add business rights to a presence-only grant.
 
 ## Capabilities and operations
@@ -44,8 +46,6 @@ lists each capability, operation and relay admission pool.
 | [`agent.session/v1`](agent-session-v2.md) | `inspect`, `send`, `status` | `agent-session/1` |
 | `agent.reply/v1` | `inspect`, `send`, `status` | `business/1` |
 | `agent.append/v2` | `inspect`, `send`, `status` | `business/1` |
-| `agent.interaction/v1` | `inspect`, `send`, `status` | `agent-interaction/1` |
-| `agent.interaction/v2` | `inspect`, `send`, `status` | `agent-interaction/2` |
 | `agent.interaction/v3` | `inspect`, `send`, `status` | `agent-interaction/3` |
 | `management.access/v1` | `inspect`, `restrict` | `access/1` |
 | `management.doctor/v1` | `inspect`, `send`, `status` | `doctor/1` |
@@ -59,14 +59,16 @@ lists each capability, operation and relay admission pool.
 | `quick.result/v1` | `read`, `status`, `cancel`, `page` | `quick-result/1` |
 | `quick.execute/v1` | `send` | `quick-execute/1` |
 | `quick.submit/v2` | `send` | `quick-submit/2` |
-| `quick.submit/v1` | `send` | `quick-submit/1` |
 | `runtime.status/v1` | `status` | `status/1` |
 | `workspace.directory/v1` | `read` | `workspace-directory/1` |
 
 Only `agent.reply/v1` and `agent.append/v2` use the shared reply handler.
-Each interaction version needs its own explicit grant. A client holding
-only v1 keeps the [v1 action set](#notification-source-and-human-decisions).
-Upgrading the host or relay leaves existing enrollments unchanged.
+The host accepts only the listed versions. It drops retired permissions
+when loading saved grants, preserving the current ones and the original
+generation. Granting a replacement capability requires trusted enrollment.
+Update the App, relay, CLI and running daemon together. An older daemon
+that requires every previous capability during upgrade may need an SSH
+installation and restart.
 
 ## Read-only runtime status
 
@@ -184,8 +186,8 @@ A successful probe returns the same validated locator as the native target
 resolver. Selecting or attaching the terminal still uses the original SSH
 or Mosh session. See the [source wire vector](../testdata/runtime-notification-source-v1.json).
 
-`agent.interaction/v1` uses `mobterm/runtime/agent-interaction/1/{request,receipt}`.
-Each encrypted frame has `v:1`, `family` (`approval` or `interaction`),
+`agent.interaction/v3` uses `mobterm/runtime/agent-interaction/3/{request,receipt}`.
+Each encrypted frame has `v:3`, `family` (`approval` or `interaction`),
 `command`, the original `event_id` and `envelope_digest`, and `request`
 containing the existing approval-v3 or interaction-v1 native frame.
 
@@ -196,17 +198,11 @@ containing the existing approval-v3 or interaction-v1 native frame.
 | `send` | `release` | Return the named request to its original terminal or Agent. |
 | `send` | `decide` or `respond` | Single-request denial, question/form answer or cancellation, or elicitation decline/cancellation. |
 
-The separate `agent.interaction/v2` grant keeps these operations and adds two
-`respond` actions. OpenCode approval `deny` requires the confirmed, digest-bound
-native denial scope. Claude `elicitation` can `accept` a supported form after
+OpenCode approval `deny` requires the confirmed, digest-bound native
+denial scope. Claude `elicitation` can `accept` a supported form after
 validation against the original fields. URL authorization stays in Claude.
-The encrypted event frame uses `v:2` and the key and AAD domains become
-`mobterm/runtime/agent-interaction/2/{request,receipt}`. The outer envelope
-and the signed native request retain their existing versions. Upgrading the
-software leaves v1 grants unchanged. See the [v2 wire vector](../testdata/runtime-agent-interaction-v2.json).
 
-The separate `agent.interaction/v3` grant keeps v2 actions and adds `respond`
-with `send_message` for an accepted Codex `request_user_input_async` call.
+Use `respond` with `send_message` for an accepted Codex `request_user_input_async` call.
 The host requires the original `followupMessage` event, a live native waiter
 and current local and remote permissions. The waiter rechecks its original
 thread and daemon before the single queue operation. The encrypted event
@@ -215,8 +211,8 @@ The outer and signed native versions stay unchanged. See the
 [v3 wire vector](../testdata/runtime-agent-interaction-v3.json).
 
 For [Codex daemon questions](protocol-v2.md#shared-daemon-codex-questions)
-without a terminal binding, v1 and v2 allow only `inspect` and `status`.
-The v3 follow-up is the sole additional action for these questions.
+without a terminal binding, only `inspect`, `status` and the verified
+async follow-up are available.
 Synchronous questions stay read-only. Without a v3 grant, an eligible
 async message can still be initiated over trusted SSH. Once submitted,
 query its status on the original decision without resending.
@@ -236,8 +232,7 @@ contains the original identity, Decision ID and any signed query proof, and
 excludes operation contents and answers. Reopening the detail queries the
 same Decision over an authorized channel, including after notification
 mute or process restart if the original Pair and host identity remain
-valid. A missing receipt leaves the outcome unconfirmed. See the
-[interaction wire vector](../testdata/runtime-agent-interaction-v1.json).
+valid. A missing receipt leaves the outcome unconfirmed.
 
 ## Paired notification delivery
 
@@ -445,8 +440,7 @@ grant GET within the original operation deadline. The host honors
 `Retry-After` and skips a retry that would require more than two seconds
 of waiting. A denial, malformed grant or generation mismatch stops the read.
 `runtime_cloud_grant_unavailable` reports a transient failure to verify
-access. `runtime_cloud_grant_unconfirmed` covers rejection and mismatches,
-and older hosts also use it for network failures. Neither result licenses
+access. `runtime_cloud_grant_unconfirmed` covers rejection and mismatches. Neither result licenses
 a resend or a switch to a different transport for the action.
 
 For replies and human decisions, select a transport before claiming the immutable Decision.
@@ -464,8 +458,7 @@ own run epoch. SSH and Runtime status read the same native receipt.
 
 A relay can return HTTP 503 with `runtime_delivery_unconfirmed` when the
 attempt was recorded and its connector send failed. The controller can GET
-the original request ID within the receipt window. Older relays can report
-a generic server error in this case. Neither response confirms native delivery.
+the original request ID within the receipt window. An error does not confirm native delivery.
 
 ## Bounds, lifecycle and compatibility
 
@@ -487,12 +480,9 @@ room for an interactive read during transfers and for recovery, replies
 and interaction decisions during reads.
 
 Relay reads and transfers share a host scheduler with Agent workspace
-requests over SSH. It starts with room for three operations. A completion
-under one second opens another slot if work is waiting. A completion taking
-at least two seconds halves the window, with a floor of two and a one-second
-cooldown. Waiters can probe one additional slot every 150 ms up to the
-ceiling while preserving the read and control reservations. Waiting counts
-against the original deadline. A smaller window never evicts running work.
+requests over SSH. All advertised slots are available immediately. One slow
+operation occupies its own slot without reducing unrelated concurrency.
+Queued work waits within the original deadline for a slot to become free.
 The socket reader, heartbeat and control requests bypass this queue.
 
 Up to N additional refusal workers can authenticate and durably record encrypted
@@ -502,20 +492,21 @@ controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
-Each host scope uses seven independent journals. Each holds up to 1,024
-attempts and checks request identity across all seven journals. Journals
-that keep receipts reserve space for outstanding responses before
-admitting another request. The relay has separate capacity limits.
+Each host scope uses seven independent journals and checks request identity
+across all seven. Each Pair can occupy up to three quarters of the rows in a
+journal. The host reserves room for outstanding replies before admitting
+another request. Byte limits can apply before the row ceiling. The relay
+and the native handlers enforce their own limits.
 
-| Host journal | Operations | Byte limit |
-| --- | --- | ---: |
-| QuickCommand output | `quick.result/v1` page | 4 MiB |
-| Agent workspace reads | `agent.workspace/v1` inspect, download | 4 MiB |
-| Agent workspace writes | `agent.workspace/v1` send, upload | 4 MiB |
-| Mutations | Other `send`, `sync`, `cancel` and `restrict` | 4 MiB |
-| Directory | `workspace.directory/v1` pages | 12 MiB |
-| Reads | Other `read` operations, `runtime.status/v1` and inspections except reply, append and lifecycle | 4 MiB |
-| Queries | Remaining `inspect` and `status` operations | 4 MiB |
+| Host journal | Operations | Rows | Byte limit |
+| --- | --- | ---: | ---: |
+| QuickCommand output | `quick.result/v1` page | 1,024 | 4 MiB |
+| Agent workspace reads | `agent.workspace/v1` inspect, download | 1,024 | 4 MiB |
+| Agent workspace writes | `agent.workspace/v1` send, upload | 1,024 | 4 MiB |
+| Mutations | Other `send`, `sync`, `cancel` and `restrict` | 16,384 | 12 MiB |
+| Directory | `workspace.directory/v1` pages | 2,048 | 12 MiB |
+| Reads | Other `read` operations, `runtime.status/v1` and inspections except reply, append and lifecycle | 2,048 | 8 MiB |
+| Queries | Remaining `inspect` and `status` operations | 2,048 | 8 MiB |
 
 The two Agent workspace journals and QuickCommand output journal keep only a digest for one minute.
 The independent workspace operation record serves subsequent status queries.
@@ -594,10 +585,7 @@ bindings below. The reply contains a single digest-verified page of up to
 48 KiB with the [combined result](workspace-discovery.md#initial-workspace-list).
 Only successful directories renew their individual change watches. Use
 the original single-tool operation for each `page_required` result.
-An older Runtime may return an authenticated `runtime_workspace_invalid`
-error for this frame. Clients can then issue both individual reads on the
-same Runtime. A denial, timeout or unverifiable reply cannot authorize a
-retry over SSH.
+A denial, timeout or unverifiable reply cannot authorize a retry over SSH.
 
 For a single-tool read, the inner frame contains `v:1`,
 `operation` (`tmux.discovery`, `herdr.list`, `herdr.probe` or `herdr.snapshot`),
@@ -648,7 +636,8 @@ respects later withdrawals on that Pair. Each grant requires host enrollment
 confirmation and `quick.result/v1`. Changing an existing grant requires a
 new enrollment. Use `quick.execute/v1` for foreground
 tracking and `quick.submit/v2` for detached work. Both accept one `send`
-with [submit protocol 3](quick-command-job-v1.md#submit-protocol-3).
+with [submit protocol 3](quick-command-job-v1.md#submit-protocol-3) and
+`X-Mobterm-Quick-Submit: 2` on the relay POST.
 The encrypted frame omits `challenge` and `submit_until`. Their values come
 from the authenticated request ID and deadline. The worker checks the Pair,
 account, grant, running instance and stop generation immediately before
@@ -656,23 +645,12 @@ reserving the job and launching its shell. Only the background operation
 accepts a notification binding.
 
 Verify the original job identity on an `accepted` or `not_started` receipt.
-For protocol 3, a supporting daemon adds `page_limits: true` alongside
-`state: accepted` in the encrypted `result`. This allows the client to set
-`max_bytes` on [output pages](quick-command-result-v1.md#output-pages)
-for that job, including zero to check status and renew the lease. If the
-field is absent or the receipt is unavailable, omit `max_bytes` for
-compatibility with earlier daemons.
-
-An accepted receipt can also carry `page_tail: true` alongside
-`page_limits: true`. Only when both are present may a client request
-`tail: true` and an explicit positive `max_bytes` on a page to receive
-the latest output after its cursor. Both options are inside the encrypted
-frame and use the existing `quick.result/v1` page grant.
-
-With a negotiated [QuickCommand stream](runtime-presence-v1.md#quickcommand-samples),
-the daemon adds `page_stream: true` to this receipt. A [tail page](quick-command-result-v1.md#subscribing-to-running-samples)
-can then carry `stream_frames` from 1 through 8 to request encrypted
-running samples. Earlier clients can ignore these optional receipt fields.
+The encrypted `accepted` receipt carries `page_limits: true`, `page_tail: true`
+and `page_stream: true`. Use `max_bytes` on [output pages](quick-command-result-v1.md#output-pages)
+to limit each read or set zero to renew the lease without fetching output.
+A [tail page](quick-command-result-v1.md#subscribing-to-running-samples)
+uses `tail: true` and a positive `max_bytes`. Include `stream_frames` from
+1 through 8 to subscribe to encrypted running samples.
 
 After possible delivery, query the original request or job and never resend
 the command over any transport. Use [output pages](quick-command-result-v1.md#output-pages)
@@ -682,33 +660,6 @@ of submission grants.
 See the [foreground](../testdata/runtime-quick-execute-v1.json),
 [background](../testdata/runtime-quick-submit-v2.json) and
 [output](../testdata/runtime-quick-page-v1.json) examples.
-
-### Background QuickCommand submission
-
-The explicit `quick.submit/v1` grant allows **arbitrary shell commands as
-the installation account**. It follows the same trusted SSH enrollment
-rules as the foreground and background grants above. It requires
-`quick.result/v1` in the same grant and successful host confirmation.
-
-Use `send` once. Its encrypted `frame` is the [native submission
-object](quick-command-job-v1.md#preparation-and-submission) with `v:1` and
-`submit_protocol:2`, omitting `challenge` and `submit_until`. The authenticated
-outer `request_id` and `deadline` fill those roles. The original request digest
-and result key are unchanged. For push, use the same Pair and API origin as
-the envelope. Otherwise omit `pair_id`, `event_id` and `notification_authority`.
-The entire plaintext envelope must fit in 128 KiB. See the
-[wire vector](../testdata/runtime-quick-submit-v1.json).
-
-The daemon checks both capabilities against the current cloud and local
-grants. Its private worker verifies freshness, installation, stop generation,
-epoch, Pair and grant under the same lock that reserves the job ID for SSH.
-The command starts in the account home with a [minimal environment](quick-command-job-v1.md#runtime-execution).
-No request field can select the worker, environment, shell or starting directory.
-
-A successful `result` is the native receipt containing the full job identity
-and `state:accepted` or `state:not_started` with an error. If the acknowledgement
-is lost or uncertain, query the original job using `quick.result/v1` and its
-result key. Never submit it again on either channel.
 
 ### Existing QuickCommand jobs
 
@@ -735,8 +686,8 @@ uses the ordinary query journal and replay window.
 ## Proactive runtime snapshots
 
 The [connector handshake](runtime-presence-v1.md#connector-heartbeat)
-requires `X-Mobterm-Runtime-Snapshot: 1` alongside the event, Runtime watch,
-heartbeat and business capacity headers. The host verifies the complete echo before sending.
+requires `X-Mobterm-Runtime-Snapshot: 1` alongside the events, QuickCommand
+stream, Runtime watch, heartbeat and business capacity headers. The host verifies the complete echo before sending.
 
 The host publishes on connection and renews after three minutes. Its local
 IPC and consent checks wake one observer for installation, service policy,

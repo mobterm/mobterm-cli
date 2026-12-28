@@ -24,10 +24,17 @@ func quickRelayFrame(t *testing.T, q quickStart) map[string]json.RawMessage {
 	return fields
 }
 
+func quickBackgroundStart(p Pair, n int, command string) quickStart {
+	q := quickV3(p, n, command, "background", "")
+	q.PairID, q.EventID, q.NotificationAuthority = p.PairID, randomID(), &quickNotificationAuthority{p.APIURL, 1, 1}
+	q.RequestDigest = q.digest()
+	return q
+}
+
 func TestRuntimeQuickSubmitFrame(t *testing.T) {
 	p := testPair("install_fixture_0000000000000001", "https://fixture.invalid")
-	e := runtimeBusinessEnvelope{Capability: runtimeSubmitCapability, PairID: p.PairID, InstallationID: p.InstallationID, RequestID: newRuntimeUUID(), Deadline: time.Now().Unix() + 30}
-	q := quickTestStart(p, 901, "true")
+	e := runtimeBusinessEnvelope{Capability: runtimeSubmitV2, PairID: p.PairID, InstallationID: p.InstallationID, RequestID: newRuntimeUUID(), Deadline: time.Now().Unix() + 30}
+	q := quickBackgroundStart(p, 901, "true")
 	raw, _ := json.Marshal(quickRelayFrame(t, q))
 	got, err := parseRuntimeQuickStart(raw, e, p)
 	if err != nil || got.Challenge != e.RequestID || got.SubmitUntil != e.Deadline || got.digest() != q.RequestDigest {
@@ -39,7 +46,7 @@ func TestRuntimeQuickSubmitFrame(t *testing.T) {
 		func(x *quickStart) { x.NotificationAuthority.Origin = "https://other.invalid" },
 		func(x *quickStart) { x.SubmitProtocol = 1 },
 	} {
-		x := quickTestStart(p, 902, "true")
+		x := quickBackgroundStart(p, 902, "true")
 		alter(&x)
 		x.RequestDigest = x.digest()
 		raw, _ = json.Marshal(quickRelayFrame(t, x))
@@ -55,8 +62,12 @@ func TestRuntimeQuickSubmitFrame(t *testing.T) {
 			t.Fatal("accepted client control field", field)
 		}
 	}
-	if validRuntimeCapabilities([]string{runtimeSubmitCapability}) || validRuntimeOperation(runtimeJobCapability, "send") ||
-		validRuntimeOperation(runtimeSubmitCapability, "status") {
+	retired, _ := json.Marshal(quickRelayFrame(t, quickTestStart(p, 902, "true")))
+	if _, err := parseRuntimeQuickStart(retired, e, p); err == nil {
+		t.Fatal("accepted an SSH submission on the relay")
+	}
+	if validRuntimeCapabilities([]string{runtimeSubmitV2}) || validRuntimeOperation(runtimeJobCapability, "send") ||
+		validRuntimeOperation(runtimeSubmitV2, "status") {
 		t.Fatal("result and submission grants mixed")
 	}
 }
@@ -64,16 +75,16 @@ func TestRuntimeQuickSubmitFrame(t *testing.T) {
 func TestRuntimeQuickSubmitWSS(t *testing.T) {
 	fx := newReplyFixture(t)
 	p := fx.pairs[0]
-	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitCapability})
+	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitV2})
 	call := runtimeEventCaller(t, fx, r)
 	t.Setenv("MOBTERM_QC_PARENT_ONLY", "synthetic")
 	file := filepath.Join(t.TempDir(), "ran")
 	command := fmt.Sprintf(`test "$PWD" = "$HOME" && test -z "$MOBTERM_CONFIG_DIR$MOBTERM_QC_PARENT_ONLY" && printf x >> '%s'`, strings.ReplaceAll(file, "'", "'\\''"))
-	q := quickTestStart(p, 903, command)
+	q := quickBackgroundStart(p, 903, command)
 	q.PairID, q.EventID, q.NotificationAuthority = "", "", nil
 	q.RequestDigest = q.digest()
 	frame := quickRelayFrame(t, q)
-	if reply := call(runtimeSubmitCapability, "send", frame); reply.OK || reply.Error != "runtime_capability_not_authorized" {
+	if reply := call(runtimeSubmitV2, "send", frame); reply.OK || reply.Error != "runtime_capability_not_authorized" {
 		t.Fatal("unconfirmed grant", reply.Error)
 	}
 	grant := r.Grants[p.PairID]
@@ -84,7 +95,7 @@ func TestRuntimeQuickSubmitWSS(t *testing.T) {
 	}
 	// Change only the cloud record after persisting the host grant.
 	r.Grants[p.PairID] = runtimeGrant{Generation: 1, Capabilities: []string{runtimeJobCapability}}
-	if reply := call(runtimeSubmitCapability, "send", frame); reply.OK || reply.Error != "runtime_cloud_grant_unconfirmed" {
+	if reply := call(runtimeSubmitV2, "send", frame); reply.OK || reply.Error != "runtime_cloud_grant_unconfirmed" {
 		t.Fatal("submit without cloud authority", reply.Error)
 	}
 	r.Grants[p.PairID] = grant
@@ -92,9 +103,14 @@ func TestRuntimeQuickSubmitWSS(t *testing.T) {
 		t.Fatal("unauthorized job ran")
 	}
 	for i := 0; i < 2; i++ {
-		reply := call(runtimeSubmitCapability, "send", frame)
-		var ack quickJobReply
-		if !reply.OK || decodeQuickResultObject(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity {
+		reply := call(runtimeSubmitV2, "send", frame)
+		var ack struct {
+			quickJobReply
+			PageLimits bool `json:"page_limits"`
+			PageTail   bool `json:"page_tail"`
+			PageStream bool `json:"page_stream"`
+		}
+		if !reply.OK || decodeQuickResultObject(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity || !ack.PageLimits || !ack.PageTail || !ack.PageStream {
 			t.Fatal("missing native ACK", i, reply.Error, ack.State, ack.Error)
 		}
 	}
@@ -122,7 +138,7 @@ func TestRuntimeQuickSubmitWSS(t *testing.T) {
 func TestRuntimeQuickSubmitStoppedBeforeClaim(t *testing.T) {
 	fx := newReplyFixture(t)
 	p := fx.pairs[0]
-	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitCapability})
+	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitV2})
 	grant := r.Grants[p.PairID]
 	grant.Confirmed = true
 	r.Grants[p.PairID] = grant
@@ -141,9 +157,9 @@ func TestRuntimeQuickSubmitStoppedBeforeClaim(t *testing.T) {
 		}
 		return resp, err
 	})
-	q := quickTestStart(p, 904, "true")
+	q := quickBackgroundStart(p, 904, "true")
 	call := runtimeEventCaller(t, fx, r)
-	if reply := call(runtimeSubmitCapability, "send", quickRelayFrame(t, q)); reply.OK || reply.Error != "runtime_epoch_changed" {
+	if reply := call(runtimeSubmitV2, "send", quickRelayFrame(t, q)); reply.OK || reply.Error != "runtime_epoch_changed" {
 		t.Fatal("did not recheck stop generation", reply.Error)
 	}
 	if _, err := getQuickJob(fx.s, q.quickResultIdentity); !errors.Is(err, os.ErrNotExist) {
@@ -154,19 +170,19 @@ func TestRuntimeQuickSubmitStoppedBeforeClaim(t *testing.T) {
 func TestRuntimeQuickSubmitCancelOriginal(t *testing.T) {
 	fx := newReplyFixture(t)
 	p := fx.pairs[0]
-	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitCapability})
+	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitV2})
 	grant := r.Grants[p.PairID]
 	grant.Confirmed = true
 	r.Grants[p.PairID] = grant
 	if err := saveRuntimeRecord(fx.s, digest(r.APIURL), r); err != nil {
 		t.Fatal(err)
 	}
-	q := quickTestStart(p, 905, "exec sleep 30")
+	q := quickBackgroundStart(p, 905, "exec sleep 30")
 	q.TimeoutSeconds = 30
 	q.PairID, q.EventID, q.NotificationAuthority = "", "", nil
 	q.RequestDigest = q.digest()
 	call := runtimeEventCaller(t, fx, r)
-	if reply := call(runtimeSubmitCapability, "send", quickRelayFrame(t, q)); !reply.OK {
+	if reply := call(runtimeSubmitV2, "send", quickRelayFrame(t, q)); !reply.OK {
 		t.Fatal("submission failed", reply.Error)
 	}
 	lookup := runtimeJobLookup{Identity: q.quickResultIdentity, ResultKey: q.ResultKey}
@@ -183,19 +199,19 @@ func TestRuntimeQuickSubmitCancelOriginal(t *testing.T) {
 func TestRuntimeQuickSubmitWorkerProof(t *testing.T) {
 	fx := newReplyFixture(t)
 	p := fx.pairs[0]
-	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitCapability})
+	r := businessRuntimeFixture(t, fx, []string{runtimeJobCapability, runtimeSubmitV2})
 	grant := r.Grants[p.PairID]
 	grant.Confirmed = true
 	r.Grants[p.PairID] = grant
 	if err := saveRuntimeRecord(fx.s, digest(r.APIURL), r); err != nil {
 		t.Fatal(err)
 	}
-	q := quickTestStart(p, 906, "true")
+	q := quickBackgroundStart(p, 906, "true")
 	q.Challenge, q.SubmitUntil = newRuntimeUUID(), time.Now().Unix()+30
 	proof := runtimeQuickProof{Envelope: runtimeBusinessEnvelope{
 		InstallationID: r.Installation, RuntimeID: r.ID, PairID: p.PairID, RunEpoch: r.Epoch,
 		GrantGeneration: grant.Generation, CredentialGeneration: r.CredentialGeneration, StopGeneration: r.Generation,
-		Operation: "send", Capability: runtimeSubmitCapability, RequestID: q.Challenge, Deadline: q.SubmitUntil},
+		Operation: "send", Capability: runtimeSubmitV2, RequestID: q.Challenge, Deadline: q.SubmitUntil},
 		PairBinding: accessBinding(p), CloudChecked: time.Now(), Deadline: time.Now().Add(10 * time.Second)}
 	unlock, err := fx.s.lock(t.Context())
 	if err != nil {

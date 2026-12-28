@@ -405,7 +405,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	rotationWake := make(chan struct{}, 1)
 	go func() {
 		defer close(rotationDone)
-		maintainRuntimeConnector(runCtx, s, key, r, &connected, rotationWake)
+		maintainRuntimeConnector(runCtx, s, key, r, rotationWake)
 	}()
 	journalDone := make(chan struct{})
 	go func() { defer close(journalDone); runRuntimeJournalCleanup(runCtx, s, key) }()

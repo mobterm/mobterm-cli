@@ -33,8 +33,8 @@ func (l *runtimePipeListener) Close() error   { return nil }
 func echoRelayProtocols(t *testing.T, w http.ResponseWriter, req *http.Request) {
 	t.Helper()
 	for name, value := range map[string]string{
-		"X-Mobterm-Heartbeat": "1", "X-Mobterm-Events": "2", "X-Mobterm-Business-Slots": strconv.Itoa(runtimeBusinessSlots),
-		"X-Mobterm-Runtime-Watch": "1", "X-Mobterm-Runtime-Snapshot": "1",
+		"X-Mobterm-Heartbeat": "2", "X-Mobterm-Events": "3", "X-Mobterm-Business-Slots": strconv.Itoa(runtimeBusinessSlots),
+		"X-Mobterm-Quick-Stream": "1", "X-Mobterm-Runtime-Watch": "1", "X-Mobterm-Runtime-Snapshot": "1",
 	} {
 		if req.Header.Get(name) != value {
 			t.Errorf("missing connector protocol %s", name)
@@ -49,7 +49,7 @@ func TestRuntimeRelayRequiresCurrentProtocols(t *testing.T) {
 		t.Fatal("rejected current connector")
 	}
 	for key, expected := range runtimeRelayProtocols {
-		for _, invalid := range [][]string{nil, {"3"}, {expected[0], expected[0]}, {"1, 2"}} {
+		for _, invalid := range [][]string{nil, {"99"}, {expected[0], expected[0]}, {"1, 2"}} {
 			r.Header[key] = invalid
 			if runtimeRelayAccepted(r) {
 				t.Fatal("accepted invalid connector protocol", key, invalid)
@@ -69,10 +69,10 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 		header     []string
 		negotiated bool
 	}{
-		{"enabled", []string{"1"}, true},
+		{"enabled", []string{"2"}, true},
 		{"old relay", nil, false},
-		{"ambiguous echo", []string{"1", "1"}, false},
-		{"other version", []string{"2"}, false},
+		{"ambiguous echo", []string{"2", "2"}, false},
+		{"old heartbeat", []string{"1"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -96,7 +96,7 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 					}
 					for n := 1; n <= 2; n++ {
 						kind, b, err := ws.Read(ctx)
-						if err != nil || kind != websocket.MessageText || string(b) != `{"type":"ping"}` || time.Since(started) != time.Duration(n)*30*time.Second {
+						if err != nil || kind != websocket.MessageText || string(b) != `{"type":"ping"}` || time.Since(started) != time.Duration(n)*15*time.Second {
 							t.Error("missed expected text ping", n, err)
 							return
 						}
@@ -134,7 +134,7 @@ func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 				if len(wake) != 1 {
 					t.Fatal("successful upgrade did not wake pending deliveries")
 				}
-				want := 68 * time.Second
+				want := 38 * time.Second
 				if time.Since(started) != want || health.connected.Load() {
 					t.Fatalf("connector ended after %s, want %s", time.Since(started), want)
 				}
@@ -156,7 +156,7 @@ func TestRuntimeReconnectLostHeartbeatAndHalfOpenSocket(t *testing.T) {
 		server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			n := calls.Add(1)
 			if n == 2 {
-				if delay := time.Since(start); delay < 38500*time.Millisecond || delay > 39*time.Second {
+				if delay := time.Since(start); delay < 23500*time.Millisecond || delay > 24*time.Second {
 					t.Error("unexpected first reconnect time", delay)
 				}
 				w.Header().Set("Retry-After", "5")
@@ -164,7 +164,7 @@ func TestRuntimeReconnectLostHeartbeatAndHalfOpenSocket(t *testing.T) {
 				return
 			}
 			if n == 3 {
-				if delay := time.Since(start); delay < 43500*time.Millisecond || delay > 44*time.Second {
+				if delay := time.Since(start); delay < 28500*time.Millisecond || delay > 29*time.Second {
 					t.Error("unexpected second reconnect time", delay)
 				}
 			}

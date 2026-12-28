@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -75,7 +76,7 @@ func TestRuntimeBusinessRoutesAndJournalKinds(t *testing.T) {
 }
 
 func TestRuntimeBusinessIndependentWireVector(t *testing.T) {
-	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json", "runtime-doctor-v1.json", "runtime-notification-source-v1.json", "runtime-agent-interaction-v1.json", "runtime-agent-interaction-v2.json", "runtime-agent-interaction-v3.json", "runtime-quick-submit-v1.json", "runtime-quick-execute-v1.json", "runtime-quick-submit-v2.json", "runtime-quick-page-v1.json", "runtime-notification-delivery-v1.json"} {
+	for _, file := range []string{"runtime-business-v1.json", "runtime-status-v1.json", "runtime-doctor-v1.json", "runtime-notification-source-v1.json", "runtime-agent-interaction-v3.json", "runtime-quick-execute-v1.json", "runtime-quick-submit-v2.json", "runtime-quick-page-v1.json", "runtime-notification-delivery-v1.json"} {
 		t.Run(file, func(t *testing.T) { checkRuntimeBusinessVector(t, file) })
 	}
 }
@@ -828,7 +829,7 @@ func TestRuntimeQueryCapacityLeavesSendResponsibilityAvailable(t *testing.T) {
 	if err != nil || len(j.Attempts) != 1 {
 		t.Fatal("missing short-term query", err)
 	}
-	for i := 1; i < 1024; i++ {
+	for i := 1; i < runtimeQueryJournal.rowLimit(); i++ {
 		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("query"), Recorded: now}
 	}
 	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeQueryJournal, j); err != nil {
@@ -898,7 +899,7 @@ func TestRuntimeReadCapacityPreservesDecisionQueriesAndOldReceipts(t *testing.T)
 		t.Fatal(err)
 	}
 	reads.Attempts = map[string]runtimeBusinessAttempt{}
-	for i := 0; i < 1024; i++ {
+	for i := range runtimeReadJournal.rowLimit() {
 		reads.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("page"), Recorded: now}
 	}
 	if err = saveRuntimeBusinessJournal(fx.s, key, runtimeReadJournal, reads); err != nil {
@@ -945,7 +946,7 @@ func TestRuntimeBusinessJournalBoundsAndRetention(t *testing.T) {
 	if err != nil || len(got.Attempts) != 1 || got.Attempts[digest("keep")].Receipt != nil {
 		t.Fatal("receipt TTL erased responsibility or retained ciphertext", got, err)
 	}
-	for i := 0; i < 1024; i++ {
+	for i := range runtimeSendJournal.rowLimit() {
 		got.Attempts[digest(string(rune(i+1)))] = runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: now}
 	}
 	if err := saveRuntimeBusinessJournal(fx.s, key, runtimeSendJournal, got); err != nil {
@@ -1091,14 +1092,14 @@ func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRec
 func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {
 	const pair = "original-pair"
 	j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{}}
-	for i := 0; i < 768; i++ {
+	for i := range runtimeQueryJournal.rowLimit() * 3 / 4 {
 		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{PairID: pair, Digest: digest("cipher"), Recorded: 1}
 	}
 	if j.hasRoom(pair, runtimeQueryJournal) || !j.hasRoom("second-pair", runtimeQueryJournal) {
 		t.Fatal("row reservations do not isolate Pairs")
 	}
 	j.Attempts = map[string]runtimeBusinessAttempt{}
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 36; i++ {
 		// Legacy records with a receipt still identify their owner.
 		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: 1,
 			Receipt: &runtimeBusinessEnvelope{PairID: pair, Ciphertext: strings.Repeat("a", 175000)}}
@@ -1155,5 +1156,150 @@ func TestRuntimeStatusRequiresExplicitLocalGrantAndEmptyParameters(t *testing.T)
 	e.Operation = "send"
 	if _, _, err = e.aad(r.APIURL); err == nil {
 		t.Fatal("runtime status accepted a mutation")
+	}
+}
+
+func TestRuntimeRetiredGrantsAreFilteredOnlyOnDisk(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://relay.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := randomID()
+	for _, cap := range []string{"agent.interaction/v1", "agent.interaction/v2", "quick.submit/v1"} {
+		caps := []string{cap, runtimeStatusCapability}
+		if validRuntimeCapabilities(caps) || validRuntimeOperation(cap, "send") {
+			t.Fatal("retired route accepted", cap)
+		}
+		r.Grants[pair] = runtimeGrant{Generation: 5, Capabilities: caps}
+		if err := saveRuntimeRecord(s, key, r); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := readRuntimeRecord(s, key)
+		g := loaded.Grants[pair]
+		if err != nil || g.Generation != 5 || len(g.Capabilities) != 1 || g.Capabilities[0] != runtimeStatusCapability || loaded.Connector != r.Connector {
+			t.Fatal("lost persisted authority", cap, err)
+		}
+	}
+}
+
+func TestRuntimeRejectsRetiredWireVectors(t *testing.T) {
+	for _, file := range []string{"runtime-agent-interaction-v1.json", "runtime-agent-interaction-v2.json", "runtime-quick-submit-v1.json"} {
+		raw, err := os.ReadFile(testdataDir + "/" + file)
+		var v struct {
+			Origin  string
+			Request runtimeBusinessEnvelope
+			Receipt runtimeBusinessEnvelope
+		}
+		if err != nil || json.Unmarshal(raw, &v) != nil || v.Request.Capability == "" || v.Receipt.Capability != v.Request.Capability {
+			t.Fatal("invalid negative vector", file, err)
+		}
+		for _, e := range []runtimeBusinessEnvelope{v.Request, v.Receipt} {
+			if _, _, err := e.aad(v.Origin); err == nil {
+				t.Fatal("accepted a retired route", file)
+			}
+		}
+	}
+}
+
+func TestRuntimeJournalSustainedAdmissions(t *testing.T) {
+	const pair = "fixture-pair"
+	now := time.Now().Unix()
+	for _, tc := range []struct {
+		kind runtimeJournalKind
+		rows int
+		age  int64
+	}{
+		{runtimeSendJournal, 12000, 601},
+		{runtimeReadJournal, 960, 0},
+		{runtimeDirectoryJournal, 960, 0},
+		{runtimeQueryJournal, 960, 0},
+	} {
+		j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{}}
+		for i := range tc.rows - 1 {
+			j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{PairID: pair, Digest: digest("cipher"), Recorded: now - tc.age}
+		}
+		if !j.hasRoom(pair, tc.kind) {
+			t.Errorf("%s refused attempt %d before the relay budget", tc.kind, tc.rows)
+		}
+	}
+}
+
+func TestRuntimeJournalIndexRechecksReplacementAndExpiration(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://relay.invalid")
+	key, now := digest(q.APIURL), time.Now().Unix()
+	id := digest("target")
+	kind := runtimeSendJournal
+	index := &runtimeJournalIndex{}
+	j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{}}
+	save := func() {
+		t.Helper()
+		if err := saveRuntimeBusinessJournal(s, key, kind, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(at int64, found, receipt bool) {
+		t.Helper()
+		a, exists, err := index.lookup(s, key, kind, at, id)
+		if err != nil || exists != found || (a.Receipt != nil) != receipt {
+			t.Fatal("stale cross-journal lookup", exists, err)
+		}
+	}
+	entry := runtimeBusinessAttempt{Digest: digest("cipher"), Recorded: now, Receipt: &runtimeBusinessEnvelope{Type: "business_receipt"}}
+	j.Attempts[digest("another")] = entry
+	save()
+	check(now, false, false)
+	check(now, false, false)
+	delete(j.Attempts, digest("another"))
+	j.Attempts[id] = entry
+	save()
+	check(now, true, true)
+	check(now+600, true, false)
+	check(now+86400, false, false)
+	check(now, true, true)
+	if err := atomicWrite(runtimeBusinessJournalPath(s, key, kind), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := index.lookup(s, key, kind, now, id); err == nil {
+		t.Fatal("cached miss hid invalid replacement")
+	}
+	if _, err := loadRuntimeBusinessJournal(s, key, kind, now); err == nil {
+		t.Fatal("malformed journal treated as empty")
+	}
+}
+
+func BenchmarkRuntimeCrossJournalMiss(b *testing.B) {
+	s := Store{b.TempDir()}
+	if err := os.Chmod(s.Dir, 0700); err != nil {
+		b.Fatal(err)
+	}
+	key, id, now := digest("runtime"), digest("lookup"), time.Now().Unix()
+	if err := os.Mkdir(filepath.Dir(runtimeBusinessJournalPath(s, key, runtimeSendJournal)), 0700); err != nil {
+		b.Fatal(err)
+	}
+	j := runtimeBusinessJournal{V: 1, Attempts: map[string]runtimeBusinessAttempt{}}
+	for i := range 12000 {
+		j.Attempts[digest(strconv.Itoa(i))] = runtimeBusinessAttempt{PairID: "fixture-pair", Digest: digest("cipher"), Recorded: now - 601}
+	}
+	if err := saveRuntimeBusinessJournal(s, key, runtimeSendJournal, j); err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		index *runtimeJournalIndex
+	}{{"decode", nil}, {"indexed", &runtimeJournalIndex{}}} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			lookup := func() {
+				if _, ok, err := tc.index.lookup(s, key, runtimeSendJournal, now, id); err != nil || ok {
+					b.Fatal("unexpected result", ok, err)
+				}
+			}
+			lookup()
+			for b.Loop() {
+				lookup()
+			}
+		})
 	}
 }

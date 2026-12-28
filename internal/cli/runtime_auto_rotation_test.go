@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestAutoConnectorRotationKeepsPairAndRecoversInterruptedAdoption(t *testing.T) {
+func TestRuntimePersistentConnectorRecoversInterruptedRotation(t *testing.T) {
 	var old, proposed string
 	var posts atomic.Int32
 	var lost atomic.Bool
@@ -62,21 +62,24 @@ func TestAutoConnectorRotationKeepsPairAndRecoversInterruptedAdoption(t *testing
 			t.Fatal(err)
 		}
 	}
-	renew := func() error { return renewRuntimeConnector(t.Context(), s, key, r, server.Client()) }
+	recoverPending := func() error { return recoverRuntimeConnector(t.Context(), s, key, r, server.Client()) }
 	r.ConnectorIssuedAt = 0
 	save()
-	if err := renew(); err == nil || posts.Load() != 0 {
+	if err := recoverPending(); err == nil || posts.Load() != 0 {
 		t.Fatal("rotation accepted a missing issue time")
 	}
 	r.ConnectorIssuedAt = time.Now().Unix()
 	save()
-	if err = renew(); err != nil || posts.Load() != 0 {
+	if err = recoverPending(); err != nil || posts.Load() != 0 {
 		t.Fatal("early rotation")
 	}
-	r.ConnectorIssuedAt = time.Now().Add(-connectorLifetime).Unix()
+	r.ConnectorIssuedAt = time.Now().Add(-10 * 365 * 24 * time.Hour).Unix()
 	save()
+	if err = recoverPending(); err != nil || posts.Load() != 0 {
+		t.Fatal("age triggered a connector rotation")
+	}
 	lost.Store(true)
-	if err = renew(); err == nil {
+	if err = rotateRuntimeConnector(t.Context(), s, key, &r, server.Client()); err == nil {
 		t.Fatal("unverified rotation")
 	}
 	disk, err := readRuntimeRecord(s, key)
@@ -84,7 +87,7 @@ func TestAutoConnectorRotationKeepsPairAndRecoversInterruptedAdoption(t *testing
 		t.Fatal("missing rotation intent")
 	}
 	lost.Store(false)
-	if err = renew(); err != nil {
+	if err = recoverPending(); err != nil {
 		t.Fatal(err)
 	}
 	after, err := readRuntimeRecord(s, key)
@@ -93,7 +96,7 @@ func TestAutoConnectorRotationKeepsPairAndRecoversInterruptedAdoption(t *testing
 	}
 }
 
-func TestAutoConnectorRotationDefersDuringMaintenance(t *testing.T) {
+func TestRuntimeConnectorRotationDefersDuringMaintenance(t *testing.T) {
 	s, _, _ := runtimeFixture(t, "https://relay.invalid")
 	key := digest("https://relay.invalid")
 	r, err := readRuntimeRecord(s, key)
@@ -107,8 +110,8 @@ func TestAutoConnectorRotationDefersDuringMaintenance(t *testing.T) {
 		t.Fatal("idle connector did not become eligible")
 	}
 	r.ManualStop = true
-	if rotationWindowOpen(s, key, r, now) {
-		t.Fatal("manual stop ignored")
+	if !rotationWindowOpen(s, key, r, now) {
+		t.Fatal("manual stop blocked local credential replacement")
 	}
 	r.ManualStop = false
 	enrolling := randomID()
@@ -227,5 +230,59 @@ func TestRuntimeEnrollmentSerializesManualAndInterruptedConnectorRotation(t *tes
 		replay.EnrollmentID != receipt.EnrollmentID || replay.GrantGeneration != receipt.GrantGeneration ||
 		read().Grants[q.PairID].Confirmed {
 		t.Fatal("rotation failed to preserve the pending enrollment identity", err)
+	}
+}
+
+func TestRuntimeManualRotationPreservesExplicitStop(t *testing.T) {
+	s, q, _ := runtimeFixture(t, "https://relay.invalid")
+	key := digest(q.APIURL)
+	r, err := readRuntimeRecord(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPair(q.InstallationID, q.APIURL)
+	if err = s.savePair(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	r.Grants[p.PairID] = runtimeGrant{Generation: 1, KeyDigest: digest(p.EncryptionKey), Confirmed: true}
+	if err = saveRuntimeRecord(s, key, r); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := manageRuntime(t.Context(), s, "stop", q, true)
+	if err != nil || !stopped.ManualStop {
+		t.Fatal("could not stop fixture", err)
+	}
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	var proposal string
+	http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		switch {
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/rotate") && token == r.Connector && proposal == "":
+			var change struct {
+				Hash string `json:"connector_hash"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&change); err != nil {
+				t.Fatal(err)
+			}
+			proposal = change.Hash
+			return releaseResponse(200, nil), nil
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/credential") && digest(token) == proposal:
+			data, _ := json.Marshal(map[string]any{"runtime_id": r.ID, "credential_generation": 2})
+			return releaseResponse(200, data), nil
+		default:
+			t.Fatal("unexpected request while stopped")
+			return nil, nil
+		}
+	})
+	result, err := runtimeCommand(t.Context(), s, []string{"rotate-connector", "--origin", q.APIURL, "--json"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(runtimeStatus)
+	after, err := readRuntimeRecord(s, key)
+	if err != nil || !got.ManualStop || got.State != "stopped" || got.Epoch != stopped.Epoch || got.CredentialGeneration != 2 ||
+		!after.ManualStop || after.PendingRotation != nil || digest(after.Connector) != proposal || !after.Grants[p.PairID].Confirmed {
+		t.Fatal("rotation changed stop state, lost consent or failed to adopt credential", err)
 	}
 }

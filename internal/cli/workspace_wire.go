@@ -28,14 +28,14 @@ func workspaceWireLimit(op string, reply bool) int {
 }
 
 type workspaceReceipt struct {
-	Stream            bool   `json:"stream,omitempty"`
-	FrameSequence     int    `json:"frame_sequence,omitempty"`
-	BlobHeader        string `json:"blob_header,omitempty"`
-	BufferedOffset    int64  `json:"buffered_offset,omitempty"`
-	SourceSHA256      string `json:"source_sha256,omitempty"`
-	ClaimFound        bool   `json:"claim_found,omitempty"`
-	NextRequestCursor string `json:"next_request_cursor,omitempty"`
-	DirectoryDigest   string `json:"directory_digest,omitempty"`
+	Stream            bool    `json:"stream,omitempty"`
+	FrameSequence     int     `json:"frame_sequence,omitempty"`
+	BlobHeader        string  `json:"blob_header,omitempty"`
+	BufferedOffsets   []int64 `json:"buffered_offsets,omitempty"`
+	SourceSHA256      string  `json:"source_sha256,omitempty"`
+	ClaimFound        bool    `json:"claim_found,omitempty"`
+	NextRequestCursor string  `json:"next_request_cursor,omitempty"`
+	DirectoryDigest   string  `json:"directory_digest,omitempty"`
 	*WorkspaceWatermark
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`

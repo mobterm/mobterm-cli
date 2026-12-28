@@ -34,7 +34,7 @@ change watches. The tmux tests use isolated sockets and a local relay.
 Run `go test -race ./internal/cli -run '^TestRuntime(WorkspaceStream|Lanes|DirectoryCache)' -count=1`
 to exercise targeted WebSocket updates over a local TLS connector,
 stream recovery and replacement, revocation, restart, negotiated host
-capacity, load adaptation, transfer and control reservations, request
+capacity, immediate bursts, transfer and control reservations, request
 cancellation and directory snapshot isolation.
 
 Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|WorkspaceProvider|RuntimeBusinessRoutesAndJournalKinds)' -count=1`
@@ -66,7 +66,7 @@ The fixtures exercise temporary login profiles, local TLS and WSS, explicit
 grants, cross-mode rejection, execution deduplication, live output, foreground
 leases, large command bodies, page offsets and byte limits, metadata-only
 lease renewals and watches, live tails, cross-record tails, stream masks,
-archive tampering, optional WSS sample negotiation, delivery limits and revocation.
+archive tampering, required WSS sample negotiation, delivery limits and revocation.
 The `TestRuntimeQuickStreamTailFollowCancel` fixture runs a real `tail -f`
 against an isolated log. It checks two 96 KiB bursts, sample cadence and
 frame limits, cancellation of the original follower, process exit and a
@@ -116,6 +116,12 @@ running Agent's trust or loading state.
 
 ## Short Runtime resource checks
 
+Run `go test -race ./internal/cli -run '^TestRuntime(Journal|ManualRotation|ConnectorRotation|PersistentConnector)' -count=1`
+for connector recovery, explicit stops and journal bounds. Run
+`go test ./internal/cli -run '^$' -bench '^BenchmarkRuntimeCrossJournalMiss$' -benchmem`
+to compare a fresh decode with a repeated lookup against a mutation
+journal containing 12,000 retained digests.
+
 Run `GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(PendingPair|RuntimePairRecovery)' -count=1`
 for interrupted setup, retirement after a crash, quarantine, bounded retries
 and daemon startup without a relay grant. The tests use isolated stores and
@@ -141,7 +147,7 @@ its pending write. Supervision tests hold the store beyond one admission timeout
 then verify local recovery or a superseding stop. These bounded
 samples measure cleanup of the exercised paths.
 
-Run `go test -race ./internal/cli -run 'TestRuntime(BusinessRoutes|WorkerDeadline|Delivery|Rotation)' -count=1`
+Run `go test -race ./internal/cli -run 'TestRuntime(BusinessRoutes|WorkerDeadline|Delivery|Rotation|PersistentConnector|RejectsRetiredWireVectors|RetiredGrants)' -count=1`
 for [route classification](../testdata/runtime-routes-v1.json), deadlines
 observed during real local WSS requests, parallel delivery beyond the
 two-second grant window and connector recovery after Pair removal. The

@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -16,7 +18,7 @@ import (
 )
 
 const (
-	runtimeBusinessJournalLimit = 4 << 20
+	runtimeBusinessJournalLimit = 8 << 20
 	runtimeBusinessBudget       = 10 * time.Second
 	runtimeReceiptBudget        = 2 * time.Second
 	runtimeGrantWindow          = 2 * time.Second
@@ -57,11 +59,30 @@ func runtimeJournalFor(capability, operation string) runtimeJournalKind {
 	}
 }
 
+// A mutation digest lives for a full day. Reserve a quarter of the rows
+// for other Pairs even at the relay's default 12,000 mutations per Pair.
+// Read receipts last ten minutes and digest-only transfers one minute.
+func (k runtimeJournalKind) rowLimit() int {
+	switch {
+	case k == runtimeSendJournal:
+		return 16384
+	case k.retainsReceipts():
+		return 2048
+	default:
+		return 1024
+	}
+}
+
 func (k runtimeJournalKind) byteLimit() int {
+	if !k.retainsReceipts() {
+		return 4 << 20
+	}
 	// A 4 MiB directory encoded in 48 KiB pages uses <8 MiB of encrypted receipts.
-	if k == runtimeDirectoryJournal {
+	// At the daily mutation limit allow space for both digests and active replies.
+	if k == runtimeDirectoryJournal || k == runtimeSendJournal {
 		return 12 << 20
 	}
+	// At full concurrency, 24 outstanding replies alone reserve 6 MiB.
 	return runtimeBusinessJournalLimit
 }
 
@@ -94,7 +115,7 @@ type runtimeBusinessJournal struct {
 // Leave one quarter of each journal for another Pair. Older retained entries
 // without an owner still occupy the shared pool until their original expiry.
 func (j runtimeBusinessJournal) hasRoom(pair string, kind runtimeJournalKind) bool {
-	const rows = 1024
+	rows := kind.rowLimit()
 	// Account for every outstanding receipt before reserving this one. A
 	// recent digest can still be in flight (30s signed life plus persistence).
 	// Old mutation tombstones and digest-only journals need no receipt space.
@@ -140,13 +161,82 @@ func loadRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, no
 	return j, err
 }
 
+// All access is under Store.lock. For another journal the common case
+// is a miss. Index only request IDs per connection and verify the exact
+// file contents before trusting a miss, including after atomic replacement.
+// A hit still goes through the full receipt and expiration checks.
+type runtimeJournalIndexKey struct{}
+type runtimeJournalIndex struct {
+	scratch   bytes.Buffer
+	snapshots map[runtimeJournalKind]runtimeJournalSnapshot
+}
+type runtimeJournalSnapshot struct {
+	hash [sha256.Size]byte
+	at   int64
+	ids  map[string]struct{}
+}
+
+func (index *runtimeJournalIndex) lookup(s Store, key string, kind runtimeJournalKind, now int64, id string) (runtimeBusinessAttempt, bool, error) {
+	if index == nil {
+		j, err := loadRuntimeBusinessJournal(s, key, kind, now)
+		attempt, exists := j.Attempts[id]
+		return attempt, exists, err
+	}
+	file, err := doctorPrivateFile(runtimeBusinessJournalPath(s, key, kind))
+	if errors.Is(err, os.ErrNotExist) {
+		delete(index.snapshots, kind)
+		return runtimeBusinessAttempt{}, false, nil
+	}
+	if err != nil {
+		return runtimeBusinessAttempt{}, false, errors.New("runtime_journal_unavailable")
+	}
+	defer file.Close()
+	index.scratch.Reset()
+	n, err := index.scratch.ReadFrom(io.LimitReader(file, int64(kind.byteLimit()+1)))
+	raw := index.scratch.Bytes()
+	defer clear(raw)
+	if err != nil || n > int64(kind.byteLimit()) {
+		return runtimeBusinessAttempt{}, false, errors.New("runtime_journal_unavailable")
+	}
+	sum := sha256.Sum256(raw)
+	prev, ok := index.snapshots[kind]
+	if ok && prev.hash == sum && now >= prev.at {
+		if _, exists := prev.ids[id]; !exists {
+			return runtimeBusinessAttempt{}, false, nil
+		}
+	}
+	var j runtimeBusinessJournal
+	if json.Unmarshal(raw, &j) != nil {
+		return runtimeBusinessAttempt{}, false, errors.New("runtime_journal_unavailable")
+	}
+	if _, _, _, err = j.validate(kind, now); err != nil {
+		return runtimeBusinessAttempt{}, false, err
+	}
+	if index.snapshots == nil {
+		index.snapshots = make(map[runtimeJournalKind]runtimeJournalSnapshot)
+	}
+	ids := make(map[string]struct{}, len(j.Attempts))
+	for request := range j.Attempts {
+		ids[request] = struct{}{}
+	}
+	index.snapshots[kind] = runtimeJournalSnapshot{sum, now, ids}
+	attempt, exists := j.Attempts[id]
+	return attempt, exists, nil
+}
+
 func readRuntimeBusinessJournal(s Store, key string, kind runtimeJournalKind, now int64) (runtimeBusinessJournal, bool, int64, error) {
-	j := runtimeBusinessJournal{V: 1, Attempts: make(map[string]runtimeBusinessAttempt)}
+	var j runtimeBusinessJournal
 	err := doctorReadJSON(runtimeBusinessJournalPath(s, key, kind), int64(kind.byteLimit()), &j)
 	if errors.Is(err, os.ErrNotExist) {
-		err = nil
+		j = runtimeBusinessJournal{V: 1, Attempts: make(map[string]runtimeBusinessAttempt)}
+	} else if err != nil {
+		return j, false, 0, errors.New("runtime_journal_unavailable")
 	}
-	if err != nil || j.V != 1 || j.Attempts == nil || len(j.Attempts) > 1024 {
+	return j.validate(kind, now)
+}
+
+func (j runtimeBusinessJournal) validate(kind runtimeJournalKind, now int64) (runtimeBusinessJournal, bool, int64, error) {
+	if j.V != 1 || j.Attempts == nil || len(j.Attempts) > kind.rowLimit() {
 		return j, false, 0, errors.New("runtime_journal_unavailable")
 	}
 	// A newly added receipt can expire ten minutes after this scan.
@@ -459,7 +549,7 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		return q, err
 	}
 	if route.domain == "agent-interaction" {
-		f, err := parseRuntimeEvent(route.version, q.Operation, wire.Frame, p)
+		f, err := parseRuntimeEvent(q.Operation, wire.Frame, p)
 		q.event = f
 		return q, err
 	}
@@ -537,7 +627,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if len(raw) > runtimeQuickWireLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
 		bytes.Equal(bytes.TrimSpace(fields["stop_generation"]), []byte("null")) ||
 		decodeQuickResultObject(raw, &e) != nil || e.Type != "business_request" ||
-		len(raw) > runtimeBusinessLimit && !modernQuickCapability(e.Capability) && !(e.Capability == runtimeAgentWorkspace && e.Operation == "upload" && len(raw) <= 576<<10) ||
+		len(raw) > runtimeBusinessLimit && !quickSubmissionCapability(e.Capability) && !(e.Capability == runtimeAgentWorkspace && e.Operation == "upload" && len(raw) <= 576<<10) ||
 		e.RuntimeID != connected.ID || e.InstallationID != connected.Installation || e.CredentialGeneration != connected.CredentialGeneration ||
 		e.RunEpoch != connected.Epoch {
 		return nil, errors.New("runtime_envelope_invalid")
@@ -614,14 +704,13 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	attempt, exists := j.Attempts[id]
 	// Retained IDs may predate an isolated pool. Preserve their original
 	// receipt, lifetime and cross-operation ciphertext conflict checks.
+	index, _ := ctx.Value(runtimeJournalIndexKey{}).(*runtimeJournalIndex)
 	for _, other := range runtimeJournals {
 		if err != nil || exists {
 			break
 		}
 		if other != kind {
-			var prior runtimeBusinessJournal
-			prior, err = loadRuntimeBusinessJournal(s, key, other, now)
-			attempt, exists = prior.Attempts[id]
+			attempt, exists, err = index.lookup(s, key, other, now, id)
 		}
 	}
 	if err != nil {

@@ -234,10 +234,11 @@ func waitRuntimeReconnect(ctx context.Context, delay time.Duration, addrs func()
 // A connector requires all base protocols and the capacity echo on one authenticated stream.
 // Check the complete response before announcing presence or starting workers.
 var runtimeRelayProtocols = http.Header{
-	"X-Mobterm-Events":           {"2"},
+	quickStreamHeader:            {"1"},
+	"X-Mobterm-Events":           {"3"},
 	"X-Mobterm-Runtime-Watch":    {"1"},
 	"X-Mobterm-Runtime-Snapshot": {"1"},
-	"X-Mobterm-Heartbeat":        {"1"},
+	"X-Mobterm-Heartbeat":        {"2"},
 	"X-Mobterm-Business-Slots":   {strconv.Itoa(runtimeBusinessSlots)},
 }
 
@@ -257,7 +258,6 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
 	headers := runtimeRelayProtocols.Clone()
-	headers.Set(quickStreamHeader, "1")
 	headers.Set("Authorization", "Bearer "+r.Connector)
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
@@ -298,11 +298,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	c.SetReadLimit(runtimeQuickWireLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if slices.Equal(resp.Header.Values(quickStreamHeader), []string{"1"}) {
-		stream = context.WithValue(stream, quickStreamContextKey{}, &runtimeQuickStreams{
-			write: func(ctx context.Context, raw []byte) error { return c.Write(ctx, websocket.MessageText, raw) },
-		})
-	}
+	stream = context.WithValue(stream, runtimeJournalIndexKey{}, &runtimeJournalIndex{})
+	stream = context.WithValue(stream, quickStreamContextKey{}, &runtimeQuickStreams{
+		write: func(ctx context.Context, raw []byte) error { return c.Write(ctx, websocket.MessageText, raw) },
+	})
 	var workers sync.WaitGroup
 	directories := &runtimeDirectoryCache{}
 	defer directories.close()
@@ -334,7 +333,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	window := time.Now()
 	frames := 0
 	for stream.Err() == nil {
-		if frames >= 32 && !sleepRuntime(stream, max(0, time.Until(window.Add(time.Second)))) {
+		if frames >= 4*runtimeBusinessSlots && !sleepRuntime(stream, max(0, time.Until(window.Add(time.Second)))) {
 			return runtimeRelayRetry{}
 		}
 		if time.Since(window) >= time.Second {
@@ -445,7 +444,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 // when its platform still answers protocol pings. Only the socket reader
 // consumes replies. A timeout cancels this stream and drains its workers.
 func runtimeKeepAlive(ctx context.Context, c *websocket.Conn, pong <-chan struct{}) {
-	tick := time.NewTicker(30 * time.Second)
+	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
 		select {

@@ -27,8 +27,6 @@ const runtimeQuickWireLimit = 2112 << 10
 const runtimeAgentWorkspace = "agent.workspace/v1"
 const runtimeSessionCapability = "agent.session/v1"
 const runtimeSourceCapability = "notification.source/v1"
-const runtimeInteractionCapability = "agent.interaction/v1"
-const runtimeInteractionV2 = "agent.interaction/v2"
 const runtimeInteractionV3 = "agent.interaction/v3"
 const runtimeDeliveryCapability = "notification.delivery/v1"
 const runtimeIntegrationCapability = "management.integrations/v1"
@@ -54,14 +52,11 @@ var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
 	runtimeSessionCapability:     {1, "agent-session", nativeOperations, nil},
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
 	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel", "page"}, nil},
-	runtimeSubmitCapability:      {1, "quick-submit", []string{"send"}, nil},
 	runtimeSubmitV2:              {2, "quick-submit", []string{"send"}, nil},
 	runtimeExecuteCapability:     {1, "quick-execute", []string{"send"}, nil},
 	runtimeLifecycleCapability:   {1, "lifecycle", nativeOperations, nil},
 	runtimeUpgradeCapability:     {1, "upgrade", nativeOperations, nil},
 	runtimeSourceCapability:      {1, "notification-source", []string{"read"}, nil},
-	runtimeInteractionCapability: {1, "agent-interaction", nativeOperations, nil},
-	runtimeInteractionV2:         {2, "agent-interaction", nativeOperations, nil},
 	runtimeInteractionV3:         {3, "agent-interaction", nativeOperations, nil},
 	"agent.append/v2":            {2, "business", nativeOperations, verifyAppend},
 	"agent.reply/v1":             {1, "business", nativeOperations, verifyReply},
@@ -246,7 +241,7 @@ func (e runtimeBusinessEnvelope) ciphertextLimit() int {
 	if e.Type == "runtime_snapshot" {
 		return 32 << 10
 	}
-	if e.Type == "business_request" && modernQuickCapability(e.Capability) && e.Operation == "send" {
+	if e.Type == "business_request" && quickSubmissionCapability(e.Capability) && e.Operation == "send" {
 		return runtimeQuickInnerLimit + 16
 	}
 	if e.Capability == runtimeAgentWorkspace && (e.Type == "business_request" && e.Operation == "upload" || e.Type == "business_receipt" && e.Operation == "download") {

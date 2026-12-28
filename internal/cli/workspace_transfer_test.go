@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
 func TestWorkspaceUploadWindowAndResume(t *testing.T) {
 	f := newWorkspaceFixture(t)
-	data := bytes.Repeat([]byte{0xff}, 2*workspaceChunk+17)
+	data := bytes.Repeat([]byte{0xff}, 4*workspaceChunk+17)
 	upload := f.frame("upload", nil)
 	upload.Name, upload.MIME, upload.Bytes = "content.bin", "application/octet-stream", int64(len(data))
 	upload.AttachmentID, upload.SourceSHA256 = newRuntimeUUID(), nativeDigest(data)
@@ -33,7 +34,7 @@ func TestWorkspaceUploadWindowAndResume(t *testing.T) {
 	}
 	status := f.frame("upload_status", nil)
 	status.AttachmentID, status.SourceSHA256 = q.AttachmentID, q.SourceSHA256
-	if got := f.call(t, "inspect", status); got.BufferedOffset != workspaceChunk || got.Offset != 0 || got.Bytes != upload.Bytes || got.SourceSHA256 != q.SourceSHA256 {
+	if got := f.call(t, "inspect", status); !slices.Equal(got.BufferedOffsets, []int64{workspaceChunk}) || got.Offset != 0 || got.Bytes != upload.Bytes || got.SourceSHA256 != q.SourceSHA256 {
 		t.Fatal("lost buffered range")
 	}
 	other := status
@@ -46,10 +47,16 @@ func TestWorkspaceUploadWindowAndResume(t *testing.T) {
 	if got := f.call(t, "inspect", other); got.Error != "upload_unavailable" {
 		t.Fatal("wrong source")
 	}
-	for _, offset := range []int{workspaceChunk, 2 * workspaceChunk} {
+	for _, offset := range []int{workspaceChunk, 4 * workspaceChunk} {
 		if got := f.call(t, "upload", chunk(offset)); got.Error != "upload_mismatch" {
 			t.Fatal("accepted overlapping or out-of-window data", offset)
 		}
+	}
+	if got := f.relay(t, "upload", chunk(3*workspaceChunk)); got.State != "completed" || got.Offset != 0 {
+		t.Fatal("fourth block could not arrive ahead of first", got.Error)
+	}
+	if got := f.call(t, "inspect", status); !slices.Equal(got.BufferedOffsets, []int64{workspaceChunk, 3 * workspaceChunk}) {
+		t.Fatal("lost sparse ranges", got.BufferedOffsets)
 	}
 	if got := f.relay(t, "upload", chunk(0)); got.Offset != 2*workspaceChunk {
 		t.Fatal("missing cumulative receipt", got.Error, got.Offset)
@@ -58,11 +65,27 @@ func TestWorkspaceUploadWindowAndResume(t *testing.T) {
 	if got := f.call(t, "status", lookup); got.Offset != 0 || got.AttachmentID != q.AttachmentID {
 		t.Fatal("original receipt changed")
 	}
-	if got := f.call(t, "inspect", status); got.Offset != 2*workspaceChunk || got.BufferedOffset != 0 {
+	if got := f.call(t, "inspect", status); got.Offset != 2*workspaceChunk || !slices.Equal(got.BufferedOffsets, []int64{3 * workspaceChunk}) {
 		t.Fatal("resume changed offset")
+	}
+	if got := f.call(t, "upload", chunk(4*workspaceChunk)); got.Offset != 2*workspaceChunk || got.State != "completed" {
+		t.Fatal("acknowledged a gap before the final block", got.Error)
 	}
 	if got := f.call(t, "upload", chunk(2*workspaceChunk)); got.Offset != upload.Bytes {
 		t.Fatal("final hash or length mismatch", got.Error)
+	}
+	upload.AttachmentID = newRuntimeUUID()
+	for _, i := range []int{3, 2, 1} {
+		if got := f.call(t, "upload", chunk(i*workspaceChunk)); got.State != "completed" || got.Offset != 0 {
+			t.Fatal("reverse order", i, got.Error)
+		}
+	}
+	status.AttachmentID = upload.AttachmentID
+	if got := f.call(t, "inspect", status); !slices.Equal(got.BufferedOffsets, []int64{workspaceChunk, 2 * workspaceChunk, 3 * workspaceChunk}) {
+		t.Fatal("incomplete window", got.BufferedOffsets)
+	}
+	if got := f.relay(t, "upload", chunk(0)); got.Offset != 4*workspaceChunk {
+		t.Fatal("did not close all gaps")
 	}
 	upload.AttachmentID = newRuntimeUUID()
 	upload.SourceSHA256 = digest("other")

@@ -74,36 +74,31 @@ The counters reset on daemon restart and contain no session or Pair identifiers.
 
 ## Connector heartbeat
 
-The host sends all five required headers when upgrading
+The host sends all six required headers when upgrading
 `GET /runtime/v1/connect/{runtime_id}`.
 
 | Header | Required value |
 | --- | --- |
-| `X-Mobterm-Events` | `2` |
+| `X-Mobterm-Events` | `3` |
 | `X-Mobterm-Runtime-Watch` | `1` |
 | `X-Mobterm-Runtime-Snapshot` | `1` |
-| `X-Mobterm-Heartbeat` | `1` |
-| `X-Mobterm-Business-Slots` | Decimal integer from `5` to `12` with no leading zero |
+| `X-Mobterm-Heartbeat` | `2` |
+| `X-Mobterm-Quick-Stream` | `1` |
+| `X-Mobterm-Business-Slots` | Decimal integer from `8` to `24` with no leading zero |
 
 The daemon sets this ceiling once at startup using the Go runtime's
-parallelism. One logical processor offers 8 slots, two offer 10 and three
-or more offer 12. The relay must echo the advertised value exactly once.
-The [business scheduler](runtime-business-v1.md#bounds-lifecycle-and-compatibility)
-adjusts active work below that ceiling without another handshake.
-
-The host also offers `X-Mobterm-Quick-Stream: 1`. An exact, single echo
-enables [QuickCommand sample delivery](#quickcommand-samples) for this
-connection. A missing or ambiguous echo leaves ordinary pages, job hints
-and all five required protocols available.
+parallelism. One logical processor offers 12 slots, two offer 16, three
+offer 20 and four or more offer 24. The [scheduler](runtime-business-v1.md#bounds-lifecycle-and-compatibility)
+reserves room for reads and control requests during transfers.
 
 An unsupported request receives HTTP 426 `unsupported_version`. The CLI
 requires a 101 response echoing each value exactly once before starting
 workers or declaring the relay connected. It sends the exact text frame
-`{"type":"ping"}` every 30 seconds and expects `{"type":"pong"}` within
+`{"type":"ping"}` every 15 seconds and expects `{"type":"pong"}` within
 eight seconds. On timeout it cancels the stream and drains its workers
 before reconnecting.
 
-After 50 seconds without a heartbeat the relay can discard a
+After 30 seconds without a heartbeat the relay can discard a
 stale socket during a route lookup or a new authenticated connection.
 While the previous connection remains live, an HTTP 409 with `Retry-After`
 limits the daemon's own backoff to five seconds. The server delay always
@@ -123,7 +118,10 @@ A successful upgrade also wakes the [local Agent delivery queue](protocol-v1.md#
 The CLI accepts a challenge of at most 4096 bytes. For interoperability,
 keep the challenge POST body and WSS presence receipt within the relay’s
 2048-byte limit. The batch hint request has a separate 4096-byte limit and
-accepts up to 20 Pair IDs.
+accepts up to 20 Pair IDs. With `X-Mobterm-Inline-Receipt: 1` the
+challenge POST can return the signed receipt directly within 400 ms.
+Verify it exactly like a GET result. On HTTP 202, query the original
+nonce without issuing a new challenge.
 
 Use a new random lowercase UUID for each challenge nonce and the exact canonical HTTPS origin verified at enrollment. Pair and installation IDs retain their original case. Times are Unix seconds. Set the deadline to exactly 30 seconds after issuance and accept them only within the half-open interval from issued_at to deadline. The controller matches the exact outstanding nonce, ownership, generations and target at receipt time.
 
@@ -267,21 +265,24 @@ connector remains in scope for installation route retirement.
 
 ## Connector rotation recovery
 
-An active daemon schedules connector renewal 30 days after issuance or the
-last successful rotation. The record must contain the issuance time and credential generation.
-The interval is a renewal target, so an offline server can reconnect with
-its existing credential. Each API registration has its own timer. Rotation
-retains the installation, Runtime ID, run epoch, stop generation, Pair keys
-and grants. Each phone learns the new generation through presence and
-validates it against a fresh signed proof.
+The installation generates its connector secret once per API origin and
+persists it in the private host store. It has no time-based expiry. Normal
+reconnection, upgrades and re-pairing reuse this shared credential. Each
+Pair has its own key and controller. Replacing a Pair leaves other Pairs
+on the same installation connected. The relay still checks current
+authorization for every connection and request.
 
-The host checks the current generation before creating an automatic intent.
-Automatic rotation also waits for active service changes and upgrades.
-Both manual and automatic rotation defer a new POST until at least one
-local grant is active and every active grant has been confirmed. An
-interrupted attempt can still adopt a verified replacement. Retry delays
-increase from 30 seconds to 30 minutes. The control loop reconnects after
-verifying the replacement.
+Use `daemon rotate-connector` only for an explicit host-wide credential
+change. It preserves the Runtime ID, run epoch, Pair keys and grants.
+A manual change advances the management generation (`stop_generation`)
+and leaves an explicitly stopped daemon stopped. Automatic recovery
+of an interrupted change adopts the new credential without a lifecycle
+operation. Each phone learns the new credential generation through presence
+and verifies it against a fresh signed proof. The daemon defers rotation
+during maintenance and until every active grant is confirmed. It requires
+at least one active grant to post a new rotation. A previously journaled
+replacement can still be verified and adopted after the last grant is
+removed. Recovery retries back off from 30 seconds to 30 minutes.
 
 While a rotation is pending, the host checks the current connector and
 generation with the credential endpoint before issuing an enrollment receipt.

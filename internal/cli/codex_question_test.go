@@ -405,7 +405,7 @@ func TestCodexQuestionRuntimeReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	fx := replyFixture{s: s, api: API{server.Client()}, pairs: []Pair{p}}
-	runtime := businessRuntimeFixture(t, fx, []string{runtimeInteractionCapability, runtimeInteractionV2, runtimeInteractionV3})
+	runtime := businessRuntimeFixture(t, fx, []string{runtimeInteractionV3})
 	call := runtimeEventCaller(t, fx, runtime)
 	a, r := questionReceipt(t, questionHook(false), &codexRuntimeSource{Installation: id, Home: "/fixture"}, p)
 	if ok, err := registerInteractionWaitLocked(s, r, a); !ok || err != nil {
@@ -425,19 +425,17 @@ func TestCodexQuestionRuntimeReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	query, _ := json.Marshal(InteractionFrame{V: 1, PairID: p.PairID, RequestID: r.RequestID})
-	for index, capability := range []string{runtimeInteractionCapability, runtimeInteractionV2, runtimeInteractionV3} {
-		frame := runtimeEventFrame{V: index + 1, Family: "interaction", Command: "inspect", Event: d.EventID, Envelope: d.EnvelopeDigest, Request: query}
-		if reply := call(capability, "inspect", frame); !reply.OK || !bytes.Contains(reply.Result, []byte("Choose one")) {
-			t.Fatal("missing bound question", reply.Error)
-		}
-		frame.Envelope = digest("wrong event")
-		if reply := call(capability, "inspect", frame); reply.OK {
-			t.Fatal("foreign event read a question")
-		}
-		frame.Envelope, frame.Command = d.EnvelopeDigest, "release"
-		if reply := call(capability, "send", frame); reply.OK {
-			t.Fatal("read-only event allowed a mutation")
-		}
+	frame := runtimeEventFrame{V: 3, Family: "interaction", Command: "inspect", Event: d.EventID, Envelope: d.EnvelopeDigest, Request: query}
+	if reply := call(runtimeInteractionV3, "inspect", frame); !reply.OK || !bytes.Contains(reply.Result, []byte("Choose one")) {
+		t.Fatal("missing bound question", reply.Error)
+	}
+	frame.Envelope = digest("wrong event")
+	if reply := call(runtimeInteractionV3, "inspect", frame); reply.OK {
+		t.Fatal("foreign event read a question")
+	}
+	frame.Envelope, frame.Command = d.EnvelopeDigest, "release"
+	if reply := call(runtimeInteractionV3, "send", frame); reply.OK {
+		t.Fatal("read-only event allowed a mutation")
 	}
 }
 

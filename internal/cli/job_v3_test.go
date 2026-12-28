@@ -31,7 +31,7 @@ func TestRuntimeQuickV3Authorization(t *testing.T) {
 	}
 	for _, mode := range []string{"foreground", "background"} {
 		q := quickV3(p, 377, "true", mode, "~/work")
-		for _, capability := range []string{runtimeSubmitCapability, runtimeExecuteCapability, runtimeSubmitV2} {
+		for _, capability := range []string{"quick.submit/v1", runtimeExecuteCapability, runtimeSubmitV2} {
 			e := runtimeBusinessEnvelope{Capability: capability, PairID: p.PairID, InstallationID: p.InstallationID}
 			raw, _ := json.Marshal(quickRelayFrame(t, q))
 			_, err := parseRuntimeQuickStart(raw, e, p)
@@ -333,8 +333,9 @@ func TestRuntimeQuickV3WSS(t *testing.T) {
 			quickJobReply
 			PageLimits bool `json:"page_limits"`
 			PageTail   bool `json:"page_tail"`
+			PageStream bool `json:"page_stream"`
 		}
-		if !reply.OK || decodeQuickResultObject(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity || !ack.PageLimits || !ack.PageTail {
+		if !reply.OK || decodeQuickResultObject(reply.Result, &ack) != nil || ack.State != "accepted" || ack.quickResultIdentity != q.quickResultIdentity || !ack.PageLimits || !ack.PageTail || !ack.PageStream {
 			t.Fatal("submit", reply.Error, ack.State, ack.Error)
 		}
 	}

@@ -208,8 +208,7 @@ to save bandwidth. Where supported, a client can subscribe to brief bursts
 of [encrypted running samples](quick-command-result-v1.md#subscribing-to-running-samples).
 Only page reads renew the lease. Losing connectivity for longer than the
 lease can stop the job. Background jobs run independently
-until completion, cancellation or timeout. The earlier `quick.submit/v1`
-background grant retains its [minimal environment](quick-command-job-v1.md#runtime-execution).
+until completion, cancellation or timeout.
 Trusted SSH submission works without a Pair, even when the daemon has been
 confirmed stopped. A completion push is optional. With the original job identity, result key and an explicit
 `quick.result/v1` grant, a compatible client can check status, stop the job or
@@ -409,9 +408,10 @@ operation. A live scope changes mode with a restart. An exited scope stays
 stopped. Select `daemon enable-supervision` to use the applicable manager again.
 An authorization pause needs a verified enrollment or credential repair.
 
-The daemon schedules connector rotation after 30 days, keeps existing grants
-and retries an interrupted rotation automatically. This interval does not
-invalidate an offline connector. To recover an interrupted rotation manually, run
+The daemon reuses the installation credential across reconnects without
+a renewal schedule. Re-pairing affects the selected Pair. An explicit
+connector rotation affects every Pair on that installation. To recover
+an interrupted rotation manually, run
 `daemon rotate-connector --origin HTTPS_ORIGIN --json` on the original host
 to [check the journaled credential](runtime-presence-v1.md#connector-rotation-recovery).
 Recovering a completed rotation leaves withdrawn Pair grants disabled.
@@ -479,8 +479,7 @@ human decisions still require the original Agent policy and native adapter
 checks. Revoking the Pair withdraws its transport grants.
 
 To answer a supported Claude form or deny a group of OpenCode permission
-requests over the Runtime, the Pair needs `agent.interaction/v2` or
-`agent.interaction/v3` and the corresponding native permissions. Check the
+requests over the Runtime, the Pair needs `agent.interaction/v3` and the corresponding native permissions. Check the
 affected group before denying it. A change in the pending requests invalidates
 that choice. Existing enrollments keep their original permissions.
 
