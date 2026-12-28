@@ -130,7 +130,7 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	if err != nil || accessBinding(p) != l.watch.binding {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, runtimeReceiptBudget)
 	defer cancel()
 	// The read-only lease has its own lifetime. Keep both original header
 	// times in the AEAD, and never extend a command or inspect operation.
@@ -142,10 +142,15 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	if !srv.workspaceAllowed(ctx, q) {
 		return false
 	}
-	out := srv.inspectWorkspaceHistory(ctx, p, q)
-	valid := out.State == "completed" && out.Session != nil && out.Session.ID == l.session && out.Delta &&
+	// A slow native read or a concurrent inspection can use up the sample
+	// budget. Reserve time to recheck access and send refresh_required so
+	// the phone doesn't wait for the rest of a silent 90-second lease.
+	sample, stop := context.WithTimeout(ctx, time.Second)
+	out := srv.inspectWorkspaceHistory(sample, p, q)
+	valid := sample.Err() == nil && out.State == "completed" && out.Session != nil && out.Session.ID == l.session && out.Delta &&
 		out.WorkspaceWatermark != nil && out.Epoch == l.mark.Epoch && out.BaseSequence != nil && *out.BaseSequence == l.mark.Sequence &&
 		len(out.Requests) == 0 && out.NextRequestCursor == ""
+	stop()
 	hash := runtimeWatchHash(out.Session)
 	if valid && hash == l.sessionHash && *out.WorkspaceWatermark == l.mark {
 		return true // Another conversation changed.

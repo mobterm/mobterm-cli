@@ -351,7 +351,11 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 				public.Actions = append(public.Actions, "respond")
 			}
 		}
-		return timeline.page(srv.store, q, public, history, requests)
+		out := timeline.page(srv.store, q, public, history, requests)
+		if out.State == "completed" && q.Cursor == "" && q.RequestCursor == "" {
+			srv.board.timelines.observeHistory(timeline, r)
+		}
+		return out
 	}
 	return q.result("failed", "session_changed")
 }

@@ -147,7 +147,9 @@ For the latest `inspect` history request, include `stream:true` without
 one. SSH does not start a stream. A response with pending approvals or
 without the echo needs normal refreshes. The daemon samples the workspace
 fingerprint before reading the initial history so a change during the read
-can trigger the next update.
+can trigger the next update. A direct history read also registers the
+transcript for metadata checks while its timeline is cached. A restored
+view does not need to list sessions first, even after a daemon restart.
 
 The lease ends at the original request's `issued_at + 90` seconds or on
 connector loss. Up to 32 Pairs can hold a lease on a connector. The daemon
@@ -169,13 +171,14 @@ contains the original operation ID, a complete history delta and
 unchanged history sequence. Discard stale frames, and on gaps or epoch
 mismatch recover through a fresh authenticated history request. The
 encrypted error `refresh_required` ends a lease if approvals change,
-the update cannot fit, or the frame budget is exhausted. A stream never
-confirms an action or supplies an approval target.
+the sample times out, the update cannot fit, or the frame budget is
+exhausted. A stream never confirms an action or supplies an approval target.
 
 The daemon serializes publication per session and rechecks the active
 operation across disk and live reads. It retains only row fingerprints,
-identities and revisions for up to 32 recently read timelines. Restart,
-eviction, truncation or changes to existing positions start a new epoch.
+identities, revisions and local transcript paths for up to 32 recently
+read timelines. Restart, eviction, truncation or changes to existing
+positions start a new epoch.
 The client can reconstruct the view from the latest snapshot without
 resubmitting any operation. No token-by-token event log is stored.
 

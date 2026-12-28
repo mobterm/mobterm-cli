@@ -88,10 +88,32 @@ func (b *workspaceController) observeNativeFiles(rows []workspaceSession) {
 	b.mu.Unlock()
 }
 
+// A phone can reopen history directly from a persisted session ID before
+// discovery has run. Track the selected transcript with its bounded timeline
+// even when the recent-files scan skips it or a later list replaces the scan.
+func (c *workspaceTimelines) observeHistory(t *workspaceTimeline, r *workspaceRow) {
+	c.mu.Lock()
+	t.watchFile = r.Storage
+	t.watchWAL = r.Session.Agent == "opencode"
+	c.mu.Unlock()
+}
+
 func (b *workspaceController) nativeChanges(ctx context.Context) string {
 	b.mu.Lock()
-	paths := b.files
+	paths := slices.Clone(b.files)
 	b.mu.Unlock()
+	b.timelines.mu.Lock()
+	for _, t := range b.timelines.entries {
+		if t.watchFile != "" {
+			paths = append(paths, t.watchFile)
+			if t.watchWAL {
+				paths = append(paths, t.watchFile+"-wal")
+			}
+		}
+	}
+	b.timelines.mu.Unlock()
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
 	values := make([]string, 0, len(paths))
 	for _, path := range paths {
 		if ctx.Err() != nil {

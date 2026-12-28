@@ -33,6 +33,10 @@ type workspaceTimeline struct {
 	gate  chan struct{}
 	used  uint64
 	users int
+
+	// Protected by workspaceTimelines.mu, independently of the reader gate.
+	watchFile string
+	watchWAL  bool
 }
 
 type workspaceTimelines struct {
