@@ -33,8 +33,9 @@ change watches. The tmux tests use isolated sockets and a local relay.
 
 Run `go test -race ./internal/cli -run '^TestRuntime(WorkspaceStream|Lanes|DirectoryCache)' -count=1`
 to exercise targeted WebSocket updates over a local TLS connector,
-stream recovery and replacement, revocation, restart, reserved control
-capacity and directory snapshot isolation.
+stream recovery and replacement, revocation, restart, negotiated host
+capacity, load adaptation, transfer and control reservations, request
+cancellation and directory snapshot isolation.
 
 Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|WorkspaceProvider|RuntimeBusinessRoutesAndJournalKinds)' -count=1`
 to check session discovery, history paging, media transfers, confirmed

@@ -264,7 +264,7 @@ func TestRuntimeReconnectDrainsSocketAndBusinessWorkers(t *testing.T) {
 		defer ws.CloseNow()
 		ctx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
 		defer cancel()
-		for i := 0; i < 4; i++ {
+		for range runtimeBusinessSlots {
 			if err := ws.Write(ctx, websocket.MessageText, raw); err != nil {
 				t.Error(err)
 				return

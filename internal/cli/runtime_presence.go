@@ -18,7 +18,6 @@ import (
 )
 
 const runtimePresenceLimit = 4096
-const runtimeBusinessSlots = 4
 
 // The outbound socket carries signed presence and separately authorized,
 // end-to-end encrypted allowlisted business requests. No arbitrary commands.
@@ -33,7 +32,7 @@ type runtimeRelayHealth struct {
 	snapshotWake chan struct{}
 	connected    atomic.Bool
 	reason       atomic.Pointer[string]
-	deadlines    [runtimeBusinessSlots]atomic.Pointer[time.Time]
+	deadlines    [runtimeMaxSlots]atomic.Pointer[time.Time]
 	metrics      runtimeTraffic
 }
 
@@ -76,7 +75,7 @@ func (h *runtimeRelayHealth) WorkHealth() string {
 			busy++
 		}
 	}
-	if busy == len(h.deadlines) {
+	if busy == runtimeBusinessSlots {
 		return "busy"
 	}
 	return "ready"
@@ -376,7 +375,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			if json.Unmarshal(fields["capability"], &capability) != nil || json.Unmarshal(fields["operation"], &operation) != nil {
 				continue
 			}
-			lane := lanes.try(runtimeBulkOperation(capability, operation))
+			lane := lanes.try(runtimeWorkFor(capability, operation))
 			if lane < 0 {
 				health.metrics.overload.Add(1)
 				select {

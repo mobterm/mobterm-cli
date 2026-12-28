@@ -197,6 +197,7 @@ type agentSessionService struct {
 	store   Store
 	runtime runtimeRecord
 	slots   chan struct{}
+	load    runtimeLoad
 	jobs    sync.WaitGroup
 	turns   sync.Map // operation ID -> sessionProcess, until its final receipt is durable
 }

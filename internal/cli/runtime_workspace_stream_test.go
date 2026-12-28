@@ -12,31 +12,6 @@ import (
 	"time"
 )
 
-func TestRuntimeLanesReserveRecovery(t *testing.T) {
-	var slots runtimeLanes
-	for i, op := range []string{"inspect", "upload", "download"} {
-		if got := slots.try(runtimeBulkOperation(runtimeAgentWorkspace, op)); got != i {
-			t.Fatal("missing transfer capacity", op, got)
-		}
-	}
-	if slots.try(runtimeBulkOperation(runtimeJobCapability, "page")) != -1 ||
-		slots.try(runtimeBulkOperation(runtimeAgentWorkspace, "status")) != 3 ||
-		slots.try(false) != -1 {
-		t.Fatal("lost the recovery reservation or exceeded the cap")
-	}
-	slots.release(1)
-	if slots.try(true) != 1 {
-		t.Fatal("freed lane unavailable")
-	}
-	slots.release(3)
-	for _, capability := range []string{runtimeInteractionV3, runtimeAgentWorkspace} {
-		if slots.try(runtimeBulkOperation(capability, "send")) != 3 {
-			t.Fatal("blocked approval", capability)
-		}
-		slots.release(3)
-	}
-}
-
 func (f *workspaceFixture) appendStreamMessage(t *testing.T, path, message string) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)

@@ -83,7 +83,13 @@ The host sends all five required headers when upgrading
 | `X-Mobterm-Runtime-Watch` | `1` |
 | `X-Mobterm-Runtime-Snapshot` | `1` |
 | `X-Mobterm-Heartbeat` | `1` |
-| `X-Mobterm-Business-Slots` | `4` (business handler capacity, including one reserved for control during transfers) |
+| `X-Mobterm-Business-Slots` | Decimal integer from `5` to `12` with no leading zero |
+
+The daemon sets this ceiling once at startup using the Go runtime's
+parallelism. One logical processor offers 8 slots, two offer 10 and three
+or more offer 12. The relay must echo the advertised value exactly once.
+The [business scheduler](runtime-business-v1.md#bounds-lifecycle-and-compatibility)
+adjusts active work below that ceiling without another handshake.
 
 The host also offers `X-Mobterm-Quick-Stream: 1`. An exact, single echo
 enables [QuickCommand sample delivery](#quickcommand-samples) for this

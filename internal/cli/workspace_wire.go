@@ -318,7 +318,12 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 		return workspaceReceipt{}, errors.New("runtime_unavailable")
 	}
 	if ctx.Value(runtimeBusinessContextKey{}) == nil {
-		var err error
+		// Relay requests already acquired capacity before journal admission.
+		release, err := srv.load.acquire(ctx, runtimeWorkFor(runtimeAgentWorkspace, op))
+		if err != nil {
+			return workspaceReceipt{}, errors.New("runtime_request_expired")
+		}
+		defer release()
 		if ctx, err = srv.localWorkspaceGate(ctx, q, op); err != nil {
 			return workspaceReceipt{}, err
 		}

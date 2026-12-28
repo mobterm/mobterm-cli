@@ -477,12 +477,25 @@ to the tighter binary block and metadata limits above. The QuickCommand
 KiB outer JSON and 1,536 KiB decrypted JSON for 1 MiB of original command
 text. Their replies use the regular limits. The lifecycle receipt POST has a
 separate 16 KiB body limit. Use the [presence limits](runtime-presence-v1.md#authentication)
-for challenges and proofs. The connector runs at most four business handlers concurrently and has no
-unbounded work queue. The daemon announces its capacity at handshake. Up to
-three handlers may serve workspace transfers and reads,
-directory pages, notification body pages and job output pages together.
-This leaves capacity for recovery, workspace replies and interaction decisions. Up to four
-additional refusal workers can authenticate and durably record encrypted
+for challenges and proofs.
+
+The [connector handshake](runtime-presence-v1.md#connector-heartbeat) sets
+a ceiling of N concurrent business requests. Workspace transfers may use
+up to N−2 slots. Transfers, workspace inspections, directory pages, notification
+body pages and job output pages together may use up to N−1. This keeps
+room for an interactive read during transfers and for recovery, replies
+and interaction decisions during reads.
+
+Relay reads and transfers share a host scheduler with Agent workspace
+requests over SSH. It starts with room for three operations. A completion
+under one second opens another slot if work is waiting. A completion taking
+at least two seconds halves the window, with a floor of two and a one-second
+cooldown. Waiters can probe one additional slot every 150 ms up to the
+ceiling while preserving the read and control reservations. Waiting counts
+against the original deadline. A smaller window never evicts running work.
+The socket reader, heartbeat and control requests bypass this queue.
+
+Up to N additional refusal workers can authenticate and durably record encrypted
 `runtime_busy` outcomes without invoking native handlers. A duplicate retains
 its original outcome. If refusal capacity or storage is exhausted the
 controller may receive no answer.
@@ -490,8 +503,9 @@ After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
 Each host scope uses seven independent journals. Each holds up to 1,024
-attempts, reserves response space before admission and checks request
-identity across all seven journals. The relay has separate capacity limits.
+attempts and checks request identity across all seven journals. Journals
+that keep receipts reserve space for outstanding responses before
+admitting another request. The relay has separate capacity limits.
 
 | Host journal | Operations | Byte limit |
 | --- | --- | ---: |

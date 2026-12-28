@@ -399,7 +399,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		notifyRuntimeManager("READY=1")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	sessions := agentSessionService{ctx: runCtx, store: s, runtime: r, slots: make(chan struct{}, 4)}
+	sessions := agentSessionService{ctx: runCtx, store: s, runtime: r, slots: make(chan struct{}, runtimeBusinessSlots)}
 	runCtx = context.WithValue(runCtx, sessionServiceKey{}, &sessions)
 	rotationDone := make(chan struct{})
 	rotationWake := make(chan struct{}, 1)

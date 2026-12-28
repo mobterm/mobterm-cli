@@ -65,8 +65,12 @@ func (k runtimeJournalKind) byteLimit() int {
 	return runtimeBusinessJournalLimit
 }
 
+func (k runtimeJournalKind) retainsReceipts() bool {
+	return k != runtimeSessionReads && k != runtimeSessionWrites && k != runtimeOutputReads
+}
+
 func (k runtimeJournalKind) retention() int64 {
-	if k == runtimeSessionReads || k == runtimeSessionWrites || k == runtimeOutputReads {
+	if !k.retainsReceipts() {
 		return 60
 	}
 	if k != runtimeSendJournal {
@@ -91,8 +95,13 @@ type runtimeBusinessJournal struct {
 // without an owner still occupy the shared pool until their original expiry.
 func (j runtimeBusinessJournal) hasRoom(pair string, kind runtimeJournalKind) bool {
 	const rows = 1024
-	const reserve = 4*runtimeBusinessLimit + 4096 // concurrent maximum responses and metadata
-	pairLimit := kind.byteLimit() - reserve - 4096
+	// Account for every outstanding receipt before reserving this one. A
+	// recent digest can still be in flight (30s signed life plus persistence).
+	// Old mutation tombstones and digest-only journals need no receipt space.
+	const minimumReserve = 4*runtimeBusinessLimit + 4096
+	pairLimit := kind.byteLimit() - minimumReserve - 4096
+	pending := 1
+	recent := time.Now().Unix() - 60
 	if len(j.Attempts) >= rows {
 		return false
 	}
@@ -102,6 +111,9 @@ func (j runtimeBusinessJournal) hasRoom(pair string, kind runtimeJournalKind) bo
 		raw, err := json.Marshal(attempt)
 		if err != nil {
 			return false
+		}
+		if attempt.Receipt == nil && attempt.Recorded > recent && kind.retainsReceipts() {
+			pending++
 		}
 		size := len(id) + len(raw) + 4 // quotes, colon, comma (also reserved for first entry)
 		totalBytes += size
@@ -114,7 +126,8 @@ func (j runtimeBusinessJournal) hasRoom(pair string, kind runtimeJournalKind) bo
 			pairBytes += size
 		}
 	}
-	return pairRows < rows*3/4 && pairBytes+reserve <= pairLimit &&
+	reserve := max(minimumReserve, min(pending, runtimeMaxSlots)*runtimeBusinessLimit+4096)
+	return pairRows < rows*3/4 && pairBytes+minimumReserve <= pairLimit &&
 		totalBytes+reserve <= kind.byteLimit()
 }
 
@@ -569,6 +582,15 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	}
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	// The host may be serving the same installation over SSH. Spend queue
+	// time within this authenticated deadline, before taking any Store lock.
+	if srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService); ok && !rejectBusy {
+		release, err := srv.load.acquire(requestCtx, runtimeWorkFor(e.Capability, e.Operation))
+		if err != nil {
+			return fail(errors.New("runtime_request_expired"))
+		}
+		defer release()
+	}
 	requestCtx = context.WithValue(requestCtx, runtimeBusinessContextKey{}, &runtimeBusinessGate{Key: key, Envelope: e, Capability: q.Capability, Pair: p})
 	id := digest(e.PairID + "\n" + e.RequestID)
 	canonical, _ := json.Marshal(e)
@@ -733,7 +755,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	// High-volume history and attachment reads retain replay fences for the
 	// entire envelope lifetime. Avoid copying conversation data or chunks into
 	// the transport journal. A reader can always issue a fresh read.
-	if kind != runtimeSessionReads && kind != runtimeSessionWrites && kind != runtimeOutputReads {
+	if kind.retainsReceipts() {
 		a.Receipt = &out
 		j.Attempts[id] = a
 		if err = saveRuntimeBusinessJournal(s, key, kind, j); err != nil {
