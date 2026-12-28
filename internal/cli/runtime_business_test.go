@@ -61,6 +61,11 @@ func TestRuntimeBusinessRoutesAndJournalKinds(t *testing.T) {
 			case runtimeQueryJournal:
 				pool = "query"
 			}
+			// Encrypted file frames use separate relay quotas but only need
+			// the same short-lived replay fences on the host.
+			if capability == runtimeAgentWorkspace && (operation == "upload" && pool == "session_send" || operation == "download" && pool == "sessions") {
+				pool = operation
+			}
 			if want := expected[capability][operation]; pool == "" || pool != want {
 				t.Errorf("%s %s uses %q, want %q", capability, operation, pool, want)
 			}
@@ -221,8 +226,20 @@ func businessResultFixture(t *testing.T, p Pair, receipt *runtimeBusinessEnvelop
 	key, _ := decode64(p.EncryptionKey, 32)
 	raw, err := openRuntimeBusiness(key, p.APIURL, *receipt)
 	var result runtimeBusinessReply
+	var block []byte
+	if err == nil && receipt.Operation == "download" && len(raw) > 0 && raw[0] == 0 {
+		raw, block, err = splitWorkspaceBinary(raw)
+	}
 	if err != nil || decodeQuickResultObject(raw, &result) != nil {
 		t.Fatal("unreadable business receipt", err)
+	}
+	if receipt.Operation == "download" && result.OK {
+		var r workspaceReceipt
+		if json.Unmarshal(result.Result, &r) != nil || r.Data != "" || (r.State == "completed") != (len(block) > 0) {
+			t.Fatal("invalid binary download")
+		}
+		r.Data = base64.StdEncoding.EncodeToString(block)
+		result.Result, _ = json.Marshal(r)
 	}
 	var native replyResult
 	if result.OK && json.Unmarshal(result.Result, &native) != nil {

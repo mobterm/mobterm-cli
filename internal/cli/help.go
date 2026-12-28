@@ -77,6 +77,8 @@ var helpGroups = []helpGroup{
 		framedHelp("setup", "Pair this installation using the App's setup frame."),
 		{name: "agent-workspace", summary: "Use a paired Agent workspace over trusted SSH.", children: []helpTopic{
 			framedHelp("inspect", "Browse sessions, messages or project data."),
+			framedHelp("download", "Read an authorized workspace attachment block."),
+			framedHelp("upload", "Store an authenticated workspace attachment block."),
 			framedHelp("send", "Perform one authorized workspace action."),
 			framedHelp("status", "Read the receipt for an original action."),
 		}},

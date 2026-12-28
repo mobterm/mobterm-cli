@@ -35,15 +35,16 @@ func installedRuntimeBusiness() *runtimeLiveBusiness {
 }
 
 type runtimeLive struct {
-	Business       *runtimeLiveBusiness `json:"business,omitempty"`
-	WorkHealth     string               `json:"work_health,omitempty"`
-	RelayReason    string               `json:"relay_reason,omitempty"`
-	RelayConnected bool                 `json:"relay_connected"`
-	ID             string               `json:"runtime_id"`
-	Epoch          string               `json:"run_epoch"`
-	PID            int                  `json:"pid"`
-	Birth          string               `json:"birth"`
-	Version        string               `json:"version"`
+	Traffic        *runtimeTrafficSnapshot `json:"traffic,omitempty"`
+	Business       *runtimeLiveBusiness    `json:"business,omitempty"`
+	WorkHealth     string                  `json:"work_health,omitempty"`
+	RelayReason    string                  `json:"relay_reason,omitempty"`
+	RelayConnected bool                    `json:"relay_connected"`
+	ID             string                  `json:"runtime_id"`
+	Epoch          string                  `json:"run_epoch"`
+	PID            int                     `json:"pid"`
+	Birth          string                  `json:"birth"`
+	Version        string                  `json:"version"`
 }
 
 func runtimeSocket(r runtimeRecord) string {
@@ -479,6 +480,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 			}
 			live.RelayReason, live.RelayConnected = reason, reason == "connected"
 			live.WorkHealth = connected.WorkHealth()
+			live.Traffic = connected.metrics.snapshot()
 			replyRuntimeStatus(peer, live, &sessions, retireDone)
 		}
 		if closeNetwork != nil && (!wanted || replace) {

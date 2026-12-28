@@ -14,12 +14,25 @@ import (
 )
 
 const (
-	workspaceGreeting   byte = 4
-	workspaceFrameLimit      = 96 << 10
-	workspaceTextLimit       = 16 << 10
+	workspaceGreeting       byte = 4
+	workspaceFrameLimit          = 96 << 10
+	workspaceFileFrameLimit      = 384 << 10
+	workspaceTextLimit           = 16 << 10
 )
 
+func workspaceWireLimit(op string, reply bool) int {
+	if op == "upload" && !reply || op == "download" && reply {
+		return workspaceFileFrameLimit
+	}
+	return workspaceFrameLimit
+}
+
 type workspaceReceipt struct {
+	Stream            bool   `json:"stream,omitempty"`
+	FrameSequence     int    `json:"frame_sequence,omitempty"`
+	BlobHeader        string `json:"blob_header,omitempty"`
+	BufferedOffset    int64  `json:"buffered_offset,omitempty"`
+	SourceSHA256      string `json:"source_sha256,omitempty"`
 	ClaimFound        bool   `json:"claim_found,omitempty"`
 	NextRequestCursor string `json:"next_request_cursor,omitempty"`
 	DirectoryDigest   string `json:"directory_digest,omitempty"`
@@ -74,7 +87,7 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 	var q workspaceRequestFrame
 	var fields map[string]json.RawMessage
 	invalid := errors.New("invalid_request")
-	if len(raw) > workspaceFrameLimit || decodeQuickResultObject(raw, &q) != nil || q.V != 1 || !q.agentSessionID.valid() || json.Unmarshal(raw, &fields) != nil {
+	if len(raw) > workspaceWireLimit(op, false) || decodeQuickResultObject(raw, &q) != nil || q.V != 1 || !q.agentSessionID.valid() || json.Unmarshal(raw, &fields) != nil {
 		return q, invalid
 	}
 	for _, name := range []string{"v", "api_url", "installation_id", "pair_id", "operation_id"} {
@@ -121,6 +134,12 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 			}
 			keys = []string{"limit", "after_epoch", "after_sequence"}
 		}
+		if _, wantsStream := fields["stream"]; wantsStream {
+			if _, paging := fields["cursor"]; !q.Stream || q.Action != "history" || paging || q.RequestCursor != "" {
+				return q, invalid
+			}
+			keys = append(keys, "stream")
+		}
 	case "providers":
 		required, session = "inspect", false
 	case "resolve":
@@ -129,8 +148,14 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 		if q.Agent == "" || !bodyHashPattern.MatchString(q.NotificationSession) {
 			return q, invalid
 		}
+	case "upload_status":
+		required, session = "inspect", false
+		if !runtimeBusinessUUID(q.AttachmentID) || !bodyHashPattern.MatchString(q.SourceSHA256) {
+			return q, invalid
+		}
+		keys = []string{"attachment_id", "source_sha256"}
 	case "attachment":
-		required = "inspect"
+		required = "download"
 		if !bodyHashPattern.MatchString(q.AttachmentID) {
 			return q, invalid
 		}
@@ -176,11 +201,11 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 		}
 		keys = []string{"enabled"}
 	case "upload":
-		session = false
-		if !runtimeBusinessUUID(q.AttachmentID) || q.Bytes < 1 || q.Bytes > workspaceFileLimit || q.Data == "" || q.Name == "" || q.MIME == "" {
+		required, session = "upload", false
+		if !bodyHashPattern.MatchString(q.SourceSHA256) || !runtimeBusinessUUID(q.AttachmentID) || q.Bytes < 1 || q.Bytes > workspaceFileLimit || q.Data == "" || q.Name == "" || q.MIME == "" {
 			return q, invalid
 		}
-		keys = []string{"attachment_id", "bytes", "name", "mime", "offset", "data"}
+		keys = []string{"attachment_id", "bytes", "name", "mime", "offset", "data", "source_sha256"}
 	default:
 		return q, invalid
 	}
@@ -213,7 +238,7 @@ type workspaceIPC struct {
 
 func agentWorkspaceCommand(ctx context.Context, s Store, op string, in io.Reader) (workspaceReceipt, error) {
 	var raw json.RawMessage
-	if readStrictFrame(ctx, in, &raw, workspaceFrameLimit) != nil {
+	if readStrictFrame(ctx, in, &raw, uint32(workspaceWireLimit(op, false))) != nil {
 		return workspaceReceipt{}, errors.New("invalid_request")
 	}
 	q, err := parseAgentWorkspace(raw, op)
@@ -226,9 +251,10 @@ func agentWorkspaceCommand(ctx context.Context, s Store, op string, in io.Reader
 	}
 	defer c.Close()
 	if _, err = c.Write(interactionFrameBytes(workspaceIPC{op, raw})); err == nil && c.CloseWrite() == nil {
-		b, e := io.ReadAll(io.LimitReader(c, workspaceFrameLimit+1))
+		limit := workspaceWireLimit(op, true)
+		b, e := io.ReadAll(io.LimitReader(c, int64(limit)+1))
 		var out workspaceReceipt
-		if e == nil && len(b) <= workspaceFrameLimit && interactionJSON(b, &out) == nil && out.agentSessionID == q.agentSessionID {
+		if e == nil && len(b) <= limit && interactionJSON(b, &out) == nil && out.agentSessionID == q.agentSessionID {
 			return out, nil
 		}
 	}
@@ -305,7 +331,7 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	}
 	ctx = withWorkspaceAPI(ctx, api)
 	var out workspaceReceipt
-	if op == "inspect" {
+	if op == "inspect" || op == "download" {
 		if q.Action == "list" || q.Action == "history" {
 			g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 			g.watchDigest = watchWorkspaceSessions(ctx, s, g.Key)
@@ -318,9 +344,13 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 		return q.result("unknown", "authorization_changed"), nil
 	}
 	if op == "inspect" && (q.Action == "list" || q.Action == "history") && out.State == "completed" {
-		noteWorkspaceObserver(s, ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).Pair)
+		g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+		noteWorkspaceObserver(s, g.Pair)
+		if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok && q.Stream {
+			out.Stream = hub.subscribe(g, q, out)
+		}
 	}
-	if raw, e := json.Marshal(out); e != nil || len(raw) > workspaceFrameLimit-1 {
+	if raw, e := json.Marshal(out); e != nil || len(raw) > workspaceWireLimit(op, true)-1 {
 		return q.result("unknown", "result_too_large"), nil
 	}
 	return out, nil

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,19 @@ func watchRequest(t *testing.T, r runtimeRecord, p Pair, capability, operation s
 		RequestID: newRuntimeUUID(), CredentialGeneration: r.CredentialGeneration, GrantGeneration: r.Grants[p.PairID].Generation, RunEpoch: r.Epoch,
 		StopGeneration: r.Generation, Capability: capability, Operation: operation, IssuedAt: now, Deadline: now + 30}
 	raw, _ := json.Marshal(map[string]any{"capability": capability, "operation": operation, "frame": frame})
+	if capability == runtimeAgentWorkspace && operation == "upload" {
+		q := frame.(workspaceRequestFrame)
+		data, err := base64.StdEncoding.DecodeString(q.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Data = ""
+		meta, _ := json.Marshal(map[string]any{"capability": capability, "operation": operation, "frame": q})
+		raw, err = workspaceBinaryFrame(meta, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	e, err := sealRuntimeBusiness(key, r.APIURL, e, raw, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +111,12 @@ func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runt
 
 func watchConnectorWithStream(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, stream bool, count int) func() []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(12+2*count)*time.Second)
+	return watchConnectorContext(t, t.Context(), fx, r, request, stream, count)
+}
+
+func watchConnectorContext(t *testing.T, parent context.Context, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, stream bool, count int) func() []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, time.Duration(12+2*count)*time.Second)
 	messages := make(chan []byte, count)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+r.Connector || req.Header.Get("X-Mobterm-Events") != "2" || req.Header.Get("X-Mobterm-Runtime-Watch") != "1" {

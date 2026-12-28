@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -57,6 +58,9 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	w.pair, w.capability = g.Pair.PairID, q.Capability
 	switch {
 	case q.agentWorkspace != nil && q.Operation == "inspect" && g.watchDigest != "":
+		if out, ok := result.(workspaceReceipt); ok && out.Stream {
+			return // Targeted subscription, no additional Pair-wide wakeups.
+		}
 		w.topic, w.digest = "sessions", g.watchDigest
 	case q.Operation == "inspect" && g.watchDigest != "" &&
 		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):
@@ -185,6 +189,10 @@ func (ws runtimeWatches) add(w runtimeWatch) {
 // One bounded observer per connector. Group a burst by Pair and topic, and
 // rotate expensive directory queries so they cannot monopolize the loop.
 func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtimeRecord) map[runtimeChange]runtimeWatch {
+	sessions := sync.OnceValue(func() string { return watchWorkspaceSessions(ctx, s, key) })
+	if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok {
+		hub.poll(ctx, s, key, r, sessions)
+	}
 	changes := map[runtimeChange]runtimeWatch{}
 	now := time.Now()
 	due := slices.SortedFunc(maps.Values(ws), func(a, b runtimeWatch) int {
@@ -218,7 +226,7 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 		var finished bool
 		switch w.topic {
 		case "sessions":
-			current = watchWorkspaceSessions(ctx, s, key)
+			current = sessions()
 		case "runtime":
 			current = runtimeHostDigest(record, w.capability)
 		case "workspace":
@@ -258,20 +266,28 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 
 func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeRecord, in <-chan runtimeWatch, c *websocket.Conn) {
 	ws := runtimeWatches{}
+	hub := ctx.Value(workspaceStreamKey{}).(*workspaceStreams)
 	var tick <-chan time.Time
 	var queue []runtimeChange
+	var nextBurst time.Time
 	pending := map[runtimeChange]runtimeWatch{}
 	for {
 		// Keep an idle connector asleep. Additional reads cannot postpone a
 		// scheduled sample. Limit bursts to the negotiated relay's 240/minute.
-		if tick == nil && (len(ws) != 0 || len(queue) != 0) {
-			tick = time.After(time.Second)
+		if tick == nil {
+			if hub.active() {
+				tick = time.After(500 * time.Millisecond)
+			} else if len(ws) != 0 || len(queue) != 0 {
+				tick = time.After(time.Second)
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case w := <-in:
 			ws.add(w)
+		case <-hub.wake:
+			// New subscription while idle. Keep any earlier scheduled tick.
 		case <-tick:
 			tick = nil
 			for event, w := range ws.poll(ctx, s, key, r) {
@@ -283,6 +299,10 @@ func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeReco
 				}
 				pending[event] = w
 			}
+			if len(queue) == 0 || time.Now().Before(nextBurst) {
+				continue
+			}
+			nextBurst = time.Now().Add(time.Second)
 			for range min(len(queue), 4) {
 				event := queue[0]
 				queue = queue[1:]

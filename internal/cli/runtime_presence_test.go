@@ -32,7 +32,7 @@ func (l *runtimePipeListener) Close() error   { return nil }
 func echoRelayProtocols(t *testing.T, w http.ResponseWriter, req *http.Request) {
 	t.Helper()
 	for name, value := range map[string]string{
-		"X-Mobterm-Heartbeat": "1", "X-Mobterm-Events": "2",
+		"X-Mobterm-Heartbeat": "1", "X-Mobterm-Events": "2", "X-Mobterm-Business-Slots": "4",
 		"X-Mobterm-Runtime-Watch": "1", "X-Mobterm-Runtime-Snapshot": "1",
 	} {
 		if req.Header.Get(name) != value {

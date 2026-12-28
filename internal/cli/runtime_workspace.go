@@ -160,6 +160,15 @@ func readWorkspacePage(ctx context.Context, s Store, reads []runtimeWorkspaceRea
 		return nil, err
 	}
 	f := reads[0].runtimeWorkspaceFrame
+	cache, scope := directoryCacheFor(ctx, f, targets[0])
+	if f.Offset > 0 && bindingErr[0] == nil {
+		if data := cache.get(scope); data != nil && f.Offset < len(data) {
+			if err = runtimeBusinessLocalCheck(ctx, s); err != nil {
+				return nil, err
+			}
+			return workspacePage(f.Offset, f.Digest, data), nil
+		}
+	}
 	read := func(ctx context.Context, i int) (map[string]any, error) {
 		if bindingErr[i] != nil {
 			return nil, bindingErr[i]
@@ -203,6 +212,14 @@ func readWorkspacePage(ctx context.Context, s Store, reads []runtimeWorkspaceRea
 			}
 		}
 	}
-	return map[string]any{"v": 1, "offset": f.Offset, "size": len(data), "digest": hash,
-		"data": data[f.Offset:min(f.Offset+workspacePageBytes, len(data))]}, nil
+	if len(reads) == 1 {
+		scope.digest = hash
+		cache.put(scope, data)
+	}
+	return workspacePage(f.Offset, hash, data), nil
+}
+
+func workspacePage(offset int, hash string, data []byte) map[string]any {
+	return map[string]any{"v": 1, "offset": offset, "size": len(data), "digest": hash,
+		"data": data[offset:min(offset+workspacePageBytes, len(data))]}
 }

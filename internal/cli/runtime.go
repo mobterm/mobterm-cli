@@ -72,6 +72,7 @@ type runtimeRecord struct {
 }
 
 type runtimeStatus struct {
+	Traffic                   *runtimeTrafficSnapshot   `json:"traffic,omitempty"`
 	SystemSupervisionDisabled bool                      `json:"system_supervision_disabled,omitempty"`
 	HostOS                    string                    `json:"host_os,omitempty"`
 	SystemService             *runtimeSystemServicePlan `json:"system_service,omitempty"`
@@ -806,6 +807,7 @@ func runtimeProjection(ctx context.Context, s Store, key string, r runtimeRecord
 		result.State, result.Health, result.Reason = "starting", "unresponsive", "runtime_ipc_unconfirmed"
 	} else if live != nil {
 		result.Health, result.RelayReason = "ready", live.RelayReason
+		result.Traffic = live.Traffic
 		if live.WorkHealth == "stalled" || live.WorkHealth == "busy" {
 			result.Health = live.WorkHealth
 		}

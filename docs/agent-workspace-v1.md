@@ -9,10 +9,13 @@ checks this grant even on verified non-PTY SSH fallback. An explicit stop or
 revocation wins. Turning off notifications or declining APNs leaves this
 workspace available. Older grants keep their existing authority.
 
-Use Runtime operations `inspect`, `send`, `status` with the
+Use Runtime operations `inspect`, `send`, `status`, `upload`, `download` with the
 `agent-workspace/1` domain or `mobterm-cli agent-workspace OP --stdin-frame`
 on the original trusted host. The encrypted payload and SSH frame contain the
-same JSON object directly. The maximum frame and receipt size is 96 KiB.
+same JSON object directly. Ordinary frames and receipts are bounded at
+96 KiB. Upload requests and download receipts permit 384 KiB of native
+JSON. The relay uses [binary framing](runtime-business-v1.md#agent-workspace)
+for their data blocks.
 
 Every request and receipt carries the following five identity fields.
 Use the canonical HTTPS origin, exact Pair and installation and a fresh
@@ -48,7 +51,8 @@ resolve the operation. A session alone cannot establish that match.
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
-| attachment | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Data uses padded standard Base64. Bytes is total length. Stop when offset plus decoded size equals total. |
+| upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offset` for an incomplete window. |
+| attachment (operation `download`) | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Native JSON uses padded standard Base64 for `data`. The last block includes `blob_header`. Verify the content ID when offset plus decoded size equals total bytes. |
 
 Oh My Pi uses `omp` for both its provider ID and executable.
 The Antigravity CLI provider ID is `antigravity`. Its executable is `agy`.
@@ -135,6 +139,39 @@ Prepend only an adjacent page at the same epoch and sequence. On a change
 or `cursor_expired`, refresh the latest history and retry from its boundary.
 The separate session `revision` continues to protect actions.
 
+### Live history
+
+For the latest `inspect` history request, include `stream:true` without
+`cursor` or `request_cursor`. An authenticated Runtime response with
+`stream:true` starts one subscription for that Pair, replacing its previous
+one. SSH does not start a stream. A response with pending approvals or
+without the echo needs normal refreshes. The daemon samples the workspace
+fingerprint before reading the initial history so a change during the read
+can trigger the next update.
+
+The lease ends at the original request's `issued_at + 90` seconds or on
+connector loss. Up to 32 Pairs can hold a lease on a connector. The daemon
+checks local authorization before reading and before sending. The relay
+checks the committed inspect receipt, current access and original socket
+before delivery. The daemon samples at 500 ms intervals while subscribed
+and coalesces changes. Each connector can send 120 frames per UTC minute
+and each request allows up to 90 frames. A dropped frame is recoverable.
+
+A `workspace_stream` uses the 16-field Runtime envelope for
+`agent.workspace/v1` `inspect`. Preserve the original request ID and all
+other AAD fields including the 30-second request deadline. Set the type to
+`workspace_stream`, use a fresh nonce and select
+`mobterm/runtime/agent-workspace/1/stream` as both HKDF info and the
+first AAD field. The outer text frame is limited to 192 KiB and ciphertext
+to 128 KiB plus the authentication tag. The encrypted business reply
+contains the original operation ID, a complete history delta and
+`frame_sequence` starting at one. A metadata-only update can have an
+unchanged history sequence. Discard stale frames, and on gaps or epoch
+mismatch recover through a fresh authenticated history request. The
+encrypted error `refresh_required` ends a lease if approvals change,
+the update cannot fit, or the frame budget is exhausted. A stream never
+confirms an action or supplies an approval target.
+
 The daemon serializes publication per session and rechecks the active
 operation across disk and live reads. It retains only row fingerprints,
 identities and revisions for up to 32 recently read timelines. Restart,
@@ -218,15 +255,35 @@ valid answer for an active external step is a user-confirmed boolean true.
 | rename | `session_id,revision,title` |
 | pin, mute, read, archive | `session_id,revision,enabled` (boolean). Read true marks read. |
 | fork, handoff | `session_id,revision,text`, optional `agent` (required for handoff), `model,directory,attachments,through_message_id` |
-| upload | `attachment_id` (new lowercase UUID per file), `name,mime,offset,bytes,data` as for download. Each chunk has a unique operation id. |
+| upload (operation `upload`) | `attachment_id` (new lowercase UUID per file), `name,mime,offset,bytes,data,source_sha256`. Each chunk has a unique operation id. |
 
-Text is UTF-8 up to 16 KiB. Send chunks sequentially with up to 48 KiB
-decoded bytes. Files are limited to 16 MiB and four per turn. Retain the
-same upload ID, name, MIME type and total byte count for every chunk.
-The receipt gives `attachment_id` and `offset` for the **next** byte.
-Only finalized uploads for this Pair can be sent. Attachment reads require
-a reference from that session's messages. The wire accepts no file path as
-an attachment id.
+Text is UTF-8 up to 16 KiB. Files are limited to 16 MiB and four per turn.
+
+**Attachment transfers**
+
+Send full 256 KiB blocks except for the last block. Use the same upload
+ID, name, MIME type, total bytes and lowercase hex SHA-256 of the entire
+file (`source_sha256`) for every block. The host permits the current
+contiguous offset or one block ahead. It charges gaps to the storage
+budget and cannot expose the upload to a turn until the entire file has
+been checked. Each upload receipt confirms its own operation and gives
+the next **contiguous** byte in `offset`. A reordered block can return zero.
+A status lookup returns the original receipt even if more data arrived.
+
+After interruption, resolve each uncertain block using `status` and its
+original operation ID before using `inspect` with action `upload_status`.
+Resume at `offset`, skipping the one block already stored at
+`buffered_offset`, if any. The transfer belongs to the original Pair,
+installation and source file for 24 hours. A missing status receipt never
+authorizes redispatch. Only finalized uploads for this Pair can be sent.
+
+Downloads require a reference from the session. The wire accepts no file
+path as an attachment ID. The last block includes `blob_header`, the
+padded standard Base64 encoding of the original metadata bytes (up to
+2048 bytes). Before presenting a file verify that the attachment ID equals
+the lowercase hex SHA-256 of the decoded header, a single zero byte, and
+the ASCII lowercase hex SHA-256 of the entire file in that order. Discard
+any resumed prefix on mismatch.
 
 Fork and handoff start a new chat with a bounded, labeled copy of recent
 conversation text. `through_message_id` ends this context at the selected

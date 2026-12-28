@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 )
 
 const runtimePresenceLimit = 4096
+const runtimeBusinessSlots = 4
 
 // The outbound socket carries signed presence and separately authorized,
 // end-to-end encrypted allowlisted business requests. No arbitrary commands.
@@ -31,7 +33,8 @@ type runtimeRelayHealth struct {
 	snapshotWake chan struct{}
 	connected    atomic.Bool
 	reason       atomic.Pointer[string]
-	deadlines    [4]atomic.Pointer[time.Time]
+	deadlines    [runtimeBusinessSlots]atomic.Pointer[time.Time]
+	metrics      runtimeTraffic
 }
 
 // The socket is shared by multiple Pairs. A refusal or disconnect can
@@ -229,13 +232,14 @@ func waitRuntimeReconnect(ctx context.Context, delay time.Duration, addrs func()
 	}
 }
 
-// A connector requires all four base protocols on one authenticated stream.
+// A connector requires all base protocols and the capacity echo on one authenticated stream.
 // Check the complete response before announcing presence or starting workers.
 var runtimeRelayProtocols = http.Header{
 	"X-Mobterm-Events":           {"2"},
 	"X-Mobterm-Runtime-Watch":    {"1"},
 	"X-Mobterm-Runtime-Snapshot": {"1"},
 	"X-Mobterm-Heartbeat":        {"1"},
+	"X-Mobterm-Business-Slots":   {strconv.Itoa(runtimeBusinessSlots)},
 }
 
 func runtimeRelayAccepted(resp *http.Response) bool {
@@ -301,11 +305,14 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		})
 	}
 	var workers sync.WaitGroup
-	slots := make(chan int, len(health.deadlines))
-	for i := range health.deadlines {
-		slots <- i
-	}
-	rejectSlot := make(chan struct{}, 1)
+	directories := &runtimeDirectoryCache{}
+	defer directories.close()
+	stream = context.WithValue(stream, runtimeDirectoryCacheKey{}, directories)
+	stream = context.WithValue(stream, workspaceStreamKey{}, newWorkspaceStreams(func(ctx context.Context, raw []byte) error {
+		return c.Write(ctx, websocket.MessageText, raw)
+	}, &health.metrics))
+	var lanes runtimeLanes
+	rejectSlots := make(chan struct{}, runtimeBusinessSlots)
 	defer func() {
 		health.connected.Store(false)
 		if ctx.Err() == nil {
@@ -363,26 +370,39 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			continue
 		}
 		if messageType == "business_request" {
-			lane := -1
-			select {
-			case lane = <-slots:
-			default:
+			// These fields are hints for scheduling only. Admission still checks
+			// the authenticated envelope and inner operation before execution.
+			var capability, operation string
+			if json.Unmarshal(fields["capability"], &capability) != nil || json.Unmarshal(fields["operation"], &operation) != nil {
+				continue
+			}
+			lane := lanes.try(runtimeBulkOperation(capability, operation))
+			if lane < 0 {
+				health.metrics.overload.Add(1)
 				select {
-				case rejectSlot <- struct{}{}:
+				case rejectSlots <- struct{}{}:
 				default:
+					// Only a peer exceeding the protocol's total in-flight bound
+					// can saturate all refusal workers. Never block heartbeats.
+					health.metrics.dropped.Add(1)
 					continue
 				}
 			}
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				start := time.Now()
+				defer func() {
+					health.metrics.handled.Add(1)
+					health.metrics.handlingMicros.Add(uint64(time.Since(start).Microseconds()))
+				}()
 				var onAdmit func(time.Time)
 				if lane < 0 {
-					defer func() { <-rejectSlot }()
+					defer func() { <-rejectSlots }()
 				} else {
 					onAdmit = func(deadline time.Time) { health.watch(lane, deadline) }
 					onAdmit(time.Now().Add(runtimeBusinessBudget))
-					defer func() { health.deadlines[lane].Store(nil); slots <- lane }()
+					defer func() { health.deadlines[lane].Store(nil); lanes.release(lane) }()
 				}
 				receipt, err := admitRuntimeBusiness(stream, s, key, r, api, raw, lane < 0, onAdmit)
 				if err != nil || receipt == nil {
@@ -394,7 +414,9 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 				}
 				write, stop := context.WithTimeout(stream, runtimeReceiptBudget)
 				defer stop()
-				_ = c.Write(write, websocket.MessageText, body)
+				if c.Write(write, websocket.MessageText, body) == nil {
+					health.metrics.receipts.Add(1)
+				}
 			}()
 			continue
 		}

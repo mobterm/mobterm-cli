@@ -96,6 +96,7 @@ type workspaceProviderResult struct {
 }
 
 type workspaceRequestFrame struct {
+	Stream              bool   `json:"stream,omitempty"`
 	RequestCursor       string `json:"request_cursor,omitempty"`
 	Through             string `json:"through_message_id,omitempty"`
 	AfterEpoch          string `json:"after_epoch,omitempty"`
@@ -118,6 +119,7 @@ type workspaceRequestFrame struct {
 	RequestID    string                     `json:"request_id,omitempty"`
 	Decision     string                     `json:"decision,omitempty"`
 	Answers      map[string]json.RawMessage `json:"answers,omitempty"`
+	SourceSHA256 string                     `json:"source_sha256,omitempty"`
 	AttachmentID string                     `json:"attachment_id,omitempty"`
 	Attachments  []string                   `json:"attachments,omitempty"`
 	Offset       int64                      `json:"offset,omitempty"`

@@ -63,9 +63,18 @@ after ten seconds and backs off to five minutes on repeated opaque refusals.
 Transient failures of the read itself defer another check for at least
 30 seconds. All these waits honor a longer `Retry-After`.
 
+The local `daemon status --json` output for a running daemon may include
+`traffic`. These process-lifetime counters measure business work received
+by the connector, including overload responses. `handled` counts finished
+workers, `handling_us` sums elapsed microseconds across them, and `receipts`
+counts successful WebSocket receipt writes. `busy` counts capacity refusals,
+`dropped` counts refusal overflows and `workspace_frames` counts successful
+encrypted stream writes. A socket write cannot establish device delivery.
+The counters reset on daemon restart and contain no session or Pair identifiers.
+
 ## Connector heartbeat
 
-The host sends all four required headers when upgrading
+The host sends all five required headers when upgrading
 `GET /runtime/v1/connect/{runtime_id}`.
 
 | Header | Required value |
@@ -74,13 +83,14 @@ The host sends all four required headers when upgrading
 | `X-Mobterm-Runtime-Watch` | `1` |
 | `X-Mobterm-Runtime-Snapshot` | `1` |
 | `X-Mobterm-Heartbeat` | `1` |
+| `X-Mobterm-Business-Slots` | `4` (business handler capacity, including one reserved for control during transfers) |
 
 The host also offers `X-Mobterm-Quick-Stream: 1`. An exact, single echo
 enables [QuickCommand sample delivery](#quickcommand-samples) for this
 connection. A missing or ambiguous echo leaves ordinary pages, job hints
-and all four required protocols available.
+and all five required protocols available.
 
-An unsupported request receives HTTP 400 `unsupported_version`. The CLI
+An unsupported request receives HTTP 426 `unsupported_version`. The CLI
 requires a 101 response echoing each value exactly once before starting
 workers or declaring the relay connected. It sends the exact text frame
 `{"type":"ping"}` every 30 seconds and expects `{"type":"pong"}` within
@@ -169,7 +179,11 @@ presence evidence for connection and run changes.
 
 Each watch lasts 90 seconds at most. The host checks local authority before
 sampling and again before sending. It keeps up to 32 watches per connector
-and 16 per Pair. The normal sampling intervals are one second for Agent sessions,
+and 16 per Pair. A separate [live history lease](agent-workspace-v1.md#live-history)
+targets the open conversation. It does not renew the broad sessions watch.
+The daemon computes a common session fingerprint once per observer pass,
+and checks access separately for every recipient.
+The normal sampling intervals are one second for Agent sessions,
 two seconds for jobs and five seconds for other topics. A single observer rotates directory
 queries and combines changes for the same Pair and topic in a sampling pass.
 It queues at most 32 distinct hints and sends up to four per second.

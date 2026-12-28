@@ -295,31 +295,38 @@ func TestAgentWorkspaceMediaUploadDownload(t *testing.T) {
 	var received []byte
 	for len(received) < len(imageData) {
 		q.Operation, q.Offset = newRuntimeUUID(), int64(len(received))
-		got := f.relay(t, "inspect", q)
+		got := f.relay(t, "download", q)
 		chunk, e := base64.StdEncoding.DecodeString(got.Data)
 		if got.State != "completed" || got.Offset != q.Offset || got.Bytes != int64(len(imageData)) || len(chunk) == 0 || len(chunk) > workspaceChunk || e != nil {
 			t.Fatal("invalid chunk", got.State, got.Error)
 		}
 		received = append(received, chunk...)
+		if len(received) == len(imageData) {
+			header, err := base64.StdEncoding.DecodeString(got.BlobHeader)
+			if err != nil || digest(string(header)+"\x00"+nativeDigest(received)) != q.AttachmentID {
+				t.Fatal("download identity mismatch")
+			}
+		}
 	}
 	if !bytes.Equal(received, imageData) {
 		t.Fatal("image changed in transit")
 	}
 	q.SessionID = other.ID
-	if got := f.call(t, "inspect", q); got.Error != "attachment_unavailable" {
+	if got := f.call(t, "download", q); got.Error != "attachment_unavailable" {
 		t.Fatal("cross-session artifact leak")
 	}
 	up := f.frame("upload", nil)
+	up.SourceSHA256 = nativeDigest(imageData)
 	up.AttachmentID, up.Bytes, up.Name, up.MIME = newRuntimeUUID(), int64(len(imageData)), "test.png", "image/png"
 	for up.Offset < up.Bytes {
 		end := min(up.Offset+workspaceChunk, up.Bytes)
 		up.Data = base64.StdEncoding.EncodeToString(imageData[up.Offset:end])
 		up.Operation = newRuntimeUUID()
-		got := f.relay(t, "send", up)
+		got := f.relay(t, "upload", up)
 		if got.State != "completed" || got.Offset != end || got.AttachmentID != up.AttachmentID {
 			t.Fatal("upload", got.State, got.Error)
 		}
-		if retry := f.call(t, "send", up); retry.Offset != end || retry.State != "completed" {
+		if retry := f.call(t, "upload", up); retry.Offset != end || retry.State != "completed" {
 			t.Fatal("chunk replay", retry.Error)
 		}
 		up.Offset = end

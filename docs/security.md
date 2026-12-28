@@ -403,6 +403,14 @@ Disabling notifications leaves the grant in place. Revoke the Pair or
 stop the daemon to withdraw access. A running native turn may already have
 submitted work. Queued turns require a fresh grant before dispatch.
 
+A [live history subscription](agent-workspace-v1.md#live-history) exposes
+the original request ID, routing metadata, update timing and frame sizes to
+the relay. The session ID, messages and watermarks stay encrypted. A live
+lease can deliver pending changes briefly after a phone closes the view.
+The phone discards unsubscribed frames. The daemon drops leases on connection
+loss, explicit stop, changed run or binding and expires them within 90 seconds.
+Approval targets and action results still require authenticated reads.
+
 While a workspace grant is active, the daemon can query local Agent status
 and inspect bounded portions of matching session records to validate
 [external events](agent-workspace-providers.md#notifications-for-manually-started-sessions).

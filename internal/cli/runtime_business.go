@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
@@ -40,11 +41,11 @@ func runtimeJournalFor(capability, operation string) runtimeJournalKind {
 	switch {
 	case capability == runtimeJobCapability && operation == "page":
 		return runtimeOutputReads
-	case capability == runtimeAgentWorkspace && operation == "send":
+	case capability == runtimeAgentWorkspace && (operation == "send" || operation == "upload"):
 		return runtimeSessionWrites
 	case slices.Contains([]string{"send", "sync", "cancel", "restrict"}, operation):
 		return runtimeSendJournal
-	case capability == runtimeAgentWorkspace && operation == "inspect":
+	case capability == runtimeAgentWorkspace && (operation == "inspect" || operation == "download"):
 		return runtimeSessionReads
 	case capability == runtimeWorkspaceCapability:
 		return runtimeDirectoryJournal
@@ -393,6 +394,14 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		Operation  string          `json:"operation"`
 		Frame      json.RawMessage `json:"frame"`
 	}
+	var block []byte
+	if e.Capability == runtimeAgentWorkspace && e.Operation == "upload" {
+		var err error
+		raw, block, err = splitWorkspaceBinary(raw)
+		if err != nil {
+			return q, err
+		}
+	}
 	if len(raw) > e.ciphertextLimit()-16 || decodeQuickResultObject(raw, &wire) != nil ||
 		wire.Capability != e.Capability || wire.Operation != e.Operation || !validRuntimeOperation(wire.Capability, wire.Operation) {
 		return q, errors.New("runtime_business_request_invalid")
@@ -409,6 +418,16 @@ func parseRuntimeBusinessRequest(raw []byte, e runtimeBusinessEnvelope, p Pair) 
 		return q, err
 	}
 	if q.Capability == runtimeAgentWorkspace {
+		if block != nil {
+			// Reconstruct the native frame so SSH and relay use the same
+			// strict schema and operation digest.
+			var fields map[string]json.RawMessage
+			if decodeQuickResultObject(wire.Frame, &fields) != nil || fields["data"] != nil {
+				return q, errors.New("invalid_workspace_block")
+			}
+			fields["data"], _ = json.Marshal(base64.StdEncoding.EncodeToString(block))
+			wire.Frame, _ = json.Marshal(fields)
+		}
 		f, err := parseAgentWorkspace(wire.Frame, q.Operation)
 		if err != nil || f.Pair != e.PairID || f.Installation != e.InstallationID || f.Origin != strings.TrimSuffix(p.APIURL, "/") || f.Pair != p.PairID || f.Installation != p.InstallationID {
 			return q, errors.New("runtime_business_request_invalid")
@@ -505,7 +524,7 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	if len(raw) > runtimeQuickWireLimit || interactionJSON(raw, &fields) != nil || len(fields) != 16 ||
 		bytes.Equal(bytes.TrimSpace(fields["stop_generation"]), []byte("null")) ||
 		decodeQuickResultObject(raw, &e) != nil || e.Type != "business_request" ||
-		len(raw) > runtimeBusinessLimit && !modernQuickCapability(e.Capability) ||
+		len(raw) > runtimeBusinessLimit && !modernQuickCapability(e.Capability) && !(e.Capability == runtimeAgentWorkspace && e.Operation == "upload" && len(raw) <= 576<<10) ||
 		e.RuntimeID != connected.ID || e.InstallationID != connected.Installation || e.CredentialGeneration != connected.CredentialGeneration ||
 		e.RunEpoch != connected.Epoch {
 		return nil, errors.New("runtime_envelope_invalid")
@@ -716,10 +735,10 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	// the transport journal. A reader can always issue a fresh read.
 	if kind != runtimeSessionReads && kind != runtimeSessionWrites && kind != runtimeOutputReads {
 		a.Receipt = &out
-	}
-	j.Attempts[id] = a
-	if err = saveRuntimeBusinessJournal(s, key, kind, j); err != nil {
-		return nil, errors.New("runtime_receipt_unconfirmed")
+		j.Attempts[id] = a
+		if err = saveRuntimeBusinessJournal(s, key, kind, j); err != nil {
+			return nil, errors.New("runtime_receipt_unconfirmed")
+		}
 	}
 	if operationErr == nil {
 		registerRuntimeWatch(requestCtx, q, result)

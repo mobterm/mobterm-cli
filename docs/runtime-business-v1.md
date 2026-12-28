@@ -40,7 +40,7 @@ lists each capability, operation and relay admission pool.
 
 | Capability | Allowed operations | Domain |
 | --- | --- | --- |
-| [`agent.workspace/v1`](agent-workspace-v1.md) | `inspect`, `send`, `status` | `agent-workspace/1` |
+| [`agent.workspace/v1`](agent-workspace-v1.md) | `inspect`, `send`, `status`, `upload`, `download` | `agent-workspace/1` |
 | [`agent.session/v1`](agent-session-v2.md) | `inspect`, `send`, `status` | `agent-session/1` |
 | `agent.reply/v1` | `inspect`, `send`, `status` | `business/1` |
 | `agent.append/v2` | `inspect`, `send`, `status` | `business/1` |
@@ -150,6 +150,22 @@ Use the [workspace protocol](agent-workspace-v1.md) for native and managed
 chat history, project reads, file transfers and user decisions. The grant
 requires confirmed enrollment and an active Pair. Each command checks
 `purpose=agent-workspace`. Notification preferences are independent.
+Use `X-Mobterm-Agent-Workspace: 1` for upload and download POSTs and their
+receipt reads. Upload uses Pro admission and download uses Basic. Each
+has an independent relay pool. For an upload request or a completed
+download receipt, encrypt the following byte sequence with the ordinary
+request or receipt AAD and key:
+
+1. Big-endian uint32 byte length of the metadata (1 to 8192).
+2. UTF-8 JSON metadata, identical to the regular inner business payload
+   with `data` removed from `frame` or `result`.
+3. The raw block (1 to 262144 bytes).
+
+The outer JSON envelope still carries Base64url ciphertext. A download
+error and an upload acknowledgement use regular JSON plaintext. The
+host reconstructs the native frame for the same validation and operation
+identity on both SSH and Runtime.
+
 The `sessions` and `session_send` journals retain a digest for 60 seconds,
 covering the transport deadline without recording file blocks. A new
 authenticated `status` request uses the original workspace operation ID.
@@ -395,7 +411,11 @@ A Pair controller submits an envelope to
 `202 {"request_id":...,"state":"accepted"}`. Query the same transport request
 at `GET /runtime/v1/pairs/:pair/requests/:request_id`: `202` reports `pending`;
 `200 {"request_id":...,"state":"ready","envelope":...}` contains a receipt.
-HTTP acceptance is never native acceptance or consumption.
+A controller can add `X-Mobterm-Inline-Receipt: 1` to a read-only POST
+(`inspect`, `read`, `status`, `page` or `download`). If a new request has a
+receipt within the 400 ms wait, the POST may return the same HTTP 200 ready
+response directly. Verify it exactly as for GET. A 202 still needs the normal
+lookup. HTTP acceptance is never native acceptance or consumption.
 
 The host journals an immutable request digest before invoking the handler.
 Within the retention window, a duplicate must carry the identical encrypted
@@ -450,16 +470,22 @@ a generic server error in this case. Neither response confirms native delivery.
 ## Bounds, lifecycle and compatibility
 
 Outer HTTP/WSS JSON is limited to 256 KiB, decrypted request/receipt to 128 KiB,
-and existing literal reply text to 16 KiB. Only the new QuickCommand
+and existing literal reply text to 16 KiB. Workspace upload requests and
+download receipts allow 576 KiB outer JSON and 400 KiB plaintext, subject
+to the tighter binary block and metadata limits above. The QuickCommand
 `quick.execute/v1` and `quick.submit/v2` **requests** accept up to 2,112
 KiB outer JSON and 1,536 KiB decrypted JSON for 1 MiB of original command
 text. Their replies use the regular limits. The lifecycle receipt POST has a
 separate 16 KiB body limit. Use the [presence limits](runtime-presence-v1.md#authentication)
 for challenges and proofs. The connector runs at most four business handlers concurrently and has no
-unbounded work queue. One additional refusal worker can authenticate a new
-request and durably record an encrypted `runtime_busy` without calling a native
-handler. A duplicate retains its original outcome. If the refusal worker is
-occupied or cannot confirm admission, the controller may receive no answer.
+unbounded work queue. The daemon announces its capacity at handshake. Up to
+three handlers may serve workspace transfers and reads,
+directory pages, notification body pages and job output pages together.
+This leaves capacity for recovery, workspace replies and interaction decisions. Up to four
+additional refusal workers can authenticate and durably record encrypted
+`runtime_busy` outcomes without invoking native handlers. A duplicate retains
+its original outcome. If refusal capacity or storage is exhausted the
+controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
 
@@ -470,8 +496,8 @@ identity across all seven journals. The relay has separate capacity limits.
 | Host journal | Operations | Byte limit |
 | --- | --- | ---: |
 | QuickCommand output | `quick.result/v1` page | 4 MiB |
-| Agent workspace reads | `agent.workspace/v1` inspect | 4 MiB |
-| Agent workspace writes | `agent.workspace/v1` send | 4 MiB |
+| Agent workspace reads | `agent.workspace/v1` inspect, download | 4 MiB |
+| Agent workspace writes | `agent.workspace/v1` send, upload | 4 MiB |
 | Mutations | Other `send`, `sync`, `cancel` and `restrict` | 4 MiB |
 | Directory | `workspace.directory/v1` pages | 12 MiB |
 | Reads | Other `read` operations, `runtime.status/v1` and inspections except reply, append and lifecycle | 4 MiB |
@@ -567,6 +593,12 @@ complete SHA-256 `digest` and standard Base64 `data` for up to 48 KiB.
 Send the same digest and a byte offset in multiples of 48 KiB for subsequent
 pages. Verify the full directory within 4 MiB. Refresh on `server_changed`.
 The host projects only directory fields from a Herdr snapshot.
+For large single-tool reads a connector holds up to four immutable filtered
+snapshots for 90 seconds each. Continuations must match the original Pair,
+run, grant, credential and stop generations, tool selector, resolved target
+and digest. Each page still needs a fresh grant. A cache miss re-runs
+discovery and checks the same digest. A snapshot never authorizes attachment
+to a terminal and is discarded when the connector closes.
 
 For a custom executable or tmux socket, the account owner can create
 `workspace-tools.json` in the CLI configuration directory with mode 0600.
@@ -689,8 +721,8 @@ uses the ordinary query journal and replay window.
 ## Proactive runtime snapshots
 
 The [connector handshake](runtime-presence-v1.md#connector-heartbeat)
-requires `X-Mobterm-Runtime-Snapshot: 1` alongside the event, Runtime watch
-and heartbeat headers. The host verifies the complete echo before sending.
+requires `X-Mobterm-Runtime-Snapshot: 1` alongside the event, Runtime watch,
+heartbeat and business capacity headers. The host verifies the complete echo before sending.
 
 The host publishes on connection and renews after three minutes. Its local
 IPC and consent checks wake one observer for installation, service policy,

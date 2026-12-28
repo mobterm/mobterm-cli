@@ -50,7 +50,7 @@ type runtimeBusinessRoute struct {
 
 var nativeOperations = []string{"inspect", "send", "status"}
 var runtimeBusinessRoutes = map[string]runtimeBusinessRoute{
-	runtimeAgentWorkspace:        {1, "agent-workspace", nativeOperations, nil},
+	runtimeAgentWorkspace:        {1, "agent-workspace", []string{"inspect", "send", "status", "upload", "download"}, nil},
 	runtimeSessionCapability:     {1, "agent-session", nativeOperations, nil},
 	runtimeAccessCapability:      {1, "access", []string{"inspect", "restrict"}, nil},
 	runtimeJobCapability:         {1, "quick-result", []string{"read", "status", "cancel", "page"}, nil},
@@ -171,6 +171,11 @@ func (e runtimeBusinessEnvelope) aad(origin string) ([]byte, string, error) {
 		domain += "request"
 	case "business_receipt":
 		domain += "receipt"
+	case "workspace_stream":
+		if e.Capability != runtimeAgentWorkspace || e.Operation != "inspect" {
+			return nil, "", errors.New("runtime_message_unsupported")
+		}
+		domain += "stream"
 	case "runtime_snapshot":
 		domain += "snapshot"
 	default:
@@ -244,6 +249,9 @@ func (e runtimeBusinessEnvelope) ciphertextLimit() int {
 	if e.Type == "business_request" && modernQuickCapability(e.Capability) && e.Operation == "send" {
 		return runtimeQuickInnerLimit + 16
 	}
+	if e.Capability == runtimeAgentWorkspace && (e.Type == "business_request" && e.Operation == "upload" || e.Type == "business_receipt" && e.Operation == "download") {
+		return (400 << 10) + 16
+	}
 	return runtimeBusinessInnerLimit + 16
 }
 
@@ -270,12 +278,44 @@ func sealRuntimeBusiness(key []byte, origin string, e runtimeBusinessEnvelope, r
 	return e, nil
 }
 
+// The outer operation and direction select this framing. Both the metadata
+// length and bytes are protected by the regular business envelope AEAD.
+func workspaceBinaryFrame(metadata, block []byte) ([]byte, error) {
+	if len(metadata) == 0 || len(metadata) > 8192 || len(block) == 0 || len(block) > workspaceChunk {
+		return nil, errors.New("invalid_workspace_block")
+	}
+	out := make([]byte, 4, 4+len(metadata)+len(block))
+	binary.BigEndian.PutUint32(out, uint32(len(metadata)))
+	return append(append(out, metadata...), block...), nil
+}
+
+func splitWorkspaceBinary(raw []byte) ([]byte, []byte, error) {
+	if len(raw) >= 4 {
+		n := binary.BigEndian.Uint32(raw)
+		if n > 0 && n <= 8192 && int(n)+4 < len(raw) && len(raw)-4-int(n) <= workspaceChunk {
+			return raw[4 : 4+n], raw[4+n:], nil
+		}
+	}
+	return nil, nil, errors.New("invalid_workspace_block")
+}
+
 func runtimeBusinessReceipt(key []byte, origin string, e runtimeBusinessEnvelope, result any, failure error) (runtimeBusinessEnvelope, error) {
 	var reply runtimeBusinessReply
+	var block []byte
 	if failure != nil {
 		reply.Error = safeCode(failure.Error())
 	} else {
 		var err error
+		if e.Capability == runtimeAgentWorkspace && e.Operation == "download" {
+			if receipt, ok := result.(workspaceReceipt); ok && receipt.State == "completed" {
+				block, err = base64.StdEncoding.Strict().DecodeString(receipt.Data)
+				if err != nil || len(block) == 0 {
+					return runtimeBusinessEnvelope{}, errors.New("invalid_workspace_block")
+				}
+				receipt.Data = ""
+				result = receipt
+			}
+		}
 		reply.Result, err = json.Marshal(result)
 		if err != nil {
 			return runtimeBusinessEnvelope{}, errors.New("runtime_result_invalid")
@@ -285,6 +325,12 @@ func runtimeBusinessReceipt(key []byte, origin string, e runtimeBusinessEnvelope
 	raw, err := json.Marshal(reply)
 	if err != nil {
 		return runtimeBusinessEnvelope{}, err
+	}
+	if block != nil {
+		raw, err = workspaceBinaryFrame(raw, block)
+		if err != nil {
+			return runtimeBusinessEnvelope{}, err
+		}
 	}
 	e.Type = "business_receipt"
 	return sealRuntimeBusiness(key, origin, e, raw, nil)
