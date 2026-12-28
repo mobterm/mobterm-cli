@@ -218,6 +218,22 @@ model selection or an upload. Sources are `managed` or `external`. Session state
 `assistant`, `tool` and `system`. Blocks have `kind` (`text`, `markdown`, `code`,
 `diff`, `tool`, `image`, `audio`, `video`, `file`) and optional `text`, `language`,
 `name`, `state`, `attachment_id`, `mime`, `bytes`. A message may include `usage`.
+
+For a `tool` block, `tool_input` is the command, script or serialized arguments
+and `text` is the result. Either field may be absent. A later revision of
+the same message can add output or change the state. Use the original
+message and block positions to keep concurrent calls separate.
+
+If the combined UTF-8 body exceeds 8 KiB, the block includes a
+`tool_data_id` for the attachment operation. Download it for
+the same session and verify its content ID before decoding the UTF-8 JSON
+object with string fields `input` and `output`. The inline `tool_input` in
+this case is only a prefix for the closed row. A true
+`tool_data_unavailable` means the host could not store the full body under
+the 16 MiB attachment limit or the shared media budget. Only offer a
+copy action for complete values. Older hosts may supply just the name
+and state.
+
 Request kinds include `approval`, `plan`, `question`, `form`, `elicitation`.
 Use the supplied action names and fields. Field types are `text`, `number`,
 `integer`, `boolean`, `select`, `multiselect` and `external`. Unsupported or
@@ -410,6 +426,9 @@ execution or the final answer.
 
 The private host store retains up to 2,048 indexed sessions. Managed
 history keeps at most 4,096 recent messages and 12 MiB per session.
+Before dropping old messages to meet the byte limit, the host moves
+large tool bodies into the media cache. Once the cached files expire,
+the call can still be listed but its details may be unavailable.
 A single managed turn keeps a rolling window of up to 1,024 events.
 When the window fills, the daemon preserves the latest text reply and
 marks omitted events with a `system` message containing a `text` block

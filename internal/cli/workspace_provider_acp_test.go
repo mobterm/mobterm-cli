@@ -32,7 +32,6 @@ func TestWorkspaceProviderACPSegmentOrder(t *testing.T) {
 				workspaceCLIStream: workspaceCLIStream{out: &out, operation: newRuntimeUUID(), emit: func(m workspaceMessage) {
 					live = upsertWorkspaceMessage(live, m)
 				}},
-				tools: make(map[string]string),
 			}
 			update := func(payload string) {
 				t.Helper()
@@ -49,14 +48,19 @@ func TestWorkspaceProviderACPSegmentOrder(t *testing.T) {
 				t.Fatal("missing initial preview")
 			}
 			first := live[0].ID
-			update(`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"read","status":"pending"}`)
+			update(`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"read","status":"pending","rawInput":{"path":"a.go"}}`)
 			chunk(tc.second, "B")
 			chunk(tc.second, "C")
 			if len(live) != 3 || live[0].ID != first || live[0].Blocks[0].Text != "A" || live[2].Blocks[0].Text != "BC" {
 				t.Fatal("a later preview replaced or displaced an earlier segment")
 			}
 			second := live[2].ID
+			pending := live[1]
+			update(`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","content":[{"type":"content","content":{"type":"text","text":"first"}},{"type":"content","content":{"type":"text","text":"second"}}]}`)
 			update(`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}`)
+			if pending.Blocks[0].Text != "" || live[1].Blocks[0].ToolInput != `{"path":"a.go"}` || live[1].Blocks[0].Text != "first\nsecond" {
+				t.Fatal("ACP dropped earlier tool data or mutated a previous event")
+			}
 			chunk(tc.second, "D")
 			turn.flush()
 			if len(live) != 4 || live[0].ID != first || live[2].ID != second || live[3].Blocks[0].Text != "D" ||

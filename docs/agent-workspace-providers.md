@@ -58,7 +58,7 @@ and terminal escape sequences never trigger a reminder.
 - Antigravity honors the account's permission settings. The workspace can display typed forms and single-choice questions. For permissions it only offers native single-use options, with approval requiring visible tool input. A tool reference without its input can only be denied. Interrupt sends `session/cancel`. Queued prompts wait for the preceding turn to finish because sending a concurrent prompt would steer the running turn.
 - Pi [RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md) checks `get_state`, the requested session file and the native ID before submitting the prompt. Stream completion needs a prompt acknowledgment and `agent_settled`. Retryable errors and intermediate `agent_end` events leave the turn open. Interrupt sends `abort` and cancels pending dialogs.
 - A managed Pi process disables extension discovery and MCP. It loads one temporary MobTerm extension for an authorized Pair. Its session and project handshake must succeed before the prompt is sent. Each read, search, edit, write or shell call needs its own native confirmation within 120 seconds. The phone sees the exact tool input. Expiry, revocation, changed input or an invalid approval blocks that call. Missing authority or an unavailable handshake selects `--no-tools`. This process leaves the installed TUI extension and its [separate consent](remote-access-v1.md) unchanged. The RPC bridge understands confirm, select, input and editor dialogs. The default isolated child only loads the confirmation gate.
-- Assistant Markdown, user text, bounded patches, tool names, statuses, provider token counts and costs are typed separately. Hidden reasoning, automatic instructions, raw tool output and stderr are excluded. A permission prompt can show the exact tool input needed to make a decision.
+- Codex 0.179 can omit custom tool calls from the App Server history. The reader fills gaps from the same physical rollout and turn, using call IDs to match parallel results and avoid repeating calls already present in the stream.
 - Codex images may arrive inline, in a provider-owned generation path, through a deferred `thread/images/read` reference, or only in a saved `image_generation_call`. The last case requires the same stored thread and turn when merging with RPC history. Images are deduplicated within that turn.
 - Explicit inline media blocks can contain PNG, JPEG, GIF, WebP, recognized audio or video, or PDF. Typed tool media is allowed. Terminal text, arbitrary paths, model output links and remote URLs never authorize downloads or host filesystem reads. The workspace attachment API applies session scope and byte limits.
 
@@ -99,7 +99,8 @@ For Antigravity, the host reads up to 256 recent top-level rows in
 single local workspace URI, a UUID and corresponding ordinary JSONL logs in
 `brain/<uuid>/.system_generated/logs/`. The reader supports `transcript.jsonl`
 and up to 256 chunks in `chunks/transcript/`, bounded to the last 32 MiB. It
-projects explicit user requests and model replies. Full diagnostic logs,
+projects explicit user requests, model replies and named tool calls.
+Full diagnostic logs,
 subagents and ambiguous projects are omitted. Discovery never invokes
 `session/load`. A matching managed conversation keeps its saved history and
 original ACP binding even when the native logs rotate.

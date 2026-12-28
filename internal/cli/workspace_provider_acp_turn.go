@@ -139,7 +139,7 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	}
 	turn := &workspaceACPTurn{
 		workspaceCLIStream: workspaceCLIStream{out: &out, run: run, operation: q.Operation, emit: emit},
-		pair:               q.Pair, seen: make(map[string]bool), tools: make(map[string]string),
+		pair:               q.Pair, seen: make(map[string]bool),
 	}
 	result, err := c.call(ctx, "session/prompt", map[string]any{"sessionId": c.native, "prompt": parts}, turn)
 	if err != nil {
@@ -179,7 +179,6 @@ type workspaceACPTurn struct {
 	blocks                []workspaceBlock
 	textBytes, mediaCount int
 	seen                  map[string]bool
-	tools                 map[string]string
 }
 
 // A provider can resume a message after an intervening tool event. Each
@@ -207,7 +206,7 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		SessionID string
 		Update    struct {
 			SessionUpdate, MessageID, ToolCallID, Name, Kind, Title, Status string
-			Content                                                         json.RawMessage
+			Content, RawInput, RawOutput                                    json.RawMessage
 			Used, Size                                                      int64
 			Cost                                                            struct {
 				Amount   float64
@@ -254,34 +253,59 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 			return errProviderUnknown
 		}
 		t.flush()
+		m := providerMsg(t.operation+"/tool/"+u.ToolCallID, "tool", 0, workspaceBlock{Kind: "tool"})
+		// ACP events are patches. A final status may arrive alone, after
+		// input, output and media have each arrived in separate updates.
+		if pos, ok := t.positions[m.ID]; ok {
+			m = t.out.Messages[pos]
+			m.Blocks = append([]workspaceBlock(nil), m.Blocks...)
+		}
+		tool := m.Blocks[0]
 		if u.Name != "" {
-			t.tools[u.ToolCallID] = providerText(u.Name, 128)
+			tool.Name = providerText(u.Name, 128)
+		} else if tool.Name == "" {
+			tool.Name = providerText(u.Kind, 128)
+			if tool.Name == "" {
+				tool.Name = providerText(u.Title, 128)
+			}
 		}
-		name := t.tools[u.ToolCallID]
-		if name == "" {
-			name = providerText(u.Kind, 128)
+		if u.Status != "" {
+			tool.State = providerText(u.Status, 40)
 		}
-		tool := workspaceBlock{Kind: "tool", Name: name, State: providerText(u.Status, 40)}
-		blocks := []workspaceBlock{tool}
+		if input := workspaceToolValue(u.RawInput); input != "" {
+			tool.ToolInput = input
+		}
 		var data []struct {
 			Type, OldText, NewText string
-			Content                workspaceInlineMedia
+			Content                struct {
+				workspaceInlineMedia
+				Text string
+			}
 		}
-		if json.Unmarshal(u.Content, &data) == nil {
+		var text []string
+		if json.Unmarshal(u.Content, &data) == nil && data != nil {
+			m.Blocks = m.Blocks[:1]
 			for _, d := range data {
-				if len(blocks) >= 10 {
-					break
-				}
-				if d.Type == "content" {
-					if media, ok := d.Content.media(); ok {
-						blocks = append(blocks, media)
+				if d.Type == "content" && d.Content.Type == "text" {
+					text = append(text, d.Content.Text)
+				} else if len(m.Blocks) < 10 {
+					if d.Type == "content" {
+						if media, ok := d.Content.media(); ok {
+							m.Blocks = append(m.Blocks, media)
+						}
+					} else if d.Type == "diff" && len(d.OldText)+len(d.NewText) <= 64<<10 {
+						m.Blocks = append(m.Blocks, workspaceBlock{Kind: "diff", Text: "-" + strings.ReplaceAll(cleanTerminalText(d.OldText), "\n", "\n-") + "\n+" + strings.ReplaceAll(cleanTerminalText(d.NewText), "\n", "\n+")})
 					}
-				} else if d.Type == "diff" && len(d.OldText)+len(d.NewText) <= 64<<10 {
-					blocks = append(blocks, workspaceBlock{Kind: "diff", Text: "-" + strings.ReplaceAll(cleanTerminalText(d.OldText), "\n", "\n-") + "\n+" + strings.ReplaceAll(cleanTerminalText(d.NewText), "\n", "\n+")})
 				}
 			}
 		}
-		t.publish(providerMsg(t.operation+"/tool/"+u.ToolCallID, "tool", 0, blocks...))
+		if output := workspaceToolValue(u.RawOutput); output != "" {
+			tool.Text = output
+		} else if len(text) != 0 {
+			tool.Text = strings.Join(text, "\n")
+		}
+		m.Blocks[0] = tool
+		t.publish(m)
 	case "usage_update":
 		usage := &workspaceUsage{Context: u.Used, Limit: u.Size}
 		if u.Cost.Currency == "USD" {

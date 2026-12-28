@@ -67,7 +67,7 @@ func workspaceTurnFiles(q workspaceRequestFrame, agent string) (string, []worksp
 type workspaceInlineMedia struct {
 	Type, Data, ImageURL, AudioURL, URL string
 	Source                              struct{ Type, Data string }
-	Resource                            struct{ Blob string }
+	Resource                            struct{ Blob, Text string }
 }
 
 func (v workspaceInlineMedia) media() (workspaceBlock, bool) {

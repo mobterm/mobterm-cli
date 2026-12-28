@@ -129,6 +129,9 @@ func (t *workspaceTimeline) project(s Store, w workspaceSession, messages []work
 				break
 			}
 		}
+		for j, b := range m.Blocks {
+			m.Blocks[j] = projectWorkspaceTool(s, w, b)
+		}
 		raw, err := json.Marshal(m)
 		if err != nil {
 			return nil, err

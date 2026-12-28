@@ -323,11 +323,13 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 					publish(providerMsg(session.NativeID+"/"+turn.ID+"/"+ref.ItemID, "assistant", turn.StartedAt, b))
 				}
 			}
-			for _, m := range workspaceCodexStoredImages(ctx, session)[turn.ID] {
+			extras := workspaceCodexStoredItems(ctx, session)[turn.ID]
+			for _, m := range extras.images {
 				if !workspaceImageIncluded(out.Messages, m) {
 					publish(m)
 				}
 			}
+			out.Messages = trimWorkspaceTurn(extras.mergeTools(out.Messages))
 			out.summarizeReply()
 			out.State = "completed"
 			return out, nil

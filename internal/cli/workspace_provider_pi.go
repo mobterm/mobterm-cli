@@ -154,7 +154,7 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 		Type, Command, ID, Method, ToolName, ToolCallID string
 		Success, IsError                                bool
 		Aborted                                         *bool
-		Message, Result, Data                           json.RawMessage
+		Message, Result, Data, Args                     json.RawMessage
 		AssistantMessageEvent                           struct{ Type, Delta string }
 	}
 	if json.Unmarshal(raw, &e) != nil || e.Type == "" {
@@ -276,26 +276,27 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 			p.stopReason = m.StopReason
 			key := s.finishText()
 			if m.StopReason != "error" {
-				s.publish(providerConversationMessage(key, e.Message, 0))
+				s.publish(providerConversationMessage(key, e.Message, 0, nil))
 			}
 		}
 	case "tool_execution_start", "tool_execution_end":
 		if !p.started || !nativeInteractionID(e.ToolCallID) || !nativeInteractionID(e.ToolName) {
 			return errProviderUnknown
 		}
-		block := workspaceBlock{Kind: "tool", Name: providerText(e.ToolName, 128), State: "running"}
+		block := workspaceBlock{Kind: "tool", Name: providerText(e.ToolName, 128), State: "running",
+			ToolID: e.ToolCallID, ToolInput: workspaceToolValue(e.Args)}
 		if e.Type == "tool_execution_end" {
 			block.State = "completed"
 			if e.IsError {
 				block.State = "failed"
 			}
 		}
-		blocks := []workspaceBlock{block}
+		var media []workspaceBlock
 		var result struct{ Content json.RawMessage }
 		if e.Type == "tool_execution_end" && json.Unmarshal(e.Result, &result) == nil {
-			blocks = append(blocks, workspaceToolMedia(result.Content)...)
+			block.Text, media = workspaceConversationContent(result.Content)
 		}
-		s.publish(providerMsg(s.operation+"/tool/"+e.ToolCallID, "tool", 0, blocks...))
+		s.updateTool(block, media)
 	case "agent_settled":
 		if !p.started || e.Aborted == nil {
 			return errProviderUnknown

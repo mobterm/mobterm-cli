@@ -5,8 +5,7 @@ import (
 	"strings"
 )
 
-// Index the same public text returned by history. Never search raw provider
-// records, hidden reasoning, paths to artifacts or serialized tool arguments.
+// Index the conversation text, including tool inputs and results.
 // Native transcript text stays in a bounded daemon cache until the next
 // revision. No second durable copy of a user's external archive is required.
 type workspaceSearchEntry struct {
@@ -41,11 +40,12 @@ func (srv *agentSessionService) workspaceSearch(ctx context.Context, r *workspac
 	var text strings.Builder
 	for _, m := range messages {
 		for _, part := range m.Blocks {
-			if part.Text == "" {
-				continue
+			for _, value := range []string{part.ToolInput, part.Text} {
+				if value != "" {
+					text.WriteString(strings.ToLower(value))
+					text.WriteByte('\n')
+				}
 			}
-			text.WriteString(strings.ToLower(part.Text))
-			text.WriteByte('\n')
 		}
 	}
 	entry := workspaceSearchEntry{w.Revision, text.String()}

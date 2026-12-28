@@ -380,7 +380,7 @@ headers:
 				}
 				row.NativeID, row.Directory = p.ID, p.Cwd
 			case "event_msg":
-				if event := workspaceCodexFileMessage("", row.NativeID, h.Type, h.Payload, 0); event.Role == "user" {
+				if event := workspaceCodexFileMessage("", row.NativeID, h.Type, h.Payload, 0, nil); event.Role == "user" {
 					for _, block := range event.Blocks {
 						if block.Text != "" {
 							row.Summary = cleanMessageSummary(block.Text)
@@ -445,8 +445,6 @@ func checkWorkspaceHistory(ctx context.Context, session workspaceSession) error 
 	return nil
 }
 
-// Only explicit conversation records are projected. Never relay thinking,
-// system/developer instructions, synthetic tool-result text or credentials.
 func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspaceMessage, error) {
 	extra := int64(workspaceClaudeHeaderBytes - workspaceHeaderBytes)
 	header, err := inspectWorkspaceFileBudget(ctx, session.Agent, session.Storage, &extra)
@@ -467,6 +465,15 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 		return nil, errProviderTarget
 	}
 	var out []workspaceMessage
+	// Results can arrive out of order. Resolve only IDs from this
+	// transcript and turn, preserving the original call's position.
+	calls := make(map[string]*workspaceBlock)
+	complete := func(result workspaceBlock) {
+		if tool := calls[result.ToolID]; tool != nil {
+			tool.State, tool.Text = result.State, result.Text
+			delete(calls, result.ToolID)
+		}
+	}
 	if session.Agent == "pi" || session.Agent == "omp" {
 		raw = workspacePiBranch(raw, session.Agent == "omp")
 	}
@@ -504,7 +511,7 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			if e.UUID != "" {
 				key = session.NativeID + "/" + e.UUID
 			}
-			m = providerConversationMessage(key, e.Message, at)
+			m = providerConversationMessage(key, e.Message, at, complete)
 		case "pi", "omp":
 			if e.Type != "message" {
 				continue
@@ -512,9 +519,17 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			if e.ID != "" {
 				key = session.NativeID + "/" + e.ID
 			}
-			m = providerConversationMessage(key, e.Message, at)
+			m = providerConversationMessage(key, e.Message, at, complete)
 		case "codex":
-			m = workspaceCodexFileMessage(key, session.NativeID, e.Type, e.Payload, at)
+			m = workspaceCodexFileMessage(key, session.NativeID, e.Type, e.Payload, at, calls)
+		}
+		if m.Role == "user" && len(m.Blocks) != 0 {
+			clear(calls)
+		}
+		for i, b := range m.Blocks {
+			if b.ToolID != "" {
+				calls[b.ToolID] = &m.Blocks[i]
+			}
 		}
 		if m.Usage != nil && len(m.Blocks) == 0 && len(out) > 0 {
 			out[len(out)-1].Usage = m.Usage
@@ -523,6 +538,15 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			out = append(out, m)
 		}
 		if len(out) > 4096 {
+			// Drop references to trimmed calls too. A late result should
+			// never create an attachment without its original tool row.
+			for _, old := range out[:1024] {
+				for i, b := range old.Blocks {
+					if b.ToolID != "" && calls[b.ToolID] == &old.Blocks[i] {
+						delete(calls, b.ToolID)
+					}
+				}
+			}
 			out = out[1024:]
 		}
 	}
@@ -577,31 +601,45 @@ func workspacePiBranch(raw []byte, omp bool) []byte {
 	return bytes.Join(branch, nil)
 }
 
-func workspaceCodexFileMessage(key, thread, kind string, raw json.RawMessage, at int64) workspaceMessage {
-	var p struct {
-		Type, Name, Message, Result string
-		Thread                      string `json:"thread_id"`
-		Turn                        string `json:"turn_id"`
-		Item                        struct {
-			ID, Type string
-			Content  []struct{ Type, Text, URL string }
-		}
-		Info struct {
-			Total struct {
-				Input  int64 `json:"input_tokens"`
-				Output int64 `json:"output_tokens"`
-			} `json:"total_token_usage"`
-			Last struct {
-				Total int64 `json:"total_tokens"`
-			} `json:"last_token_usage"`
-			Window int64 `json:"model_context_window"`
-		}
+type codexRolloutItem struct {
+	ID       string
+	Metadata struct {
+		Turn string `json:"turn_id"`
+	} `json:"internal_chat_message_metadata_passthrough"`
+	Type, Name, Message, Result, Status string
+	Arguments, Input, Output            json.RawMessage
+	CallID                              string `json:"call_id"`
+	Thread                              string `json:"thread_id"`
+	Turn                                string `json:"turn_id"`
+	Item                                struct {
+		ID, Type string
+		Content  []struct{ Type, Text, URL string }
 	}
+	Info struct {
+		Total struct {
+			Input  int64 `json:"input_tokens"`
+			Output int64 `json:"output_tokens"`
+		} `json:"total_token_usage"`
+		Last struct {
+			Total int64 `json:"total_tokens"`
+		} `json:"last_token_usage"`
+		Window int64 `json:"model_context_window"`
+	}
+}
+
+func workspaceCodexFileMessage(key, thread, kind string, raw json.RawMessage, at int64, calls map[string]*workspaceBlock) workspaceMessage {
+	var p codexRolloutItem
 	if json.Unmarshal(raw, &p) != nil {
 		return workspaceMessage{}
 	}
+	return p.message(key, thread, kind, at, calls)
+}
+
+func (p *codexRolloutItem) message(key, thread, kind string, at int64, calls map[string]*workspaceBlock) workspaceMessage {
 	if kind == "event_msg" {
 		switch p.Type {
+		case "task_started", "task_complete", "turn_aborted":
+			clear(calls)
 		case "item_completed":
 			if p.Thread != thread || !nativeInteractionID(p.Turn) || !nativeInteractionID(p.Item.ID) {
 				return workspaceMessage{}
@@ -634,10 +672,31 @@ func workspaceCodexFileMessage(key, thread, kind string, raw json.RawMessage, at
 			}
 		}
 	}
-	if kind == "response_item" {
+	if kind == "response_item" && (p.Thread == "" || p.Thread == thread) {
 		switch p.Type {
 		case "function_call", "custom_tool_call":
-			return providerMsg(key, "tool", at, workspaceBlock{Kind: "tool", Name: providerText(p.Name, 128)})
+			input := p.Arguments
+			if p.Type == "custom_tool_call" {
+				input = p.Input
+			}
+			tool := workspaceBlock{Kind: "tool", Name: providerText(p.Name, 128),
+				State: providerText(p.Status, 64), ToolInput: workspaceToolValue(input)}
+			if nativeInteractionID(p.CallID) {
+				tool.ToolID = p.Type + "/" + p.CallID
+			}
+			return providerMsg(key, "tool", at, tool)
+		case "function_call_output", "custom_tool_call_output":
+			// Parallel calls can finish in any order. The bounded tail may
+			// also start after the invocation, leaving an orphan result.
+			id := strings.TrimSuffix(p.Type, "_output") + "/" + p.CallID
+			if call := calls[id]; call != nil {
+				delete(calls, id)
+				var media []workspaceBlock
+				call.Text, media = workspaceConversationContent(p.Output)
+				if len(media) != 0 {
+					return providerMsg(key, "tool", at, media...)
+				}
+			}
 		case "image_generation_call":
 			if b, ok := providerInlineImage(p.Result); ok {
 				return providerMsg(key, "assistant", at, b)
@@ -647,11 +706,12 @@ func workspaceCodexFileMessage(key, thread, kind string, raw json.RawMessage, at
 	return workspaceMessage{}
 }
 
-func providerConversationMessage(key string, raw json.RawMessage, at int64) workspaceMessage {
+func providerConversationMessage(key string, raw json.RawMessage, at int64, complete func(workspaceBlock)) workspaceMessage {
 	var v struct {
-		Role    string
-		Content json.RawMessage
-		Usage   struct {
+		Role, ToolCallID string
+		IsError          bool
+		Content          json.RawMessage
+		Usage            struct {
 			InputTokens                int64 `json:"input_tokens"`
 			OutputTokens               int64 `json:"output_tokens"`
 			Input, Output, TotalTokens int64
@@ -664,14 +724,16 @@ func providerConversationMessage(key string, raw json.RawMessage, at int64) work
 	m := providerMsg(key, v.Role, at)
 	if v.Role == "toolResult" {
 		m.Role = "tool"
-		m.Blocks = workspaceToolMedia(v.Content)
+		m.Blocks = workspaceConversationResult(v.ToolCallID, v.Content, v.IsError, complete)
 		return m
 	}
 	var text string
 	var blocks []struct {
 		workspaceInlineMedia
-		Text, Name string
-		Content    json.RawMessage
+		ID, Text, Name            string
+		Content, Input, Arguments json.RawMessage
+		ToolUseID                 string `json:"tool_use_id"`
+		IsError                   bool   `json:"is_error"`
 	}
 	if json.Unmarshal(v.Content, &text) == nil && text != "" {
 		m.Blocks = append(m.Blocks, providerTextBlock(v.Role, text))
@@ -684,12 +746,24 @@ func providerConversationMessage(key string, raw json.RawMessage, at int64) work
 					m.Blocks = append(m.Blocks, providerTextBlock(v.Role, part.Text))
 				}
 			case "tool_use", "toolCall":
-				m.Blocks = append(m.Blocks, workspaceBlock{Kind: "tool", Name: providerText(part.Name, 128)})
+				if v.Role != "assistant" {
+					continue
+				}
+				input := part.Input
+				if part.Type == "toolCall" {
+					input = part.Arguments
+				}
+				call := workspaceBlock{Kind: "tool", Name: providerText(part.Name, 128), ToolInput: workspaceToolValue(input)}
+				if nativeInteractionID(part.ID) {
+					call.ToolID = part.ID
+				}
+				m.Blocks = append(m.Blocks, call)
 			case "tool_result":
 				// Claude wraps a tool result in a user event. Never echo its
 				// text as a message from the person using the app.
-				if v.Role == "user" && len(toolMedia) < 8 {
-					toolMedia = append(toolMedia, workspaceToolMedia(part.Content)...)
+				if v.Role == "user" {
+					media := workspaceConversationResult(part.ToolUseID, part.Content, part.IsError, complete)
+					toolMedia = append(toolMedia, media[:min(len(media), 8-len(toolMedia))]...)
 				}
 			case "image", "audio", "video", "file", "document":
 				if b, ok := part.media(); ok {
@@ -701,7 +775,7 @@ func providerConversationMessage(key string, raw json.RawMessage, at int64) work
 			}
 		}
 		if len(m.Blocks) == 0 && len(toolMedia) != 0 {
-			m.Role, m.Blocks = "tool", toolMedia[:min(8, len(toolMedia))]
+			m.Role, m.Blocks = "tool", toolMedia
 		}
 	}
 	u := v.Usage
@@ -711,27 +785,58 @@ func providerConversationMessage(key string, raw json.RawMessage, at int64) work
 	return m
 }
 
-func workspaceToolMedia(raw json.RawMessage) []workspaceBlock {
-	var parts []workspaceInlineMedia
+func workspaceConversationResult(id string, content json.RawMessage, failed bool, complete func(workspaceBlock)) []workspaceBlock {
+	text, media := workspaceConversationContent(content)
+	if complete != nil && nativeInteractionID(id) {
+		result := workspaceBlock{Kind: "tool", ToolID: id, Text: text, State: "completed"}
+		if failed {
+			result.State = "failed"
+		}
+		complete(result)
+	}
+	return media
+}
+
+// Pull text and media out of the provider’s content array in order.
+func workspaceConversationContent(raw json.RawMessage) (string, []workspaceBlock) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, nil
+	}
+	var parts []struct {
+		workspaceInlineMedia
+		Text  string
+		Image string `json:"image_url"`
+	}
 	if json.Unmarshal(raw, &parts) != nil {
-		return nil
+		return "", nil
 	}
 	var blocks []workspaceBlock
+	var lines []string
 	for _, part := range parts {
-		if media, ok := part.media(); ok {
-			blocks = append(blocks, media)
-			if len(blocks) >= 8 {
-				break
+		switch part.Type {
+		case "text", "input_text", "output_text", "inputText", "outputText":
+			lines = append(lines, part.Text)
+			continue
+		case "input_image":
+			part.Type, part.ImageURL = "inputImage", part.Image
+		case "resource":
+			if part.Resource.Text != "" {
+				lines = append(lines, part.Resource.Text)
+			}
+		}
+		if len(blocks) < 8 {
+			if media, ok := part.media(); ok {
+				blocks = append(blocks, media)
 			}
 		}
 	}
-	return blocks
+	return strings.Join(lines, "\n"), blocks
 }
 
-// Some Codex providers only persist the Responses API image_generation_call.
-// A 0.179 thread can advertise text alone even though its saved turn already
-// has a generated image. Read only records carrying that precise turn ID.
-func workspaceCodexStoredImages(ctx context.Context, session workspaceSession) map[string][]workspaceMessage {
+// A 0.179 thread can omit custom calls and generated images from the
+// app-server view. Match the physical session and native turn before merging.
+func workspaceCodexStoredItems(ctx context.Context, session workspaceSession) map[string]codexStoredTurn {
 	if session.Storage == "" || session.Agent != "codex" {
 		return nil
 	}
@@ -751,37 +856,76 @@ func workspaceCodexStoredImages(ctx context.Context, session workspaceSession) m
 	if err != nil {
 		return nil
 	}
-	items := map[string][]workspaceMessage{}
+	items := map[string]codexStoredTurn{}
+	turnID, after := "", ""
+	calls := make(map[string]*workspaceBlock)
 	for line := range bytes.Lines(raw) {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if !bytes.Contains(line, []byte(`"image_generation_call"`)) {
+		if !bytes.Contains(line, []byte(`"custom_tool_call`)) && !bytes.Contains(line, []byte(`"image_generation_call"`)) &&
+			!bytes.Contains(line, []byte(`"task_started"`)) && !bytes.Contains(line, []byte(`"task_complete"`)) &&
+			!bytes.Contains(line, []byte(`"turn_aborted"`)) && !bytes.Contains(line, []byte(`"item_completed"`)) {
 			continue
 		}
-		var e struct {
+		var event struct {
 			Type, Timestamp string
-			Payload         struct {
-				ID, Type, Status, Result string
-				Metadata                 struct {
-					TurnID string `json:"turn_id"`
-				} `json:"internal_chat_message_metadata_passthrough"`
-			}
+			Payload         codexRolloutItem
 		}
-		if json.Unmarshal(line, &e) != nil || e.Type != "response_item" || e.Payload.Type != "image_generation_call" || e.Payload.Status != "completed" {
+		if json.Unmarshal(line, &event) != nil {
 			continue
 		}
-		turn := e.Payload.Metadata.TurnID
-		if !nativeInteractionID(turn) || !nativeInteractionID(e.Payload.ID) {
+		p := event.Payload
+		if event.Type == "event_msg" {
+			switch p.Type {
+			case "task_started", "task_complete", "turn_aborted":
+				clear(calls)
+				turnID, after = "", ""
+				if p.Type == "task_started" && nativeInteractionID(p.Turn) && (p.Thread == "" || p.Thread == session.NativeID) {
+					turnID = p.Turn
+				}
+			case "item_completed":
+				if p.Turn == turnID && p.Thread == session.NativeID && nativeInteractionID(p.Item.ID) && (p.Item.Type == "UserMessage" || p.Item.Type == "AgentMessage") {
+					after = digest(session.NativeID + "/" + turnID + "/" + p.Item.ID)
+				}
+			}
 			continue
 		}
-		if b, ok := providerInlineImage(e.Payload.Result); ok {
-			at := session.Updated
-			if t, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
-				at = t.Unix()
+		if event.Type != "response_item" || p.Thread != "" && p.Thread != session.NativeID {
+			continue
+		}
+		at := session.Updated
+		if ts, err := time.Parse(time.RFC3339Nano, event.Timestamp); err == nil {
+			at = ts.Unix()
+		}
+		switch p.Type {
+		case "image_generation_call":
+			turn := p.Metadata.Turn
+			if p.Status != "completed" || !nativeInteractionID(turn) || !nativeInteractionID(p.ID) {
+				continue
 			}
-			m := providerMsg(session.NativeID+"/"+turn+"/"+e.Payload.ID, "assistant", at, b)
-			items[turn] = append(items[turn], m)
+			if b, ok := providerInlineImage(p.Result); ok {
+				saved := items[turn]
+				saved.images = append(saved.images, providerMsg(session.NativeID+"/"+turn+"/"+p.ID, "assistant", at, b))
+				items[turn] = saved
+			}
+		case "custom_tool_call", "custom_tool_call_output":
+			if turnID == "" || !nativeInteractionID(p.CallID) || p.Metadata.Turn != "" && p.Metadata.Turn != turnID || p.Turn != "" && p.Turn != turnID {
+				continue
+			}
+			key := session.NativeID + "/" + turnID + "/" + p.CallID
+			m := p.message(key, session.NativeID, event.Type, at, calls)
+			if len(m.Blocks) == 0 {
+				continue
+			}
+			saved := items[turnID]
+			if p.Type == "custom_tool_call" {
+				calls[m.Blocks[0].ToolID] = &m.Blocks[0]
+			} else {
+				m.ID = digest(key + "/media")
+			}
+			saved.tools = append(saved.tools, codexStoredTool{after, m})
+			items[turnID] = saved
 		}
 	}
 	return items

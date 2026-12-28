@@ -50,7 +50,8 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 	claude, pi, codex := newRuntimeUUID(), newRuntimeUUID(), newRuntimeUUID()
 	claudePath := root + "/claude/projects/-project/" + claude + ".jsonl"
 	providerFixtureFile(t, claudePath, fmt.Sprintf(`{"type":"user","sessionId":"%s","cwd":%q,"uuid":"u","message":{"role":"user","content":"ask"}}
-{"type":"assistant","uuid":"a","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"**ok**"},{"type":"tool_use","name":"Read","input":{"path":"hidden"}}],"usage":{"input_tokens":31,"output_tokens":14}}}
+{"type":"assistant","uuid":"a","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"**ok**"},{"type":"tool_use","name":"Read","id":"call1","input":{"path":"notes.txt"}}],"usage":{"input_tokens":31,"output_tokens":14}}}
+{"type":"user","uuid":"r","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call1","content":"full notes"},{"type":"tool_result","tool_use_id":"orphan","content":"hidden"}]}}
 {"type":"assistant","uuid":"b","message":{"role":"assistant","content":[{"type":"image","source":{"type":"base64","data":"%s"}}]}}
 {"type":"user","sessionId":"%s","message":{"role":"user","content":"hidden"}}
 `, claude, project, providerFixturePNG, newRuntimeUUID()))
@@ -90,10 +91,13 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 		if strings.Contains(string(raw), "hidden") || strings.Contains(string(raw), providerFixturePNG) || messages[0].Role != "user" || messages[1].Blocks[0].Kind != "markdown" || messages[1].Usage == nil || messages[1].Usage.Input != 31 {
 			t.Fatalf("%s wrong role, private payload or missing usage", r.Agent)
 		}
+		if r.Agent == "claude" && (len(messages) != 3 || len(messages[1].Blocks) != 2 || messages[1].Blocks[1].ToolInput != `{"path":"notes.txt"}` || messages[1].Blocks[1].Text != "full notes") {
+			t.Fatal("Claude tool result was not attached to the original call")
+		}
 		if r.Agent != "pi" && !workspaceFixtureHasImage(messages) {
 			t.Fatalf("%s image missing", r.Agent)
 		}
-		if r.Agent == "codex" && !workspaceFixtureHasImage(workspaceCodexStoredImages(ctx, r)["turn"]) {
+		if r.Agent == "codex" && !workspaceFixtureHasImage(workspaceCodexStoredItems(ctx, r)["turn"].images) {
 			t.Fatal("unmapped stored image")
 		}
 		if checkWorkspaceHistory(ctx, r) != nil {
@@ -124,7 +128,7 @@ INSERT INTO session_v2 VALUES('ses_abcdef1234','OpenCode','%s',NULL,NULL,4000,10
 CREATE TABLE session_message(id TEXT,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT);
 INSERT INTO session_message VALUES('u','ses_abcdef1234','user',1,2000,'{"text":"ask"}'),('a','ses_abcdef1234','assistant',2,3000,'{}');
 CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,type TEXT,data TEXT);
-INSERT INTO session_part VALUES('a','ses_abcdef1234',0,'reasoning','{"type":"reasoning","text":"hidden"}'),('a','ses_abcdef1234',1,'text','{"type":"text","text":"ok"}'),('a','ses_abcdef1234',2,'tool','{"type":"tool","name":"test","state":{"status":"completed","input":{"value":"hidden"}}}');
+INSERT INTO session_part VALUES('a','ses_abcdef1234',0,'reasoning','{"type":"reasoning","text":"hidden"}'),('a','ses_abcdef1234',1,'text','{"type":"text","text":"ok"}'),('a','ses_abcdef1234',2,'tool','{"type":"tool","name":"test","state":{"status":"completed","input":{"value":"abc"},"output":"complete"}}');
 `, project, project)
 			if version == 1 {
 				query = fmt.Sprintf(`CREATE TABLE session(id TEXT,title TEXT,directory TEXT,parent_id TEXT,time_archived INTEGER,time_updated INTEGER);
@@ -132,7 +136,7 @@ INSERT INTO session VALUES('ses_abcdef1234','OpenCode','%s',NULL,NULL,4000);
 CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
 INSERT INTO message VALUES('u','ses_abcdef1234',2000,'{"role":"user"}'),('a','ses_abcdef1234',3000,'{"role":"assistant"}');
 CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
-INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"ask"}'),('2','a','ses_abcdef1234',3000,'{"type":"text","text":"ok"}'),('3','a','ses_abcdef1234',3001,'{"type":"tool","tool":"test","state":{"status":"completed","input":{"text":"hidden"}}}');
+INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"ask"}'),('2','a','ses_abcdef1234',3000,'{"type":"text","text":"ok"}'),('3','a','ses_abcdef1234',3001,'{"type":"tool","tool":"test","state":{"status":"completed","input":{"value":"abc"},"output":"complete"}}');
 `, project)
 			}
 			workspaceFixtureSQLite(t, root, path, query)
@@ -146,6 +150,9 @@ INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"as
 			msgs, _, err := readWorkspaceSession(t.Context(), s, rows[0])
 			if err != nil || len(msgs) != 2 || msgs[0].Role != "user" || msgs[0].Blocks[0].Text != "ask" || len(msgs[1].Blocks) != 2 || msgs[1].Blocks[1].Kind != "tool" {
 				t.Fatalf("OpenCode %d %d messages, err=%v", version, len(msgs), err)
+			}
+			if tool := msgs[1].Blocks[1]; tool.ToolInput != `{"value":"abc"}` || tool.Text != "complete" {
+				t.Fatal("OpenCode omitted tool input or output")
 			}
 			payload, _ := json.Marshal(msgs)
 			if strings.Contains(string(payload), "hidden") {
@@ -178,6 +185,71 @@ INSERT INTO part VALUES('4','u2','ses_abcdef1234',4000,'{"type":"text","text":"d
 				t.Fatal("malformed OpenCode ID")
 			}
 		})
+	}
+}
+
+func TestWorkspaceProviderCodexRolloutToolDetails(t *testing.T) {
+	root, _ := workspaceProviderFixture(t)
+	thread := newRuntimeUUID()
+	path := root + "/codex/sessions/2026/03/03/rollout-2026-03-03T12-13-14-" + thread + ".jsonl"
+	providerFixtureFile(t, path, fmt.Sprintf(`{"type":"session_meta","payload":{"source":"cli","id":"%s","cwd":%q}}
+{"type":"event_msg","payload":{"type":"user_message","message":"check status"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"text(await tools.exec_command({cmd:\"git status\"}))\n","call_id":"one"}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"git diff\"}","call_id":"two"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"two","output":[{"type":"input_text","text":"line 1"},{"type":"reasoning","text":"hidden"},{"type":"input_text","text":"line 2"}]}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"one","output":"hidden"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"one","thread_id":"unrelated","output":"hidden"}}
+{"type":"event_msg","payload":{"type":"custom_tool_call_output","call_id":"one","output":"hidden"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"one","output":"clean\n"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"one","output":"hidden"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"unfinished","call_id":"three"}}
+{"type":"event_msg","payload":{"type":"task_complete"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"three","output":"hidden"}}
+`, thread, root+"/project"))
+	row, err := inspectWorkspaceFile("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := readWorkspaceFile(t.Context(), row)
+	if err != nil || len(msgs) != 4 {
+		t.Fatalf("tool results changed history length: %d, %v", len(msgs), err)
+	}
+	one, two, three := msgs[1].Blocks[0], msgs[2].Blocks[0], msgs[3].Blocks[0]
+	if one.Name != "exec" || one.ToolInput != "text(await tools.exec_command({cmd:\"git status\"}))\n" || one.Text != "clean\n" ||
+		two.Name != "exec_command" || two.ToolInput != `{"cmd":"git diff"}` || two.Text != "line 1\nline 2" || three.Text != "" {
+		t.Fatal("Codex input, output or call matching changed")
+	}
+	wire, _ := json.Marshal(msgs)
+	if strings.Contains(string(wire), "hidden") || strings.Contains(string(wire), "custom_tool_call/") {
+		t.Fatal("unmatched data or provider-local IDs exposed")
+	}
+}
+
+func TestWorkspaceProviderCodexAppServerToolDetails(t *testing.T) {
+	var out workspaceProviderResult
+	stream := workspaceCLIStream{out: &out}
+	for _, raw := range []string{
+		`{"type":"commandExecution","id":"one","status":"inProgress","command":"git status --short"}`,
+		`{"type":"commandExecution","id":"one","status":"completed","aggregatedOutput":" M file.go\n"}`,
+		`{"type":"dynamicToolCall","id":"two","tool":"exec","arguments":{"code":"text(2)"},"contentItems":[{"type":"inputText","text":"2"}]}`,
+		`{"type":"mcpToolCall","id":"three","tool":"list","arguments":{},"result":{"content":[{"type":"text","text":"ok"}],"structuredContent":{"total":2}}}`,
+		`{"type":"reasoning","id":"hidden","text":"hidden"}`,
+	} {
+		m, _ := codexWorkspaceMessage("thread", "turn", json.RawMessage(raw), 1)
+		stream.publish(m)
+	}
+	if len(out.Messages) != 3 {
+		t.Fatalf("unexpected tool count %d", len(out.Messages))
+	}
+	for i, want := range []struct{ name, input, output string }{
+		{"commandExecution", "git status --short", " M file.go\n"},
+		{"exec", `{"code":"text(2)"}`, "2"},
+		{"list", "{}", "ok\n{\"total\":2}"},
+	} {
+		got := out.Messages[i].Blocks[0]
+		if got.Name != want.name || got.ToolInput != want.input || got.Text != want.output {
+			t.Errorf("lost details for %s", want.name)
+		}
 	}
 }
 
@@ -406,18 +478,18 @@ func TestWorkspaceProviderUploadsAndTypedMedia(t *testing.T) {
 	if err != nil || !strings.Contains(string(encoded), providerFixturePNG) || strings.Contains(string(encoded), root) {
 		t.Fatal("OpenCode embedded image")
 	}
-	event := fmt.Sprintf(`{"type":"tool_execution_end","toolName":"read","toolCallId":"call","result":{"content":[{"type":"text","text":"hidden"},{"type":"image","data":"%s"}]}}`, providerFixturePNG)
+	event := fmt.Sprintf(`{"type":"tool_execution_end","toolName":"read","toolCallId":"call","result":{"content":[{"type":"text","text":"read result"},{"type":"image","data":"%s"}]}}`, providerFixturePNG)
 	out := workspaceProviderResult{}
 	state := workspaceCLIStream{out: &out, operation: "test"}
 	pi := workspacePiRPC{started: true}
-	if err := pi.receive(t.Context(), &state, []byte(event), nil, nil); err != nil || len(out.Messages) != 1 || len(out.Messages[0].Blocks) != 2 || out.Messages[0].Blocks[1].Kind != "image" {
+	if err := pi.receive(t.Context(), &state, []byte(event), nil, nil); err != nil || len(out.Messages) != 1 || len(out.Messages[0].Blocks) != 2 || out.Messages[0].Blocks[0].Text != "read result" || out.Messages[0].Blocks[1].Kind != "image" {
 		t.Fatal("Pi did not preserve typed tool media")
 	}
 	for _, raw := range []string{
 		`{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"hidden"},{"type":"image","source":{"type":"base64","data":"%s"}}]}]}`,
 		`{"role":"toolResult","content":[{"type":"text","text":"hidden"},{"type":"image","data":"%s"}]}`,
 	} {
-		m := providerConversationMessage("key", json.RawMessage(fmt.Sprintf(raw, providerFixturePNG)), 0)
+		m := providerConversationMessage("key", json.RawMessage(fmt.Sprintf(raw, providerFixturePNG)), 0, nil)
 		if m.Role != "tool" || len(m.Blocks) != 1 || m.Blocks[0].Kind != "image" {
 			t.Fatal("incorrect transcript tool media")
 		}
@@ -430,9 +502,9 @@ func TestWorkspaceProviderUploadsAndTypedMedia(t *testing.T) {
 	if _, _, err := workspaceTurnFiles(q, "codex"); err == nil {
 		t.Fatal("oversized document silently truncated")
 	}
-	raw := json.RawMessage(fmt.Sprintf(`{"type":"mcpToolCall","id":"media","tool":"test","status":"completed","result":{"content":[{"type":"text","text":"hidden"},{"type":"audio","data":"%s"},{"type":"image","data":"%s"},{"type":"resource","resource":{"uri":"file:///private/test","blob":"%s"}}]}}`, base64.StdEncoding.EncodeToString([]byte("RIFFxxxxWAVEfmt test")), providerFixturePNG, base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nsample"))))
+	raw := json.RawMessage(fmt.Sprintf(`{"type":"mcpToolCall","id":"media","tool":"test","status":"completed","arguments":{"count":3},"result":{"content":[{"type":"text","text":"results"},{"type":"thinking","text":"hidden"},{"type":"resource","resource":{"uri":"file:///private/resource","text":"readme"}},{"type":"audio","data":"%s"},{"type":"image","data":"%s"},{"type":"resource","resource":{"uri":"file:///private/test","blob":"%s"}}]}}`, base64.StdEncoding.EncodeToString([]byte("RIFFxxxxWAVEfmt test")), providerFixturePNG, base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nsample"))))
 	msg, _ := codexWorkspaceMessage("thread", "turn", raw, 1)
-	if len(msg.Blocks) != 4 || msg.Blocks[1].Kind != "audio" || msg.Blocks[2].Kind != "image" || msg.Blocks[3].MIME != "application/pdf" {
+	if len(msg.Blocks) != 4 || msg.Blocks[0].ToolInput != `{"count":3}` || msg.Blocks[0].Text != "results\nreadme" || msg.Blocks[1].Kind != "audio" || msg.Blocks[2].Kind != "image" || msg.Blocks[3].MIME != "application/pdf" {
 		t.Fatalf("typed media=%d", len(msg.Blocks))
 	}
 	public, _ := json.Marshal(msg)
@@ -513,5 +585,48 @@ func workspaceFixtureSQLite(t *testing.T, root, path, query string) {
 	cmd.Stdin = strings.NewReader(query)
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceProviderCodexRestoresCustomToolOmittedByServer(t *testing.T) {
+	root, _ := workspaceProviderFixture(t)
+	thread := newRuntimeUUID()
+	path := root + "/codex/sessions/2026/03/03/rollout-2026-03-03T12-13-14-" + thread + ".jsonl"
+	providerFixtureFile(t, path, fmt.Sprintf(`{"type":"session_meta","payload":{"source":"cli","id":"%s","cwd":%q}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","thread_id":"%[1]s","item":{"type":"AgentMessage","id":"plan"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"text(1)","call_id":"one"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"text(1)","call_id":"two"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"two","output":"wrong turn","internal_chat_message_metadata_passthrough":{"turn_id":"old"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"two","output":"second"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"one","output":"first"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"no turn","call_id":"three"}}
+`, thread, root+"/project"))
+	row, err := inspectWorkspaceFile("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := workspaceCodexStoredItems(t.Context(), row)["turn"]
+	id := thread + "/turn/"
+	messages := []workspaceMessage{
+		providerMsg(id+"question", "user", 1, providerTextBlock("user", "question")),
+		providerMsg(id+"plan", "assistant", 2, providerTextBlock("assistant", "checking")),
+		providerMsg(id+"answer", "assistant", 3, providerTextBlock("assistant", "done")),
+	}
+	got := saved.mergeTools(messages)
+	if len(got) != 5 || got[2].Blocks[0].ToolInput != "text(1)" || got[2].Blocks[0].Text != "first" || got[3].Blocks[0].Text != "second" || got[4].ID != messages[2].ID {
+		t.Fatal("missing or misplaced call")
+	}
+	if merged := mergeWorkspaceTurn(slices.Clone(messages), got[1:]); len(merged) != 5 || merged[2].ID != got[2].ID || merged[4].ID != messages[2].ID {
+		t.Fatal("late tool appended after the final reply")
+	}
+	partial := []workspaceMessage{messages[0], messages[1], providerMsg(id+"one", "tool", 1, workspaceBlock{Kind: "tool", Name: "exec"}), messages[2]}
+	if merged := saved.mergeTools(partial); len(merged) != 5 || merged[2].Blocks[0].Text != "first" || merged[3].Blocks[0].Text != "second" {
+		t.Fatal("parallel calls reordered")
+	}
+	got[2] = providerMsg(id+"one", "tool", 1, workspaceBlock{Kind: "tool", Name: "exec"})
+	if again := saved.mergeTools(got); len(again) != 5 || again[2].Blocks[0].Text != "first" {
+		t.Fatal("lost or duplicated call already present on app server")
 	}
 }

@@ -208,6 +208,10 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 			var step struct {
 				Source, Type, Content string
 				Created               string `json:"created_at"`
+				Calls                 []struct {
+					Name         string
+					Args, Output json.RawMessage
+				} `json:"tool_calls"`
 			}
 			if json.Unmarshal(line, &step) != nil {
 				continue
@@ -231,14 +235,26 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 			default:
 				continue
 			}
-			if strings.TrimSpace(text) == "" {
+			var blocks []workspaceBlock
+			if strings.TrimSpace(text) != "" {
+				blocks = append(blocks, providerTextBlock(role, text))
+			}
+			if role == "assistant" {
+				for _, call := range step.Calls {
+					if call.Name != "" {
+						blocks = append(blocks, workspaceBlock{Kind: "tool", Name: providerText(call.Name, 128),
+							ToolInput: workspaceToolValue(call.Args), Text: workspaceToolValue(call.Output)})
+					}
+				}
+			}
+			if len(blocks) == 0 {
 				continue
 			}
 			at := log.Modified / int64(time.Second)
 			if t, err := time.Parse(time.RFC3339Nano, step.Created); err == nil {
 				at = t.Unix()
 			}
-			messages = append(messages, providerMsg(fmt.Sprintf("%s/%d", log.Path, offset), role, at, providerTextBlock(role, text)))
+			messages = append(messages, providerMsg(fmt.Sprintf("%s/%d", log.Path, offset), role, at, blocks...))
 			if len(messages) > 4096 {
 				messages = messages[1024:]
 			}

@@ -53,7 +53,7 @@ else
  printf '{"jsonrpc":"2.0","method":"session/request_permission","id":0,"params":{"sessionId":"%%s","toolCall":{"toolCallId":"a","title":"Run test","rawInput":{"CommandLine":"make test"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"refuse","kind":"reject_once"}]}}\n' "$sid"
  IFS= read -r response || exit 8
  case "$response" in *'"id":0'*'"optionId":"allow"'*) ;; *) exit 9;; esac
- printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%%s","update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"run_command","status":"completed","rawOutput":{"output":"hidden"}}}}\n' "$sid"
+ printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%%s","update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"run_command","status":"completed","rawOutput":{"output":"passed"}}}}\n' "$sid"
  message "done"
 fi
 result '{"stopReason":"end_turn","usage":{"inputTokens":4,"outputTokens":2}}'
@@ -93,7 +93,7 @@ cat >/dev/null
 	f.srv.jobs.Wait()
 	page = f.call(t, "inspect", f.frame("history", out.Session))
 	raw, _ := json.Marshal(page)
-	if len(page.Messages) != 4 || page.Messages[1].Blocks[0].Text != "working" || page.Messages[2].Role != "tool" || page.Messages[3].Blocks[0].Text != "done" || strings.Contains(string(raw), "hidden") || strings.Contains(string(raw), native) {
+	if len(page.Messages) != 4 || page.Messages[1].Blocks[0].Text != "working" || page.Messages[2].Role != "tool" || page.Messages[2].Blocks[0].Text != `{"output":"passed"}` || page.Messages[3].Blocks[0].Text != "done" || strings.Contains(string(raw), "hidden") || strings.Contains(string(raw), native) {
 		t.Fatal("incomplete or unsafe history")
 	}
 	closeWorkspaceACP(*out.Session)
@@ -159,7 +159,7 @@ func TestWorkspaceProviderAntigravityHistory(t *testing.T) {
 {"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"hidden"}
 {"source":"MODEL","type":"THOUGHT","content":"hidden"}
 `
-	const answer = `{"source":"MODEL","type":"PLANNER_RESPONSE","content":"**answer**","tool_calls":[{"args":"hidden"}]}
+	const answer = `{"source":"MODEL","type":"PLANNER_RESPONSE","content":"**answer**","tool_calls":[{"name":"read","args":{"path":"README.md"},"output":"ok"},{"args":"hidden"}]}
 `
 	for _, id := range []string{self, child} {
 		providerFixtureFile(t, log(id)+"transcript.jsonl", user+answer)
@@ -187,6 +187,9 @@ func TestWorkspaceProviderAntigravityHistory(t *testing.T) {
 		raw, _ := json.Marshal(history)
 		if len(history.Messages) != 2 || history.Messages[0].Blocks[0].Text != "question" || history.Messages[1].Blocks[0].Text != "**answer**" || strings.Contains(string(raw), "hidden") {
 			t.Fatal("bad native projection", w.Title, len(history.Messages), history.Error)
+		}
+		if b := history.Messages[1].Blocks; len(b) != 2 || b[1].ToolInput != `{"path":"README.md"}` || b[1].Text != "ok" {
+			t.Fatal("missing tool details")
 		}
 		if w.Title == "Split" {
 			providerFixtureFile(t, chunks+"chunk_10.jsonl", answer+answer)

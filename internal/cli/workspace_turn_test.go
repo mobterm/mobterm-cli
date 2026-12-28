@@ -388,3 +388,61 @@ func TestAgentWorkspaceToolDuringAssistantPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentWorkspaceCorrelatesLiveToolResults(t *testing.T) {
+	for _, agent := range []string{"claude", "pi"} {
+		t.Run(agent, func(t *testing.T) {
+			out := workspaceProviderResult{Session: workspaceSession{Agent: agent, NativeID: newRuntimeUUID()}}
+			var events []workspaceMessage
+			stream := workspaceCLIStream{out: &out, operation: newRuntimeUUID(), emit: func(m workspaceMessage) { events = append(events, m) }}
+			if agent == "pi" {
+				pi := workspacePiRPC{started: true}
+				for _, raw := range []string{
+					`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"reply"},{"type":"toolCall","id":"a","name":"read","arguments":{"path":"a.txt"}},{"type":"toolCall","id":"b","name":"read","arguments":{"path":"b.txt"}}]}}`,
+					`{"type":"tool_execution_start","toolCallId":"a","toolName":"read","args":{"path":"a.txt"}}`,
+					`{"type":"tool_execution_end","toolCallId":"b","toolName":"read","isError":true,"result":{"content":[{"type":"text","text":"not found"}]}}`,
+					`{"type":"tool_execution_end","toolCallId":"a","toolName":"read","result":{"content":[{"type":"text","text":"one"},{"type":"text","text":"two"}]}}`,
+				} {
+					if err := pi.receive(t.Context(), &stream, []byte(raw), nil, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				for _, raw := range []string{
+					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"reply"},{"type":"tool_use","id":"a","name":"Read","input":{"path":"a.txt"}},{"type":"tool_use","id":"b","name":"Read","input":{"path":"b.txt"}}]}}`,
+					`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"orphan","content":"hidden"},{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"not found"},{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"one"},{"type":"thinking","text":"hidden"},{"type":"text","text":"two"}]}]}}`,
+				} {
+					if err := stream.consume([]byte(raw)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			out.summarizeReply()
+			if len(out.Messages) != 1 || len(out.Messages[0].Blocks) != 3 || len(events) < 3 ||
+				events[0].Blocks[1].Text != "" || events[0].ID != events[len(events)-1].ID || out.Session.Summary != "reply" {
+				t.Fatal("tool updates displaced the message, mutated the original or affected the reply")
+			}
+			a, b := out.Messages[0].Blocks[1], out.Messages[0].Blocks[2]
+			if a.ToolInput != `{"path":"a.txt"}` || b.ToolInput != `{"path":"b.txt"}` || a.Text != "one\ntwo" ||
+				b.Text != "not found" || a.State != "completed" || b.State != "failed" {
+				t.Fatal("missing or misattributed tool data")
+			}
+		})
+	}
+}
+
+func TestAgentWorkspaceOpenCodeToolUpdates(t *testing.T) {
+	out := workspaceProviderResult{Session: workspaceSession{Agent: "opencode", NativeID: "ses_abcd1234"}}
+	stream := workspaceCLIStream{out: &out, operation: newRuntimeUUID()}
+	for _, raw := range []string{
+		`{"type":"tool_use","sessionID":"ses_abcd1234","part":{"type":"tool","id":"one","tool":"bash","state":{"status":"running","input":{"command":"make"}}}}`,
+		`{"type":"tool_use","sessionID":"ses_abcd1234","part":{"type":"tool","id":"one","tool":"bash","state":{"status":"error","error":"no target"}}}`,
+	} {
+		if err := stream.consume([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(out.Messages) != 1 || out.Messages[0].Blocks[0].ToolInput != `{"command":"make"}` || out.Messages[0].Blocks[0].Text != "no target" {
+		t.Fatal("OpenCode failed to update its original tool event")
+	}
+}

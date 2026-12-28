@@ -30,8 +30,9 @@ func TestWorkspaceProviderOMPHistory(t *testing.T) {
 {"type":"title","v":1,"title":"Fixture task","source":"user","pad":""}
 {"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"ask"}]}}
 {"type":"message","id":"stale","parentId":"u","message":{"role":"assistant","content":"hidden branch"}}
-{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"**ok**"}],"usage":{"input":12,"output":5}}}
-{"type":"model_usage","id":"m","parentId":"stale","activeLeafId":"a"}
+{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"**ok**"},{"type":"toolCall","id":"read","name":"read","arguments":{"path":"a"}}],"usage":{"input":12,"output":5}}}
+{"type":"message","id":"r","parentId":"a","message":{"role":"toolResult","toolCallId":"read","content":[{"type":"text","text":"file data"}]}}
+{"type":"model_usage","id":"m","parentId":"stale","activeLeafId":"r"}
 `
 			providerFixtureFile(t, path, log)
 			providerFixtureFile(t, dir+"nested/"+id+".jsonl", log)
@@ -59,6 +60,9 @@ func TestWorkspaceProviderOMPHistory(t *testing.T) {
 			if err != nil || len(requests) != 0 || len(msg) != 2 || strings.Contains(string(raw), "hidden") ||
 				msg[0].Blocks[0].Text != "ask" || msg[1].Blocks[0].Text != "**ok**" || msg[1].Usage == nil || msg[1].Usage.Input != 12 {
 				t.Fatalf("history=%s err=%v", raw, err)
+			}
+			if len(msg[1].Blocks) != 2 || msg[1].Blocks[1].ToolInput != `{"path":"a"}` || msg[1].Blocks[1].Text != "file data" {
+				t.Fatal("OMP tool input or result missing")
 			}
 			for _, action := range []string{"resume", "reply"} {
 				if _, err := actWorkspaceSession(ctx, store, w, workspaceRequestFrame{Action: action}, nil); !errors.Is(err, errProviderAction) {

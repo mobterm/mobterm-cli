@@ -256,6 +256,17 @@ func (s *workspaceCLIStream) publish(m workspaceMessage) {
 		s.positions = make(map[string]int)
 	}
 	if pos, ok := s.positions[m.ID]; ok {
+		// A completion may carry only the result of the original call.
+		previous := s.out.Messages[pos]
+		for i, b := range m.Blocks {
+			if b.Kind != "tool" || b.ToolInput != "" || i >= len(previous.Blocks) {
+				continue
+			}
+			old := previous.Blocks[i]
+			if old.Kind == "tool" && old.Name == b.Name && old.ToolID == b.ToolID {
+				m.Blocks[i].ToolInput = old.ToolInput
+			}
+		}
 		s.out.Messages[pos] = m
 	} else {
 		s.sequence++
@@ -273,6 +284,41 @@ func (s *workspaceCLIStream) publish(m workspaceMessage) {
 		s.emit(m)
 	}
 }
+
+// Claude and Pi can interleave several tool calls with prose in one
+// assistant message. Revise the original block, keeping published slices
+// immutable and leaving its usage, ID and position intact.
+func (s *workspaceCLIStream) updateTool(event workspaceBlock, media []workspaceBlock) {
+	for i := len(s.out.Messages) - 1; i >= 0; i-- {
+		m := s.out.Messages[i]
+		for j, b := range m.Blocks {
+			if b.Kind != "tool" || b.ToolID != event.ToolID {
+				continue
+			}
+			if b.State == "completed" || b.State == "failed" {
+				return
+			}
+			if event.ToolInput != "" {
+				b.ToolInput = event.ToolInput
+			}
+			b.State, b.Text = event.State, event.Text
+			m.Blocks = append(slices.Clone(m.Blocks), media...)
+			m.Blocks[j] = b
+			// A late result must not roll back the session's latest usage.
+			s.out.Messages[i] = m
+			if s.emit != nil {
+				s.emit(m)
+			}
+			return
+		}
+	}
+	// Only Pi's native execution events identify a standalone call. Never
+	// promote an unpaired Claude user-wrapped result into a message.
+	if event.Name != "" {
+		s.publish(providerMsg(s.operation+"/tool/"+event.ToolID, "tool", 0, append([]workspaceBlock{event}, media...)...))
+	}
+}
+
 func (s *workspaceCLIStream) key() string {
 	return fmt.Sprintf("%s/%d", s.operation, s.sequence)
 }
@@ -366,14 +412,18 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 				s.delta(e.Event.Delta.Text)
 			}
 		case "user":
-			if media := providerConversationMessage(s.key(), e.Message, 0); w.NativeID != "" && media.Role == "tool" {
+			if w.NativeID == "" {
+				break
+			}
+			update := func(event workspaceBlock) { s.updateTool(event, nil) }
+			if media := providerConversationMessage(s.key(), e.Message, 0, update); media.Role == "tool" {
 				s.publish(media)
 			}
 		case "assistant":
 			if w.NativeID == "" {
 				return errProviderUnknown
 			}
-			s.publish(providerConversationMessage(s.finishText(), e.Message, 0))
+			s.publish(providerConversationMessage(s.finishText(), e.Message, 0, nil))
 		case "result":
 			if s.finished || !bind(e.Session) || e.Subtype != "" && e.Subtype != "success" {
 				return errProviderUnknown
@@ -408,11 +458,14 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 			}
 		}
 		if e.Type == "text" || e.Type == "tool_use" || e.Type == "file" {
-			role := "assistant"
+			key, role := s.key(), "assistant"
 			if e.Part.Type == "tool" {
 				role = "tool"
+				if nativeInteractionID(e.Part.ID) {
+					key = s.operation + "/tool/" + e.Part.ID
+				}
 			}
-			s.publish(providerMsg(s.key(), role, 0, workspaceOpenBlock(role, e.Part)...))
+			s.publish(providerMsg(key, role, 0, workspaceOpenBlock(role, e.Part)...))
 		}
 	}
 	return nil

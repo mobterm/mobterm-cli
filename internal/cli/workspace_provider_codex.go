@@ -345,7 +345,7 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession) 
 	}
 	slices.Reverse(turns)
 	var messages []workspaceMessage
-	stored := workspaceCodexStoredImages(ctx, session)
+	stored := workspaceCodexStoredItems(ctx, session)
 	images := 8
 	for _, turn := range turns {
 		start := len(messages)
@@ -364,7 +364,11 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession) 
 				messages = append(messages, msg)
 			}
 		}
-		for _, m := range stored[turn.ID] {
+		extras := stored[turn.ID]
+		if len(extras.tools) > 0 {
+			messages = append(messages[:start], extras.mergeTools(messages[start:])...)
+		}
+		for _, m := range extras.images {
 			if !workspaceImageIncluded(messages[start:], m) {
 				messages = append(messages, m)
 			}

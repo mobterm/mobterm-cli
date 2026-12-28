@@ -33,12 +33,12 @@ func (c *workspaceCodex) image(ctx context.Context, thread string, ref workspace
 
 func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (workspaceMessage, []workspaceImageRef) {
 	var item struct {
-		ID, Type, Text, Status, Tool, Name, SavedPath, Query, Command string
-		Result                                                        json.RawMessage
-		ContentItems                                                  []workspaceInlineMedia
-		ImageRef                                                      *workspaceImageRef
-		StartedAtMs                                                   int64
-		Content                                                       []struct {
+		ID, Type, Text, Status, Tool, SavedPath, Query, Path, Prompt string
+		Command, AggregatedOutput, Arguments, Result, ContentItems   json.RawMessage
+		Action, Results, AgentsStates, Error                         json.RawMessage
+		ImageRef                                                     *workspaceImageRef
+		StartedAtMs                                                  int64
+		Content                                                      []struct {
 			Type, Text, URL string
 			ImageRef        *workspaceImageRef
 		}
@@ -99,7 +99,11 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 		}
 	case "fileChange":
 		m.Role = "tool"
-		add(workspaceBlock{Kind: "tool", Name: item.Type, State: providerText(item.Status, 64)})
+		var paths []string
+		for _, f := range item.Changes {
+			paths = append(paths, f.Path)
+		}
+		add(workspaceBlock{Kind: "tool", Name: item.Type, State: providerText(item.Status, 64), ToolInput: strings.Join(paths, "\n")})
 		for _, f := range item.Changes {
 			if len(m.Blocks) > 16 {
 				break
@@ -114,22 +118,43 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 		if item.Tool != "" {
 			name = providerText(item.Tool, 180)
 		}
-		add(workspaceBlock{Kind: "tool", Name: name, State: providerText(item.Status, 64)})
-		var result struct{ Content []workspaceInlineMedia }
-		if item.Type == "mcpToolCall" {
+		tool := workspaceBlock{Kind: "tool", Name: name, State: providerText(item.Status, 64)}
+		var media []workspaceBlock
+		switch item.Type {
+		case "commandExecution":
+			tool.ToolInput, tool.Text = workspaceToolValue(item.Command), workspaceToolValue(item.AggregatedOutput)
+		case "mcpToolCall":
+			tool.ToolInput = workspaceToolValue(item.Arguments)
+			var result struct{ Content, StructuredContent json.RawMessage }
 			_ = json.Unmarshal(item.Result, &result)
-		}
-		if item.Type == "dynamicToolCall" {
-			result.Content = item.ContentItems
-		}
-		for _, part := range result.Content {
-			if len(m.Blocks) > 8 {
-				break
+			tool.Text, media = workspaceConversationContent(result.Content)
+			if structured := workspaceToolValue(result.StructuredContent); structured != "" && structured != tool.Text {
+				if tool.Text != "" {
+					tool.Text += "\n"
+				}
+				tool.Text += structured
 			}
-			if b, ok := part.media(); ok {
-				add(b)
+		case "dynamicToolCall":
+			tool.ToolInput = workspaceToolValue(item.Arguments)
+			tool.Text, media = workspaceConversationContent(item.ContentItems)
+		case "webSearch":
+			tool.ToolInput, tool.Text = workspaceToolValue(item.Action), workspaceToolValue(item.Results)
+			if tool.ToolInput == "" {
+				tool.ToolInput = item.Query
 			}
+		case "imageView":
+			tool.ToolInput = item.Path
+		case "collabAgentToolCall":
+			tool.ToolInput, tool.Text = item.Prompt, workspaceToolValue(item.AgentsStates)
 		}
+		if detail := workspaceToolValue(item.Error); detail != "" {
+			if tool.Text != "" {
+				tool.Text += "\n"
+			}
+			tool.Text += detail
+		}
+		add(tool)
+		m.Blocks = append(m.Blocks, media...)
 	}
 	return m, refs
 }

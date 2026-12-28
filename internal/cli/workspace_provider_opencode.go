@@ -156,8 +156,8 @@ type workspaceOpenPart struct {
 	ID, SessionID, Type, Name, Tool, Text, URL string
 	Synthetic, Ignored                         bool
 	State                                      struct {
-		Status  string
-		Content []workspaceInlineMedia
+		Status                        string
+		Input, Output, Error, Content json.RawMessage
 	}
 	Tokens struct{ Input, Output, Total int64 }
 	Cost   float64
@@ -177,16 +177,17 @@ func workspaceOpenBlock(role string, p workspaceOpenPart) []workspaceBlock {
 		if name == "" {
 			name = p.Tool
 		}
-		result := []workspaceBlock{{Kind: "tool", Name: providerText(name, 128), State: providerText(p.State.Status, 64)}}
-		for _, c := range p.State.Content {
-			if len(result) > 8 {
-				break
-			}
-			if b, ok := c.media(); ok {
-				result = append(result, b)
-			}
+		content, media := workspaceConversationContent(p.State.Content)
+		output := workspaceToolValue(p.State.Output)
+		if output == "" {
+			output = workspaceToolValue(p.State.Error)
 		}
-		return result
+		if output == "" {
+			output = content
+		}
+		tool := workspaceBlock{Kind: "tool", Name: providerText(name, 128), State: providerText(p.State.Status, 64),
+			ToolInput: workspaceToolValue(p.State.Input), Text: output}
+		return append([]workspaceBlock{tool}, media...)
 	case "file", "image", "audio", "video":
 		if b, ok := (workspaceInlineMedia{Type: p.Type, URL: p.URL}).media(); ok {
 			return []workspaceBlock{b}

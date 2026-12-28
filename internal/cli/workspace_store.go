@@ -351,6 +351,24 @@ func mergeWorkspaceTurn(live, final []workspaceMessage) []workspaceMessage {
 		}
 		return final
 	}
+	// A final snapshot can fill gaps in the stream (e.g. a Codex custom
+	// call between two replies). Keep that order when every streamed item
+	// is accounted for. Otherwise retain the incremental merge below.
+	first := 0
+	if len(live) > 0 && live[0].Role == "user" {
+		first = 1
+	}
+	if len(final) > len(live)-first {
+		next := first
+		for _, m := range final {
+			if next < len(live) && live[next].ID == m.ID {
+				next++
+			}
+		}
+		if next == len(live) {
+			return trimWorkspaceTurn(append(live[:first], final...))
+		}
+	}
 	for _, item := range final {
 		live = trimWorkspaceTurn(upsertWorkspaceMessage(live, item))
 	}
@@ -365,6 +383,21 @@ func saveWorkspaceHistory(s Store, id string, messages []workspaceMessage) error
 		messages = messages[len(messages)-workspaceHistoryCount:]
 	}
 	raw, e := json.Marshal(messages)
+	if e == nil && len(raw) > workspaceHistoryLimit {
+		// Preserve the conversation before trimming a history filled by
+		// large tool results. Only overflow uses expiring attachment storage.
+		messages = slices.Clone(messages)
+		for i, message := range messages {
+			if !slices.ContainsFunc(message.Blocks, largeWorkspaceTool) {
+				continue
+			}
+			messages[i].Blocks = slices.Clone(message.Blocks)
+			for j, b := range message.Blocks {
+				messages[i].Blocks[j] = projectWorkspaceTool(s, workspaceSession{ID: id}, b)
+			}
+		}
+		raw, e = json.Marshal(messages)
+	}
 	for e == nil && len(raw) > workspaceHistoryLimit && len(messages) > 1 {
 		messages = messages[max(1, len(messages)/4):]
 		raw, e = json.Marshal(messages)

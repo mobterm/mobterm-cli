@@ -466,7 +466,7 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 // Keep long replies available across pages, including heavily escaped JSON
 // and multi-byte code points. A fragment has its own stable cursor.
 func workspaceFragments(m workspaceMessage) []workspaceMessage {
-	const maxBody = 8 << 10
+	const maxBody = workspaceInlineBody
 	var result []workspaceMessage
 	part := m
 	part.Blocks = nil
@@ -483,6 +483,18 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 		size = 0
 	}
 	for _, b := range m.Blocks {
+		if b.Kind == "tool" {
+			n := min(maxBody, len(b.ToolInput)+len(b.Text))
+			if b.ToolDataID != "" || b.ToolDataUnavailable {
+				n = maxBody
+			}
+			if size+n > maxBody || len(part.Blocks) >= 12 {
+				flush()
+			}
+			part.Blocks = append(part.Blocks, b)
+			size += n
+			continue
+		}
 		for {
 			n := min(len(b.Text), maxBody)
 			for n < len(b.Text) && n > 0 && !utf8.RuneStart(b.Text[n]) {

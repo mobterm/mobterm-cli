@@ -53,18 +53,22 @@ type workspaceMessage struct {
 }
 
 type workspaceBlock struct {
-	Kind       string `json:"kind"` // markdown, text, code, diff, tool, image, audio, video, file
-	Text       string `json:"text,omitempty"`
-	Language   string `json:"language,omitempty"`
-	Name       string `json:"name,omitempty"`
-	State      string `json:"state,omitempty"`
-	Attachment string `json:"attachment_id,omitempty"`
-	MIME       string `json:"mime,omitempty"`
-	Bytes      int64  `json:"bytes,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Path       string `json:"-"` // trusted provider-owned artifact only
-	Data       []byte `json:"-"` // inline bytes
+	Kind                string `json:"kind"` // markdown, text, code, diff, tool, image, audio, video, file
+	Text                string `json:"text,omitempty"`
+	Language            string `json:"language,omitempty"`
+	Name                string `json:"name,omitempty"`
+	State               string `json:"state,omitempty"`
+	ToolInput           string `json:"tool_input,omitempty"`
+	ToolDataID          string `json:"tool_data_id,omitempty"`
+	ToolDataUnavailable bool   `json:"tool_data_unavailable,omitempty"`
+	ToolID              string `json:"-"` // provider-local call/result correlation
+	Attachment          string `json:"attachment_id,omitempty"`
+	MIME                string `json:"mime,omitempty"`
+	Bytes               int64  `json:"bytes,omitempty"`
+	Width               int    `json:"width,omitempty"`
+	Height              int    `json:"height,omitempty"`
+	Path                string `json:"-"` // trusted provider-owned artifact only
+	Data                []byte `json:"-"` // inline bytes
 }
 
 type workspaceRequest struct {
