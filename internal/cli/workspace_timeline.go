@@ -97,6 +97,9 @@ func (t *workspaceTimeline) project(s Store, w workspaceSession, messages []work
 	turn := ""
 	reset := t.Epoch == ""
 	for _, m := range messages {
+		if w.Agent == "codex" {
+			m = projectCodexReplies(m)
+		}
 		if m.TurnID != "" {
 			turn = m.TurnID
 		} else if m.Role == "user" || turn == "" {
@@ -199,17 +202,24 @@ func (t *workspaceTimeline) page(s Store, q workspaceRequestFrame, w workspaceSe
 		// A partial replay must never advance a client's high-water mark.
 		out.Delta, out.BaseSequence, out.Messages = false, nil, nil
 	}
+	// Account for each encoded message once. Serializing the entire page
+	// for every row made older-page reads quadratic in the requested limit.
+	header, err := json.Marshal(out)
+	if err != nil {
+		return q.result("failed", "message_too_large")
+	}
+	size := len(header) + len(`,"messages":[]`)
 	for i := len(all) - 1; i >= 0; i-- {
-		out.Messages = append(out.Messages, all[i])
-		b, e := json.Marshal(out)
-		if e != nil || len(b) > workspaceFrameLimit-512 || len(out.Messages) > limit {
-			out.Messages = out.Messages[:len(out.Messages)-1]
+		raw, err := json.Marshal(all[i])
+		if err != nil || size+len(raw) > workspaceFrameLimit-512 || len(out.Messages) == limit {
 			if len(out.Messages) == 0 {
 				return q.result("failed", "message_too_large")
 			}
 			out.Next = cursor(out.Messages[len(out.Messages)-1])
 			break
 		}
+		out.Messages = append(out.Messages, all[i])
+		size += len(raw) + 1 // Following separator.
 	}
 	slices.Reverse(out.Messages)
 	return out

@@ -97,7 +97,10 @@ inputs on hosts that lack an expected-source precondition.
   terminal. For [daemon questions](protocol-v2.md#shared-daemon-codex-questions)
   with verified notification provenance, the original accepted request can
   still be read without a queue action. A later completion does not cancel
-  the request. The App can send over an authorized
+  the request. An [authorized workspace history read](agent-workspace-providers.md#session-ownership)
+  can retire the opportunity after observing a complete TUI answer on that
+  same shared daemon. It cannot withdraw an already recorded decision.
+  The App can send over an authorized
   [Runtime v3 interaction channel](runtime-business-v1.md#notification-source-and-human-decisions)
   or trusted SSH. Before queue/add the helper rechecks the captured thread, owner, target,
   deadline and local/remote policy. A durable dispatch claim permits only one

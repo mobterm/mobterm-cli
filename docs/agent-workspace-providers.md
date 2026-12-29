@@ -16,6 +16,12 @@ The [workspace API](agent-workspace-v1.md) uses one provider layer for the authe
 
 Discovery does not launch an agent or resume dormant conversations. A Codex thread that is already loaded and waiting has to be subscribed to before its native requests can be replayed. Opening its details can establish this subscription. It sends no decision.
 
+When a shared Codex thread is active or idle, reading history also reconciles the displayed state and available actions against the same App Server. The host checks the project, storage binding and current workspace revision before updating the directory. A concurrent change triggers a fresh read.
+
+A complete Codex TUI `send_user_message_question_reply` user message appears as one text block per answer. The question occupies the first line, followed by a blank line and the answer. Short blocks use `name: "request_user_input_async"` so clients can display a card. Long answers paginate as plain text. Messages from other providers, code samples and assistant text keep their original format.
+
+For an unclaimed asynchronous follow-up, a shared daemon history read can retire its reminder and unsent notifications. The original daemon identity, thread, transcript, call ID, question indexes and all titles must match. A file-only history read has no such effect. This check never sends an answer or changes an existing decision.
+
 The client rechecks an exact request on submission. For a shared Codex question this includes the server instance, native thread, turn, item, RPC ID and request body. Native JSON-RPC responses retain the original ID, including numeric zero. `serverRequest/resolved` may be broadcast when another client wins a race. A submission receipt does not prove that a specific answer won. An acknowledged native queue submission is `queued` inside the provider and `accepted` in the workspace receipt. The public `queued` state refers to a message waiting in the daemon's own queue. Reconcile unknown outcomes through the original operation before attempting any further write.
 
 ## Notifications for manually started sessions

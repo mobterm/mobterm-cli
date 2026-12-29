@@ -32,7 +32,7 @@ func (srv *agentSessionService) workspaceSearch(ctx context.Context, r *workspac
 		// Reading a local rollout avoids attaching to each shared thread.
 		messages, err = readWorkspaceFile(ctx, r.native())
 	} else {
-		messages, _, err = srv.workspaceHistory(ctx, r)
+		messages, _, err = srv.workspaceHistory(ctx, r, nil)
 	}
 	if err != nil {
 		return false

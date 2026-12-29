@@ -83,7 +83,7 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 			t.Fatalf("unexpected %s native summary: %v", r.Agent, r.Actions)
 		}
 		found[r.Agent] = true
-		messages, requests, err := readWorkspaceSession(ctx, s, r)
+		messages, requests, err := readWorkspaceSession(ctx, nil, r)
 		if err != nil || len(messages) < 2 || len(requests) != 0 {
 			t.Fatalf("%s messages=%d err=%v", r.Agent, len(messages), err)
 		}
@@ -108,7 +108,7 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 		}
 		prior, _ := os.ReadFile(r.Storage + ".prior")
 		providerFixtureFile(t, r.Storage, string(prior))
-		if _, _, err := readWorkspaceSession(ctx, s, r); err == nil {
+		if _, _, err := readWorkspaceSession(ctx, nil, r); err == nil {
 			t.Fatal("replaced transcript accepted")
 		}
 		if err := checkWorkspaceHistory(ctx, r); !errors.Is(err, errProviderChanged) {
@@ -120,7 +120,7 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 func TestWorkspaceProviderOpenCodeTables(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			root, s := workspaceProviderFixture(t)
+			root, _ := workspaceProviderFixture(t)
 			project := strings.ReplaceAll(root+"/project", "'", "''")
 			path := root + "/data/opencode/opencode.db"
 			query := fmt.Sprintf(`CREATE TABLE session_v2(id TEXT,title TEXT,directory TEXT,parent_id TEXT,time_archived INTEGER,time_updated INTEGER,time_busy INTEGER,time_idle INTEGER,tokens_input INTEGER,tokens_output INTEGER,cost REAL);
@@ -147,7 +147,7 @@ INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"as
 			if version == 2 && (rows[0].Usage == nil || rows[0].Usage.Input != 15) {
 				t.Fatal("usage unavailable")
 			}
-			msgs, _, err := readWorkspaceSession(t.Context(), s, rows[0])
+			msgs, _, err := readWorkspaceSession(t.Context(), nil, rows[0])
 			if err != nil || len(msgs) != 2 || msgs[0].Role != "user" || msgs[0].Blocks[0].Text != "ask" || len(msgs[1].Blocks) != 2 || msgs[1].Blocks[1].Kind != "tool" {
 				t.Fatalf("OpenCode %d %d messages, err=%v", version, len(msgs), err)
 			}
@@ -181,7 +181,7 @@ INSERT INTO part VALUES('4','u2','ses_abcdef1234',4000,'{"type":"text","text":"d
 			}
 			w := rows[0]
 			w.NativeID = "ses_abcdef' OR 1=1"
-			if _, _, err := readWorkspaceSession(t.Context(), s, w); err == nil {
+			if _, _, err := readWorkspaceSession(t.Context(), nil, w); err == nil {
 				t.Fatal("malformed OpenCode ID")
 			}
 		})

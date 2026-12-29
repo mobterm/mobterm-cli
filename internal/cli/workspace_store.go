@@ -164,6 +164,12 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 		w.Actions = nil
 		w.State = "stopped"
 	}
+	if w.Agent == "codex" {
+		w.Summary = codexPreview(w.Summary)
+		if title := codexPreview(w.Title); title != w.Title {
+			w.Title = providerTitle(title, w.Directory)
+		}
+	}
 	if r.Name != "" {
 		w.Title = r.Name
 	}

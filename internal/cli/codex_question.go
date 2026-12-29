@@ -269,6 +269,11 @@ func finishCodexQuestion(ctx context.Context, s Store, a Activity) error {
 			return err
 		}
 	}
+	retireCodexQuestion(&db, key)
+	return saveRuns(s, db)
+}
+
+func retireCodexQuestion(db *RunStore, key string) {
 	for k, intent := range db.Intents {
 		if intent.Key == key {
 			delete(db.Intents, k)
@@ -276,7 +281,6 @@ func finishCodexQuestion(ctx context.Context, s Store, a Activity) error {
 	}
 	delete(db.Runs, key)
 	db.Retired[key] = time.Now().Unix() + 86400
-	return saveRuns(s, db)
 }
 
 // An installation-only binding is confined to daemon questions. It never

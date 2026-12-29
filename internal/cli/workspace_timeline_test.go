@@ -40,7 +40,7 @@ func TestAgentWorkspaceReadAcrossTurnBoundary(t *testing.T) {
 		t.Fatal("read combined the old prefix with a different operation")
 	}
 	row.Active = second.ID
-	got, _, err := f.srv.workspaceHistory(f.ctx, row)
+	got, _, err := f.srv.workspaceHistory(f.ctx, row, nil)
 	if err != nil || len(got) != 4 || got[1].ID != first.ID || got[2].ID != answer.ID || got[3].ID != second.ID {
 		t.Fatal("retry lost a message or reordered turns", err)
 	}

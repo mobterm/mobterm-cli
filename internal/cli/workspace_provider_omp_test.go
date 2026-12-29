@@ -55,7 +55,7 @@ func TestWorkspaceProviderOMPHistory(t *testing.T) {
 				w.State != "unknown" || len(w.Actions) != 0 || w.Source != "external" {
 				t.Fatalf("unexpected OMP session %+v", w)
 			}
-			msg, requests, err := readWorkspaceSession(ctx, store, w)
+			msg, requests, err := readWorkspaceSession(ctx, nil, w)
 			raw, _ := json.Marshal(msg)
 			if err != nil || len(requests) != 0 || len(msg) != 2 || strings.Contains(string(raw), "hidden") ||
 				msg[0].Blocks[0].Text != "ask" || msg[1].Blocks[0].Text != "**ok**" || msg[1].Usage == nil || msg[1].Usage.Input != 12 {
@@ -73,7 +73,7 @@ func TestWorkspaceProviderOMPHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			providerFixtureFile(t, path, strings.Replace(log, "Fixture task", "", 1))
-			if _, _, err := readWorkspaceSession(ctx, store, w); err == nil {
+			if _, _, err := readWorkspaceSession(ctx, nil, w); err == nil {
 				t.Fatal("read replaced journal")
 			}
 			if row, err := inspectWorkspaceFile("omp", path); err != nil || row.Title != "ask" {

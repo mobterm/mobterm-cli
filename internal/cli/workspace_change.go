@@ -60,7 +60,7 @@ func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspac
 	if (q.Action == "reply" || q.Action == "resume") && r.Legacy == "" && r.Session.Source == "managed" {
 		return nil, nil
 	}
-	messages, _, err := srv.workspaceHistory(ctx, r)
+	messages, _, err := srv.workspaceHistory(ctx, r, nil)
 	if err != nil || q.Through == "" {
 		return messages, err
 	}

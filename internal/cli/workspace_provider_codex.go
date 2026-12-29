@@ -214,10 +214,11 @@ func (t workspaceThread) root() bool {
 		sessionDirectoryValid(t.Cwd) && filepath.IsAbs(t.Cwd)
 }
 func (t workspaceThread) row(c *workspaceCodex) workspaceSession {
+	name := codexPreview(t.Name)
 	session := workspaceSession{Agent: "codex", Source: "external", NativeID: t.ID, Directory: t.Cwd, Storage: t.Path, Model: providerText(t.Model, 128),
-		Updated: max(t.CreatedAt, t.UpdatedAt), Summary: cleanMessageSummary(t.Preview), Title: providerTitle(t.Name, t.Cwd), State: "unknown"}
-	if t.Name == "" {
-		session.Title = providerTitle(t.Preview, t.Cwd)
+		Updated: max(t.CreatedAt, t.UpdatedAt), Summary: cleanMessageSummary(codexPreview(t.Preview)), Title: providerTitle(name, t.Cwd), State: "unknown"}
+	if name == "" {
+		session.Title = providerTitle(session.Summary, t.Cwd)
 	}
 	if dir, ok := sessionDirectory(t.Cwd); ok {
 		session.Directory = dir
@@ -318,7 +319,7 @@ func (c *workspaceCodex) latest(ctx context.Context, thread string) (workspaceTu
 	return page.Data[0], nil
 }
 
-func (c *workspaceCodex) history(ctx context.Context, session workspaceSession) ([]workspaceMessage, []workspaceRequest, error) {
+func (c *workspaceCodex) history(ctx context.Context, session workspaceSession, observation *codexObservation) ([]workspaceMessage, []workspaceRequest, error) {
 	t, err := c.thread(ctx, session.NativeID, false)
 	if err != nil || (session.Storage != "" && t.Path != session.Storage) || !workspaceBindingMatches(session, conversationWorkspace(session.Directory)) {
 		return nil, nil, errProviderTarget
@@ -344,6 +345,13 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession) 
 		cursor = page.NextCursor
 	}
 	slices.Reverse(turns)
+	if observation != nil && (t.Status.Type == "active" || t.Status.Type == "idle") {
+		row := t.row(c)
+		if row.Binding == session.Binding && row.Directory == session.Directory && row.Storage == session.Storage {
+			observation.row = row
+			observation.source = codexRuntimeSource{Home: c.home, Socket: c.socket, UID: os.Geteuid(), PeerPID: c.peerPID, PeerBirth: c.peerBirth, Transcript: t.Path}
+		}
+	}
 	var messages []workspaceMessage
 	stored := workspaceCodexStoredItems(ctx, session)
 	images := 8
@@ -361,7 +369,10 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession) 
 				}
 			}
 			if len(msg.Blocks) > 0 {
-				messages = append(messages, msg)
+				if observation != nil && observation.row.Binding != "" && (turn.CompletedAt == 0 || turn.CompletedAt > time.Now().Unix()-300) {
+					observation.observe(msg)
+				}
+				messages = append(messages, projectCodexReplies(msg))
 			}
 		}
 		extras := stored[turn.ID]

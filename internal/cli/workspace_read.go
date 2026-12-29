@@ -229,11 +229,7 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		if r.Active != "" {
 			continue
 		}
-		w.Pinned, w.Muted, w.Archived = r.Session.Pinned, r.Session.Muted, r.Session.Archived
-		w.Unread = r.Session.Unread || r.Session.Updated > 0 && w.Updated > r.Session.Updated
-		w.ID, w.Source = id, "external"
-		r.Logical = workspaceLogicalSession(w)
-		r.setNative(w)
+		r.setExternal(id, w)
 	}
 	for id, r := range idx.Rows {
 		if r.Session.Source == "external" && !present[id] && r.Active == "" {
@@ -252,6 +248,14 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		srv.board.generation.Add(1)
 	}
 	return nil
+}
+
+func (r *workspaceRow) setExternal(id string, w workspaceSession) {
+	w.Pinned, w.Muted, w.Archived = r.Session.Pinned, r.Session.Muted, r.Session.Archived
+	w.Unread = r.Session.Unread || r.Session.Updated > 0 && w.Updated > r.Session.Updated
+	w.ID, w.Source = id, "external"
+	r.Logical = workspaceLogicalSession(w)
+	r.setNative(w)
 }
 
 func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx workspaceIndex, p Pair, q workspaceRequestFrame) workspaceReceipt {
@@ -324,20 +328,20 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 		if r == nil {
 			return q.result("failed", "session_unavailable")
 		}
-		history, requests, err := srv.workspaceHistory(ctx, r)
+		var observation codexObservation
+		history, requests, err := srv.workspaceHistory(ctx, r, &observation)
 		if errors.Is(err, errWorkspaceAdvanced) {
 			continue
 		}
 		if err != nil {
 			return q.result("failed", safeCode(err.Error()))
 		}
-		latest, err := srv.loadWorkspace(q)
+		r, err = srv.currentHistoryRow(ctx, p, q, r, observation)
+		if errors.Is(err, errWorkspaceAdvanced) {
+			continue
+		}
 		if err != nil {
 			return q.result("failed", safeCode(err.Error()))
-		}
-		current := latest.Rows[q.SessionID]
-		if current == nil || current.Active != r.Active || current.public(p).Revision != r.public(p).Revision {
-			continue
 		}
 		public := r.public(p)
 		if !r.Closed && r.Active == "" && r.Session.Source == "external" && nativeCompletionAgent(r.Session.Agent) {
@@ -358,6 +362,48 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 		return out
 	}
 	return q.result("failed", "session_changed")
+}
+
+// A frontmost chat can receive native changes without a directory refresh.
+// Publish the state and actions from the same daemon as its messages. A
+// concurrent list refresh, local mutation or new owner invalidates this read.
+func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q workspaceRequestFrame, prior *workspaceRow, o codexObservation) (*workspaceRow, error) {
+	fresh := o.row
+	observed := prior.Session.Agent == "codex" && prior.Session.Source == "external" && !prior.Closed && prior.Active == "" &&
+		fresh.Binding != "" && fresh.Binding == prior.Binding && fresh.NativeID == prior.NativeID && fresh.Storage == prior.Storage && fresh.Directory == prior.Session.Directory
+	update := observed && (fresh.Revision != prior.Session.Revision || fresh.State != prior.Session.State || !slices.Equal(fresh.Actions, prior.Session.Actions))
+	if update || observed && len(o.questions) > 0 {
+		unlock, err := srv.store.lock(ctx)
+		if err != nil {
+			return nil, errWorkspaceStore
+		}
+		defer unlock()
+		if !srv.workspaceAllowed(ctx, q) {
+			return nil, errors.New("pair_unavailable")
+		}
+	}
+	latest, err := srv.loadWorkspace(q)
+	if err != nil {
+		return nil, err
+	}
+	current := latest.Rows[q.SessionID]
+	if current == nil || current.Active != prior.Active || current.public(p).Revision != prior.public(p).Revision || current.Closed != prior.Closed || current.Binding != prior.Binding ||
+		current.Session.State != prior.Session.State || !slices.Equal(current.Session.Actions, prior.Session.Actions) {
+		return nil, errWorkspaceAdvanced
+	}
+	if update {
+		current.setExternal(q.SessionID, fresh)
+		if err := latest.save(srv.store); err != nil {
+			return nil, err
+		}
+		srv.board.generation.Add(1)
+	}
+	if observed && len(o.questions) > 0 {
+		o.source.Installation = q.Installation
+		// A receipt failure must not hide a successfully loaded transcript.
+		_ = o.withdrawAnswered(srv.store)
+	}
+	return current, nil
 }
 
 var errWorkspaceAdvanced = errors.New("session_changed")
@@ -399,7 +445,7 @@ func (b *workspaceController) withLiveHistory(r *workspaceRow, started bool, his
 	return history, nil
 }
 
-func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspaceRow) ([]workspaceMessage, []workspaceRequest, error) {
+func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspaceRow, observation *codexObservation) ([]workspaceMessage, []workspaceRequest, error) {
 	started, err := srv.board.historyStart(r)
 	if err != nil {
 		return nil, nil, err
@@ -408,7 +454,7 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 	var history []workspaceMessage
 	var requests []workspaceRequest
 	if (w.Source == "external" || r.Legacy != "") && r.Active == "" {
-		messages, items, e := readWorkspaceSession(ctx, srv.store, w)
+		messages, items, e := readWorkspaceSession(ctx, observation, w)
 		if e == nil {
 			history, requests = messages, items
 		}

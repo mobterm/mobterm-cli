@@ -383,7 +383,7 @@ headers:
 				if event := workspaceCodexFileMessage("", row.NativeID, h.Type, h.Payload, 0, nil); event.Role == "user" {
 					for _, block := range event.Blocks {
 						if block.Text != "" {
-							row.Summary = cleanMessageSummary(block.Text)
+							row.Summary = cleanMessageSummary(codexPreview(block.Text))
 							break
 						}
 					}
@@ -521,7 +521,7 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			}
 			m = providerConversationMessage(key, e.Message, at, complete)
 		case "codex":
-			m = workspaceCodexFileMessage(key, session.NativeID, e.Type, e.Payload, at, calls)
+			m = projectCodexReplies(workspaceCodexFileMessage(key, session.NativeID, e.Type, e.Payload, at, calls))
 		}
 		if m.Role == "user" && len(m.Blocks) != 0 {
 			clear(calls)
@@ -555,7 +555,10 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 
 func workspaceReadTail(f *os.File, fi os.FileInfo) ([]byte, int64, error) {
 	start := max(0, fi.Size()-(32<<20))
-	raw, err := io.ReadAll(io.NewSectionReader(f, start, fi.Size()-start))
+	// The exact bounded size is known. Avoid growing and copying the entire
+	// buffer repeatedly on each history sample, and reject a concurrent shrink.
+	raw := make([]byte, fi.Size()-start)
+	_, err := f.ReadAt(raw, start)
 	if start > 0 {
 		_, raw, _ = bytes.Cut(raw, []byte("\n"))
 		start = fi.Size() - int64(len(raw))

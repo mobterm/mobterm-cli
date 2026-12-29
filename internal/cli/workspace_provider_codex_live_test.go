@@ -163,7 +163,7 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 		_, err = c.thread(ctx, os.Getenv("MOBTERM_FIXTURE_THREAD"), false)
 		t.Fatalf("list missing TUI, native read error: %v", err)
 	}
-	messages, requests, err := readWorkspaceSession(ctx, store, session)
+	messages, requests, err := readWorkspaceSession(ctx, nil, session)
 	if err != nil || len(messages) == 0 || len(requests) != 1 {
 		t.Fatalf("history messages=%d requests=%d err=%v", len(messages), len(requests), err)
 	}
@@ -201,7 +201,7 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 	if !workspaceFixtureHasImage(res.Messages) {
 		t.Fatal("live generated image missing")
 	}
-	history, _, err := readWorkspaceSession(ctx, store, session)
+	history, _, err := readWorkspaceSession(ctx, nil, session)
 	if err != nil || !workspaceFixtureHasImage(history) {
 		t.Fatalf("history image: %v", err)
 	}

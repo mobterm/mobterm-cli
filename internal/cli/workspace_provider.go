@@ -83,7 +83,7 @@ func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession
 	return rows, nil
 }
 
-func readWorkspaceSession(ctx context.Context, s Store, session workspaceSession) ([]workspaceMessage, []workspaceRequest, error) {
+func readWorkspaceSession(ctx context.Context, observation *codexObservation, session workspaceSession) ([]workspaceMessage, []workspaceRequest, error) {
 	if !validConversationID(session.Agent, session.NativeID) {
 		return nil, nil, errProviderTarget
 	}
@@ -91,7 +91,7 @@ func readWorkspaceSession(ctx context.Context, s Store, session workspaceSession
 	case "codex":
 		if c, err := openWorkspaceCodex(ctx); err == nil {
 			defer c.close()
-			messages, requests, err := c.history(ctx, session)
+			messages, requests, err := c.history(ctx, session, observation)
 			if err == nil {
 				return messages, requests, nil
 			}
