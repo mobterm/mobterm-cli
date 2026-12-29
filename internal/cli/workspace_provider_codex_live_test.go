@@ -27,6 +27,32 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
 	defer cancel()
 	store := Store{Dir: t.TempDir()}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "working" {
+		f := newWorkspaceFixture(t)
+		t.Setenv("HOME", filepath.Join(root, "home"))
+		t.Setenv("CODEX_HOME", filepath.Join(root, "p"))
+		list := f.call(t, "inspect", f.frame("list", nil))
+		if len(list.Sessions) != 1 || list.Sessions[0].State != "working" || !list.Sessions[0].TextOnly {
+			t.Fatalf("working thread discovery: %d rows, %s", len(list.Sessions), list.Error)
+		}
+		before := f.call(t, "inspect", f.frame("history", &list.Sessions[0]))
+		if before.Session == nil || before.Session.Revision != list.Sessions[0].Revision || len(before.Messages) == 0 {
+			t.Fatal("list and history disagree on active thread", before.Error)
+		}
+		q := f.frame("reply", before.Session)
+		q.Text = "probe-follow-up"
+		result := f.relay(t, "send", q)
+		if result.State != "accepted" || result.Session == nil || result.Session.State != "working" {
+			t.Fatal("active thread reply", result.State, result.Error)
+		}
+		if got := f.call(t, "status", workspaceRequestFrame{agentSessionID: q.agentSessionID}); got.State != "accepted" {
+			t.Fatal("missing queue receipt", got.State, got.Error)
+		}
+		if _, err := os.Stat(workspaceHistoryPath(f.srv.store, q.SessionID)); !os.IsNotExist(err) {
+			t.Fatal("copied external history during queue handoff")
+		}
+		return
+	}
 	if os.Getenv("MOBTERM_FIXTURE_MODE") == "embedded" {
 		rows, err := discoverWorkspaceSessions(ctx, store)
 		if err != nil || len(rows) != 1 || !rows[0].TextOnly || !slices.Contains(rows[0].Actions, "reply") {

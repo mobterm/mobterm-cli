@@ -371,7 +371,7 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 	fresh := o.row
 	observed := prior.Session.Agent == "codex" && prior.Session.Source == "external" && !prior.Closed && prior.Active == "" &&
 		fresh.Binding != "" && fresh.Binding == prior.Binding && fresh.NativeID == prior.NativeID && fresh.Storage == prior.Storage && fresh.Directory == prior.Session.Directory
-	update := observed && (fresh.Revision != prior.Session.Revision || fresh.State != prior.Session.State || !slices.Equal(fresh.Actions, prior.Session.Actions))
+	update := observed && (fresh.Revision != prior.Session.Revision || fresh.Updated > prior.Session.Updated || fresh.State != prior.Session.State || !slices.Equal(fresh.Actions, prior.Session.Actions))
 	if update || observed && len(o.questions) > 0 {
 		unlock, err := srv.store.lock(ctx)
 		if err != nil {
@@ -388,7 +388,7 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 	}
 	current := latest.Rows[q.SessionID]
 	if current == nil || current.Active != prior.Active || current.public(p).Revision != prior.public(p).Revision || current.Closed != prior.Closed || current.Binding != prior.Binding ||
-		current.Session.State != prior.Session.State || !slices.Equal(current.Session.Actions, prior.Session.Actions) {
+		current.Session.Updated != prior.Session.Updated || current.Session.State != prior.Session.State || !slices.Equal(current.Session.Actions, prior.Session.Actions) {
 		return nil, errWorkspaceAdvanced
 	}
 	if update {
@@ -453,7 +453,9 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 	w := r.native()
 	var history []workspaceMessage
 	var requests []workspaceRequest
-	if (w.Source == "external" || r.Legacy != "") && r.Active == "" {
+	// The external worker installs the prefix before its first emission.
+	// Until then the saved copy can be absent or belong to an earlier reply.
+	if w.Source == "external" && !started || r.Legacy != "" && r.Active == "" {
 		messages, items, e := readWorkspaceSession(ctx, observation, w)
 		if e == nil {
 			history, requests = messages, items

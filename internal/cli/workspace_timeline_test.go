@@ -9,6 +9,35 @@ import (
 	"testing"
 )
 
+func TestAgentWorkspaceExternalHistoryBeforeFirstEmission(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	f.claudeLog(t, "latest")
+	list := f.call(t, "inspect", f.frame("list", nil))
+	if len(list.Sessions) != 1 {
+		t.Fatal("missing external session")
+	}
+	w := list.Sessions[0]
+	idx, err := f.srv.loadWorkspace(f.frame("history", &w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := idx.Rows[w.ID]
+	r.Active = newRuntimeUUID()
+	f.srv.board.active = map[string]*workspaceJob{w.ID: {op: r.Active}}
+	for _, stale := range []bool{false, true} {
+		if stale {
+			old := providerMsg("old", "assistant", 1, providerTextBlock("assistant", "stale"))
+			if err := saveWorkspaceHistory(f.srv.store, w.ID, []workspaceMessage{old}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, _, err := f.srv.workspaceHistory(f.ctx, r, nil)
+		if err != nil || len(got) != 2 || got[1].Blocks[0].Text != "latest" {
+			t.Fatal("lost native prefix before the worker emitted", err)
+		}
+	}
+}
+
 func TestAgentWorkspaceReadAcrossTurnBoundary(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	w := workspaceSession{ID: digest("managed"), Source: "managed"}

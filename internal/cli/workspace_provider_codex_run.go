@@ -86,11 +86,14 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 		}
 		if session.Source == "external" {
 			if q.Action == "reply" {
-				row := original.row(c)
+				row := original.currentRow(ctx, c)
 				if row.Binding != session.Binding || row.Revision != session.Revision || !slices.Contains(row.Actions, "reply") {
 					return out, errProviderChanged
 				}
-				if row.State == "working" && row.TextOnly && c.current(ctx) {
+				if session.TextOnly {
+					if row.State != "working" || !row.TextOnly || !c.current(ctx) {
+						return out, errProviderChanged
+					}
 					return workspaceQueueCodex(ctx, c, session, q)
 				}
 			} else if original.Status.Type != "notLoaded" || checkWorkspaceHistory(ctx, session) != nil {

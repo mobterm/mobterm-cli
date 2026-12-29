@@ -213,7 +213,16 @@ func (t workspaceThread) root() bool {
 		json.Unmarshal(t.Source, &source) == nil && slices.Contains([]string{"cli", "vscode", "exec", "appServer"}, source) &&
 		sessionDirectoryValid(t.Cwd) && filepath.IsAbs(t.Cwd)
 }
-func (t workspaceThread) row(c *workspaceCodex) workspaceSession {
+
+func (t workspaceThread) currentRow(ctx context.Context, c *workspaceCodex) workspaceSession {
+	var turn workspaceTurn
+	if t.Status.Type == "active" && t.CanAcceptDirectInput != nil && *t.CanAcceptDirectInput {
+		turn, _ = c.latest(ctx, t.ID)
+	}
+	return t.row(c, turn)
+}
+
+func (t workspaceThread) row(c *workspaceCodex, turn workspaceTurn) workspaceSession {
 	name := codexPreview(t.Name)
 	session := workspaceSession{Agent: "codex", Source: "external", NativeID: t.ID, Directory: t.Cwd, Storage: t.Path, Model: providerText(t.Model, 128),
 		Updated: max(t.CreatedAt, t.UpdatedAt), Summary: cleanMessageSummary(codexPreview(t.Preview)), Title: providerTitle(name, t.Cwd), State: "unknown"}
@@ -229,7 +238,7 @@ func (t workspaceThread) row(c *workspaceCodex) workspaceSession {
 	case "active":
 		session.State = "working"
 		session.Actions = []string{"interrupt"}
-		if t.CanAcceptDirectInput != nil && *t.CanAcceptDirectInput {
+		if t.CanAcceptDirectInput != nil && *t.CanAcceptDirectInput && turn.Status == "inProgress" && nativeInteractionID(turn.ID) {
 			session.Actions = append(session.Actions, "reply")
 			session.TextOnly = true
 		}
@@ -253,7 +262,13 @@ func (t workspaceThread) row(c *workspaceCodex) workspaceSession {
 	if session.Binding == "" || project == "" {
 		session.Actions = nil
 	}
-	session.Revision = digest(fmt.Sprintf("%s/%s/%d/%s/%s", session.Binding, c.peerBirth, session.Updated, session.State, strings.Join(t.Status.ActiveFlags, ",")))
+	// Tool output changes updatedAt while a reply is being composed. Fence
+	// queue submissions to the exact running turn instead of its clock.
+	version := strconv.FormatInt(session.Updated, 10)
+	if session.TextOnly {
+		version = "turn/" + digest(turn.ID)
+	}
+	session.Revision = digest(fmt.Sprintf("%s/%s/%s/%s/%s", session.Binding, c.peerBirth, version, session.State, strings.Join(t.Status.ActiveFlags, ",")))
 	return session
 }
 
@@ -297,7 +312,7 @@ func discoverCodexWorkspace(ctx context.Context, files []workspaceSession) []wor
 		if err != nil {
 			continue
 		}
-		row := t.row(c)
+		row := t.currentRow(ctx, c)
 		if row.Binding != "" {
 			rows = append(rows, row)
 		}
@@ -345,8 +360,12 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession, 
 		cursor = page.NextCursor
 	}
 	slices.Reverse(turns)
+	var latest workspaceTurn
+	if len(turns) > 0 {
+		latest = turns[len(turns)-1]
+	}
+	row := t.row(c, latest)
 	if observation != nil && (t.Status.Type == "active" || t.Status.Type == "idle") {
-		row := t.row(c)
 		if row.Binding == session.Binding && row.Directory == session.Directory && row.Storage == session.Storage {
 			observation.row = row
 			observation.source = codexRuntimeSource{Home: c.home, Socket: c.socket, UID: os.Geteuid(), PeerPID: c.peerPID, PeerBirth: c.peerBirth, Transcript: t.Path}
@@ -385,7 +404,7 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession, 
 			}
 		}
 	}
-	if t.Status.Type == "active" && len(turns) > 0 && t.row(c).State == "waiting" {
+	if t.Status.Type == "active" && len(turns) > 0 && row.State == "waiting" {
 		pending, err := c.replay(ctx, t.ID, turns[len(turns)-1].ID)
 		if err != nil {
 			return messages, nil, nil
@@ -451,11 +470,12 @@ func actExternalCodex(ctx context.Context, session workspaceSession, q workspace
 	}
 	defer c.close()
 	t, err := c.thread(ctx, session.NativeID, false)
-	if err != nil || t.Status.Type != "active" || t.row(c).Binding != session.Binding || t.row(c).Revision != session.Revision {
+	if err != nil || t.Status.Type != "active" {
 		return out, errProviderChanged
 	}
 	last, err := c.latest(ctx, t.ID)
-	if err != nil || last.Status != "inProgress" || !c.current(ctx) {
+	row := t.row(c, last)
+	if err != nil || last.Status != "inProgress" || row.Binding != session.Binding || row.Revision != session.Revision || !c.current(ctx) {
 		return out, errProviderChanged
 	}
 	switch q.Action {
@@ -467,7 +487,7 @@ func actExternalCodex(ctx context.Context, session workspaceSession, q workspace
 			return out, errProviderUnknown
 		}
 	case "respond":
-		if t.row(c).State != "waiting" {
+		if row.State != "waiting" {
 			return out, errProviderChanged
 		}
 		pending, err := c.replay(ctx, t.ID, last.ID)

@@ -10,6 +10,7 @@ import (
 // revision. No second durable copy of a user's external archive is required.
 type workspaceSearchEntry struct {
 	revision string
+	updated  int64
 	body     string
 }
 
@@ -22,7 +23,7 @@ func (srv *agentSessionService) workspaceSearch(ctx context.Context, r *workspac
 		b.searchMu.Lock()
 		entry, ok := b.search[w.ID]
 		b.searchMu.Unlock()
-		if ok && entry.revision == w.Revision {
+		if ok && entry.revision == w.Revision && entry.updated == w.Updated {
 			return strings.Contains(entry.body, query)
 		}
 	}
@@ -48,7 +49,7 @@ func (srv *agentSessionService) workspaceSearch(ctx context.Context, r *workspac
 			}
 		}
 	}
-	entry := workspaceSearchEntry{w.Revision, text.String()}
+	entry := workspaceSearchEntry{w.Revision, w.Updated, text.String()}
 	const capacity = 32 << 20
 	if r.Active == "" && len(entry.body) <= capacity {
 		b.searchMu.Lock()

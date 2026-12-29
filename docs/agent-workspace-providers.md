@@ -18,6 +18,8 @@ Discovery does not launch an agent or resume dormant conversations. A Codex thre
 
 When a shared Codex thread is active or idle, reading history also reconciles the displayed state and available actions against the same App Server. The host checks the project, storage binding and current workspace revision before updating the directory. A concurrent change triggers a fresh read.
 
+A working shared thread offers a text reply only when Codex allows direct input and the host can verify its running turn. The write revision binds the server, thread, storage, turn and available actions. Tool output can advance `updated_at` and the history sequence within the same write revision. The host rechecks the turn before calling `thread/queue/add` once. Throughout the handoff the terminal owns the live transcript. A rejected queue operation has its own receipt and leaves the running thread visible.
+
 A complete Codex TUI `send_user_message_question_reply` user message appears as one text block per answer. The question occupies the first line, followed by a blank line and the answer. Short blocks use `name: "request_user_input_async"` so clients can display a card. Long answers paginate as plain text. Messages from other providers, code samples and assistant text keep their original format.
 
 For an unclaimed asynchronous follow-up, a shared daemon history read can retire its reminder and unsent notifications. The original daemon identity, thread, transcript, call ID, question indexes and all titles must match. A file-only history read has no such effect. This check never sends an answer or changes an existing decision.
@@ -117,7 +119,7 @@ Run the synthetic provider checks from the CLI repository.
 go test -race ./internal/cli -run '^Test(WorkspaceProvider|ConversationProviderResults|CodexQueue)' -count=1
 ```
 
-On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.179.0 binary. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. An independent observer verifies the waiting state and completion of the same turn. The fixture checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue.
+On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.179.0 binary or the x86_64 build of 0.180.0. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. An independent observer verifies the waiting state and completion of the same turn. The fixture checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue. The `working` run holds a shared TUI turn at the model, submits a reply through the encrypted relay fixture, checks its receipt through the local channel and verifies consumption by that TUI. When tmux is installed, this run uses a private tmux server with an empty configuration.
 
 ```sh
 python3.12 -IB tests/codex_workspace_fixture.py --native /absolute/path/to/codex

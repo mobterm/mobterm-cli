@@ -24,6 +24,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codex_daemon_fixture import Client, NATIVE_SHA256, digest, prepare_runner, start_model, until
 
+WORKSPACE_BINARIES = {
+    NATIVE_SHA256["0.179.0", "x64"],
+    NATIVE_SHA256["0.179.0", "arm64"],
+    # Official standalone 0.180.0 for Darwin x86_64.
+    "7ce6b3eb5897d4606b5640a6ebafd35ff8dc991108843feff05ce29abb081eaa",
+}
+
 
 def terminate(process):
     if process.poll() is None:
@@ -35,7 +42,8 @@ def terminate(process):
             process.wait()
 
 
-def tui_session(stack, command, env, work, socket, profile, embedded):
+def tui_session(stack, command, env, work, socket, profile, mode):
+    embedded = mode == "embedded"
     if not embedded:
         server = subprocess.Popen(
             command + ["app-server", "--listen", "unix://" + str(socket)],
@@ -55,6 +63,13 @@ def tui_session(stack, command, env, work, socket, profile, embedded):
 
     try:
         route = ["--no-daemon"] if embedded else ["--remote", "unix://" + str(socket)]
+        # Exercise the same shared server when the terminal belongs to
+        # tmux. Use a private socket and never load the user's tmux config.
+        if mode == "working" and (tmux := shutil.which("tmux")):
+            server = [tmux, "-f", "/dev/null", "-S", str(work.parent / "tmux.sock")]
+            stack.callback(subprocess.run, server + ["kill-server"], env=env, stderr=subprocess.DEVNULL)
+            command = server + ["new-session", "-s", "workspace-test"] + command
+            print("Running the isolated TUI in tmux", flush=True)
         tui = subprocess.Popen(
             command + route + ["--no-alt-screen"],
             cwd=work, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=control,
@@ -84,7 +99,8 @@ def tui_session(stack, command, env, work, socket, profile, embedded):
     if not ready.wait(timeout=30):
         raise TimeoutError("Codex TUI did not become ready")
     time.sleep(1)
-    os.write(master, b"probe-primary" if embedded else b"probe-question")
+    prompt = {"working": b"mobile-probe-race-terminal", "embedded": b"probe-primary"}.get(mode, b"probe-question")
+    os.write(master, prompt)
     time.sleep(0.3)
     os.write(master, b"\r")
     if embedded:
@@ -100,6 +116,8 @@ def tui_session(stack, command, env, work, socket, profile, embedded):
     def waiting_thread():
         for identifier in client.rpc("thread/loaded/list", {})["data"]:
             thread = client.rpc("thread/read", {"threadId": identifier})["thread"]
+            if mode == "working" and thread["status"]["type"] == "active":
+                return identifier
             if "waitingOnUserInput" in thread["status"].get("activeFlags", []):
                 return identifier
 
@@ -111,15 +129,15 @@ def run_fixture(mode, native, tests):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="mt-a-", dir="/tmp"))).resolve()
         copied = root / "codex"
         shutil.copyfile(native, copied)
-        if digest(copied) not in {NATIVE_SHA256["0.179.0", cpu] for cpu in ("x64", "arm64")}:
-            raise ValueError("expected a pinned Codex 0.179.0 Darwin native executable")
+        if digest(copied) not in WORKSPACE_BINARIES:
+            raise ValueError("expected a pinned Darwin Codex workspace executable")
         copied.chmod(0o700)
         work, profile = root / "work", root / "p"
         for path in (work, root / "home", root / "tmp", profile / "app-server-control"):
             path.mkdir(parents=True, mode=0o700)
         socket = profile / "app-server-control/app-server-control.sock"
         requests = []
-        port, _, _ = start_model(stack, True, workspace_requests=requests)
+        port, waiting, release = start_model(stack, True, workspace_requests=requests)
         (profile / "config.toml").write_text(f'''model = "gpt-5.1"
 model_provider = "localprobe"
 approval_policy = "on-request"
@@ -155,8 +173,10 @@ trust_level = "trusted"
             OTEL_SDK_DISABLED="true", TERM="xterm-256color", NO_COLOR="1", RUST_LOG="off",
         )
         command = ["/usr/bin/sandbox-exec", "-p", sandbox]
-        if mode in ("external", "embedded"):
-            identifier = tui_session(stack, command + [str(copied)], env, work, socket, profile, mode == "embedded")
+        if mode in ("external", "embedded", "working"):
+            identifier = tui_session(stack, command + [str(copied)], env, work, socket, profile, mode)
+            if mode == "working" and not waiting.wait(5):
+                raise TimeoutError("model did not hold the active turn")
             # Darwin disallows /bin/ps under Seatbelt. The read/write client
             # verifies the daemon's image via ps and talks only to its private
             # socket. Both native processes remain sandboxed above.
@@ -168,7 +188,8 @@ trust_level = "trusted"
             command + [str(tests), "-test.run", "^TestWorkspaceProviderCodexIsolatedFixture$", "-test.v", "-test.timeout", "70s"],
             cwd=work, env=env, check=True, timeout=75,
         )
-        if mode == "embedded":
+        if mode in ("working", "embedded"):
+            release.set()
             until(lambda: any("probe-follow-up" in json.dumps(batch) for batch in requests), timeout=22)
             print(mode, "native queue consumed by original TUI", flush=True)
             return
@@ -184,14 +205,14 @@ def main():
     prepare_runner()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path, required=True)
-    parser.add_argument("--mode", choices=("external", "managed", "embedded"))
+    parser.add_argument("--mode", choices=("external", "managed", "embedded", "working"))
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("requires the pinned Darwin binary and sandbox-exec")
     with tempfile.TemporaryDirectory(prefix="mt-cli-", dir="/tmp") as temp:
         tests = Path(temp).resolve() / "cli.test"
         subprocess.run(["go", "test", "-c", "-o", tests, "./internal/cli"], check=True, cwd=Path(__file__).resolve().parents[1])
-        for mode in ([args.mode] if args.mode else ["external", "managed", "embedded"]):
+        for mode in ([args.mode] if args.mode else ["external", "managed", "embedded", "working"]):
             run_fixture(mode, args.native.resolve(strict=True), tests)
 
 

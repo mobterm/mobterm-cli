@@ -40,6 +40,12 @@ func workspaceActionAllowed(s Store, p Pair, w workspaceSession, q workspaceRequ
 		q.Action == "respond" && w.Source == "external"
 }
 
+// A native queue handoff keeps the external thread in control. It needs
+// neither a copy of the transcript nor a temporary managed turn.
+func (w workspaceSession) codexQueueReply(q workspaceRequestFrame) bool {
+	return q.Action == "reply" && w.Agent == "codex" && w.Source == "external" && w.TextOnly
+}
+
 func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspaceRequestFrame, p Pair) ([]workspaceMessage, error) {
 	// Read any handoff or imported history before taking the mutation lock.
 	// The selected session revision is checked again under that lock.
@@ -57,7 +63,7 @@ func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspac
 	if r == nil || r.public(p).Revision != q.Revision {
 		return nil, errors.New("session_changed")
 	}
-	if (q.Action == "reply" || q.Action == "resume") && r.Legacy == "" && r.Session.Source == "managed" {
+	if r.Session.codexQueueReply(q) || (q.Action == "reply" || q.Action == "resume") && r.Legacy == "" && r.Session.Source == "managed" {
 		return nil, nil
 	}
 	messages, _, err := srv.workspaceHistory(ctx, r, nil)
@@ -197,6 +203,39 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 			}
 		}
 	}
+	queueReply := r != nil && r.Session.codexQueueReply(q)
+	if queueReply || slices.Contains([]string{"close", "interrupt", "respond", "worktree"}, q.Action) {
+		if queueReply {
+			if r.Active != "" {
+				return fail("session_busy")
+			}
+			if !workspaceProjectRoot(r) {
+				return fail("directory_unavailable")
+			}
+			ctx = context.WithValue(ctx, workspaceReplyAgent{}, r.Session.Agent)
+		}
+		if q.Action == "close" && r.Session.Source == "managed" && r.Active == "" {
+			if workspaceUsesACP(r.Session.Agent) {
+				closeWorkspaceACP(r.Session)
+			}
+			r.Closed, r.Session.State = true, "stopped"
+			r.Stamp = q.Operation
+			return save()
+		}
+		if q.Action == "worktree" && !workspaceProjectRoot(r) {
+			return fail("directory_unavailable")
+		}
+		a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", srv.runtime.Epoch
+		r.Stamp = q.Operation
+		idx.Claims[q.Operation] = a
+		if idx.save(s) != nil {
+			return q.result("unknown", "outcome_unknown")
+		}
+		unlock()
+		unlock = nil
+		out := srv.workspaceControl(ctx, q, r)
+		return srv.finishWorkspaceControl(q, p, out)
+	}
 	switch q.Action {
 	case "rename":
 		r.Name = strings.TrimSpace(q.Title)
@@ -293,27 +332,6 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		api := ctx.Value(workspaceAPIKey{}).(API)
 		go srv.runWorkspaceTurns(run, api, w, workspaceQueued{q, *gate}, history, job)
 		return stored
-	case "close", "interrupt", "respond", "worktree":
-		if q.Action == "close" && r.Session.Source == "managed" && r.Active == "" {
-			if workspaceUsesACP(r.Session.Agent) {
-				closeWorkspaceACP(r.Session)
-			}
-			r.Closed, r.Session.State = true, "stopped"
-			break
-		}
-		if q.Action == "worktree" && !workspaceProjectRoot(r) {
-			return fail("directory_unavailable")
-		}
-		a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", srv.runtime.Epoch
-		r.Stamp = q.Operation
-		idx.Claims[q.Operation] = a
-		if idx.save(s) != nil {
-			return q.result("unknown", "outcome_unknown")
-		}
-		unlock()
-		unlock = nil
-		out := srv.workspaceControl(ctx, q, r)
-		return srv.finishWorkspaceControl(q, p, out)
 	default:
 		return fail("unsupported_action")
 	}
@@ -367,6 +385,9 @@ func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspac
 			return q.result("unknown", "outcome_unknown")
 		}
 		return q.result("failed", safeCode(err.Error()))
+	}
+	if w.codexQueueReply(q) && result.State == "queued" {
+		return q.result("accepted", "")
 	}
 	return q.result(result.State, "")
 }

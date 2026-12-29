@@ -168,7 +168,13 @@ func TestWorkspaceCodexHistoryMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Pinned, w.Muted = false, false
-	w.State, w.Revision, w.Updated, w.Actions = "idle", digest("new"), 2, []string{"reply"}
+	w.Updated++
+	progress, err := f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, codexObservation{row: w})
+	if err != nil || progress.Session.Updated != w.Updated || progress.Session.Revision != prior.Session.Revision {
+		t.Fatal("same-turn output did not advance the directory timestamp", err)
+	}
+	prior = progress
+	w.State, w.Revision, w.Updated, w.Actions = "idle", digest("new"), 3, []string{"reply"}
 	obs := codexObservation{row: w}
 	cur, err := f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, obs)
 	if err != nil {
@@ -202,7 +208,7 @@ func TestWorkspaceCodexSharedAnswerHistory(t *testing.T) {
 		return nil, false
 	})
 	c := &workspaceCodex{codexRPC: rpc}
-	w := thread.row(c)
+	w := thread.row(c, workspaceTurn{})
 	w.State = "working"
 	var o codexObservation
 	msgs, _, err := c.history(t.Context(), w, &o)

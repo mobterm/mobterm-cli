@@ -630,3 +630,79 @@ func TestWorkspaceProviderCodexRestoresCustomToolOmittedByServer(t *testing.T) {
 		t.Fatal("lost or duplicated call already present on app server")
 	}
 }
+
+func TestWorkspaceProviderCodexQueueTracksRunningTurn(t *testing.T) {
+	root, _ := workspaceProviderFixture(t)
+	allow := true
+	id := newRuntimeUUID()
+	thread := workspaceThread{ID: id, SessionID: id, Cwd: root + "/project", Source: json.RawMessage(`"cli"`), UpdatedAt: 12, CanAcceptDirectInput: &allow}
+	thread.Status.Type = "active"
+	turn := workspaceTurn{ID: "turn1", Status: "inProgress"}
+	c := &workspaceCodex{codexRPC: &codexRPC{peerBirth: "owner"}}
+	first := thread.row(c, turn)
+	if !first.TextOnly || !slices.Contains(first.Actions, "reply") {
+		t.Fatal("missing native queue action")
+	}
+	thread.UpdatedAt++
+	later := thread.row(c, turn)
+	if later.Updated <= first.Updated || later.Revision != first.Revision {
+		t.Fatal("output during the same turn invalidated the reply")
+	}
+	if thread.row(c, workspaceTurn{ID: "turn2", Status: "inProgress"}).Revision == first.Revision {
+		t.Fatal("write revision followed a different turn")
+	}
+	for _, invalid := range []workspaceTurn{{}, {ID: "turn1", Status: "completed"}} {
+		if row := thread.row(c, invalid); row.TextOnly || slices.Contains(row.Actions, "reply") {
+			t.Fatal("unverified turn exposed a queue action")
+		}
+	}
+	c.peerBirth = "replacement"
+	if thread.row(c, turn).Revision == first.Revision {
+		t.Fatal("write revision followed a new server")
+	}
+	c.peerBirth = "owner"
+	thread.Status.ActiveFlags = []string{"waitingOnApproval"}
+	if row := thread.row(c, turn); row.TextOnly || slices.Contains(row.Actions, "reply") || row.Revision == first.Revision {
+		t.Fatal("queue remained writable across an approval")
+	}
+}
+
+func TestAgentWorkspaceCodexQueueRefusalPreservesNativeHistory(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	id := newRuntimeUUID()
+	path := filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026/03/03", "rollout-2026-03-03T12-13-14-"+id+".jsonl")
+	providerFixtureFile(t, path, fmt.Sprintf(`{"type":"session_meta","payload":{"source":"cli","id":"%s","cwd":%q}}
+{"type":"event_msg","payload":{"type":"item_completed","thread_id":"%s","turn_id":"turn","item":{"type":"UserMessage","id":"q","content":[{"type":"text","text":"ask"}]}}}
+`, id, f.dir, id))
+	list := f.call(t, "inspect", f.frame("list", nil))
+	if len(list.Sessions) != 1 {
+		t.Fatal("missing external chat")
+	}
+	q := f.frame("reply", &list.Sessions[0])
+	idx, err := f.srv.loadWorkspace(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Discovery saw the running thread but the App Server is gone at send.
+	row := idx.Rows[q.SessionID]
+	row.Session.State, row.Session.TextOnly, row.Session.Actions = "working", true, []string{"reply", "interrupt"}
+	if err := idx.save(f.srv.store); err != nil {
+		t.Fatal(err)
+	}
+	q.Text = "queue this"
+	result := f.call(t, "send", q)
+	if result.State != "failed" || result.Error != "agent_unavailable" || result.Session == nil || result.Session.State != "working" {
+		t.Fatal("queue refusal replaced native state", result.State, result.Error)
+	}
+	status := f.relay(t, "status", workspaceRequestFrame{agentSessionID: q.agentSessionID})
+	if !status.ClaimFound || status.State != "failed" || status.Error != result.Error {
+		t.Fatal("missing original operation result")
+	}
+	got := f.call(t, "inspect", f.frame("history", result.Session))
+	if len(got.Messages) != 1 || got.Messages[0].Blocks[0].Text != "ask" {
+		t.Fatal("refusal hid native history or added an unsubmitted message")
+	}
+	if _, err := os.Stat(workspaceHistoryPath(f.srv.store, q.SessionID)); !os.IsNotExist(err) {
+		t.Fatal("wrote a stale managed snapshot")
+	}
+}
