@@ -111,12 +111,15 @@ func watchConnector(t *testing.T, fx replyFixture, r runtimeRecord, request runt
 
 func watchConnectorWithStream(t *testing.T, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, count int) func() []byte {
 	t.Helper()
-	return watchConnectorContext(t, t.Context(), fx, r, request, count)
+	send, next := openWatchConnector(t, t.Context(), fx, r, count)
+	send(request)
+	return next
 }
 
-func watchConnectorContext(t *testing.T, parent context.Context, fx replyFixture, r runtimeRecord, request runtimeBusinessEnvelope, count int) func() []byte {
+func openWatchConnector(t *testing.T, parent context.Context, fx replyFixture, r runtimeRecord, count int) (func(runtimeBusinessEnvelope), func() []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, time.Duration(12+2*count)*time.Second)
+	ready := make(chan *websocket.Conn, 1)
 	messages := make(chan []byte, count)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+r.Connector || req.Header.Get("X-Mobterm-Events") != "3" || req.Header.Get("X-Mobterm-Runtime-Watch") != "1" {
@@ -130,11 +133,7 @@ func watchConnectorContext(t *testing.T, parent context.Context, fx replyFixture
 			return
 		}
 		defer c.CloseNow()
-		raw, _ := json.Marshal(request)
-		if err = c.Write(ctx, websocket.MessageText, raw); err != nil {
-			t.Error(err)
-			return
-		}
+		ready <- c
 		for range count {
 			kind, raw, err := c.Read(ctx)
 			if err != nil || kind != websocket.MessageText {
@@ -160,7 +159,23 @@ func watchConnectorContext(t *testing.T, parent context.Context, fx replyFixture
 		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, map[string]int64{}, &runtimeRelayHealth{}, fx.api)
 	}()
 	t.Cleanup(func() { cancel(); <-done; server.Close() })
-	return func() []byte {
+	var c *websocket.Conn
+	select {
+	case c = <-ready:
+	case <-ctx.Done():
+		t.Fatal("connector did not open")
+	}
+	send := func(request runtimeBusinessEnvelope) {
+		t.Helper()
+		raw, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Write(ctx, websocket.MessageText, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return send, func() []byte {
 		t.Helper()
 		select {
 		case raw := <-messages:

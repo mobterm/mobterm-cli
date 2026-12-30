@@ -43,6 +43,8 @@ type workspaceReceipt struct {
 	State        string              `json:"state"`
 	Error        string              `json:"error,omitempty"`
 	Session      *workspaceSession   `json:"session,omitempty"`
+	Locator      *Locator            `json:"locator,omitempty"`
+	Shell        string              `json:"shell,omitempty"`
 	Sessions     []workspaceSession  `json:"sessions,omitempty"`
 	Messages     []workspaceMessage  `json:"messages,omitempty"`
 	Requests     []workspaceRequest  `json:"requests,omitempty"`
@@ -135,13 +137,15 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 			keys = []string{"limit", "after_epoch", "after_sequence"}
 		}
 		if _, wantsStream := fields["stream"]; wantsStream {
-			if _, paging := fields["cursor"]; !q.Stream || q.Action != "history" || paging || q.RequestCursor != "" {
+			if _, paging := fields["cursor"]; !q.Stream || q.Query != "" || paging || q.RequestCursor != "" {
 				return q, invalid
 			}
 			keys = append(keys, "stream")
 		}
 	case "providers":
 		required, session = "inspect", false
+	case "terminal":
+		required = "inspect"
 	case "resolve":
 		required, session = "inspect", false
 		keys = []string{"agent", "notification_session"}
@@ -339,7 +343,11 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	if op == "inspect" || op == "download" {
 		if q.Action == "list" || q.Action == "history" {
 			g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-			g.watchDigest = watchWorkspaceSessions(ctx, s, g.Key)
+			fingerprints := watchWorkspaceDirectory(ctx, s, g.Key)
+			g.watchDigest = fingerprints.history
+			if q.Action == "list" && q.Stream {
+				g.watchDigest = fingerprints.directory
+			}
 		}
 		out = srv.inspectWorkspace(ctx, q)
 	} else {
@@ -351,8 +359,8 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	if op == "inspect" && (q.Action == "list" || q.Action == "history") && out.State == "completed" {
 		g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 		noteWorkspaceObserver(s, g.Pair)
-		if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok && q.Stream {
-			out.Stream = hub.subscribe(g, q, out)
+		if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok {
+			out.Stream = hub.subscribe(ctx, q, out)
 		}
 	}
 	if raw, e := json.Marshal(out); e != nil || len(raw) > workspaceWireLimit(op, true)-1 {

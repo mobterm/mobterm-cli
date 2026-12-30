@@ -173,7 +173,17 @@ type RunIntent struct {
 	Payload        RunPayload       `json:"payload"`
 	ExpiresAt      int64            `json:"expires_at"`
 	Envelope       *Envelope        `json:"envelope,omitempty"`
+	// Set only after a device reports inbox generation zero. Network
+	// failures alone keep the original one-hour deadline.
+	FirstInboxPending bool `json:"first_inbox_pending,omitempty"`
 }
+
+const firstInboxGraceSeconds = 90
+
+func (i RunIntent) expired(now int64) bool {
+	return i.ExpiresAt <= now || i.FirstInboxPending && i.Payload.OccurredAt <= now-firstInboxGraceSeconds
+}
+
 type RunStore struct {
 	External        map[string]externalMark  `json:"external_events,omitempty"`
 	LastSourceOrder int64                    `json:"last_source_order,omitempty"`
@@ -237,7 +247,7 @@ func reclaimRuns(db *RunStore, now int64, needSlot bool) {
 	}
 	busy := map[string]bool{}
 	for _, intent := range db.Intents {
-		if intent.ExpiresAt > now {
+		if !intent.expired(now) {
 			busy[intent.Key] = true
 		}
 	}
@@ -523,7 +533,7 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		return key, r, false, err
 	}
 	for ik, intent := range db.Intents {
-		if intent.ExpiresAt <= now && (!a.retainedOnly || intent.Key == key) {
+		if intent.expired(now) && (!a.retainedOnly || intent.Key == key) {
 			delete(db.Intents, ik)
 		}
 	}
@@ -755,6 +765,29 @@ func removeRunIntent(ctx context.Context, s Store, key, occurrence string) error
 	}
 	return nil
 }
+
+func markFirstInboxPending(ctx context.Context, s Store, key string, intent RunIntent) error {
+	if intent.FirstInboxPending {
+		return nil
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	db, err := loadRuns(s)
+	if err != nil {
+		return err
+	}
+	current, ok := db.Intents[key]
+	if !ok || current.Occurrence != intent.Occurrence || current.Envelope != nil || current.FirstInboxPending {
+		return nil
+	}
+	current.FirstInboxPending = true
+	db.Intents[key] = current
+	return saveRuns(s, db)
+}
+
 func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent, c RunCapabilities, p Pair) (RunIntent, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -771,6 +804,18 @@ func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent,
 	}
 	if current.Envelope != nil {
 		return current, nil
+	}
+	// Another worker can discover pending enrollment while this worker is
+	// negotiating. Check the durable marker again at the sealing boundary.
+	if current.FirstInboxPending {
+		if current.expired(time.Now().Unix()) || c.CapabilityGeneration != 1 || !c.completionInboxEnabled() {
+			delete(db.Intents, key)
+			if err := saveRuns(s, db); err != nil {
+				return current, err
+			}
+			return current, errNoticeSuppressed
+		}
+		current.FirstInboxPending = false
 	}
 	raw, err := decode64(p.EncryptionKey, 32)
 	if err != nil {
@@ -966,7 +1011,7 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 		if recovery != nil && (!ok || recovery.checkPair(p) != nil) {
 			continue
 		}
-		if !ok || p.Status != "active" || intent.ExpiresAt <= time.Now().Unix() {
+		if !ok || p.Status != "active" || intent.expired(time.Now().Unix()) {
 			_ = removeRunIntent(ctx, s, key, intent.Occurrence)
 			continue
 		}
@@ -1029,6 +1074,13 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			}
 			if nativeCompletion &&
 				(!c.Enabled || !c.States || !c.Inbox || !c.UnboundCompletions || intent.Payload.InstallationID != p.InstallationID) {
+				if intent.Kind == "turn_completed" && intent.Payload.InstallationID == p.InstallationID &&
+					c.awaitingFirstInbox(intent.Payload.OccurredAt) {
+					if err := markFirstInboxPending(ctx, s, key, intent); err != nil {
+						last = err
+					}
+					continue
+				}
 				last = removeRunIntent(ctx, s, key, intent.Occurrence)
 				continue
 			}
@@ -1079,6 +1131,9 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 				intent.Kind = "state"
 			}
 			intent, e = encodeRunIntent(ctx, s, key, intent, c, p)
+			if errors.Is(e, errNoticeSuppressed) {
+				continue
+			}
 			if e != nil {
 				last = e
 				continue

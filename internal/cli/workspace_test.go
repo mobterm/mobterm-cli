@@ -134,7 +134,13 @@ func (f *workspaceFixture) relay(t *testing.T, op string, q workspaceRequestFram
 	r := f.srv.runtime
 	req := watchRequest(t, r, p, runtimeAgentWorkspace, op, q)
 	raw, _ := json.Marshal(req)
-	receipt, err := handleRuntimeBusiness(f.ctx, f.srv.store, digest(r.APIURL), r, f.api, raw)
+	ctx := f.ctx
+	if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok && op == "inspect" {
+		var finish func()
+		ctx, finish = hub.begin(ctx, req.PairID)
+		defer finish()
+	}
+	receipt, err := handleRuntimeBusiness(ctx, f.srv.store, digest(r.APIURL), r, f.api, raw)
 	if err != nil {
 		t.Fatal(op, q.Action, err)
 	}
@@ -515,12 +521,12 @@ func TestAgentWorkspaceCompletionEntersTheSameConversation(t *testing.T) {
 	if err := idx.save(f.srv.store); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.notifyWorkspaceTurn(f.api, input, row.Session)
+	f.srv.notifyWorkspaceTurn(f.api, input, row.Session, "", false)
 	if len(events) != 0 {
 		t.Fatal("notification disabled")
 	}
 	enabled = true
-	f.srv.notifyWorkspaceTurn(f.api, input, row.Session)
+	f.srv.notifyWorkspaceTurn(f.api, input, row.Session, "", false)
 	if len(events) != 1 || events[0].PairID != p.PairID || events[0].Kind != "turn_completed" {
 		t.Fatal("wrong notification audience", len(events))
 	}

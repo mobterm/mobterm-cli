@@ -13,8 +13,16 @@ const workspaceStreamFrames = 90
 const workspaceFramesPerMinute = 120
 
 type workspaceStreamKey struct{}
+type workspaceInspectionKey struct{}
 
-// Only one visible thread per Pair and connector. Keep its opaque identity,
+// The connector records arrival order before workers can race on admission
+// or grant checks. The Pair hint has no effect until the request is verified.
+type workspaceInspection struct {
+	pair       string
+	superseded bool
+}
+
+// Only one visible directory or thread per Pair and connector. Keep its opaque identity,
 // watermarks and fingerprints, never a transcript, request payload or key.
 type workspaceStreamLease struct {
 	watch                runtimeWatch
@@ -23,6 +31,8 @@ type workspaceStreamLease struct {
 	envelope             runtimeBusinessEnvelope
 	mark                 WorkspaceWatermark
 	frames               int
+	directory            bool
+	limit                int
 }
 
 type workspaceStreams struct {
@@ -31,6 +41,7 @@ type workspaceStreams struct {
 	wake    chan struct{}
 	mu      sync.Mutex
 	byPair  map[string]*workspaceStreamLease
+	pending []*workspaceInspection
 	// Only the connector observer advances leases and the minute counter.
 	minute int64
 	count  int
@@ -46,15 +57,72 @@ func (h *workspaceStreams) active() bool {
 	return len(h.byPair) != 0
 }
 
+func (h *workspaceStreams) subscribed(pair string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.byPair[pair] != nil
+}
+
+// Only in-flight inspections occupy the list, bounded by the connector's
+// worker slots. A superseded read keeps that fact after its successor exits.
+func (h *workspaceStreams) begin(ctx context.Context, pair string) (context.Context, func()) {
+	read := &workspaceInspection{pair: pair}
+	h.mu.Lock()
+	h.pending = append(h.pending, read)
+	h.mu.Unlock()
+	return context.WithValue(ctx, workspaceInspectionKey{}, read), func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.pending = slices.DeleteFunc(h.pending, func(r *workspaceInspection) bool { return r == read })
+	}
+}
+
 // The digest sampled before inspect ensures a change concurrent with the
 // initial snapshot is considered on the next tick. The relay also requires
 // the original committed inspect receipt before accepting any sample.
-func (h *workspaceStreams) subscribe(g *runtimeBusinessGate, q workspaceRequestFrame, out workspaceReceipt) bool {
+func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFrame, out workspaceReceipt) bool {
+	read, ok := ctx.Value(workspaceInspectionKey{}).(*workspaceInspection)
+	if !ok || read.pair != q.Pair || q.Cursor != "" || q.RequestCursor != "" || q.Query != "" ||
+		(q.Action != "list" && q.Action != "history") || out.State != "completed" {
+		return false
+	}
+	g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 	e := g.Envelope
-	if g.TrustedLocal || e.Capability != runtimeAgentWorkspace || e.Operation != "inspect" ||
-		q.Action != "history" || !q.Stream || q.Cursor != "" || q.RequestCursor != "" ||
-		e.PairID != q.Pair || out.Session == nil || out.Session.ID != q.SessionID || g.watchDigest == "" ||
-		out.WorkspaceWatermark == nil || out.State != "completed" || len(out.Requests) > 0 || out.NextRequestCursor != "" {
+	if g.TrustedLocal || e.Capability != runtimeAgentWorkspace || e.Operation != "inspect" || e.PairID != q.Pair || e.RequestID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.Index(h.pending, read)
+	if i < 0 || read.superseded {
+		// A late directory fingerprint must not renew the Pair-wide watch.
+		g.watchDigest = ""
+		return false
+	}
+	// Only a successful head read may supersede earlier inspections. This
+	// includes a plain read that intentionally returns to broad hints.
+	for _, earlier := range h.pending[:i] {
+		if earlier.pair == q.Pair {
+			earlier.superseded = true
+		}
+	}
+	delete(h.byPair, q.Pair)
+	if !q.Stream || g.watchDigest == "" || len(out.Requests) > 0 || out.NextRequestCursor != "" {
+		return false
+	}
+	lease := &workspaceStreamLease{identity: q.agentSessionID, session: q.SessionID}
+	switch q.Action {
+	case "list":
+		if out.DirectoryDigest == "" {
+			return false
+		}
+		lease.directory, lease.limit, lease.sessionHash = true, q.Limit, out.DirectoryDigest
+	case "history":
+		if out.Session == nil || out.Session.ID != q.SessionID || out.WorkspaceWatermark == nil {
+			return false
+		}
+		lease.mark, lease.sessionHash = *out.WorkspaceWatermark, runtimeWatchHash(out.Session)
+	default:
 		return false
 	}
 	e.Type, e.Nonce, e.Ciphertext = "workspace_stream", "", ""
@@ -63,13 +131,11 @@ func (h *workspaceStreams) subscribe(g *runtimeBusinessGate, q workspaceRequestF
 		binding:        accessBinding(g.Pair), generation: e.GrantGeneration, stopGeneration: e.StopGeneration,
 		digest: g.watchDigest, expires: time.Unix(e.IssuedAt, 0).Add(runtimeWatchLease),
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if len(h.byPair) >= runtimeWatchLimit && h.byPair[q.Pair] == nil {
 		return false
 	}
-	h.byPair[q.Pair] = &workspaceStreamLease{watch: w, identity: q.agentSessionID, session: q.SessionID,
-		sessionHash: runtimeWatchHash(out.Session), envelope: e, mark: *out.WorkspaceWatermark}
+	lease.watch, lease.envelope = w, e
+	h.byPair[q.Pair] = lease
 	select {
 	case h.wake <- struct{}{}:
 	default:
@@ -89,10 +155,22 @@ func (h *workspaceStreams) current(l *workspaceStreamLease, remove bool) bool {
 	return true
 }
 
-func (h *workspaceStreams) poll(ctx context.Context, s Store, key string, r runtimeRecord, sessions func() string) {
+func (h *workspaceStreams) poll(ctx context.Context, s Store, key string, r runtimeRecord, sessions func() workspaceFingerprints) {
 	h.mu.Lock()
 	leases := slices.Collect(maps.Values(h.byPair))
 	h.mu.Unlock()
+	// A directory scan can touch all providers. Run it at most once
+	// per tick for this installation, after the visible history samples.
+	slices.SortStableFunc(leases, func(a, b *workspaceStreamLease) int {
+		if a.directory == b.directory {
+			return 0
+		}
+		if a.directory {
+			return 1
+		}
+		return -1
+	})
+	var scan workspaceDirectoryScan
 	for _, l := range leases {
 		if ctx.Err() != nil {
 			return
@@ -101,7 +179,10 @@ func (h *workspaceStreams) poll(ctx context.Context, s Store, key string, r runt
 			h.current(l, true)
 			continue
 		}
-		current := sessions()
+		current := sessions().history
+		if l.directory {
+			current = sessions().directory
+		}
 		if current == "" || current == l.watch.digest {
 			continue
 		}
@@ -113,7 +194,7 @@ func (h *workspaceStreams) poll(ctx context.Context, s Store, key string, r runt
 			continue
 		}
 		// No unbounded queues. Collapse changes to the latest projection.
-		if !h.push(ctx, s, key, r, l) {
+		if !h.push(ctx, s, key, r, l, &scan) {
 			h.current(l, true)
 			continue
 		}
@@ -121,7 +202,9 @@ func (h *workspaceStreams) poll(ctx context.Context, s Store, key string, r runt
 	}
 }
 
-func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runtimeRecord, l *workspaceStreamLease) bool {
+type workspaceDirectoryScan struct{ attempted, ready bool }
+
+func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runtimeRecord, l *workspaceStreamLease, scan *workspaceDirectoryScan) bool {
 	srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService)
 	if !ok || srv.store.Dir != s.Dir || !h.current(l, false) {
 		return false
@@ -139,6 +222,9 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
 	q := workspaceRequestFrame{agentSessionID: l.identity, Action: "history", SessionID: l.session,
 		AfterEpoch: l.mark.Epoch, AfterSequence: &l.mark.Sequence}
+	if l.directory {
+		q = workspaceRequestFrame{agentSessionID: l.identity, Action: "list", Limit: l.limit}
+	}
 	if !srv.workspaceAllowed(ctx, q) {
 		return false
 	}
@@ -146,13 +232,32 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	// budget. Reserve time to recheck access and send refresh_required so
 	// the phone doesn't wait for the rest of a silent 90-second lease.
 	sample, stop := context.WithTimeout(ctx, time.Second)
-	out := srv.inspectWorkspaceHistory(sample, p, q)
-	valid := sample.Err() == nil && out.State == "completed" && out.Session != nil && out.Session.ID == l.session && out.Delta &&
-		out.WorkspaceWatermark != nil && out.Epoch == l.mark.Epoch && out.BaseSequence != nil && *out.BaseSequence == l.mark.Sequence &&
-		len(out.Requests) == 0 && out.NextRequestCursor == ""
+	var out workspaceReceipt
+	var hash string
+	var valid bool
+	if l.directory {
+		// Only the installation index is shared. Project the public rows
+		// afresh for each Pair (including its own notification identifiers).
+		if !scan.attempted {
+			scan.attempted = true
+			scan.ready = srv.refreshWorkspace(sample, q) == nil
+		}
+		if scan.ready {
+			if idx, err := srv.loadWorkspace(q); err == nil {
+				out = srv.workspaceSessionPage(sample, idx, p, q)
+				hash = out.DirectoryDigest
+				valid = sample.Err() == nil && out.State == "completed" && hash != ""
+			}
+		}
+	} else {
+		out = srv.inspectWorkspaceHistory(sample, p, q)
+		hash = runtimeWatchHash(out.Session)
+		valid = sample.Err() == nil && out.State == "completed" && out.Session != nil && out.Session.ID == l.session && out.Delta &&
+			out.WorkspaceWatermark != nil && out.Epoch == l.mark.Epoch && out.BaseSequence != nil && *out.BaseSequence == l.mark.Sequence &&
+			len(out.Requests) == 0 && out.NextRequestCursor == ""
+	}
 	stop()
-	hash := runtimeWatchHash(out.Session)
-	if valid && hash == l.sessionHash && *out.WorkspaceWatermark == l.mark {
+	if valid && hash == l.sessionHash && (l.directory || *out.WorkspaceWatermark == l.mark) {
 		return true // Another conversation changed.
 	}
 	body := runtimeBusinessReply{Error: "refresh_required"}
@@ -190,6 +295,9 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 		return false
 	}
 	l.frames++
-	l.sessionHash, l.mark = hash, *out.WorkspaceWatermark
+	l.sessionHash = hash
+	if !l.directory {
+		l.mark = *out.WorkspaceWatermark
+	}
 	return true
 }

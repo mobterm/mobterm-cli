@@ -18,6 +18,8 @@ import (
 )
 
 const runtimePresenceLimit = 4096
+const runtimeReadGrantHeader = "X-Mobterm-Read-Grant"
+const runtimeReadGrantTimeHeader = "X-Mobterm-Read-Grant-Time"
 
 // The outbound socket carries signed presence and separately authorized,
 // end-to-end encrypted allowlisted business requests. No arbitrary commands.
@@ -258,7 +260,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	dial, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	url := "wss" + strings.TrimPrefix(r.APIURL, "https") + "/runtime/v1/connect/" + r.ID
 	headers := runtimeRelayProtocols.Clone()
+	// Optional. A relay without an echo still uses the ordinary grant GET.
+	headers.Set(runtimeReadGrantHeader, "1")
 	headers.Set("Authorization", "Bearer "+r.Connector)
+	dialStarted := time.Now()
 	c, resp, err := websocket.Dial(dial, url, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
 	if err != nil {
@@ -285,6 +290,13 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	if !runtimeRelayAccepted(resp) {
 		return runtimeRelayRetry{refusal: "protocol_rejected"}
 	}
+	readGrants := slices.Equal(resp.Header.Values(runtimeReadGrantHeader), []string{"1"})
+	clock := runtimeGrantClock{}
+	if stamps := resp.Header.Values(runtimeReadGrantTimeHeader); readGrants && len(stamps) == 1 {
+		if ms, err := strconv.ParseInt(stamps[0], 10, 64); err == nil && ms > 0 && strconv.FormatInt(ms, 10) == stamps[0] {
+			clock = runtimeGrantClock{dialStarted: dialStarted, relayStarted: time.UnixMilli(ms)}
+		}
+	}
 	health.connected.Store(true)
 	select {
 	case health.deliveryWake <- struct{}{}:
@@ -306,9 +318,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	directories := &runtimeDirectoryCache{}
 	defer directories.close()
 	stream = context.WithValue(stream, runtimeDirectoryCacheKey{}, directories)
-	stream = context.WithValue(stream, workspaceStreamKey{}, newWorkspaceStreams(func(ctx context.Context, raw []byte) error {
+	workspaces := newWorkspaceStreams(func(ctx context.Context, raw []byte) error {
 		return c.Write(ctx, websocket.MessageText, raw)
-	}, &health.metrics))
+	}, &health.metrics)
+	stream = context.WithValue(stream, workspaceStreamKey{}, workspaces)
 	var lanes runtimeLanes
 	rejectSlots := make(chan struct{}, runtimeBusinessSlots)
 	defer func() {
@@ -327,6 +340,34 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	workers.Go(func() {
 		defer cancel()
 		runtimeKeepAlive(stream, c, pong)
+	})
+	// The relay allows 16 pending challenges on this connection. Keep one
+	// serial owner of the replay set without stalling the socket reader on
+	// a local store transaction, a signature or a socket write.
+	challenges := make(chan runtimePresenceChallenge, 16)
+	workers.Go(func() {
+		defer cancel()
+		for {
+			select {
+			case <-stream.Done():
+				return
+			case q := <-challenges:
+				receipt, err := answerRuntimePresence(stream, s, key, r, q, seen)
+				if err != nil {
+					continue
+				}
+				body, err := json.Marshal(receipt)
+				if err != nil {
+					return
+				}
+				write, stop := context.WithTimeout(stream, 2*time.Second)
+				err = c.Write(write, websocket.MessageText, body)
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
 	})
 	// Apply backpressure before parsing or touching disk. Invalid input can
 	// consume the bounded read budget, but one pair cannot disconnect peers.
@@ -367,7 +408,23 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		if json.Unmarshal(fields["type"], &messageType) != nil {
 			continue
 		}
-		if messageType == "business_request" {
+		if messageType == "business_request" || messageType == "authorized_read" {
+			request := stream
+			if messageType == "authorized_read" {
+				if !readGrants || len(raw) > runtimeBusinessLimit+256 {
+					continue
+				}
+				grant, ok := clock.parseRuntimeReadGrant(fields, time.Now())
+				if !ok {
+					continue
+				}
+				raw = fields["request"]
+				fields = nil
+				if json.Unmarshal(raw, &fields) != nil {
+					continue
+				}
+				request = context.WithValue(stream, runtimeReadGrantKey{}, grant)
+			}
 			// These fields are hints for scheduling only. Admission still checks
 			// the authenticated envelope and inner operation before execution.
 			var capability, operation string
@@ -386,6 +443,13 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 					continue
 				}
 			}
+			var finishInspection func()
+			if lane >= 0 && capability == runtimeAgentWorkspace && operation == "inspect" {
+				var pair string
+				if json.Unmarshal(fields["pair_id"], &pair) == nil && opaqueID.MatchString(pair) {
+					request, finishInspection = workspaces.begin(request, pair)
+				}
+			}
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
@@ -402,7 +466,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 					onAdmit(time.Now().Add(runtimeBusinessBudget))
 					defer func() { health.deadlines[lane].Store(nil); lanes.release(lane) }()
 				}
-				receipt, err := admitRuntimeBusiness(stream, s, key, r, api, raw, lane < 0, onAdmit)
+				if finishInspection != nil {
+					defer finishInspection()
+				}
+				receipt, err := admitRuntimeBusiness(request, s, key, r, api, raw, lane < 0, onAdmit)
 				if err != nil || receipt == nil {
 					return
 				}
@@ -422,19 +489,10 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 		if len(raw) > runtimePresenceLimit || decodeQuickResultObject(raw, &challenge) != nil {
 			continue
 		}
-		receipt, err := answerRuntimePresence(stream, s, key, r, challenge, seen)
-		if err != nil {
-			continue
-		}
-		body, err := json.Marshal(receipt)
-		if err != nil {
-			return runtimeRelayRetry{}
-		}
-		write, stop := context.WithTimeout(stream, 2*time.Second)
-		err = c.Write(write, websocket.MessageText, body)
-		stop()
-		if err != nil {
-			return runtimeRelayRetry{}
+		select {
+		case challenges <- challenge:
+		default:
+			health.metrics.dropped.Add(1)
 		}
 	}
 	return runtimeRelayRetry{}
@@ -478,7 +536,7 @@ func answerRuntimePresence(ctx context.Context, s Store, key string, connected r
 	if q.Type != "presence" || q.InstallationID != connected.Installation || q.RuntimeID != connected.ID || q.CredentialGeneration != connected.CredentialGeneration || !opaqueID.MatchString(q.PairID) {
 		return out, errors.New("runtime_scope_mismatch")
 	}
-	verifyCtx, cancel := context.WithTimeout(ctx, time.Second)
+	verifyCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	unlock, err := s.lock(verifyCtx)
 	if err != nil {

@@ -1028,6 +1028,17 @@ func readBusinessWebSocket(t *testing.T, fx replyFixture, r runtimeRecord, reque
 
 func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRecord, health *runtimeRelayHealth, timeout time.Duration, requests ...runtimeBusinessEnvelope) runtimeBusinessEnvelope {
 	t.Helper()
+	return readBusinessWebSocketFrames(t, fx, r, health, timeout, nil, requests...)
+}
+
+type testConnectorGrant struct {
+	age    time.Duration
+	legacy bool
+}
+
+func readBusinessWebSocketFrames(t *testing.T, fx replyFixture, r runtimeRecord, health *runtimeRelayHealth, timeout time.Duration,
+	grant *testConnectorGrant, requests ...runtimeBusinessEnvelope) runtimeBusinessEnvelope {
+	t.Helper()
 	results := make(chan runtimeBusinessEnvelope, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
@@ -1036,6 +1047,15 @@ func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRec
 			t.Error("wrong WSS authority")
 		}
 		echoRelayProtocols(t, w, req)
+		if grant != nil {
+			if req.Header.Get("X-Mobterm-Read-Grant") != "1" {
+				t.Error("missing read grant offer")
+			}
+			w.Header().Set("X-Mobterm-Read-Grant", "1")
+			if !grant.legacy {
+				w.Header().Set(runtimeReadGrantTimeHeader, strconv.FormatInt(time.Now().UnixMilli(), 10))
+			}
+		}
 		c, err := websocket.Accept(w, req, nil)
 		if err != nil {
 			t.Error(err)
@@ -1045,6 +1065,9 @@ func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRec
 		c.SetReadLimit(runtimeBusinessLimit)
 		for _, value := range requests {
 			raw, _ := json.Marshal(value)
+			if grant != nil {
+				raw, _ = json.Marshal(map[string]any{"v": 1, "type": "authorized_read", "checked_at_ms": time.Now().Add(-grant.age).UnixMilli(), "request": value})
+			}
 			if err = c.Write(ctx, websocket.MessageText, raw); err != nil {
 				t.Error(err)
 				return
@@ -1087,6 +1110,154 @@ func readBusinessWebSocketWithHealth(t *testing.T, fx replyFixture, r runtimeRec
 	cancel()
 	<-done
 	return receipt
+}
+
+func TestRuntimeReadGrantClock(t *testing.T) {
+	start := time.Now()
+	for _, tc := range []struct {
+		name                string
+		skew, outbound, age time.Duration
+		reuse               bool
+	}{
+		{"normal", 0, 100 * time.Millisecond, 250 * time.Millisecond, true},
+		{"host behind", time.Second, 50 * time.Millisecond, 2500 * time.Millisecond, false},
+		{"slow handshake", time.Second, 800 * time.Millisecond, 1300 * time.Millisecond, false},
+		{"within budget", time.Second, 50 * time.Millisecond, 1200 * time.Millisecond, true},
+		{"host ahead", -time.Second, 0, 1200 * time.Millisecond, false},
+		{"future", time.Second, 0, 10 * time.Millisecond, false},
+		{"expired", 0, 0, runtimeGrantWindow, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := start.Add(tc.outbound + tc.skew)
+			clock := runtimeGrantClock{dialStarted: start, relayStarted: time.UnixMilli(relay.UnixMilli())}
+			now := start.Add(time.Minute)
+			fields := map[string]json.RawMessage{"v": []byte("1"), "type": []byte(`"authorized_read"`), "request": []byte("{}"),
+				"checked_at_ms": []byte(strconv.FormatInt(now.Add(tc.skew-tc.age).UnixMilli(), 10))}
+			grant, ok := clock.parseRuntimeReadGrant(fields, now)
+			if !ok || !grant.at.IsZero() != tc.reuse || tc.reuse && now.Sub(grant.at) < tc.age {
+				t.Fatalf("reused=%v, estimated age=%v", !grant.at.IsZero(), now.Sub(grant.at))
+			}
+		})
+	}
+}
+
+func TestRuntimeDirectoryReadGrantOnConnector(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, []string{runtimeWorkspaceCapability})
+	p := fx.pairs[0]
+	tools := listFixture(t)
+	if err := fx.s.writeJSON("workspace-tools.json", tools); err != nil {
+		t.Fatal(err)
+	}
+	original := fx.api.Client.Transport
+	var calls int
+	fx.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return original.RoundTrip(req)
+	})
+	for i, tc := range []struct {
+		grant *testConnectorGrant
+		gets  int
+	}{{&testConnectorGrant{}, 0}, {&testConnectorGrant{age: runtimeGrantWindow}, 1},
+		{&testConnectorGrant{age: -time.Hour}, 1}, {&testConnectorGrant{legacy: true}, 1}, {nil, 1}} {
+		calls = 0
+		frame := listFrame("tmux", "herdr", true)
+		req := watchRequest(t, r, p, runtimeWorkspaceCapability, "read", frame)
+		receipt := readBusinessWebSocketFrames(t, fx, r, &runtimeRelayHealth{}, 8*time.Second, tc.grant, req)
+		result, _ := businessResultFixture(t, p, &receipt)
+		var page struct {
+			Data []byte `json:"data"`
+		}
+		if !result.OK || json.Unmarshal(result.Result, &page) != nil || len(page.Data) == 0 || calls != tc.gets {
+			t.Fatal("directory read", i, "grant GETs", calls, result.Error)
+		}
+	}
+
+	// Keep the connector operational and time out only the separate HTTPS
+	// grant lookup. Both the failure and the page must come back via WSS.
+	fx.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	for _, negotiated := range []bool{false, true} {
+		calls = 0
+		req := watchRequest(t, r, p, runtimeWorkspaceCapability, "read", listFrame("tmux", "herdr", true))
+		var grant *testConnectorGrant
+		if negotiated {
+			grant = &testConnectorGrant{}
+		}
+		receipt := readBusinessWebSocketFrames(t, fx, r, &runtimeRelayHealth{}, 10*time.Second, grant, req)
+		result, _ := businessResultFixture(t, p, &receipt)
+		if !negotiated {
+			if result.OK || result.Error != "runtime_cloud_grant_unavailable" || calls != 2 {
+				t.Fatal("unexpected outcome on the legacy connector", result.Error, calls)
+			}
+		} else if !result.OK || len(result.Result) == 0 || calls != 0 {
+			t.Fatal("directory read depended on a second HTTP lookup", result.Error, calls)
+		}
+	}
+}
+
+func TestRuntimeWorkspaceReadGrantScope(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	r := f.srv.runtime
+	f.claudeLog(t, "hello")
+	run := func(p Pair, raw []byte, nested []byte) runtimeBusinessReply {
+		t.Helper()
+		wrapped, _ := json.Marshal(map[string]any{"v": 1, "type": "authorized_read", "request": json.RawMessage(nested),
+			"checked_at_ms": time.Now().UnixMilli()})
+		var fields map[string]json.RawMessage
+		if err := interactionJSON(wrapped, &fields); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		clock := runtimeGrantClock{dialStarted: now.Add(-time.Second), relayStarted: time.UnixMilli(now.Add(-time.Second).UnixMilli())}
+		grant, ok := clock.parseRuntimeReadGrant(fields, now)
+		if !ok {
+			t.Fatal("read grant rejected")
+		}
+		ctx := context.WithValue(f.ctx, runtimeReadGrantKey{}, grant)
+		receipt, err := handleRuntimeBusiness(ctx, f.srv.store, digest(r.APIURL), r, f.api, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, _ := businessResultFixture(t, p, receipt)
+		return result
+	}
+	request := func(p Pair, op string, q workspaceRequestFrame) []byte {
+		q.Pair = p.PairID
+		req := watchRequest(t, r, p, runtimeAgentWorkspace, op, q)
+		raw, _ := json.Marshal(req)
+		return raw
+	}
+	p := f.pair[0]
+	first := request(p, "inspect", f.frame("list", nil))
+	out := run(p, first, first)
+	var list workspaceReceipt
+	if !out.OK || json.Unmarshal(out.Result, &list) != nil || len(list.Sessions) != 1 || f.grants.Load() != 0 {
+		t.Fatal("read grant missed", out.Error)
+	}
+	f.denied.Store(true)
+	for i, pair := range f.pair {
+		other := request(pair, "inspect", f.frame("list", nil))
+		if got := run(pair, other, first); got.Error != "runtime_cloud_grant_unconfirmed" || f.grants.Load() != int64(i+1) {
+			t.Fatal("grant reused across requests", got.Error)
+		}
+	}
+	write := request(p, "send", f.frame("close", &list.Sessions[0]))
+	if got := run(p, write, write); got.Error != "runtime_cloud_grant_unconfirmed" || f.grants.Load() != 3 {
+		t.Fatal("write skipped independent grant check", got.Error)
+	}
+	stopped := r
+	stopped.ManualStop = true
+	if err := saveRuntimeRecord(f.srv.store, digest(r.APIURL), stopped); err != nil {
+		t.Fatal(err)
+	}
+	last := request(p, "inspect", f.frame("list", nil))
+	if got := run(p, last, last); got.Error != "runtime_epoch_changed" {
+		t.Fatal("read crossed a manual stop", got.Error)
+	}
 }
 
 func TestRuntimeJournalReservesRoomForAnotherPair(t *testing.T) {

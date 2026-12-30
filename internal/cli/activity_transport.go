@@ -129,7 +129,7 @@ func scheduleEligibleRunIntents(db *RunStore, states bool, recovery *agentRecove
 			continue
 		}
 		if (intent.Kind == "state") != states || states && db.NextState[intent.PairID] > now ||
-			intent.RetryAt > now && intent.ExpiresAt > now {
+			intent.RetryAt > now && !intent.expired(now) {
 			continue
 		}
 		groups[intent.PairID] = append(groups[intent.PairID], key)

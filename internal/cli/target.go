@@ -182,13 +182,13 @@ func captureTmux(ctx context.Context, id, socket, pane string) (Locator, error) 
 	return l, err
 }
 func captureTmuxProof(ctx context.Context, id, socket, pane string) (Locator, int, error) {
-	return captureTmuxProcess(ctx, id, socket, pane, processIdentity)
+	return captureTmuxProcess(ctx, "tmux", id, socket, pane, processIdentity)
 }
-func captureTmuxProcess(ctx context.Context, id, socket, pane string, birth func(int) (string, error)) (Locator, int, error) {
+func captureTmuxProcess(ctx context.Context, executable, id, socket, pane string, birth func(int) (string, error)) (Locator, int, error) {
 	if !filepath.IsAbs(socket) || strings.ContainsAny(socket, "\r\n\t\x00") || !tmuxPane.MatchString(pane) {
 		return Locator{}, 0, errors.New("invalid tmux environment")
 	}
-	clientVersion, err := commandOutput(ctx, "tmux", "-V")
+	clientVersion, err := commandOutput(ctx, executable, "-V")
 	if err != nil {
 		return Locator{}, 0, errors.New("could not check tmux version")
 	}
@@ -200,7 +200,7 @@ func captureTmuxProcess(ctx context.Context, id, socket, pane string, birth func
 		return Locator{}, 0, err
 	}
 	query := func() (Locator, int, error) {
-		out, err := commandOutput(ctx, "tmux", "-u", "-S", socket, "list-panes", "-a", "-F", "#{socket_path}\t#{pid}:#{start_time}:#{session_created}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}\t#{version}")
+		out, err := commandOutput(ctx, executable, "-u", "-S", socket, "list-panes", "-a", "-F", "#{socket_path}\t#{pid}:#{start_time}:#{session_created}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}\t#{version}")
 		if err != nil {
 			if errors.Is(err, errTmuxQuery) {
 				if _, socketErr := targetSocketInfo(socket); socketErr != nil {
@@ -317,23 +317,31 @@ func captureHerdrTarget(ctx context.Context, id, namespace, pane, terminal strin
 	return queryHerdrTarget(ctx, id, namespace, pane, terminal, "")
 }
 func queryHerdrTarget(ctx context.Context, id, namespace, pane, terminal, expectedSocket string) (Locator, error) {
-	path, err := herdrSocket(namespace)
+	snapshot, instance, err := readHerdrSnapshot(ctx, namespace, expectedSocket)
 	if err != nil {
 		return Locator{}, err
+	}
+	return locateHerdr(id, namespace, pane, terminal, instance, snapshot)
+}
+
+func readHerdrSnapshot(ctx context.Context, namespace, expectedSocket string) (herdrSnapshot, string, error) {
+	path, err := herdrSocket(namespace)
+	if err != nil {
+		return herdrSnapshot{}, "", err
 	}
 	before, err := socketIdentity(path)
 	if err != nil {
-		return Locator{}, err
+		return herdrSnapshot{}, "", err
 	}
 	if ctx.Err() != nil {
-		return Locator{}, ctx.Err()
+		return herdrSnapshot{}, "", ctx.Err()
 	}
 	if expectedSocket != "" && before != expectedSocket {
-		return Locator{}, invalidTarget("Herdr instance changed")
+		return herdrSnapshot{}, "", invalidTarget("Herdr instance changed")
 	}
 	data, err := herdrQuery(ctx, path, []byte("{\"id\":\"mobterm_snapshot\",\"method\":\"session.snapshot\",\"params\":{}}\n"))
 	if err != nil {
-		return Locator{}, err
+		return herdrSnapshot{}, "", err
 	}
 	var response struct {
 		ID     string `json:"id"`
@@ -343,16 +351,16 @@ func queryHerdrTarget(ctx context.Context, id, namespace, pane, terminal, expect
 		} `json:"result"`
 	}
 	if json.Unmarshal(data, &response) != nil || response.ID != "mobterm_snapshot" || response.Result.Type != "session_snapshot" {
-		return Locator{}, errors.New("invalid Herdr snapshot")
+		return herdrSnapshot{}, "", errors.New("invalid Herdr snapshot")
 	}
 	after, err := socketIdentity(path)
 	if err != nil {
-		return Locator{}, err
+		return herdrSnapshot{}, "", err
 	}
 	if before != after {
-		return Locator{}, invalidTarget("Herdr instance changed")
+		return herdrSnapshot{}, "", invalidTarget("Herdr instance changed")
 	}
-	return locateHerdr(id, namespace, pane, terminal, before, response.Result.Snapshot)
+	return response.Result.Snapshot, before, nil
 }
 func herdrQuery(ctx context.Context, path string, request []byte) ([]byte, error) {
 	d := net.Dialer{Timeout: 2 * time.Second}
@@ -441,19 +449,32 @@ func locateHerdr(id, ns, pane, terminal, instance string, s herdrSnapshot) (Loca
 	}
 	return found[0], nil
 }
+
+type targetCheckMode int
+
+const (
+	targetVerify targetCheckMode = iota
+	targetResolve
+	targetResolveReadOnly
+)
+
 func verifyTarget(ctx context.Context, s Store, in io.Reader) (map[string]any, error) {
-	return checkTarget(ctx, s.installation, in, false)
+	return checkTarget(ctx, s, in, targetVerify)
 }
 func resolveTarget(ctx context.Context, s Store, in io.Reader) (map[string]any, error) {
-	return checkTarget(ctx, s.installation, in, true)
+	return checkTarget(ctx, s, in, targetResolve)
 }
-func checkTarget(ctx context.Context, installation func() (string, error), in io.Reader, resolve bool) (map[string]any, error) {
+func checkTarget(ctx context.Context, s Store, in io.Reader, mode targetCheckMode) (map[string]any, error) {
 	var expected Locator
 	if err := readFrameContext(ctx, in, &expected); err != nil {
 		return nil, err
 	}
 	if err := expected.validate(); err != nil {
 		return nil, err
+	}
+	installation := s.installation
+	if mode == targetResolveReadOnly {
+		installation = s.existingInstallation
 	}
 	id, err := installation()
 	if err != nil {
@@ -469,7 +490,11 @@ func checkTarget(ctx context.Context, installation func() (string, error), in io
 		if !strongTmuxOccupant.MatchString(expected.OccupantID) {
 			return nil, targetFailure{"target_upgrade_required", "target_upgrade_required"}
 		}
-		actual, panePID, err = captureTmuxProof(ctx, id, expected.Namespace, expected.PaneID)
+		tmux, _, toolErr := workspaceTmux(s)
+		if toolErr != nil {
+			return nil, toolErr
+		}
+		actual, panePID, err = captureTmuxProcess(ctx, tmux, id, expected.Namespace, expected.PaneID, processIdentity)
 		// tmux can leave a socket inode after its last session exits. A rejected
 		// connection alone is inconclusive; verify the captured server PID is gone.
 		if errors.Is(err, errTmuxQuery) && ctx.Err() == nil {
@@ -498,7 +523,7 @@ func checkTarget(ctx context.Context, installation func() (string, error), in io
 	if comparison != expected {
 		return nil, invalidTarget("terminal target replaced")
 	}
-	if !resolve && actual != expected {
+	if mode == targetVerify && actual != expected {
 		return nil, errors.New("terminal moved during verification")
 	}
 	result := map[string]any{"v": 1, "status": "valid", "locator": actual}

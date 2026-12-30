@@ -426,6 +426,31 @@ The original receipt and `status` can still be queried after a mute or native
 access restriction if the transport grant and its generations remain valid.
 A management grant by itself never enables Agent actions.
 
+The connector offers `X-Mobterm-Read-Grant: 1`. Only a matching echo on
+the authenticated WSS upgrade enables the `authorized_read` wrapper for
+`workspace.directory/v1` `read` and `agent.workspace/v1` `inspect`.
+The text frame carries exactly `v:1`, `type:"authorized_read"`, the original
+16-field envelope in `request` and `checked_at_ms`, the Unix millisecond
+when the relay began its final primary grant check. That check includes
+the active binding, capabilities, generations and applicable Pair policy.
+Only the original envelope enters the replay journal and AEAD.
+
+The relay supplies `X-Mobterm-Read-Grant-Time` on the negotiated upgrade
+in Unix milliseconds. The daemon times the connection from before dialing.
+It subtracts the relay interval from upgrade to check from the elapsed host
+time, counting suspend time and allowing for timestamp rounding. This bound
+charges the outbound connection latency as well. A slow host wall clock
+cannot make a delayed check younger. The daemon uses the greater of the
+bound and the wall-clock age. An absent or inconsistent sample, including
+an earlier relay that only echoes the offer, requires a separate grant GET.
+
+The CLI consumes this check once for the exact encrypted read. The two-second
+window includes network and host queue time. Local Pair, installation, run,
+stop, capability and permission checks remain mandatory. A future or expired
+timestamp and ordinary unwrapped reads retain the separate grant GET.
+No authorization is cached between requests. SSH, writes and other routes
+use the same independent checks as before.
+
 Immediately before a new native mutation claim, the host uses its connector
 credential to read `/runtime/v1/connect/:runtime/grants/:pair`. The result must
 match the current Pair, installation, runtime, credential/grant generations,
@@ -608,6 +633,9 @@ The optional fields are `tmux` and `herdr` (absolute paths) and `tmux_sockets`
 (an array of absolute socket paths). A configured executable takes precedence
 over the service PATH. A caller can select a bound socket or specify the
 exact executable path selected by the binding or service PATH.
+Codex terminal lookup and the subsequent tmux target checks use the same
+account binding for enumeration, version checks and process identity. A
+locator cannot supply an executable path.
 
 If `herdr` is unbound and absent from the service PATH, Runtime checks
 `$HOME/.local/bin/herdr` for the default `herdr` selector during directory

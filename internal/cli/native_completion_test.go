@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -22,13 +23,18 @@ func TestNativeCompletionNegotiation(t *testing.T) {
 			}
 			old, current := testPair(id, ""), testPair(id, "")
 			current.PairID = randomID()
+			var firstInboxReady atomic.Bool
 			events := make(chan Envelope, 2)
 			relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/capabilities") {
 					caps := activityCaps(old)
 					if strings.Contains(r.URL.Path, current.PairID) {
 						caps = activityCaps(current)
-						caps["unbound_completions_v1"] = true
+						caps["unbound_completions_v1"] = firstInboxReady.Load()
+						if !firstInboxReady.Load() {
+							caps["enabled"], caps["inbox"], caps["states"] = false, false, false
+							caps["capability_generation"] = 0
+						}
 					}
 					printJSON(w, caps)
 					return
@@ -65,6 +71,14 @@ func TestNativeCompletionNegotiation(t *testing.T) {
 			if err := observeNativeSession(ctx, s, API{relay.Client()}, target, a, input); err != nil {
 				t.Fatal(err)
 			}
+			pending, err := loadRuns(s)
+			if err != nil || len(pending.Intents) != 1 || len(events) != 0 {
+				t.Fatal("only the Pair awaiting initial inbox enrollment should survive", err)
+			}
+			firstInboxReady.Store(true)
+			if err := flushRunIntents(ctx, s, API{relay.Client()}, false); err != nil {
+				t.Fatal(err)
+			}
 			if len(events) != 1 {
 				t.Fatal("expected one opted-in Pair only", len(events))
 			}
@@ -91,6 +105,58 @@ func TestNativeCompletionNegotiation(t *testing.T) {
 			db, err := loadRuns(s)
 			if err != nil || len(db.Intents) != 0 {
 				t.Fatal("unnegotiated event persisted", err)
+			}
+		})
+	}
+}
+
+func TestNativeCompletionRecoveryAfterInitialEnrollment(t *testing.T) {
+	for _, mode := range []string{"ready-too-late", "replaced", "network-only"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkspaceFixture(t)
+			api := f.interceptNotices(t)
+			api.enrolling = mode != "network-only"
+			if !api.enrolling {
+				api.capabilityStatus = 503
+			}
+			path := filepath.Join(f.dir, "native-session")
+			if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			a := Activity{Agent: "pi", Session: randomID(), Run: randomID(), Instance: randomID(),
+				Occurrence: digest(randomID()), NativeStorage: path, State: "turn_completed", Reminder: "turn_completed"}
+			if err := a.identifySession(); err != nil {
+				t.Fatal(err)
+			}
+			s := f.srv.store
+			target := Locator{InstallationID: f.pair[0].InstallationID}
+			err := observeNativeSession(f.ctx, s, f.api, target, a, activityInput{Event: "agent_settled"})
+			if (err != nil) != (mode == "network-only") {
+				t.Fatal("unexpected first capability check", err)
+			}
+			db, err := loadRuns(s)
+			if err != nil || len(db.Intents) != len(f.pair) || len(api.posts) != 0 {
+				t.Fatal("expected pending native reminders", err)
+			}
+			if mode != "replaced" {
+				for key, intent := range db.Intents {
+					intent.Payload.OccurredAt -= 120
+					intent.ExpiresAt -= 120
+					db.Intents[key] = intent
+				}
+				if err := saveRuns(s, db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			api.enrolling, api.capabilityStatus, api.capabilityChanged = false, 200, mode == "replaced"
+			recoverAgentNotifications(f.ctx, s, f.srv.runtime, f.api)
+			db, err = loadRuns(s)
+			want := 0
+			if mode == "network-only" {
+				want = len(f.pair)
+			}
+			if err != nil || len(db.Intents) != 0 || len(api.posts) != want {
+				t.Fatal("native enrollment recovery", err, len(db.Intents), len(api.posts))
 			}
 		})
 	}

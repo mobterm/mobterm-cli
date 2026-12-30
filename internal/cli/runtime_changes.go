@@ -189,7 +189,7 @@ func (ws runtimeWatches) add(w runtimeWatch) {
 // One bounded observer per connector. Group a burst by Pair and topic, and
 // rotate expensive directory queries so they cannot monopolize the loop.
 func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtimeRecord) map[runtimeChange]runtimeWatch {
-	sessions := sync.OnceValue(func() string { return watchWorkspaceSessions(ctx, s, key) })
+	sessions := sync.OnceValue(func() workspaceFingerprints { return watchWorkspaceDirectory(ctx, s, key) })
 	if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok {
 		hub.poll(ctx, s, key, r, sessions)
 	}
@@ -226,7 +226,12 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 		var finished bool
 		switch w.topic {
 		case "sessions":
-			current = sessions()
+			// An earlier, broad watch can overlap a targeted subscription
+			// while navigating. Do not make the phone poll on every token.
+			current = sessions().history
+			if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok && hub.subscribed(id.pair) {
+				w.digest = current
+			}
 		case "runtime":
 			current = runtimeHostDigest(record, w.capability)
 		case "workspace":

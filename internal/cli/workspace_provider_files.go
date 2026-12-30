@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Discovery is bounded and confined to the configured user's native session
@@ -182,6 +184,27 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 		}
 		return strings.Compare(a.path, b.path)
 	})
+	// The previous immutable scan is scoped to the daemon and provider.
+	// Bound memory to one generation of the 256 discovery candidates.
+	var previous map[string]workspaceHeader
+	next := make(map[string]workspaceHeader)
+	srv, _ := ctx.Value(sessionServiceKey{}).(*agentSessionService)
+	if srv != nil {
+		srv.board.mu.Lock()
+		previous = srv.board.headers[agent]
+		srv.board.mu.Unlock()
+		defer func() {
+			if ctx.Err() != nil {
+				return
+			}
+			srv.board.mu.Lock()
+			defer srv.board.mu.Unlock()
+			if srv.board.headers == nil {
+				srv.board.headers = make(map[string]map[string]workspaceHeader)
+			}
+			srv.board.headers[agent] = next
+		}()
+	}
 	var rows []workspaceSession
 	byID := map[string]int{}
 	// Large inline media in a Claude header must not multiply the scan
@@ -191,7 +214,7 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 		if ctx.Err() != nil {
 			break
 		}
-		row, err := inspectWorkspaceFileBudget(ctx, agent, v.path, &extra)
+		row, err := workspaceFileSummary(ctx, agent, v.path, &extra, previous, next)
 		if err != nil {
 			continue
 		}
@@ -298,13 +321,86 @@ func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
 	return inspectWorkspaceFileBudget(context.Background(), agent, path, &extra)
 }
 
+// Cache only header fields. Never cache access checks, project bindings,
+// provider ownership, actions or transcript bodies. Direct history, resume
+// and terminal operations always parse their own fresh header.
+type workspaceHeaderStamp struct {
+	dev, inode        uint64
+	size              int64
+	modified, changed unix.Timespec
+}
+
+func workspaceHeaderIdentity(f *os.File) (workspaceHeaderStamp, bool) {
+	var st unix.Stat_t
+	if unix.Fstat(int(f.Fd()), &st) != nil {
+		return workspaceHeaderStamp{}, false
+	}
+	return workspaceHeaderStamp{uint64(st.Dev), uint64(st.Ino), st.Size, st.Mtim, st.Ctim}, true
+}
+
+type workspaceHeader struct {
+	stamp                        workspaceHeaderStamp
+	nativeID, directory, summary string
+	ompSlot                      bool
+}
+
 func inspectWorkspaceFileBudget(ctx context.Context, agent, path string, extra *int64) (workspaceSession, error) {
+	return workspaceFileSummary(ctx, agent, path, extra, nil, nil)
+}
+
+func workspaceFileSummary(ctx context.Context, agent, path string, extra *int64, previous, next map[string]workspaceHeader) (workspaceSession, error) {
 	row := workspaceSession{Source: "external", State: "stopped", Agent: agent, Storage: path}
 	f, fi, err := workspaceNativeLog(agent, path)
 	if err != nil {
 		return row, err
 	}
 	defer f.Close()
+	var stamp workspaceHeaderStamp
+	var available bool
+	if next != nil {
+		stamp, available = workspaceHeaderIdentity(f)
+	}
+	cached, ok := previous[path]
+	if ok && available && cached.stamp == stamp {
+		row.NativeID, row.Directory, row.Summary = cached.nativeID, cached.directory, cached.summary
+	} else {
+		if err := readWorkspaceHeader(ctx, agent, f, fi, extra, &row, &cached.ompSlot); err != nil {
+			return row, err
+		}
+		if available {
+			after, valid := workspaceHeaderIdentity(f)
+			available = valid && after == stamp
+		}
+		cached = workspaceHeader{stamp, row.NativeID, row.Directory, row.Summary, cached.ompSlot}
+	}
+	if available {
+		next[path] = cached
+	}
+	if dir, ok := sessionDirectory(row.Directory); ok {
+		row.Directory = dir
+	}
+	row.Title = providerTitle(row.Summary, row.Directory)
+	row.Updated = fi.ModTime().Unix()
+	project := conversationWorkspace(row.Directory)
+	row.Binding = workspaceProviderBinding(row, project)
+	if current, e := os.Lstat(path); row.Binding == "" || e != nil || !os.SameFile(fi, current) {
+		return row, errProviderTarget
+	}
+	row.Revision = digest(fmt.Sprintf("%s/%d/%d", row.Binding, fi.ModTime().UnixNano(), fi.Size()))
+	if agent == "omp" {
+		// In a shared store only the OMP title slot distinguishes the
+		// otherwise compatible Pi v3 journal from an OMP session.
+		if !cached.ompSlot && workspaceProviderRoot("pi") == workspaceProviderRoot("omp") {
+			return row, errProviderTarget
+		}
+		row.State = "unknown"
+	} else if project != "" {
+		row.Actions = []string{"resume"}
+	}
+	return row, nil
+}
+
+func readWorkspaceHeader(ctx context.Context, agent string, f *os.File, fi os.FileInfo, extra *int64, row *workspaceSession, ompSlot *bool) error {
 	limit := min(fi.Size(), workspaceHeaderBytes)
 	if agent == "claude" {
 		limit = min(fi.Size(), workspaceClaudeHeaderBytes, workspaceHeaderBytes+*extra)
@@ -320,7 +416,7 @@ func inspectWorkspaceFileBudget(ctx context.Context, agent, path string, extra *
 		// Hitting a byte budget in the middle of a row is never an EOF.
 		return bufio.ScanLines(data, eof && limit == fi.Size())
 	})
-	var ompSlot bool
+	*ompSlot = false
 headers:
 	for scan.Scan() {
 		line := scan.Bytes()
@@ -333,35 +429,35 @@ headers:
 		}
 		switch agent {
 		case "claude":
-			if workspaceClaudeHeader(&row, fi.Name(), line) != nil {
+			if workspaceClaudeHeader(row, fi.Name(), line) != nil {
 				// The writer may still be appending the next record.
 				// Its partial bytes cannot supply identity or a title.
 				if row.NativeID != "" && !json.Valid(line) {
 					break headers
 				}
-				return row, errProviderTarget
+				return errProviderTarget
 			}
 		case "pi", "omp":
 			if row.NativeID == "" {
-				if err := workspacePiHeader(&row, fi.Name(), line); err != nil {
-					return row, err
+				if err := workspacePiHeader(row, fi.Name(), line); err != nil {
+					return err
 				}
 			} else if h.Type == "session" {
-				return row, errProviderTarget
+				return errProviderTarget
 			} else if h.Type == "title" {
 				// OMP v3 writes a fixed title slot after the session header.
 				// Pi and OMP can both inherit PI_CODING_AGENT_DIR.
 				if agent == "pi" {
-					return row, errProviderTarget
+					return errProviderTarget
 				}
 				var slot struct {
 					V     int
 					Title string
 				}
 				if json.Unmarshal(line, &slot) != nil || slot.V != 1 {
-					return row, errProviderTarget
+					return errProviderTarget
 				}
-				ompSlot = true
+				*ompSlot = true
 				row.Summary = cleanMessageSummary(slot.Title)
 			} else if h.Type == "message" {
 				row.Summary = workspacePiSummary(h.Message)
@@ -376,7 +472,7 @@ headers:
 				}
 				if json.Unmarshal(h.Payload, &p) != nil || !codexRolloutForThread(fi.Name(), p.ID) || p.Parent != "" ||
 					p.Session != "" && p.Session != p.ID || !slices.Contains([]string{"cli", "vscode", "exec", "appServer"}, p.Source) {
-					return row, errProviderTarget
+					return errProviderTarget
 				}
 				row.NativeID, row.Directory = p.ID, p.Cwd
 			case "event_msg":
@@ -403,30 +499,9 @@ headers:
 		}
 	}
 	if scan.Err() != nil || !validConversationID(agent, row.NativeID) || !filepath.IsAbs(row.Directory) || !sessionDirectoryValid(row.Directory) {
-		return row, errProviderTarget
+		return errProviderTarget
 	}
-	if dir, ok := sessionDirectory(row.Directory); ok {
-		row.Directory = dir
-	}
-	row.Title = providerTitle(row.Summary, row.Directory)
-	row.Updated = fi.ModTime().Unix()
-	project := conversationWorkspace(row.Directory)
-	row.Binding = workspaceProviderBinding(row, project)
-	if current, e := os.Lstat(path); row.Binding == "" || e != nil || !os.SameFile(fi, current) {
-		return row, errProviderTarget
-	}
-	row.Revision = digest(fmt.Sprintf("%s/%d/%d", row.Binding, fi.ModTime().UnixNano(), fi.Size()))
-	if agent == "omp" {
-		// In a shared store only the OMP title slot distinguishes the
-		// otherwise compatible Pi v3 journal from an OMP session.
-		if !ompSlot && workspaceProviderRoot("pi") == workspaceProviderRoot("omp") {
-			return row, errProviderTarget
-		}
-		row.State = "unknown"
-	} else if project != "" {
-		row.Actions = []string{"resume"}
-	}
-	return row, nil
+	return nil
 }
 
 func checkWorkspaceHistory(ctx context.Context, session workspaceSession) error {

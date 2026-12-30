@@ -85,6 +85,8 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		return q.result("failed", "session_unavailable")
 	}
 	switch q.Action {
+	case "terminal":
+		return srv.inspectWorkspaceTerminal(ctx, p, q, r)
 	case "attachment":
 		return srv.readWorkspaceAttachment(q)
 	default:

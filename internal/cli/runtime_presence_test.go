@@ -63,6 +63,69 @@ func TestRuntimeRelayRequiresCurrentProtocols(t *testing.T) {
 	}
 }
 
+func TestRuntimePresenceReaderDoesNotWaitForStore(t *testing.T) {
+	fx := newReplyFixture(t)
+	r := businessRuntimeFixture(t, fx, nil)
+	p := fx.pairs[0]
+	key, _ := decode64(p.EncryptionKey, 32)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		unlock, err := fx.s.lock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Hold a transaction for longer than the old one-second check.
+		time.AfterFunc(1500*time.Millisecond, unlock)
+		started := time.Now()
+		ch := runtimePresenceChallenge{Type: "presence", InstallationID: r.Installation, PairID: p.PairID, RuntimeID: r.ID,
+			Nonce: newRuntimeUUID(), IssuedAt: started.Unix(), Deadline: started.Unix() + 30,
+			GrantGeneration: 1, CredentialGeneration: r.CredentialGeneration}
+		ch.Proof, err = presenceProof(key, r.APIURL, ch, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(ch)
+		server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			echoRelayProtocols(t, w, req)
+			ws, err := websocket.Accept(w, req, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.CloseNow()
+			// An unbuffered pipe can only deliver the second frame if the
+			// reader keeps draining while the first challenge awaits its lock.
+			for _, frame := range [][]byte{raw, []byte(`{"type":"pong"}`)} {
+				if err := ws.Write(ctx, websocket.MessageText, frame); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			if time.Since(started) != 0 {
+				t.Error("blocked reader while checking presence")
+			}
+			_, data, err := ws.Read(ctx)
+			var reply runtimePresenceReceipt
+			if err != nil || json.Unmarshal(data, &reply) != nil || reply.Nonce != ch.Nonce {
+				t.Error("lost challenge while store was busy", err)
+			}
+		})}
+		transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			client, peer := net.Pipe()
+			go server.Serve(&runtimePipeListener{peer})
+			return client, nil
+		}}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport}
+		seen := make(map[string]int64)
+		runtimePresenceConnectionWithAPI(ctx, fx.s, digest(r.APIURL), r, client, seen, &runtimeRelayHealth{}, API{client})
+		if len(seen) != 1 {
+			t.Fatal("presence proof was not retained")
+		}
+	})
+}
+
 func TestRuntimeHeartbeatNegotiationAndTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

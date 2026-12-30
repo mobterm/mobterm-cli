@@ -55,24 +55,31 @@ func (e externalEvent) identity(logical string) string {
 }
 
 type externalMark struct {
-	Until    int64 `json:"until"`
-	Observed bool  `json:"observed,omitempty"`
+	Until       int64  `json:"until"`
+	Observed    bool   `json:"observed,omitempty"`
+	ManagedTurn string `json:"managed_turn,omitempty"` // Digest of the logical session and completed turn.
 }
+
+type externalOrigin uint8
+
+const (
+	externalHook externalOrigin = iota
+	externalObserver
+	externalManaged
+)
 
 // Serialized with the hook's own durable intent. Never let a second
 // observer replace its actionable source or re-alert after an ACK.
-func (db *RunStore) externalClaim(pair, key string, observed bool, ttl, now int64) bool {
+func (db *RunStore) externalClaim(pair, key string, origin externalOrigin, ttl, now int64) bool {
 	if key == "" {
-		return !observed
+		return origin != externalObserver
 	}
 	if db.External == nil {
 		db.External = make(map[string]externalMark)
 	}
 	k := digest(pair + "\x00" + key)
-	if m := db.External[k]; m.Until > now {
-		if observed || m.Observed {
-			return false
-		}
+	if m := db.External[k]; m.Until > now && (origin != externalHook || m.Observed) {
+		return false
 	}
 	if len(db.External) >= 4096 {
 		for id, m := range db.External {
@@ -81,11 +88,25 @@ func (db *RunStore) externalClaim(pair, key string, observed bool, ttl, now int6
 			}
 		}
 		if len(db.External) >= 4096 {
-			return !observed
+			// Keep primary reminders available when the observation ledger is full.
+			return origin != externalObserver
 		}
 	}
-	db.External[k] = externalMark{Until: now + ttl, Observed: observed}
+	mark := externalMark{Until: now + ttl, Observed: origin != externalHook}
+	if origin == externalManaged {
+		mark.ManagedTurn = key
+	}
+	db.External[k] = mark
 	return true
+}
+
+func (db *RunStore) hasManagedCompletion(key string, now int64) bool {
+	for _, mark := range db.External {
+		if mark.ManagedTurn != "" && mark.ManagedTurn == key && mark.Until > now {
+			return true
+		}
+	}
+	return false
 }
 
 func (db *RunStore) admitHook(pair string, a Activity, now int64) bool {
@@ -100,7 +121,7 @@ func (db *RunStore) admitHook(pair string, a Activity, now int64) bool {
 	}
 	// A late actionable request must remain usable even after a generic
 	// status hint. In particular, two prompts can share a Codex turn ID.
-	return db.externalClaim(pair, e.identity(a.LogicalSession), false, ttl, now) ||
+	return db.externalClaim(pair, e.identity(a.LogicalSession), externalHook, ttl, now) ||
 		e.waiting() && (a.Approval != nil || a.Interaction != nil)
 }
 
@@ -296,6 +317,22 @@ func (srv *agentSessionService) watchExternal(ctx context.Context, wake chan<- s
 	}
 }
 
+// Both the app-server monitor and a separate observer can see turn/completed.
+// Use the same durable claim and native session route as the hook. If the
+// hook is installed give its richer terminal notification first refusal.
+func (srv *agentSessionService) notifyExternalCodexTurn(api API, input workspaceQueued, w workspaceSession, turn string) {
+	e := externalEvent{Agent: w.Agent, Session: w.NativeID, Run: turn, At: w.Updated, State: "turn_completed"}
+	var hook HookRecord
+	if srv.store.readJSON("hooks-codex.json", &hook) == nil && hook.Managed != "" {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-srv.ctx.Done():
+			return
+		}
+	}
+	srv.sendExternal(srv.ctx, api, input.gate, e, e.logical(), nil)
+}
+
 // Only the original workspace grant may receive observations. A native
 // wait is an expiring hint, never an approval, a queued action or a retry.
 func (srv *agentSessionService) sendExternal(ctx context.Context, api API, g runtimeBusinessGate, e externalEvent, logical string, wake chan<- struct{}) {
@@ -333,6 +370,10 @@ func (srv *agentSessionService) sendExternal(ctx context.Context, api API, g run
 		notice.External = e.Agent
 		intent := RunIntent{Workspace: notice, PairID: p.PairID, Key: event, Occurrence: key, Kind: e.State, Payload: body, ExpiresAt: e.At + 3600}
 		if srv.claimExternal(check, p, e, logical, &intent, body.Source) {
+			if wake == nil {
+				_ = flushWorkspaceCompletion(ctx, s, api, p, intent)
+				return
+			}
 			select {
 			case wake <- struct{}{}:
 			default:
@@ -394,28 +435,34 @@ func (srv *agentSessionService) claimExternal(ctx context.Context, p Pair, e ext
 	if err != nil {
 		return false
 	}
-	for _, row := range idx.Rows {
-		if row.Session.Agent != e.Agent || (row.Logical != logical && row.NativeID != e.Session) {
-			continue
-		}
-		// A workspace resume may have just promoted a TUI-origin Codex
-		// thread to a managed session. Match the exact completed turn.
-		managedTurn := row.Session.Source == "managed" && e.Agent == "codex" &&
-			row.Session.Revision == codexTurnRevision(row.Binding, e.Run, "completed")
-		if row.Session.Muted || managedTurn || row.Active != "" && (row.Session.Source == "managed" || row.Resume || e.waiting()) {
-			return false
-		}
-	}
 	db, err := loadRuns(s)
 	if err != nil {
 		return false
 	}
-	now := time.Now().Unix()
+	now, key := time.Now().Unix(), e.identity(logical)
+	for _, row := range idx.Rows {
+		if row.Session.Agent != e.Agent || (row.Logical != logical && row.NativeID != e.Session) {
+			continue
+		}
+		if row.Session.Muted {
+			return false
+		}
+		managedTurn := row.Session.Source == "managed" && e.Agent == "codex" &&
+			row.Session.Revision == codexTurnRevision(row.Binding, e.Run, "completed")
+		if managedTurn || row.Active != "" && (row.Session.Source == "managed" || row.Resume || e.waiting()) {
+			// A later turn may already own this row. Allow a separate TUI
+			// observation only for a known external route and an exact
+			// completion with durable per-Pair deduplication.
+			if row.Logical != logical || e.Agent != "codex" || e.State != "turn_completed" || !db.hasManagedCompletion(key, now) {
+				return false
+			}
+		}
+	}
 	ttl := int64(3600)
 	if e.waiting() && e.Agent != "opencode" {
 		ttl = 15
 	}
-	if !db.externalClaim(p.PairID, e.identity(logical), true, ttl, now) {
+	if !db.externalClaim(p.PairID, key, externalObserver, ttl, now) {
 		return false
 	}
 	source.RunOrder, err = db.nextSourceOrder()
@@ -427,7 +474,7 @@ func (srv *agentSessionService) claimExternal(ctx context.Context, p Pair, e ext
 	}
 	if intent != nil {
 		for k, i := range db.Intents {
-			if i.ExpiresAt <= now {
+			if i.expired(now) {
 				delete(db.Intents, k)
 			}
 		}

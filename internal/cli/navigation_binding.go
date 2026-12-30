@@ -43,10 +43,11 @@ func noticeNavigationOwner(a Activity, l Locator) *navigationOwner {
 }
 
 type navigationChallenge struct {
-	Unbound bool   `json:"unbound,omitempty"`
-	Nonce   string `json:"nonce"`
-	PID     int    `json:"pid"`
-	Until   int64  `json:"until"`
+	Workspace bool   `json:"workspace,omitempty"`
+	Unbound   bool   `json:"unbound,omitempty"`
+	Nonce     string `json:"nonce"`
+	PID       int    `json:"pid"`
+	Until     int64  `json:"until"`
 }
 
 type navigationObservation struct {
@@ -189,7 +190,7 @@ func observeNavigation(ctx context.Context, s Store, op string, in io.Reader) (a
 	}
 	var target Locator
 	if op == "navigation-observe" {
-		if ch.Unbound {
+		if ch.Unbound || ch.Workspace && plainShellContext() {
 			id, e := s.existingInstallation()
 			if e != nil {
 				return nil, e
@@ -218,7 +219,7 @@ func observeNavigation(ctx context.Context, s Store, op string, in io.Reader) (a
 		err = s.writeJSON(navigationObservationFile, navigationObservation{ch.Nonce, f.Agent, logical, birth, target, storage})
 	} else {
 		var observation navigationObservation
-		if navigationRead(s, navigationObservationFile, &observation) != nil || observation.Nonce != ch.Nonce || observation.Agent != f.Agent || observation.Birth != birth || observation.Logical != logical || observation.Storage != storage || !challengeForeground(ctx, pid, ch.Unbound) {
+		if navigationRead(s, navigationObservationFile, &observation) != nil || observation.Nonce != ch.Nonce || observation.Agent != f.Agent || observation.Birth != birth || observation.Logical != logical || observation.Storage != storage || !challengeForeground(ctx, pid, ch.Unbound || ch.Workspace && installationOnly(observation.Locator)) {
 			return nil, errNavigationBinding
 		}
 		err = s.writeJSON(navigationConfirmedFile, ch.Nonce)
@@ -252,11 +253,15 @@ func confirmNavigation(ctx context.Context, s Store, p Pair, d delivery, until i
 }
 
 func confirmNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until int64, unbound bool) (Locator, error) {
+	return probeNativeOwner(ctx, s, p, d, until, navigationChallenge{Unbound: unbound})
+}
+
+func probeNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until int64, ch navigationChallenge) (Locator, error) {
 	owner, err := navigationCandidate(s, p, d)
 	if err != nil {
 		return Locator{}, err
 	}
-	if birth, err := processIdentity(owner.PID); err != nil || birth != owner.Birth || !challengeForeground(ctx, owner.PID, unbound) {
+	if birth, err := processIdentity(owner.PID); err != nil || birth != owner.Birth || !challengeForeground(ctx, owner.PID, ch.Unbound || ch.Workspace) {
 		return Locator{}, errNavigationBinding
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -270,7 +275,7 @@ func confirmNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until 
 		return Locator{}, err
 	}
 	defer unlock()
-	ch := navigationChallenge{Nonce: randomID(), PID: owner.PID, Until: min(until, time.Now().Unix()+5), Unbound: unbound}
+	ch.Nonce, ch.PID, ch.Until = randomID(), owner.PID, min(until, time.Now().Unix()+5)
 	releaseStore, err := s.lock(ctx)
 	if err != nil {
 		return Locator{}, err
@@ -299,6 +304,7 @@ func confirmNativeOwner(ctx context.Context, s Store, p Pair, d delivery, until 
 			var observation navigationObservation
 			err = navigationRead(s, navigationObservationFile, &observation)
 			birth, e := processIdentity(owner.PID)
+			unbound := ch.Unbound || ch.Workspace && installationOnly(observation.Locator)
 			if err != nil || e != nil || birth != owner.Birth || ch.Until <= time.Now().Unix() || observation.Nonce != nonce || observation.Agent != owner.Agent || observation.Birth != birth ||
 				audienceSession(p, observation.Logical) != d.VisibleSession || observation.Locator.InstallationID != p.InstallationID ||
 				(!unbound && observation.Locator.validate() != nil || unbound && !installationOnly(observation.Locator)) ||

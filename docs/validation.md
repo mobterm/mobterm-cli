@@ -31,6 +31,11 @@ change watches. The tmux tests use isolated sockets and a local relay.
 
 ## Agent workspace
 
+Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestWorkspaceTerminal' -count=1`
+to verify terminal lookup with an isolated tmux socket and a synthetic
+foreground TUI. It checks an inactive pane, replacement, a scoped shell
+hint and lookup without prior notifications.
+
 Run `go test -race ./internal/cli -run '^TestRuntime(WorkspaceStream|Lanes|DirectoryCache)' -count=1`
 to exercise targeted WebSocket updates over a local TLS connector,
 stream recovery and replacement, revocation, restart, negotiated host

@@ -55,7 +55,7 @@ func workspaceNoticeMuted(s Store, p Pair, source string, managed bool) (bool, e
 	return managed, nil
 }
 
-func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent) (RunIntent, error) {
+func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent, nativeIdentity string) (RunIntent, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return intent, err
@@ -70,12 +70,18 @@ func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent) (R
 	}
 	now := time.Now().Unix()
 	for key, i := range db.Intents {
-		if i.ExpiresAt <= now {
+		if i.expired(now) {
 			delete(db.Intents, key)
 		}
 	}
 	if len(db.Intents) >= 512 {
 		return intent, errors.New("activity_pending_capacity")
+	}
+	// The next queued turn can replace the workspace revision before a
+	// native hook or observer arrives. Claim the exact turn for this Pair in
+	// the same commit as its reminder. A previous native claim wins too.
+	if nativeIdentity != "" && !db.externalClaim(intent.PairID, nativeIdentity, externalManaged, 3600, now) {
+		return intent, errNoticeSuppressed
 	}
 	intent.Payload.Source.RunOrder, err = db.nextSourceOrder()
 	if err != nil {
@@ -85,9 +91,17 @@ func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent) (R
 	return intent, saveRuns(s, db)
 }
 
-func workspaceCompletionEnabled(c RunCapabilities) bool {
+func (c RunCapabilities) completionInboxEnabled() bool {
 	return c.Enabled && c.States && c.Inbox && c.UnboundCompletions && c.Policy.TurnCompleted &&
 		c.NotificationsEnabled && c.ExpiresAt > time.Now().Unix()
+}
+
+// Device registration and enabling its first inbox are separate requests.
+// Let the normal recovery worker bridge that gap. Never carry a completion
+// across a user opt-out, an existing generation or a missing decoder upgrade.
+func (c RunCapabilities) awaitingFirstInbox(occurredAt int64) bool {
+	return c.CapabilityGeneration == 0 && !c.Enabled && !c.Inbox && !c.States &&
+		c.NotificationsEnabled && c.Policy.TurnCompleted && occurredAt > time.Now().Unix()-firstInboxGraceSeconds
 }
 
 var errNoticeSuppressed = errors.New("notification_disabled")
@@ -111,7 +125,7 @@ func (n *workspaceNotice) authorize(ctx context.Context, s Store, api API, p Pai
 		return current, errNoticeSuppressed
 	}
 	if cached, ok := ctx.Value(workspaceNoticeKey{event}).(workspaceNoticeCheck); ok &&
-		time.Since(cached.checkedAt) <= runtimeGrantWindow && workspaceCompletionEnabled(cached.caps) {
+		time.Since(cached.checkedAt) <= runtimeGrantWindow && cached.caps.completionInboxEnabled() {
 		return cached, nil
 	}
 	refresh := func() error {
@@ -131,7 +145,8 @@ func (n *workspaceNotice) authorize(ctx context.Context, s Store, api API, p Pai
 	if err != nil {
 		return current, err
 	}
-	if !workspaceCompletionEnabled(c) {
+	if !c.completionInboxEnabled() {
+		current.caps = c
 		return current, errNoticeSuppressed
 	}
 	if !g.cloudGrantFresh() {
@@ -152,7 +167,7 @@ func (n *workspaceNotice) authorize(ctx context.Context, s Store, api API, p Pai
 // This path never converts a declined workspace completion into a snapshot
 // or a legacy terminal alert. The same frozen event moves to the outbox.
 func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, intent RunIntent) error {
-	if ctx.Err() != nil || intent.RetryAt > time.Now().Unix() {
+	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	discard := func() error {
@@ -161,8 +176,12 @@ func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, int
 		}
 		return removeRunIntent(ctx, s, intent.Key, intent.Occurrence)
 	}
-	if intent.ExpiresAt <= time.Now().Unix() || intent.Payload.Source == nil || intent.Payload.InstallationID != p.InstallationID {
+	now := time.Now().Unix()
+	if intent.expired(now) || intent.Payload.Source == nil || intent.Payload.InstallationID != p.InstallationID {
 		return discard()
+	}
+	if intent.RetryAt > now {
+		return nil
 	}
 	muted, err := workspaceNoticeMuted(s, p, intent.Payload.Source.Session, intent.Workspace.External == "")
 	if err != nil {
@@ -175,6 +194,9 @@ func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, int
 		check, err := intent.Workspace.authorize(ctx, s, api, p, intent.Key)
 		if err != nil {
 			if errors.Is(err, errNoticeSuppressed) {
+				if check.caps.awaitingFirstInbox(intent.Payload.OccurredAt) {
+					return markFirstInboxPending(ctx, s, intent.Key, intent)
+				}
 				return discard()
 			}
 			var remote *APIError
@@ -191,6 +213,9 @@ func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, int
 			return err
 		}
 		intent, err = encodeRunIntent(ctx, s, intent.Key, intent, check.caps, p)
+		if errors.Is(err, errNoticeSuppressed) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

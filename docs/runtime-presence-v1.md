@@ -123,6 +123,19 @@ challenge POST can return the signed receipt directly within 400 ms.
 Verify it exactly like a GET result. On HTTP 202, query the original
 nonce without issuing a new challenge.
 
+For an interactive directory or Agent read the controller can challenge
+the last confirmed binding immediately. It supplies
+`X-Mobterm-Presence-Generation` as the grant and credential generations
+separated by a slash, for example `1/2`. A `409 runtime_binding_conflict`
+before admission lets it refresh the generation and sign a fresh challenge
+after verifying the same Pair, runtime and grant.
+
+The connector processes challenges in order on a dedicated worker. Its
+queue covers the relay's 16 pending challenges. The worker waits up to
+three seconds for the local store lock and still verifies the signed
+deadline and current grants after acquiring it. Heartbeats and business
+requests can arrive during that wait.
+
 Use a new random lowercase UUID for each challenge nonce and the exact canonical HTTPS origin verified at enrollment. Pair and installation IDs retain their original case. Times are Unix seconds. Set the deadline to exactly 30 seconds after issuance and accept them only within the half-open interval from issued_at to deadline. The controller matches the exact outstanding nonce, ownership, generations and target at receipt time.
 
 Both messages contain type, runtime_id, installation_id, pair_id, nonce, credential_generation, grant_generation, issued_at, deadline and proof. The receipt also supplies run_epoch and stop_generation. Generations and timestamps are JSON integers. The public routing metadata contains no secret key.

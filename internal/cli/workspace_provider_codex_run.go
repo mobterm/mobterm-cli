@@ -334,6 +334,7 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			}
 			out.Messages = trimWorkspaceTurn(extras.mergeTools(out.Messages))
 			out.summarizeReply()
+			out.nativeTurn = turn.ID
 			out.State = "completed"
 			return out, nil
 		}

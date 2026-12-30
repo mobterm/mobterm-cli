@@ -102,8 +102,8 @@ func TestAgentWorkspacePromptSharesHookAndObserverOrder(t *testing.T) {
 		t.Fatal("daemon observation did not advance the shared sequence", err)
 	}
 	api.capabilityStatus = 503
-	f.srv.notifyWorkspaceTurn(f.api, input, managed)
-	f.srv.notifyWorkspaceTurn(f.api, input, managed)
+	f.srv.notifyWorkspaceTurn(f.api, input, managed, "", false)
+	f.srv.notifyWorkspaceTurn(f.api, input, managed, "", false)
 	db, err = loadRuns(s)
 	if err != nil || db.LastSourceOrder != order+2 {
 		t.Fatal("managed completion must reserve exactly one durable order", err)

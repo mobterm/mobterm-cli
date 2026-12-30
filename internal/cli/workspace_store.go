@@ -28,15 +28,17 @@ var errWorkspaceStore = errors.New("workspace_store_unavailable")
 // with Pair retirement and uninstall. Only the active stream lives in memory.
 // A previous daemon's in-flight turns are never submitted by its successor.
 type workspaceController struct {
-	timelines   workspaceTimelines
-	files       []string
-	mu          sync.Mutex
-	active      map[string]*workspaceJob
-	abandoned   map[string]workspaceAbandoned
-	generation  atomic.Uint64
-	searchMu    sync.Mutex
-	search      map[string]workspaceSearchEntry
-	searchBytes int
+	headers           map[string]map[string]workspaceHeader
+	timelines         workspaceTimelines
+	files             []string
+	mu                sync.Mutex
+	active            map[string]*workspaceJob
+	abandoned         map[string]workspaceAbandoned
+	generation        atomic.Uint64
+	contentGeneration atomic.Uint64
+	searchMu          sync.Mutex
+	search            map[string]workspaceSearchEntry
+	searchBytes       int
 }
 type workspaceJob struct {
 	op        string
@@ -163,6 +165,9 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	if r.Closed {
 		w.Actions = nil
 		w.State = "stopped"
+	} else if r.mayHaveTerminal() {
+		// A read-only lookup is available. This does not imply a live PTY.
+		w.Actions = append(w.Actions, "terminal")
 	}
 	if w.Agent == "codex" {
 		w.Summary = codexPreview(w.Summary)
@@ -428,6 +433,14 @@ func workspaceClaimReceipt(q workspaceRequestFrame, idx workspaceIndex, p Pair, 
 // when session state changed. Active requests and stream deltas need no disk
 // rewrite or token-by-token notification.
 func watchWorkspaceSessions(ctx context.Context, s Store, key string) string {
+	return watchWorkspaceDirectory(ctx, s, key).history
+}
+
+// Sample native metadata once for all observers. A token edit advances only
+// the timeline. It must not cause another scan of every provider on the host.
+type workspaceFingerprints struct{ directory, history string }
+
+func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspaceFingerprints {
 	fields := []any{}
 	srv, _ := ctx.Value(sessionServiceKey{}).(*agentSessionService)
 	files := []string{filepath.Join(s.Dir, conversationFile), filepath.Join(s.Dir, "runs-v2.json"), filepath.Join(s.Dir, nativeHostsFile)}
@@ -452,7 +465,12 @@ func watchWorkspaceSessions(ctx context.Context, s Store, key string) string {
 		slices.Sort(pending)
 		fields = append(fields, pending)
 	}
-	return runtimeWatchHash(fields)
+	directory := runtimeWatchHash(fields)
+	history := directory
+	if srv != nil {
+		history = runtimeWatchHash([]any{directory, srv.board.contentGeneration.Load()})
+	}
+	return workspaceFingerprints{directory, history}
 }
 
 func (idx *workspaceIndex) gc(now int64) {

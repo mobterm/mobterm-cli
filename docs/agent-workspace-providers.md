@@ -38,10 +38,18 @@ support for this feature. Coverage depends on what each service exposes.
 
 | Agent | Additional daemon source | Conditions |
 | --- | --- | --- |
-| Codex | [App Server](https://developers.openai.com/codex/app-server/) on the existing account socket | Check loaded threads, follow status changes and verify the latest turn on a user TUI root. Observation never calls `thread/resume`. An embedded TUI has no shared broadcast. |
+| Codex | [App Server](https://developers.openai.com/codex/app-server/) on the existing account socket | Check loaded threads and follow `turn/completed` and status changes on a verified user TUI root. Observation never calls `thread/resume`. An embedded TUI has no shared broadcast. |
 | Claude Code | [Agent view](https://code.claude.com/docs/en/agent-view#list-sessions-as-json) via `claude agents --json --all` | Check active sessions about every five seconds and idle interactive sessions about every 15 seconds. With no live sessions the interval increases to two minutes, shortened by changes to the registration directory. A transition to idle requires a fresh, final assistant record in the matching local transcript. Short turns between samples can be missed. |
 | OpenCode V2 | [Shared service event stream](opencode-service.md) | Verify the loopback peer, local registration, root session, database and execution. Private servers need the TUI plugin. |
 | Pi, Oh My Pi and Antigravity CLI | No account-wide event source | Independently started sessions use their respective extensions or the Antigravity Stop hook. |
+
+For an App reply that the host monitors through completion on a shared
+Codex thread, the initiating Pair can also receive a reminder directly from
+the monitor. A queue or acceptance receipt cannot trigger that reminder.
+The monitor, native hook and observer share the same completion identity.
+When an idle status precedes the final metadata, the observer briefly
+rechecks that exact turn. Scanning loaded threads still requires a fresh
+completion timestamp.
 
 The daemon gives the installed integrations time to supply richer events.
 It correlates events per Pair and session using a native turn, Claude prompt

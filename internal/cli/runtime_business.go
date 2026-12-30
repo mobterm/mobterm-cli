@@ -325,8 +325,48 @@ func runningRuntimeStatus() runtimeVersionStatus {
 	return runtimeVersionStatus{1, "running", version}
 }
 
+// Only populated by the negotiated, authenticated connector. A grant belongs
+// to the exact nested envelope, including the Pair, generations and ciphertext.
+// Neither a controller POST nor a local IPC command can supply this context.
+type runtimeReadGrantKey struct{}
+type runtimeReadGrant struct {
+	digest [sha256.Size]byte
+	at     time.Time
+}
+
+// The relay samples its own clock after the host starts this dial. For a
+// subsequent check, host elapsed time minus relay elapsed time therefore
+// includes at least the check and transit, even if the host clock is slow.
+// A legacy upgrade without a sample still accepts the wrapper and uses HTTPS.
+type runtimeGrantClock struct {
+	dialStarted, relayStarted time.Time
+}
+
+func (c runtimeGrantClock) parseRuntimeReadGrant(fields map[string]json.RawMessage, now time.Time) (runtimeReadGrant, bool) {
+	var checked int64
+	if len(fields) != 4 || string(fields["v"]) != "1" || len(fields["request"]) == 0 ||
+		len(fields["request"]) > runtimeBusinessLimit || json.Unmarshal(fields["checked_at_ms"], &checked) != nil || checked <= 0 {
+		return runtimeReadGrant{}, false
+	}
+	stamp := time.UnixMilli(checked)
+	if c.dialStarted.IsZero() || c.relayStarted.IsZero() || stamp.Before(c.relayStarted) || stamp.After(now) {
+		return runtimeReadGrant{}, true
+	}
+	// Count suspend time even on hosts whose monotonic clock stops asleep.
+	// Allow for the millisecond rounding of the two relay samples.
+	elapsed := max(now.Sub(c.dialStarted), now.Sub(c.dialStarted.Round(0)))
+	upper := elapsed - stamp.Sub(c.relayStarted) + time.Millisecond
+	age := max(now.Sub(stamp), upper)
+	if upper < 0 || age >= runtimeGrantWindow {
+		return runtimeReadGrant{}, true
+	}
+	// Keep charging elapsed queue time against the monotonic clock.
+	return runtimeReadGrant{sha256.Sum256(fields["request"]), now.Add(-age)}, true
+}
+
 type runtimeBusinessGate struct {
 	TrustedLocal bool
+	readGrantAt  time.Time
 	watchDigest  string
 	Key          string
 	Envelope     runtimeBusinessEnvelope
@@ -411,6 +451,16 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		return nil
 	}
 	g.CloudChecked = time.Time{}
+	if at := g.readGrantAt; !at.IsZero() {
+		g.readGrantAt = time.Time{}
+		if age := time.Since(at); age >= 0 && age < runtimeGrantWindow {
+			if err := runtimeBusinessLocalCheck(ctx, s); err != nil {
+				return err
+			}
+			g.CloudChecked = at
+			return nil
+		}
+	}
 	purpose := ""
 	if g.Capability == runtimeDeliveryCapability && g.Envelope.Operation == "send" {
 		purpose = "notification-send"
@@ -681,7 +731,13 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 		}
 		defer release()
 	}
-	requestCtx = context.WithValue(requestCtx, runtimeBusinessContextKey{}, &runtimeBusinessGate{Key: key, Envelope: e, Capability: q.Capability, Pair: p})
+	gate := &runtimeBusinessGate{Key: key, Envelope: e, Capability: q.Capability, Pair: p}
+	if grant, ok := ctx.Value(runtimeReadGrantKey{}).(runtimeReadGrant); ok && !grant.at.IsZero() &&
+		(q.workspace != nil && q.Operation == "read" || q.agentWorkspace != nil && q.Operation == "inspect") &&
+		grant.digest == sha256.Sum256(raw) {
+		gate.readGrantAt = grant.at
+	}
+	requestCtx = context.WithValue(requestCtx, runtimeBusinessContextKey{}, gate)
 	id := digest(e.PairID + "\n" + e.RequestID)
 	canonical, _ := json.Marshal(e)
 	requestDigest := digest(string(canonical))

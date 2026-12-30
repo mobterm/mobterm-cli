@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,6 +17,7 @@ type workspaceNoticeAPI struct {
 	capabilityStatus, eventStatus                 int
 	retryAfter                                    string
 	disabled, grantUnavailable, capabilityChanged bool
+	enrolling                                     bool
 	posts                                         []Envelope
 	queries                                       int
 }
@@ -23,7 +26,10 @@ func (f *workspaceFixture) interceptNotices(t *testing.T) *workspaceNoticeAPI {
 	t.Helper()
 	mock := &workspaceNoticeAPI{capabilityStatus: 200, eventStatus: 200}
 	previous := f.api.Client.Transport
+	var mu sync.Mutex
 	f.api.Client.Transport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		var value any
 		var status int
 		header := make(http.Header)
@@ -38,6 +44,10 @@ func (f *workspaceFixture) interceptNotices(t *testing.T) *workspaceNoticeAPI {
 			}
 			caps := activityCaps(p)
 			caps["notifications_enabled"], caps["unbound_completions_v1"] = !mock.disabled, true
+			if mock.enrolling {
+				caps["enabled"], caps["inbox"], caps["states"] = false, false, false
+				caps["capability_generation"], caps["unbound_completions_v1"] = 0, false
+			}
 			if mock.capabilityChanged {
 				caps["capability_generation"] = 2
 			}
@@ -69,6 +79,205 @@ func (f *workspaceFixture) interceptNotices(t *testing.T) *workspaceNoticeAPI {
 		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})
 	return mock
+}
+
+func TestAgentWorkspaceCompletionSurvivesFirstDeviceEnrollment(t *testing.T) {
+	for _, mode := range []string{"ready", "disabled", "expired", "ready-too-late", "replaced", "muted"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkspaceFixture(t)
+			input, w := f.completedSession(t)
+			api := f.interceptNotices(t)
+			api.enrolling = true
+			f.srv.notifyWorkspaceTurn(f.api, input, w, "", false)
+			db, err := loadRuns(f.srv.store)
+			if err != nil || len(db.Intents) != 1 || len(api.posts) != 0 {
+				t.Fatal("dropped or delivered before the new device was ready", err)
+			}
+			var originalExpiry int64
+			for _, intent := range db.Intents {
+				originalExpiry = intent.ExpiresAt
+			}
+			switch mode {
+			case "disabled":
+				api.disabled = true
+			case "expired", "ready-too-late":
+				api.enrolling = mode == "expired"
+				for id, intent := range db.Intents {
+					intent.Payload.OccurredAt -= 91
+					intent.ExpiresAt -= 91
+					if mode == "expired" {
+						intent.RetryAt = time.Now().Unix() + 120
+					}
+					db.Intents[id] = intent
+				}
+				if err := saveRuns(f.srv.store, db); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				api.enrolling, api.capabilityChanged = false, true
+			case "muted":
+				f.muteSession(t, w)
+			case "ready":
+				api.enrolling = false
+			}
+			recoverAgentNotifications(f.ctx, f.srv.store, f.srv.runtime, f.api)
+			db, err = loadRuns(f.srv.store)
+			if err != nil || len(db.Intents) != 0 {
+				t.Fatal("a closed enrollment window must settle the intent", err)
+			}
+			want := 0
+			if mode == "ready" {
+				want = 1
+			}
+			if len(api.posts) != want {
+				t.Fatal("unexpected delivery count", len(api.posts))
+			}
+			if mode == "ready" && (api.posts[0].ExpiresAt != originalExpiry || api.posts[0].CapabilityGeneration != 1) {
+				t.Fatal("enrollment changed the delivery deadline or inbox generation")
+			}
+		})
+	}
+}
+
+func TestAgentWorkspaceManagedCodexTurnsDeduplicateNativeEvents(t *testing.T) {
+	for _, mode := range []string{"late-observer", "latest-observer", "active-observer", "legacy", "late-hook", "early-hook"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkspaceFixture(t)
+			api := f.interceptNotices(t)
+			first, w := f.completedSession(t)
+			e := externalTestEvent()
+			w.Source, w.NativeID, w.Binding, w.State = "external", e.Session, digest("test"), "working"
+			first.q.Action, first.q.SessionID = "resume", w.ID
+			second := first
+			second.q.Action, second.q.Operation = "queue", newRuntimeUUID()
+			s := f.srv.store
+			idx, err := f.srv.loadWorkspace(first.q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := idx.Rows[w.ID]
+			row.setNative(w)
+			row.Active, row.Epoch, row.Logical, row.Resume = first.q.Operation, f.srv.runtime.Epoch, e.logical(), true
+			for _, q := range []workspaceRequestFrame{first.q, second.q} {
+				idx.Claims[q.Operation] = workspaceClaim{Created: time.Now().Unix(), Binding: accessBinding(first.gate.Pair),
+					Hash: runtimeWatchHash(q), Epoch: row.Epoch, SessionID: w.ID, State: "working"}
+			}
+			if err := idx.save(s); err != nil {
+				t.Fatal(err)
+			}
+			job := &workspaceJob{op: first.q.Operation, pending: []workspaceQueued{second}}
+			f.srv.board.active = map[string]*workspaceJob{w.ID: job}
+			hook := func() {
+				a := Activity{Agent: "codex", Session: e.Session, Instance: e.Session, Run: e.Run,
+					State: e.State, Reminder: e.State, Occurrence: randomID(), CodexRoot: true}
+				if _, _, _, err := applyActivity(f.ctx, s, Locator{InstallationID: first.q.Installation}, a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observe := func(turn string) {
+				event := e
+				event.Run = turn
+				for _, gate := range f.srv.externalRecipients(f.ctx) {
+					f.srv.sendExternal(f.ctx, f.api, gate, event, event.logical(), nil)
+				}
+			}
+			if mode == "early-hook" {
+				hook()
+			}
+			secondTurn := newRuntimeUUID()
+			for i, input := range []workspaceQueued{first, second} {
+				turn := e.Run
+				if i == 1 {
+					turn = secondTurn
+				}
+				result := workspaceProviderResult{Session: w, State: "completed", nativeTurn: turn}
+				result.Session.Revision = codexTurnRevision(w.Binding, turn, "completed")
+				_, advance, updated, push := f.srv.finishWorkspaceTurn(w, input, job, result, nil)
+				if !push || advance != (i == 0) || updated.Source != "managed" {
+					t.Fatal("invalid queue")
+				}
+				f.srv.notifyWorkspaceTurn(f.api, input, updated, result.nativeTurn, advance)
+				if i == 0 && mode == "active-observer" {
+					observe(secondTurn) // The active turn has no confirmed completion.
+					observe(e.Run)      // Its predecessor is already complete.
+				}
+				w = updated
+			}
+			f.srv.jobs.Wait()
+			// The workspace row now contains only the second turn's revision.
+			// Reopen the store as a separate observer or native hook would.
+			switch mode {
+			case "late-observer":
+				observe(e.Run)
+			case "latest-observer":
+				observe(secondTurn)
+			case "legacy":
+				db, err := loadRuns(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// An older host persisted only the latest workspace revision.
+				db.External = nil
+				if err := saveRuns(s, db); err != nil {
+					t.Fatal(err)
+				}
+				observe(secondTurn)
+			case "late-hook":
+				hook()
+			}
+			recoverAgentNotifications(f.ctx, s, f.srv.runtime, f.api)
+			counts := map[string]int{}
+			for _, event := range api.posts {
+				counts[event.PairID]++
+				if event.PairID == f.pair[1].PairID && summaryPlaintext(t, f.pair[1], event)["session_id"] == w.ID {
+					t.Fatal("managed reminder sent to another Pair")
+				}
+			}
+			other := 1
+			if mode == "legacy" {
+				other = 0
+			}
+			if len(api.posts) != 2+other || counts[first.q.Pair] != 2 || counts[f.pair[1].PairID] != other {
+				t.Fatal("wrong delivery count for managed and independently observed turns", len(api.posts))
+			}
+		})
+	}
+}
+
+func TestAgentWorkspaceQueuedTurnsKeepBothCompletions(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	api := f.interceptNotices(t)
+	create := codexTurnFixture(t, f, "completed", 0)
+	first := f.call(t, "send", create)
+	if first.State != "working" || first.Session == nil {
+		t.Fatal("create failed", first.Error)
+	}
+	f.until(t, func() bool {
+		_, err := os.Stat(filepath.Join(f.dir, "calls"))
+		return err == nil
+	})
+	queued := f.frame("queue", first.Session)
+	queued.Text = "Second"
+	if got := f.relay(t, "send", queued); got.State != "queued" {
+		t.Fatal("enqueue", got.Error)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "finish"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.jobs.Wait()
+	for _, q := range []workspaceRequestFrame{create, queued} {
+		if got := f.call(t, "status", workspaceRequestFrame{agentSessionID: q.agentSessionID}); got.State != "completed" {
+			t.Fatal("turn did not complete", got.State, got.Error)
+		}
+	}
+	order := map[string]float64{}
+	for _, event := range api.posts {
+		value := summaryPlaintext(t, f.pair[0], event)
+		order[value["run_id"].(string)] = value["source"].(map[string]any)["run_order"].(float64)
+	}
+	if len(api.posts) != 2 || order[create.Operation] == 0 || order[queued.Operation] <= order[create.Operation] {
+		t.Fatal("queue lost a completion or reversed the source order", len(api.posts))
+	}
 }
 
 func (f *workspaceFixture) completedSession(t *testing.T) (workspaceQueued, workspaceSession) {
@@ -112,7 +321,7 @@ func TestAgentWorkspaceCompletionRecoversCapabilityFailure(t *testing.T) {
 			if change == "retry-after" {
 				api.retryAfter = "90"
 			}
-			f.srv.notifyWorkspaceTurn(f.api, input, w)
+			f.srv.notifyWorkspaceTurn(f.api, input, w, "", false)
 			event := digest(strings.Join([]string{"agent-workspace", input.q.Pair, input.q.Operation}, "\x00"))
 			db, err := loadRuns(f.srv.store)
 			intent, ok := db.Intents[event]
@@ -121,6 +330,13 @@ func TestAgentWorkspaceCompletionRecoversCapabilityFailure(t *testing.T) {
 			}
 			api.capabilityStatus = 200
 			switch change {
+			case "online":
+				intent.Payload.OccurredAt -= 120
+				intent.ExpiresAt -= 120
+				db.Intents[event] = intent
+				if err := saveRuns(f.srv.store, db); err != nil {
+					t.Fatal(err)
+				}
 			case "grant-unavailable":
 				if api.queries != 0 {
 					t.Fatal("queried Pair capabilities without grant")
@@ -182,7 +398,7 @@ func TestAgentWorkspaceCompletionRechecksBeforeOutboxRetry(t *testing.T) {
 			input, w := f.completedSession(t)
 			api := f.interceptNotices(t)
 			api.eventStatus = 503
-			f.srv.notifyWorkspaceTurn(f.api, input, w)
+			f.srv.notifyWorkspaceTurn(f.api, input, w, "", false)
 			if len(api.posts) != 1 {
 				t.Fatal("initial send missing")
 			}

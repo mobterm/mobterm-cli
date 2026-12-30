@@ -614,7 +614,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		}
 	case "target":
 		if len(args) == 4 && args[1] == "resolve" && args[2] == "--stdin-frame" && args[3] == "--read-only" {
-			value, err = checkTarget(ctx, s.existingInstallation, in, true)
+			value, err = checkTarget(ctx, s, in, targetResolveReadOnly)
 		} else if len(args) != 3 || (args[1] != "verify" && args[1] != "resolve") || args[2] != "--stdin-frame" {
 			err = errors.New("target verify requires --stdin-frame")
 		} else {

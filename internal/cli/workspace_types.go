@@ -93,10 +93,11 @@ type workspaceField struct {
 }
 
 type workspaceProviderResult struct {
-	Session  workspaceSession
-	State    string // completed, queued, accepted, unknown
-	Messages []workspaceMessage
-	Requests []workspaceRequest
+	Session    workspaceSession
+	State      string // completed, queued, accepted, unknown
+	Messages   []workspaceMessage
+	Requests   []workspaceRequest
+	nativeTurn string // Local correlation with a completed Codex turn. Never sent to the app.
 }
 
 type workspaceRequestFrame struct {

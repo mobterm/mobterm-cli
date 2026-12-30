@@ -50,6 +50,7 @@ resolve the operation. A session alone cannot establish that match.
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
+| terminal | `session_id` | `session` and exactly one of `locator` or `shell` for a live terminal |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
 | upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offsets` array for an incomplete window. |
 | attachment (operation `download`) | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Native JSON uses padded standard Base64 for `data`. The last block includes `blob_header`. Verify the content ID when offset plus decoded size equals total bytes. |
@@ -66,6 +67,43 @@ text case-insensitively. Pass the same query when following a list cursor.
 `notification_session` on a session can match the validated v2 payload's
 `source.session` within its Pair, installation and Agent. Images can include
 integer `width` and `height` in pixels.
+
+### Open the current terminal
+
+Offer `inspect` with `action:"terminal"` when the session advertises
+`terminal` in `actions`. This lookup runs only on demand, including when
+notification delivery is disabled. The host resolves an external Codex TUI
+from the exact open rollout or challenges a registered Claude Code,
+OpenCode or Pi adapter for the current session. A managed daemon task has
+no dedicated terminal. A native TUI that continues its pinned transcript
+can become a destination. An inactive, ambiguous or replaced target returns
+`target_unverified`. An explicit window picker on the original host remains
+available when no terminal can be matched.
+
+For tmux and Herdr, `locator` uses the [notification target](protocol-v1.md)
+format with a strong occupant. Recheck the original session and terminal
+on the actual SSH control channel before selection. A tmux pane can move
+within its session. A reused pane number must not inherit the previous
+occupant's destination. Older hosts that omit the action can still resolve
+an associated notification using its original navigation proof.
+
+A `shell` hint can select an existing, connected plain SSH or Mosh tab on
+this device. Its value is the lowercase hex SHA-256 digest of the following
+UTF-8 fields joined with a single LF and no trailing newline.
+
+1. `mobterm/workspace/shell/1`
+2. Pair ID
+3. Workspace session ID
+4. Decimal PID of the parent of the terminal session leader
+5. Decimal POSIX session ID of the foreground Agent
+
+Check the parent against the transport's own sshd or Mosh server and the
+session ID against a direct child. Verify the hint with another `terminal`
+read over that connection. Discard it on disconnect, a change of ownership
+or a mismatch. The lookup never creates a shell, selects a pane, sends
+input or resumes an Agent.
+
+### Managed history and pagination
 
 When a managed conversation is idle, history and search can include later
 turns from its verified native transcript. The host checks the original
@@ -139,7 +177,27 @@ Prepend only an adjacent page at the same epoch and sequence. On a change
 or `cursor_expired`, refresh the latest history and retry from its boundary.
 The separate session `revision` continues to protect actions.
 
-### Live history
+### Live directory and history
+
+On an unfiltered first `list` page, `stream:true` requests encrypted
+replacement pages. The same inspect envelope and limits apply to both
+types of subscription. For each Pair, the host orders successful head
+inspections by arrival on the connector, even if grant checks or reads
+finish out of order. An ordinary head read restores change hints and
+prevents an older request from reopening a stream. Failed inspections,
+searches, pagination and approval-only pages leave the visible
+subscription alone. Older hosts can reject the optional field. Retry
+only this idempotent list read without it, once per connector incarnation.
+
+The directory frame contains the original operation, `frame_sequence`,
+`directory_digest`, the first page and any continuation cursor. An empty
+page can omit `sessions`. Check the digest and sequence before replacing
+the head. If this would truncate loaded pages, reconcile them through
+a regular inspect. The host coalesces native provider scans per tick,
+then projects the index separately for each Pair. Streaming text updates
+the history fingerprint independently. Directory discovery may reuse
+unchanged regular-file metadata, capped at 256 headers per provider.
+It never reuses a cached header to authorize a send or terminal jump.
 
 For the latest `inspect` history request, include `stream:true` without
 `cursor` or `request_cursor`. An authenticated Runtime response with
@@ -166,7 +224,7 @@ other AAD fields including the 30-second request deadline. Set the type to
 `mobterm/runtime/agent-workspace/1/stream` as both HKDF info and the
 first AAD field. The outer text frame is limited to 192 KiB and ciphertext
 to 128 KiB plus the authentication tag. The encrypted business reply
-contains the original operation ID, a complete history delta and
+contains the original operation ID, a directory replacement or complete history delta and
 `frame_sequence` starting at one. A metadata-only update can have an
 unchanged history sequence. Discard stale frames, and on gaps or epoch
 mismatch recover through a fresh authenticated history request. The
@@ -372,6 +430,22 @@ recovery for up to one hour from completion. Retries keep the original event
 identity, verify the current workspace grant and recheck session mute. The
 same mute applies to reminders from an external Agent with a matching source.
 An unavailable workspace index defers delivery until the mute can be checked.
+
+Each completed managed turn keeps its own reminder, including the turn
+before a queued prompt. The host reserves the reminder order locally and
+starts the next prompt without waiting for notification delivery. For a
+resumed Codex session, the host matches completions by Pair, conversation
+and native turn ID. A hook or observer can report the same turn after the
+next prompt starts without sending a second reminder to that Pair. Each
+other eligible Pair can still receive its own reminder.
+
+When a device reports inbox generation zero with notifications and the
+turn-completion preference enabled, the host records that the reminder is
+waiting for initial enrollment. Workspace and native completions can then
+be sealed only for generation one and only within 90 seconds of completion.
+An existing generation with a missing decoder remains ineligible. A network
+failure alone leaves the original one-hour recovery period in place. Once
+sealed, a reminder keeps its original expiry and inbox generation on retry.
 
 The daemon sends one short-lived
 [encrypted request link](protocol-v2.md#workspace-request-links) per

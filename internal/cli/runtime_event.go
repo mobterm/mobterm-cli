@@ -140,7 +140,7 @@ func readRuntimeSource(ctx context.Context, s Store, api API, p Pair, f runtimeS
 	if err = checkRemoteReplyPair(ctx, s, api, p); err != nil {
 		return nil, err
 	}
-	result, err := checkTarget(ctx, s.existingInstallation, bytes.NewReader(interactionFrameBytes(f.Locator)), true)
+	result, err := checkTarget(ctx, s, bytes.NewReader(interactionFrameBytes(f.Locator)), targetResolveReadOnly)
 	if err != nil {
 		var failure targetFailure
 		if errors.As(err, &failure) && failure.code == "target_invalid" {

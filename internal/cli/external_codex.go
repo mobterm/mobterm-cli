@@ -76,7 +76,7 @@ func (c *workspaceCodex) observeExternal(ctx context.Context, since int64, emit 
 			if !validConversationID("codex", id) {
 				continue
 			}
-			if e, ok := c.externalCodexFact(ctx, id); ok && (e.waiting() || e.At >= since) {
+			if e, ok := c.externalCodexFact(ctx, id, false); ok && (e.waiting() || e.At >= since) {
 				emit(e)
 			}
 			if ctx.Err() != nil {
@@ -100,7 +100,20 @@ func (c *workspaceCodex) observeExternal(ctx context.Context, since int64, emit 
 				return
 			}
 		}
-		if p.Method != "thread/status/changed" || len(p.ID) > 0 {
+		if len(p.ID) > 0 {
+			continue
+		}
+		if p.Method == "turn/completed" {
+			// Another turn can start before thread/status/changed or the
+			// latest-turn read. The broadcast identifies the original turn.
+			if e, ok := observedCodexCompletion(p.Params, since, time.Now().Unix()); ok {
+				if _, root := c.externalCodexRoot(ctx, e.Session); root && c.current(ctx) {
+					emit(e)
+				}
+			}
+			continue
+		}
+		if p.Method != "thread/status/changed" {
 			continue
 		}
 		var status struct {
@@ -120,23 +133,72 @@ func (c *workspaceCodex) observeExternal(ctx context.Context, since int64, emit 
 		if status.Status.Type != "active" && status.Status.Type != "idle" {
 			continue
 		}
-		if e, ok := c.externalCodexFact(ctx, status.ThreadID); ok && (e.waiting() || e.At >= since) {
+		if e, ok := c.externalCodexFact(ctx, status.ThreadID, status.Status.Type == "idle"); ok && (e.waiting() || e.At >= since) {
 			emit(e)
 		}
 	}
 }
 
-func (c *workspaceCodex) externalCodexFact(ctx context.Context, id string) (externalEvent, bool) {
+func observedCodexCompletion(params json.RawMessage, since, now int64) (externalEvent, bool) {
+	var v struct {
+		ThreadID string
+		Turn     struct {
+			ID, Status  string
+			CompletedAt int64
+		}
+	}
+	if json.Unmarshal(params, &v) != nil || !validConversationID("codex", v.ThreadID) ||
+		v.Turn.Status != "completed" || !codexRolloutUUID.MatchString(v.Turn.ID) {
+		return externalEvent{}, false
+	}
+	// completedAt can still be null on this live edge. Never apply the
+	// receipt time to a snapshot obtained by scanning loaded threads.
+	at := v.Turn.CompletedAt
+	if at == 0 {
+		at = now
+	}
+	if at < since || at > now+5 {
+		return externalEvent{}, false
+	}
+	return externalEvent{Agent: "codex", Session: v.ThreadID, Run: v.Turn.ID, State: "turn_completed", At: at}, true
+}
+
+func (c *workspaceCodex) externalCodexRoot(ctx context.Context, id string) (codexRootThread, bool) {
 	var result struct{ Thread codexRootThread }
-	if c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result) != nil ||
-		!result.Thread.userRoot(id) {
+	err := c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result)
+	return result.Thread, err == nil && result.Thread.userRoot(id)
+}
+
+func (c *workspaceCodex) externalCodexFact(ctx context.Context, id string, idleEdge bool) (externalEvent, bool) {
+	t, ok := c.externalCodexRoot(ctx, id)
+	if !ok {
 		return externalEvent{}, false
 	}
 	turn, err := c.latest(ctx, id)
 	if err != nil || !codexRolloutUUID.MatchString(turn.ID) || !c.current(ctx) {
 		return externalEvent{}, false
 	}
-	t := result.Thread
+	// Some daemons broadcast only the idle status, just before publishing
+	// completion metadata. A bounded re-read can only confirm this same turn.
+	if idleEdge && t.Status.Type == "idle" {
+		recheck, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		for _, pause := range []time.Duration{20, 60, 160} {
+			if turn.Status != "inProgress" && (turn.Status != "completed" || turn.CompletedAt != 0) {
+				break
+			}
+			select {
+			case <-recheck.Done():
+				return externalEvent{}, false
+			case <-time.After(pause * time.Millisecond):
+			}
+			next, err := c.latest(recheck, id)
+			if err != nil || next.ID != turn.ID || !c.current(recheck) {
+				return externalEvent{}, false
+			}
+			turn = next
+		}
+	}
 	e := externalEvent{Agent: "codex", Session: id, Run: turn.ID, At: time.Now().Unix()}
 	switch {
 	case t.Status.Type == "idle" && turn.Status == "completed" && turn.CompletedAt > 0:
@@ -163,7 +225,7 @@ func (c *workspaceCodex) externalCodexFact(ctx context.Context, id string) (exte
 			if current.peerPID != peer || current.peerBirth != birth {
 				return false
 			}
-			now, ok := current.externalCodexFact(ctx, thread)
+			now, ok := current.externalCodexFact(ctx, thread, false)
 			return ok && now.Run == turn.ID && now.State == state
 		}
 	default:

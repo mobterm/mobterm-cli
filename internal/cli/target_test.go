@@ -162,7 +162,7 @@ func TestLiveTmuxMoveRespawnAndProcessProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	if _, _, err := captureTmuxProcess(ctx, id, socket, pane, func(pid int) (string, error) {
+	if _, _, err := captureTmuxProcess(ctx, binary, id, socket, pane, func(pid int) (string, error) {
 		calls++
 		if calls == 1 {
 			return "tmux-proc-v1:" + strings.Repeat("a", 64), nil
@@ -172,7 +172,7 @@ func TestLiveTmuxMoveRespawnAndProcessProof(t *testing.T) {
 		t.Fatal("same PID with changed birth accepted")
 	}
 	calls = 0
-	if _, _, err := captureTmuxProcess(ctx, id, socket, pane, func(pid int) (string, error) {
+	if _, _, err := captureTmuxProcess(ctx, binary, id, socket, pane, func(pid int) (string, error) {
 		calls++
 		if calls == 2 {
 			return "", errors.New("temporary birth lookup failure")
@@ -322,7 +322,7 @@ func TestReadOnlyTargetServerExitAndTemporaryFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(time.Second); ; {
-		_, err = checkTarget(ctx, s.existingInstallation, bytes.NewReader(framed(loc)), true)
+		_, err = checkTarget(ctx, s, bytes.NewReader(framed(loc)), targetResolveReadOnly)
 		if err != nil && targetErrorCode(err) == "target_invalid" {
 			break
 		}
@@ -332,7 +332,7 @@ func TestReadOnlyTargetServerExitAndTemporaryFailures(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Setenv("PATH", dir)
-	_, err = checkTarget(ctx, s.existingInstallation, bytes.NewReader(framed(loc)), true)
+	_, err = checkTarget(ctx, s, bytes.NewReader(framed(loc)), targetResolveReadOnly)
 	if err == nil || targetErrorCode(err) != "target_query_unavailable" {
 		t.Fatal("missing tmux classified as an ended target", err)
 	}

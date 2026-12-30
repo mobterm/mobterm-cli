@@ -13,8 +13,10 @@ func (srv *agentSessionService) runWorkspaceTurns(ctx context.Context, api API, 
 		result, err := srv.doWorkspaceTurn(ctx, api, w, input, history, job)
 		job.cancel()
 		next, ok, updated, push := srv.finishWorkspaceTurn(w, input, job, result, err)
-		if push {
-			srv.notifyWorkspaceTurn(api, input, updated)
+		if push && updated.Source == "external" {
+			srv.notifyExternalCodexTurn(api, input, updated, result.nativeTurn)
+		} else if push {
+			srv.notifyWorkspaceTurn(api, input, updated, result.nativeTurn, ok)
 		}
 		if !ok {
 			return
@@ -85,7 +87,7 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 			return
 		}
 		job.messages = trimWorkspaceTurn(upsertWorkspaceMessage(job.messages, m))
-		srv.board.generation.Add(1)
+		srv.board.contentGeneration.Add(1)
 	}
 	if w.Source == "managed" || q.Action == "resume" || q.Action == "reply" {
 		if history != nil {
@@ -292,12 +294,19 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 		job.pending = job.pending[1:]
 		job.finishing = false
 	}
-	return next, advance, m, !advance && job.stop == "" && a.State == "completed" && m.Source == "managed" && !m.Muted
+	// A native queue receipt isn't completion. A monitored reply, however,
+	// has the exact terminal event even when a separate watcher missed it.
+	monitored := m.Source == "external" && q.Action == "reply" && m.completedCodexTurn(result.nativeTurn)
+	return next, advance, m, job.stop == "" && a.State == "completed" && !m.Muted && (m.Source == "managed" || monitored)
+}
+
+func (w workspaceSession) completedCodexTurn(turn string) bool {
+	return w.Agent == "codex" && codexRolloutUUID.MatchString(turn) && w.Revision == codexTurnRevision(w.Binding, turn, "completed")
 }
 
 // Use the existing encrypted v2 completion envelope for the initiating Pair.
 // The notification is just a deep link. It contains no reply authority.
-func (srv *agentSessionService) notifyWorkspaceTurn(api API, input workspaceQueued, w workspaceSession) {
+func (srv *agentSessionService) notifyWorkspaceTurn(api API, input workspaceQueued, w workspaceSession, nativeTurn string, continuing bool) {
 	ctx, cancel := context.WithTimeout(srv.ctx, 10*time.Second)
 	defer cancel()
 	q, g := input.q, input.gate
@@ -314,7 +323,26 @@ func (srv *agentSessionService) notifyWorkspaceTurn(api API, input workspaceQueu
 	event := digest(strings.Join([]string{"agent-workspace", q.Pair, q.Operation}, "\x00"))
 	intent := RunIntent{Key: event, Occurrence: q.Operation, PairID: p.PairID, Kind: "turn_completed",
 		Payload: payload, ExpiresAt: now + 3600, Workspace: workspaceNoticeFor(g)}
-	if stored, err := storeWorkspaceCompletion(ctx, srv.store, intent); err == nil {
-		_ = flushWorkspaceCompletion(ctx, srv.store, api, p, stored)
+	var nativeIdentity string
+	if w.completedCodexTurn(nativeTurn) {
+		e := externalEvent{Agent: w.Agent, Session: w.NativeID, Run: nativeTurn, State: "turn_completed"}
+		if logical := e.logical(); logical != "" {
+			nativeIdentity = e.identity(logical)
+		}
 	}
+	stored, err := storeWorkspaceCompletion(ctx, srv.store, intent, nativeIdentity)
+	if err != nil {
+		return
+	}
+	if !continuing {
+		_ = flushWorkspaceCompletion(ctx, srv.store, api, p, stored)
+		return
+	}
+	// Reserve the original recipient and order before advancing, but never
+	// make the next prompt wait on a capabilities lookup or a push service.
+	srv.jobs.Go(func() {
+		delivery, cancel := context.WithTimeout(srv.ctx, 10*time.Second)
+		defer cancel()
+		_ = flushWorkspaceCompletion(delivery, srv.store, api, p, stored)
+	})
 }

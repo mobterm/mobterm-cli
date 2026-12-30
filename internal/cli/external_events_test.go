@@ -185,11 +185,11 @@ func TestExternalOpenCodeCorrelation(t *testing.T) {
 		if e.waiting() {
 			e.EventID = ""
 		}
-		if db.externalClaim("pair", e.identity(e.logical()), true, 3600, 101) {
+		if db.externalClaim("pair", e.identity(e.logical()), externalObserver, 3600, 101) {
 			t.Fatal("duplicate", state)
 		}
 		e.EventID, e.RequestID = "evt_124", "req_124"
-		if !db.externalClaim("pair", e.identity(e.logical()), true, 3600, 101) {
+		if !db.externalClaim("pair", e.identity(e.logical()), externalObserver, 3600, 101) {
 			t.Fatal("distinct occurrence lost", state)
 		}
 	}

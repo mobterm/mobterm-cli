@@ -81,6 +81,24 @@ func readWorkspaceTools(s Store) (workspaceTools, error) {
 	return tools, nil
 }
 
+// Resolve the local binding once for the scan and both identity checks. A
+// remote locator may name a socket or pane, never the binary to execute.
+func workspaceTmux(s Store) (string, []string, error) {
+	tools, err := readWorkspaceTools(s)
+	if err != nil {
+		return "", nil, err
+	}
+	frame := runtimeWorkspaceFrame{Operation: "tmux.discovery", Tool: "tmux"}
+	query, err := frame.query(tools)
+	if err != nil {
+		return "", nil, err
+	}
+	if !query.valid(frame.Operation) {
+		return "", nil, errors.New("workspace_binding_invalid")
+	}
+	return query.Executable, tools.TmuxSockets, nil
+}
+
 func (f runtimeWorkspaceFrame) query(tools workspaceTools) (workspaceQuery, error) {
 	name, bound := "herdr", tools.Herdr
 	if f.Operation == "tmux.discovery" {
