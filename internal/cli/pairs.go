@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -86,6 +87,9 @@ func reconcilePairs(ctx context.Context, s Store, a API, id string) (map[string]
 			e = s.transitionPair(ctx, p, "active")
 		} else if e == nil && state == "pending" {
 			state = p.Status
+		} else if failure, ok := e.(*APIError); ok && failure.Status == http.StatusBadGateway && failure.Code == "proxy_rejected" {
+			// The upstream never checked this Pair, including a pending claim.
+			state = "api_unavailable"
 		} else {
 			var ae *APIError
 			state = "credentials_review_required"

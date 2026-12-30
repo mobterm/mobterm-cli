@@ -274,7 +274,7 @@ func (srv *agentSessionService) serveWorkspace(ctx context.Context, c *net.UnixC
 	if err != nil {
 		return
 	}
-	api, done := newOwnedAPI()
+	api, done := srv.store.ownedAPI()
 	defer done()
 	ctx = context.WithValue(ctx, sessionServiceKey{}, srv)
 	out, err := runAgentWorkspace(ctx, srv.store, api, ipc.Operation, q)

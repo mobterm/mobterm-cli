@@ -285,6 +285,13 @@ func sameInstallScope(a, b string) bool {
 	y, f := os.Stat(b)
 	return e == nil && f == nil && os.SameFile(x, y)
 }
+
+// Keep the fence and both lock inodes for processes that already loaded the
+// removed binary. The preview and the frozen purge must agree on this set.
+func retainedConfigFile(name string) bool {
+	return name == ".lock" || name == endpointLock || name == uninstallFence
+}
+
 func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 	if _, err := os.Lstat(s.Dir); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -311,9 +318,12 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 		path := filepath.Join(s.Dir, name)
 		_, isInteraction := interactionFileID(name)
 		switch {
-		case name == ".lock" || name == uninstallFence:
-			// The stop fence and lock inode also protect late, already-loaded processes.
-
+		case retainedConfigFile(name):
+			if p.Mode == "purge" {
+				if _, err := privateDataStamp(path); err != nil {
+					return err
+				}
+			}
 			continue
 		case name == "runtime-v1":
 			if err := p.scanRuntimes(ctx, s); err != nil {
@@ -440,6 +450,14 @@ func (p *uninstallInventory) scanConfig(ctx context.Context, s Store) error {
 			var r quickResultReceipt
 			if e := doctorReadJSON(path, quickResultTailLimit*3, &r); e != nil || !r.quickResultIdentity.valid() || r.InstallationID != id || name != "quick-result-"+r.JobID+".json" {
 				return errors.New("result_unverified")
+			}
+		case name == endpointOrigins[0].file() || name == endpointOrigins[1].file():
+			var cache endpointCache
+			if doctorReadJSON(path, endpointCacheLimit, &cache) != nil || cache.Version != 1 {
+				if p.Mode == "purge" {
+					p.block("unknown_data")
+				}
+				continue
 			}
 		case name == "installation.json":
 			if id == "" {

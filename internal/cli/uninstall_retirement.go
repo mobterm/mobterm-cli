@@ -132,6 +132,14 @@ func settleUninstallRoute(ctx context.Context, scope uninstallRuntime, op string
 	changed := errors.New("runtime_retirement_changed")
 	unknown := errors.New("runtime_retirement_unconfirmed")
 	s, key := scope.s, scope.key
+	// One uninstall can retire several configurations. Use this Runtime's
+	// preference without updating health records in the fenced inventory.
+	if transport, ok := client.Transport.(endpointTransport); ok {
+		local := *client
+		transport.store, transport.readOnly = s, true
+		local.Transport = transport
+		client = &local
+	}
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return unknown

@@ -401,6 +401,11 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	runCtx, cancel := context.WithCancel(ctx)
 	sessions := agentSessionService{ctx: runCtx, store: s, runtime: r, slots: make(chan struct{}, runtimeBusinessSlots)}
 	runCtx = context.WithValue(runCtx, sessionServiceKey{}, &sessions)
+	endpointsDone := make(chan struct{})
+	go func() {
+		defer close(endpointsDone)
+		runRuntimeEndpoints(runCtx, s, r)
+	}()
 	rotationDone := make(chan struct{})
 	rotationWake := make(chan struct{}, 1)
 	go func() {
@@ -427,7 +432,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 	agentDone := make(chan struct{})
 	go func() {
 		defer close(agentDone)
-		api, closeIdle := newOwnedAPI()
+		api, closeIdle := s.ownedAPI()
 		defer closeIdle()
 		runRuntimeAgentRecovery(runCtx, s, r, api, wake)
 	}()
@@ -515,7 +520,7 @@ func startAndServeRuntime(ctx context.Context, s Store, key, epoch, service stri
 		// after cancellation must not keep a stuck service alive indefinitely.
 		// A relay request may still be registering its native worker.
 		// Stop producers before waiting on the session WaitGroup.
-		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) ||
+		if closeNetwork != nil && !waitForDrain(networkDone) || !waitForDrain(sessions.drain()) || !waitForDrain(rotationDone) || !waitForDrain(endpointsDone) ||
 			!waitForDrain(journalDone) || !waitForDrain(quickDone) || !waitForDrain(agentDone) || !waitForDrain(externalDone) || !waitForDrain(pairDone) || !waitForDrain(retireDone) {
 			result = errors.New("runtime_worker_drain_timeout")
 		}

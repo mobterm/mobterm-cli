@@ -42,6 +42,24 @@ func newAPI() API {
 	return api
 }
 
+func newDiagnosticAPI(s Store) API {
+	api := newAPI()
+	api.Client.Transport = endpointTransport{store: s, base: api.Client.Transport, readOnly: true}
+	return api
+}
+
+func (s Store) api() API {
+	api := newAPI()
+	api.Client.Transport = endpointTransport{store: s, base: api.Client.Transport, standalone: true}
+	return api
+}
+
+func (s Store) ownedAPI() (API, func()) {
+	api, release := newOwnedAPI()
+	api.Client.Transport = endpointTransport{store: s, base: api.Client.Transport}
+	return api, release
+}
+
 // A long-lived network owner uses the returned cleanup function. A custom
 // shared RoundTripper remains the responsibility of its provider.
 func newOwnedAPI() (API, func()) {

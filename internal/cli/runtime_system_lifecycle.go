@@ -147,7 +147,7 @@ func claimSystemLifecycle(ctx context.Context, s Store, key string, r *runtimeRe
 			(op != "restart" && op != "stop" && op != "disable-supervision" && !(op == "enable-supervision" && r.DisabledSystem != nil)) {
 			return errors.New("runtime_capability_not_authorized")
 		}
-		if err := refreshRuntimeBusinessGrant(ctx, s, API{Client: runtimeHTTPClient()}); err != nil {
+		if err := refreshRuntimeBusinessGrant(ctx, s, API{Client: runtimeHTTPClient(s)}); err != nil {
 			return err
 		}
 	}

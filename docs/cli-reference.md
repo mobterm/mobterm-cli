@@ -29,7 +29,7 @@ An unreadable effective policy returns an error. See [native interactions](nativ
 Help wraps text to fit the terminal width.
 
 When stdout is a terminal, `status`, `hooks install`, `hooks uninstall`, `hooks reconcile`,
-`test` and `upgrade` show human-readable results. Redirecting stdout or
+`endpoints`, `test` and `upgrade` show human-readable results. Redirecting stdout or
 passing `--json` selects the existing JSON format. For a test notification,
 the result distinguishes local queuing, API acceptance and APNs acceptance.
 Phone display requires observation on the device.
@@ -48,6 +48,73 @@ Phone display requires observation on the device.
   recognized direct terminals such as iTerm2, WezTerm and Ghostty.
 - Machine protocols, stdin frames, Agent callbacks and the single-line
   `version` probe keep their established formats, including with forced color.
+
+### API endpoints
+
+The CLI and daemon share a route per configuration directory and official
+environment. Use the following commands under the daemon's OS account.
+
+```sh
+mobterm-cli endpoints list
+mobterm-cli endpoints probe
+mobterm-cli endpoints use api-us-1.mobterm.app
+mobterm-cli endpoints auto
+mobterm-cli endpoints list --environment sandbox --json
+```
+
+- `list` shows the current selection, the primary and the most recent
+  observations. It refreshes an absent or stale list. An asterisk identifies
+  the current route. The status text also works without terminal colors.
+- `probe` requests an immediate refresh and parallel HTTPS and WebSocket
+  checks. A successful check measures transport reachability. Each operation
+  still needs its own authorization.
+- `use HOST` selects a bare hostname from the verified list. A manual choice
+  stays pinned through transient failures. A signed withdrawal returns it to
+  automatic mode. Restoring the host makes it eligible again.
+- `auto` resumes automatic selection and measures the available routes.
+  This is the default for a new installation.
+
+Append `--environment sandbox` for a development installation. The default
+is `production`. For example, select a Sandbox endpoint with
+`mobterm-cli endpoints use api-sandbox-us-1.mobterm.app --environment sandbox`.
+Use the original API address for `daemon --origin` operations. A selection
+does not change the Pair, daemon identity, SSH destination or a custom API
+URL. It also leaves a stopped daemon stopped.
+
+The paired daemon refreshes the signed list about every two minutes using
+the current route and a conditional GET. It checks route quality on startup,
+about every 20 minutes, after a stable change of network addresses and
+after transport failures. On first contact the primary gets a head start.
+If it stalls, the CLI can retrieve the list through a bundled regional
+address. A standalone CLI also refreshes stale routes on business requests
+with sufficient time remaining. See [endpoint trust](security.md#api-endpoint-trust).
+
+Automatic selection weights failures heavily and favors the primary within
+100 ms or 25% of the best score, whichever is larger. A second comparison
+confirms a substantial improvement. Normal automatic changes have a
+five-minute cooldown. Repeated failure with a healthy alternative and a
+signed withdrawal can bypass this delay. When every probe fails, the
+selection stays put. New business requests use a changed route immediately.
+A live connector checks the selection every two seconds and allows a short
+drain for active work before reconnecting. No route change resends a command.
+
+If the Worker rejects a regional proxy with HTTP 403 and `proxy_rejected`,
+the CLI treats the response as a gateway failure. The Pair keeps its state,
+pending deliveries follow their existing retry policy, and the daemon can
+reconnect through the next selected route after any `Retry-After` delay.
+Other authorization denials keep their normal handling. HTTP 503 responses
+can carry an APNs handoff receipt or report Runtime availability, so they
+do not penalize the route.
+
+Redirect stdout or use `--json` for a versioned record with `mode` (`auto` or
+`manual`), `environment`, `current`, `revision`, `manifest_valid`, `offline` and
+`endpoints`. Each row identifies the host, whether it is primary and whether
+it is active. Health is `good`, `degraded`, `poor`, `unreachable` or `unknown`.
+Two consecutive failed checks can mark an endpoint unreachable within
+the probe budget, even if a longer connection eventually succeeds.
+Timestamps are Unix seconds. `latency_ms` is smoothed and `loss_permille`
+tracks weighted unsuccessful requests per thousand. A check can complete
+successfully with unknown health, such as when the host is offline.
 
 ### Read pairing status
 
@@ -149,7 +216,8 @@ for their independent lifetimes.
 | --- | --- |
 | `setup`, `notify`, `test`, full/pair `status`, `outbox flush/refresh`, `pairs reconcile` | 125 seconds total, including retries/readback and persistence |
 | `agent-session`, `agent-workspace` | 20 seconds total, including a 14-second host handler budget |
-| One notification API request | 60 seconds across DNS, connection, TLS, headers and body; TLS negotiation is included, not added |
+| One notification API request | 60 seconds including any route check, DNS, connection, TLS, headers and body |
+| `endpoints list`, `probe`, `use` and `auto` | 15 seconds for the entire command, including discovery and confirmation |
 | Agent version probe | 20 seconds |
 | `daemon adopt-install` | 30 seconds for runtime adoption |
 | `hooks reconcile` | 60 seconds total; parallel candidate probes up to 20 seconds, then up to 8 seconds per Agent for local planning, locking and writing |
@@ -169,6 +237,9 @@ health. Installation-only queries do not probe installed Agents.
 
 The API transport verifies certificates, respects proxy rules, supports HTTP/2
 and refuses redirects. A shorter parent deadline or cancellation takes precedence.
+The standalone transport uses up to nine seconds of the existing request
+budget for a needed probe, or up to two seconds for a list refresh alone.
+Requests with ten seconds or less remaining use the cached route directly.
 Each request reserves the final second for persistence, or one fifth of the
 remaining time if less than five seconds remain. Installed hooks can impose a
 shorter timeout. An approved integration update may change MobTerm-owned hook timeouts

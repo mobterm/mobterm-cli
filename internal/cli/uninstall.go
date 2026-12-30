@@ -193,8 +193,25 @@ func printUninstall(out io.Writer, p uninstallPlan, asJSON bool) {
 }
 
 func executeUninstall(ctx context.Context, s Store, bin string, q uninstallConfirm) uninstallPlan {
-	return executeUninstallWithClient(ctx, s, bin, q, runtimeHTTPClient())
+	return executeUninstallWithClient(ctx, s, bin, q, runtimeHTTPClient(s))
 }
+
+func lockUninstallFence(ctx context.Context, cfg Store, purge bool) (func(), error) {
+	unlock, err := cfg.lock(ctx)
+	if err != nil || !purge {
+		return unlock, err
+	}
+	// Endpoint writers check the fence under their own lock. Drain them after
+	// taking the store lock and publish the fence before admitting another.
+	// Create this inode only for a new purge, never when resuming a journal.
+	release, err := lockFileWait(ctx, filepath.Join(cfg.Dir, endpointLock), true)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() { release(); unlock() }, nil
+}
+
 func executeUninstallWithClient(ctx context.Context, s Store, bin string, q uninstallConfirm, client *http.Client) uninstallPlan {
 	p := previewUninstallConfirmation(ctx, s, bin, q)
 	reject := func(state, code string) uninstallPlan {
@@ -320,7 +337,7 @@ func executeUninstallWithClient(ctx context.Context, s Store, bin string, q unin
 			return fail("receipt_unavailable")
 		}
 		for _, cfg := range configs {
-			unlock, e := cfg.lock(ctx)
+			unlock, e := lockUninstallFence(ctx, cfg, q.Mode == "purge")
 			if e != nil {
 				return fail("configuration_busy")
 			}

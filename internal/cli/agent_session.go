@@ -239,7 +239,7 @@ func (srv *agentSessionService) accept(c *net.UnixConn, pid int, greeting byte) 
 		if readStrictFrame(ctx, c, &frame, 6*maxFrame+1024) != nil || frame.Request.greeting() != greeting || !frame.Request.valid(frame.Operation) {
 			return
 		}
-		api, release := newOwnedAPI()
+		api, release := srv.store.ownedAPI()
 		defer release()
 		result := srv.execute(ctx, api, frame.Operation, frame.Request)
 		c.SetWriteDeadline(time.Now().Add(time.Second))

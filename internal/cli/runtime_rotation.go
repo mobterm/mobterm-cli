@@ -227,7 +227,7 @@ func recoverRuntimeConnector(ctx context.Context, s Store, key string, started r
 }
 
 func maintainRuntimeConnector(ctx context.Context, s Store, key string, started runtimeRecord, wake <-chan struct{}) {
-	client := runtimeHTTPClient()
+	client := runtimeHTTPClient(s)
 	defer client.CloseIdleConnections()
 	retry := 30 * time.Second
 	for ctx.Err() == nil {

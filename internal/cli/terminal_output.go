@@ -42,6 +42,14 @@ func resultOptions(args []string) ([]string, displayOptions, bool) {
 	start := 1
 	maintenance := false
 	switch args[0] {
+	case "endpoints":
+		if len(args) < 2 {
+			return args, options, false
+		}
+		start = 2
+		if args[1] == "use" && len(args) > 2 && !strings.HasPrefix(args[2], "-") {
+			start = 3
+		}
 	case "hooks":
 		if len(args) < 2 || args[1] != "choose" && args[1] != "install" && args[1] != "uninstall" && args[1] != "reconcile" {
 			return args, options, false
@@ -70,11 +78,14 @@ func resultOptions(args []string) ([]string, displayOptions, bool) {
 		}
 		if arg == "--help" || arg == "-h" {
 			options.helpPath = args[:start]
+			if args[0] == "endpoints" {
+				options.helpPath = args[:2]
+			}
 		}
 		clean = append(clean, arg)
 		name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
 		switch name {
-		case "pair", "version", "agent", "agents", "scope":
+		case "pair", "version", "agent", "agents", "scope", "environment":
 			if !hasValue && i+1 < len(args) {
 				i++
 				clean = append(clean, args[i])

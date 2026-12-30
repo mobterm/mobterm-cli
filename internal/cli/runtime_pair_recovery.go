@@ -30,7 +30,7 @@ const (
 // The buffered wake retains a reconnect during an offline pass and merges
 // subsequent handshakes until the cooldown is over.
 func runRuntimePairRecovery(ctx context.Context, s Store, r runtimeRecord, wake <-chan struct{}, reconcile func(context.Context, Store, API, string) time.Duration) {
-	api, closeIdle := newOwnedAPI()
+	api, closeIdle := s.ownedAPI()
 	defer closeIdle()
 	ctx = context.WithValue(ctx, pairRecoveryKey{}, &agentRecovery{store: s, runtime: r})
 	for pairRecoveryCurrent(ctx) {

@@ -9,9 +9,123 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
-func purgeTestCheckpoint(t *testing.T) (Store, string, *purgeRecovery) {
+func seedUninstallEndpoints(t *testing.T, s Store) {
+	t.Helper()
+	for _, origin := range endpointOrigins {
+		if _, err := (endpointStore{s, origin}).selectMode(t.Context(), origin.primary); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUninstallEndpointState(t *testing.T) {
+	for mode, want := range map[string]string{"standard": "standard_removed", "purge": "purged"} {
+		t.Run(mode, func(t *testing.T) {
+			s, bin := testUninstallInstall(t)
+			ctx := t.Context()
+			if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+				t.Fatal(err)
+			}
+			seedUninstallEndpoints(t, s)
+			lock := filepath.Join(s.Dir, endpointLock)
+			before, err := privateDataStamp(lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := uninstallPreview(ctx, s, bin, mode, newRuntimeUUID())
+			if len(p.Blockers) != 0 || p.remove[lock] != "" {
+				t.Fatal(p.Blockers, p.remove)
+			}
+			result := executeUninstall(ctx, s, bin, confirmUninstall(p))
+			if result.State != want {
+				t.Fatal(result.State, result.Blockers)
+			}
+			for _, origin := range endpointOrigins {
+				store := endpointStore{s, origin}
+				if _, err := store.selectMode(ctx, ""); err == nil {
+					t.Fatal("late endpoint update crossed the uninstall fence")
+				}
+				if mode == "purge" {
+					if _, err := os.Lstat(filepath.Join(s.Dir, origin.file())); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("endpoint cache survived purge", err)
+					}
+				} else if !store.read().Manual {
+					t.Fatal("standard removal lost the endpoint preference")
+				}
+			}
+			if after, err := privateDataStamp(lock); err != nil || after != before {
+				t.Fatal("endpoint lock changed", err)
+			}
+		})
+	}
+}
+
+func TestUninstallPurgeRejectsUnsafeEndpointLockAtPreview(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx := t.Context()
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("installation.json", filepath.Join(s.Dir, endpointLock)); err != nil {
+		t.Fatal(err)
+	}
+	p := uninstallPreview(ctx, s, bin, "purge", newRuntimeUUID())
+	if !slices.Contains(p.Blockers, "configuration_unverified") {
+		t.Fatal(p.Blockers)
+	}
+	if result := executeUninstall(ctx, s, bin, confirmUninstall(p)); result.State != "blocked" {
+		t.Fatal(result.State, result.Blockers)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Dir, uninstallFence)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unsafe lock detected only after fencing", err)
+	}
+}
+
+func TestUninstallPurgeDrainsEndpointWriterBeforeFencing(t *testing.T) {
+	s, bin := testUninstallInstall(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := registerInstallScope(ctx, installMetadataDir(bin), s); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(s.Dir, endpointLock)
+	unlock, err := lockFileWait(ctx, lock, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := uninstallPreview(ctx, s, bin, "purge", newRuntimeUUID())
+	done := make(chan uninstallPlan, 1)
+	go func() { done <- executeUninstall(ctx, s, bin, confirmUninstall(p)) }()
+	for {
+		storeQueues.Lock()
+		queued := storeQueues.paths[lock].users > 1
+		storeQueues.Unlock()
+		if queued {
+			break
+		}
+		select {
+		case result := <-done:
+			unlock()
+			t.Fatal("uninstall passed an admitted endpoint writer", result.State, result.Blockers)
+		case <-ctx.Done():
+			unlock()
+			<-done
+			t.Fatal("uninstall did not reach the endpoint lock")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	_, err = os.Lstat(filepath.Join(s.Dir, uninstallFence))
+	unlock()
+	result := <-done
+	if !errors.Is(err, os.ErrNotExist) || result.State != "purged" {
+		t.Fatal("expected fence only after writer handoff", err, result.State, result.Blockers)
+	}
+}
+
+func purgeTestCheckpoint(t *testing.T, endpoints bool) (Store, string, *purgeRecovery) {
 	t.Helper()
 	s, bin := testUninstallInstall(t)
 	ctx := context.Background()
@@ -21,6 +135,9 @@ func purgeTestCheckpoint(t *testing.T) (Store, string, *purgeRecovery) {
 	}
 	if e := registerInstallScope(ctx, meta, s); e != nil {
 		t.Fatal(e)
+	}
+	if endpoints {
+		seedUninstallEndpoints(t, s)
 	}
 	if e := s.prepareOutbox(); e != nil {
 		t.Fatal(e)
@@ -123,7 +240,14 @@ func TestUninstallPurgeCrashChild(t *testing.T) {
 func TestUninstallPurgeResumesFrozenManifest(t *testing.T) {
 	for _, mode := range []string{"renamed", "staged", "unlinked"} {
 		t.Run(mode, func(t *testing.T) {
-			s, bin, r := purgeTestCheckpoint(t)
+			// Also resume a legacy journal with no endpoint lock.
+			withEndpoints := mode != "renamed"
+			s, bin, r := purgeTestCheckpoint(t, withEndpoints)
+			lock := filepath.Join(s.Dir, endpointLock)
+			before, err := optionalDataStamp(lock)
+			if err != nil || (before != "") != withEndpoints {
+				t.Fatal("unexpected endpoint lock in checkpoint", err)
+			}
 			child := exec.Command(os.Args[0], "-test.run=^TestUninstallPurgeCrashChild$")
 			child.Env = append(os.Environ(), "MOBTERM_TEST_PURGE_CRASH="+mode)
 			out, e := child.CombinedOutput()
@@ -152,6 +276,9 @@ func TestUninstallPurgeResumesFrozenManifest(t *testing.T) {
 			if res.State != "purged" || res.Operation != r.Cursor.Operation || res.Digest != p.Digest {
 				t.Fatalf("resume failed: %+v", res)
 			}
+			if after, err := optionalDataStamp(lock); err != nil || after != before {
+				t.Fatal("recovery changed endpoint lock", err)
+			}
 			for _, path := range []string{bin, filepath.Join(installMetadataDir(bin), purgeManifestFile), filepath.Join(installMetadataDir(bin), purgeCursorFile), filepath.Join(s.Dir, "outbox-v1", "index.json")} {
 				if _, e = os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
 					t.Fatalf("remaining %s: %v", path, e)
@@ -165,15 +292,18 @@ func TestUninstallPurgeResumesFrozenManifest(t *testing.T) {
 	}
 }
 func TestUninstallPurgeRejectsReplacementAndUnknownEntries(t *testing.T) {
-	for _, mode := range []string{"replaced", "foreign_stage", "missing", "extra", "substituted_parent"} {
+	for _, mode := range []string{"replaced", "replaced_lock", "foreign_stage", "missing", "extra", "substituted_parent"} {
 		t.Run(mode, func(t *testing.T) {
-			s, bin, r := purgeTestCheckpoint(t)
+			s, bin, r := purgeTestCheckpoint(t, mode == "replaced_lock")
 			src, stage := r.paths(0)
 			var protected string
 			switch mode {
-			case "replaced":
+			case "replaced", "replaced_lock":
 				protected = src
-				if e := atomicWrite(src, []byte("keep"), 0600); e != nil {
+				if mode == "replaced_lock" {
+					protected = filepath.Join(s.Dir, endpointLock)
+				}
+				if e := atomicWrite(protected, []byte("keep"), 0600); e != nil {
 					t.Fatal(e)
 				}
 			case "foreign_stage":

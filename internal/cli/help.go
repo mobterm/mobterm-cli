@@ -33,6 +33,12 @@ var helpGroups = []helpGroup{
 	{"Common commands", []helpTopic{
 		{name: "doctor", summary: "Diagnose this installation and review scoped repairs.", usage: "[--scope MODULE] [--agent NAME] [--pair ID] [--offline] [--deep] [--json | --report]\n[--scope MODULE] [--agent NAME] --fix\n--fix --stdin-frame\n--operation send|status --stdin-frame\n--protocol", human: true, example: "doctor --scope network"},
 		{name: "status", summary: "Show pairing and Agent integration status.", usage: "[--pair ID] [--json]\n--installation-json [--read-only]\n--agents-json", human: true, example: "status --agents-json"},
+		{name: "endpoints", summary: "View or change the API route shared with the daemon.", children: []helpTopic{
+			{name: "list", summary: "Show the current route and recent endpoint health.", usage: "[--environment NAME] [--json]", human: true, example: "endpoints list"},
+			{name: "probe", summary: "Refresh the signed list and test HTTPS and WebSockets.", usage: "[--environment NAME] [--json]", human: true, example: "endpoints probe --environment sandbox"},
+			{name: "use", summary: "Select an available endpoint by hostname.", usage: "HOST [--environment NAME] [--json]", human: true, example: "endpoints use api-us-1.mobterm.app"},
+			{name: "auto", summary: "Resume automatic selection and prefer the primary on close results.", usage: "[--environment NAME] [--json]", human: true, example: "endpoints auto"},
+		}},
 		{name: "hooks", summary: "Manage Agent integrations.", children: []helpTopic{
 			{name: "choose", summary: "Choose optional Agent hooks, plugins and extensions in a terminal.", human: true, example: "hooks choose"},
 			{name: "install", summary: "Write the hook configuration for one Agent.", usage: "--agent NAME [--finish-pending] [--json]", human: true, example: "hooks install --agent codex"},
@@ -163,6 +169,7 @@ var helpGroups = []helpGroup{
 type helpRow struct{ label, description string }
 
 var helpOptions = []helpRow{
+	{"--environment NAME", "Select production (default) or sandbox."},
 	{"--scope MODULE", "Select all, core, storage, network, pair, agent, workspace, delivery, interaction or job."},
 	{"--deep", "Include additional bounded, read-only runtime evidence."},
 	{"--offline", "Inspect locally without network requests or running Agent version probes."},

@@ -231,7 +231,7 @@ func recoverQuickJobs(ctx context.Context, s Store, api API, pair string, scope 
 }
 
 func runRuntimeQuickCompletions(ctx context.Context, s Store, scope runtimeRecord) {
-	api, closeIdle := newOwnedAPI()
+	api, closeIdle := s.ownedAPI()
 	defer closeIdle()
 	for ctx.Err() == nil {
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)

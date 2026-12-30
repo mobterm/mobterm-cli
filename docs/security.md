@@ -183,6 +183,41 @@ cloud revocation and native consumption atomic. A submitted decision is not proo
 of successful native execution. The approval wire covers Codex and Claude. Other native prompts require their own interaction grants. Neither approval nor
 release writes keys into a terminal.
 
+## API endpoint trust
+
+The official Production and Sandbox origins have separate embedded Ed25519
+public keys. The CLI accepts a signed `GET /v1/endpoints` response only
+for the original environment. It checks the primary, hostname namespace,
+revision, issuance and expiry. The exact signed input is the UTF-8 encoding
+of `mobterm-endpoints-v1`, the environment, decimal revision, decimal Unix
+issuance and expiry seconds, then each host in order, separated by LF with
+no trailing newline. The signature is unpadded base64url. The primary must
+be first. Each additional name is a single `api-REGION` label under
+`mobterm.app` in Production or `api-sandbox-REGION` in Sandbox. The first
+region segment `sandbox` is reserved in Production.
+
+The list and `/v1/endpoints/probe` use anonymous HTTPS. WebSocket probes
+use `wss://HOST/runtime/v1/connect/probe` on the Runtime connector path.
+These checks use port 443 and carry no Pair, installation or device identifier.
+The destination can see the host's source address. No redirect is followed.
+Until the CLI verifies a list, only the primary can receive business traffic.
+If a refresh fails, the last valid list remains usable until expiry. Expiry
+restores the primary and retains the signed revision floor.
+
+The private configuration directory holds
+`api-endpoints-production-v1.json` and `api-endpoints-sandbox-v1.json`
+as needed. Each 0600 file contains the signed list, conditional tag,
+preference, current route and aggregate observations. It contains no
+credentials, request bodies, local addresses or network identifiers.
+Local writers lock and atomically replace it. A concurrent stale result
+cannot restore a withdrawn host or overwrite a newer manual selection.
+
+A selected proxy terminates TLS and can see request metadata and bearer
+headers. Treat it as part of the API trust boundary. The Pair and Runtime
+continue signing and verifying the original origin. End-to-end encryption
+of notification and business payloads is unchanged. A transport failure
+never authorizes repeating an uncertain action on another endpoint.
+
 ## Remote interaction decisions
 
 Interaction wire v1 uses a separate HKDF/HMAC purpose domain and length-prefixed

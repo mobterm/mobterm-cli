@@ -232,7 +232,7 @@ func runtimeCommand(ctx context.Context, s Store, args []string, in io.Reader) (
 		if err != nil {
 			return nil, err
 		}
-		return handleManagedLifecycle(scope, s, newAPI(), p, "status", *f)
+		return handleManagedLifecycle(scope, s, s.api(), p, "status", *f)
 	}
 	if op == "install-update" || op == "install-system-update" {
 		return runtimeInstallerUpdate(ctx, s, args[1:], op == "install-system-update")
@@ -495,7 +495,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		// Require positive proof before returning it in any enrollment receipt.
 		// If the old credential still holds, a first Pair can enroll even when
 		// the last Pair was removed before the pending POST could commit.
-		if r.PendingRotation != nil && !runtimeCredentialMatches(ctx, runtimeHTTPClient(), r, r.Connector, r.CredentialGeneration) {
+		if r.PendingRotation != nil && !runtimeCredentialMatches(ctx, runtimeHTTPClient(s), r, r.Connector, r.CredentialGeneration) {
 			return runtimeStatus{}, errors.New("runtime_rotation_unconfirmed")
 		}
 		keyHash = digest(enrolling.EncryptionKey)
@@ -613,7 +613,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 		if r.Retirement != nil {
 			return runtimeStatus{}, errors.New("runtime_enrollment_required")
 		}
-		if err = rotateRuntimeConnector(ctx, s, key, &r, runtimeHTTPClient()); err != nil {
+		if err = rotateRuntimeConnector(ctx, s, key, &r, runtimeHTTPClient(s)); err != nil {
 			return runtimeStatus{}, err
 		}
 	case op == "enroll" || op == "revoke":
@@ -664,7 +664,7 @@ func manageRuntimeScope(ctx context.Context, s Store, op string, q runtimeReques
 	// on the same store lock. Network and process waits are outside that lock.
 	gate, managed := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 	if managed && gate.Capability == runtimeLifecycleCapability {
-		if err := refreshRuntimeBusinessGrant(ctx, s, API{Client: runtimeHTTPClient()}); err != nil {
+		if err := refreshRuntimeBusinessGrant(ctx, s, API{Client: runtimeHTTPClient(s)}); err != nil {
 			return runtimeStatus{}, err
 		}
 	}

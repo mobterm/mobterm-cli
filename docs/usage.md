@@ -379,8 +379,9 @@ and notification permission available at submission. See [background jobs](quick
 ## Remote Runtime
 
 The current installer starts compatible packages for the installation account and
-selected API origin. A new scope starts with an empty grant set and stays local
-until enrollment. Multiple saved connections to the same scope share a process.
+selected API origin. A new scope starts with an empty grant set. It stays
+local until paired. Pairing enables [API route checks](cli-reference.md#api-endpoints).
+The relay requires enrollment. Multiple saved connections to the same scope share a process.
 Read `daemon status` for its running version, service level and relay health.
 The [installation guide](install.md#session-recovery) describes login and boot
 registration and the fallback when a user service manager is unavailable.

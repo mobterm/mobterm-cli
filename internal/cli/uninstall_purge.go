@@ -114,7 +114,7 @@ func freezePurge(ctx context.Context, p *uninstallInventory, last uninstallInven
 							return nil, e
 						}
 						d.Retain[n] = "directory"
-					case name == "" && (n == ".lock" || n == uninstallFence) || name == "runtime-v1" && n == ".control":
+					case name == "" && retainedConfigFile(n) || name == "runtime-v1" && n == ".control":
 						stamp, e := privateDataStamp(file)
 						if e != nil {
 							return nil, e

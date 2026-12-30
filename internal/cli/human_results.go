@@ -20,6 +20,9 @@ func (r humanResult) line(role, text string) {
 
 func writeHumanResult(w io.Writer, caps terminalCaps, args []string, value any) {
 	switch result := value.(type) {
+	case endpointReport:
+		result.display(humanResult{w, caps})
+		return
 	case reconcileReceipt:
 		result.display(humanResult{w, caps})
 		return

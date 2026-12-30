@@ -174,7 +174,7 @@ func applyUpgradeCandidate(ctx, run context.Context, s Store, h upgradeHandoff, 
 		f.InstallGeneration != prior.Generation || work.Image != prior.FileID {
 		return failed
 	}
-	api := API{Client: runtimeHTTPClient()}
+	api := API{Client: runtimeHTTPClient(s)}
 	c := newManagementClaim[lifecycleWork](s, api, p, lifecycleJournalKind, f.ID, f.Expires, f)
 	if c.key != h.Key || c.id != h.ID {
 		return failed

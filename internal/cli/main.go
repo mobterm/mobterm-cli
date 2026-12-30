@@ -247,6 +247,8 @@ func commandTimeout(args []string) time.Duration {
 		return 10 * time.Second
 	}
 	switch args[0] {
+	case "endpoints":
+		return 15 * time.Second
 	case "daemon":
 		if len(args) > 1 && (args[1] == "install-update" || args[1] == "install-system-update") {
 			return 45 * time.Second
@@ -341,7 +343,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		if !safeUninstallPath(s.Dir) {
 			return 1
 		}
-		if err := runMaintenanceWorker(ctx, s, args[3], args[4], API{Client: runtimeHTTPClient()}); err != nil {
+		if err := runMaintenanceWorker(ctx, s, args[3], args[4], API{Client: runtimeHTTPClient(s)}); err != nil {
 			return 1
 		}
 		return 0
@@ -419,7 +421,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		return runDoctor(args[1:], display, in, out, diagnostic)
 	}
 	if len(args) == 2 && args[0] == "job" && args[1] == "worker" {
-		if err := quickWorker(s, newAPI()); err != nil {
+		if err := quickWorker(s, s.api()); err != nil {
 			return 1
 		}
 		return 0
@@ -439,11 +441,13 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	if args[0] == "notify" || args[0] == "test" || args[0] == "outbox" && len(args) > 1 && args[1] == "flush" {
 		ctx = withDeliveryRetries(ctx)
 	}
-	a := newAPI()
+	a := s.api()
 	exitCode := 0
 	var value any
 	var progress *upgradeProgress
 	switch args[0] {
+	case "endpoints":
+		value, err = endpointsCommand(ctx, s, args[1:])
 	case "daemon":
 		value, err = runtimeCommand(ctx, s, args[1:], in)
 		if err != nil {

@@ -22,6 +22,15 @@ sh -n install.sh
 python3 tests/install_test.py
 ```
 
+## API endpoints
+
+Run `go test -race -count=1 ./internal/cli -run '^TestEndpoint'`.
+The fixtures use disposable signing keys, private stores and a local TLS
+server for discovery, HTTPS checks and WebSockets. They cover origin
+isolation, signed withdrawals, missed samples, primary preference, a
+stalled direct connection, command output, a live connector change and
+the single-attempt business transport.
+
 ## Terminal workspace directory
 
 Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(WorkspaceList|RuntimeWorkspaceList|LiveTmuxDirectory|RuntimeWatchNegotiatedTmuxWebSocket|WorkspaceCapabilitiesNoInitialization)' -count=1`.
@@ -580,4 +589,9 @@ same selection with `-race`. Existing reply and append tests remain the authorit
 for native eligibility, queue acknowledgment and literal-body semantics. These
 fixtures do not replace real Agent, device or production-network validation.
 
-Run `go test ./internal/cli -run TestUninstall -count=1` to check read-only previews, confirmation drift, shared configurations, retained state, purge and installation ownership against isolated fixtures.
+Run `go test -race ./internal/cli -run '^TestUninstall' -count=1` to check
+read-only previews, confirmation drift, shared configurations, retained
+state, purge and installation ownership against isolated fixtures. These
+tests also verify that purge waits for endpoint writers, removes both
+environment caches and preserves the lock inode. Crash recovery covers
+journals with and without an endpoint lock and rejects a replaced lock.

@@ -71,7 +71,7 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 			fmt.Fprintln(diagnostic, "mobterm-cli: Doctor store unavailable")
 			return 1
 		}
-		result, err := doctorOperationFrame(run, s, newAPI(), operation, in)
+		result, err := doctorOperationFrame(run, s, s.api(), operation, in)
 		if err != nil {
 			fmt.Fprintln(diagnostic, "mobterm-cli:", safeCode(err.Error()))
 			return 1
@@ -95,7 +95,8 @@ func runDoctor(args []string, display displayOptions, in io.Reader, out, diagnos
 		}
 		return doctorRepairExit(receipt)
 	}
-	r, err := diagnose(run, s, storeErr, newAPI(), exe, o)
+	api := newDiagnosticAPI(s)
+	r, err := diagnose(run, s, storeErr, api, exe, o)
 	if err != nil {
 		fmt.Fprintln(diagnostic, "mobterm-cli: invalid Doctor checks")
 		return 1

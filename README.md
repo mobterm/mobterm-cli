@@ -40,6 +40,12 @@ PATH and return encrypted output in pages. Granting new permissions still
 requires trusted host access.
 The host exposes no public listening port.
 
+The CLI and daemon automatically choose an API endpoint for this host.
+Run `mobterm-cli endpoints list` to see recent health or
+`mobterm-cli endpoints probe` for a fresh check.
+[Manual selection and Sandbox](docs/cli-reference.md#api-endpoints)
+are independent of the route selected on your phone.
+
 <a name="install"></a>
 
 ## Installation

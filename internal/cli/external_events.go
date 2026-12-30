@@ -186,7 +186,7 @@ func externalEnabled(s Store, agent string) bool {
 // A fresh enrollment starts a fresh watch. No access to agents for an
 // unpaired installation, a stopped service or a revoked workspace.
 func (srv *agentSessionService) watchExternal(ctx context.Context, wake chan<- struct{}) {
-	api, closeIdle := newOwnedAPI()
+	api, closeIdle := srv.store.ownedAPI()
 	defer closeIdle()
 	var wg sync.WaitGroup
 	type watcher struct {
