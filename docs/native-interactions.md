@@ -39,7 +39,7 @@ the same native turn at completion, and calls `$.prompt.submit({text,asUser:true
 After `/clear` or an in-process resume, the Mod cancels the old opportunity.
 The next root turn in a different session can open its own opportunity after
 the Mod verifies the terminal surface and matches the session to its hook environment.
-When [Claude provides workspace and state information](https://github.com/anthropics/claude-code/blob/v2.1.353/mods/types/claude-code.d.ts#L17579-L17661),
+When [Claude provides workspace and state information](https://github.com/anthropics/claude-code/blob/v2.1.358/mods/types/claude-code.d.ts#L17611-L17698),
 the Mod excludes remote workspaces and requires an idle prompt for submission.
 It checks these fields again after authorization.
 Classic Question and Elicitation check the executable image of the running Claude ancestor. A PATH upgrade alone cannot enable its native schema. A drop is a native rejection. The Mod never repeats a dropped submission.
@@ -47,7 +47,7 @@ Classic Question and Elicitation check the executable image of the running Claud
 OpenCode specifies a stable input ID and `delivery:"queue"` on the original
 host's `session.prompt`. Its matching admission result and
 `session.inbox.delivered` event carry distinct receipt states.
-[OpenCode 2.6.6](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/client/src/solid/data.ts#L2325-L2393)
+[OpenCode 2.7.0](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/client/src/solid/data.ts#L2578-L2638)
 can omit empty permission or form lists from the TUI cache. For such sessions,
 including children, the plugin verifies both lists on the original server
 before offering a reply, at preflight and again after authorization. Each
@@ -218,9 +218,25 @@ Deferred value. Equal actual answers prove the value, not which device won.
 
 ## Local verification scope
 
-The [fixed samples](compatibility.md#notification-version-policy-and-fixed-samples)
-were exercised on Darwin x86_64 in disposable homes with a loopback model.
-Codex 0.179.0 ran its shared daemon with two terminal sessions, a verified
+On 2026-12-30, the [fixed samples](compatibility.md#notification-version-policy-and-fixed-samples)
+ran in disposable homes on Darwin x86_64. Codex 0.180.0, Claude Code 2.1.358,
+OpenCode 2.7.0 and Pi 1.12.0 passed [start and resume](agent-conversation-validation.md)
+with a loopback model. The [workspace fixtures](agent-workspace-providers.md)
+verified Codex questions and follow-ups, including queued input in tmux 3.8b,
+OpenCode permissions and forms, and Pi tool decisions and abort. The official
+OpenCode and Pi TUIs loaded the generated adapters. Antigravity CLI 1.6.6 and
+Oh My Pi 19.9.0 passed discovery, integration install and removal, and ACP
+initialization without login or a model prompt.
+
+With both Herdr 0.9.5 and tmux 3.8b, two Codex 0.180.0 TUIs shared one
+daemon. Both notification callbacks inherited the first pane's environment.
+The [shared daemon fixture](validation.md#agent-compatibility) verified two
+authenticated completions and distinct append bindings. Each follow-up appeared
+only in its own pane. When another turn started between the check and the native
+write, Codex still accepted the queued input on the same thread. After observing
+that turn, the guard issued zero additional writes.
+
+In an earlier Darwin x86_64 run with a loopback model, Codex 0.179.0 ran its shared daemon with two terminal sessions, a verified
 thread append, queue limits, a cold resume and an interrupted append.
 With `--no-daemon`, Codex 0.171.0 in tmux and 0.179.0 in both a plain shell
 and Herdr 0.9.5 consumed a signed reply in the original TUI. Repeating the decision returned

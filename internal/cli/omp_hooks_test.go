@@ -167,7 +167,7 @@ func TestOMPVerifiedCompletion(t *testing.T) {
 	if err := s.readJSON(nativeRecordName("omp"), &record); err != nil {
 		t.Fatal(err)
 	}
-	event := map[string]string{"event": "agent_end", "runtime_version": "19.8.14", "session_id": "019ea9ea-ad4c-7a47-8740-73379256d94e", "leaf_id": "leaf1", "host_token": record.HostToken}
+	event := map[string]string{"event": "agent_end", "runtime_version": agentCompatibilities["omp"].reference, "session_id": "019ea9ea-ad4c-7a47-8740-73379256d94e", "leaf_id": "leaf1", "host_token": record.HostToken}
 	payload := func() string { data, _ := json.Marshal(event); return string(data) }
 	for key, bad := range map[string]string{"event": "tool_call", "runtime_version": "19.8.13", "session_id": "latest", "leaf_id": "", "host_token": randomID()} {
 		value := event[key]

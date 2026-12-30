@@ -26,7 +26,7 @@ func TestAntigravityDiscoveryAndHookLifecycle(t *testing.T) {
 	}
 	// An unrelated command with the product's long name must never be used.
 	writeLayoutFile(t, filepath.Join(bin, "antigravity"), []byte("#!/bin/sh\nexit 1\n"), 0700)
-	if got := probeAgent(t.Context(), "antigravity"); got.reason != "" || got.actual != "1.6.4" {
+	if got := probeAgent(t.Context(), "antigravity"); got.reason != "" || got.actual != agentCompatibilities["antigravity"].reference {
 		t.Fatal(got)
 	}
 	writeLayoutFile(t, filepath.Join(bin, "agy"), []byte("#!/bin/sh\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.21\n"), 0700)

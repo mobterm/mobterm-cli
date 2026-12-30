@@ -127,23 +127,23 @@ Run the synthetic provider checks from the CLI repository.
 go test -race ./internal/cli -run '^Test(WorkspaceProvider|ConversationProviderResults|CodexQueue)' -count=1
 ```
 
-On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.179.0 binary or the x86_64 build of 0.180.0. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. An independent observer verifies the waiting state and completion of the same turn. The fixture checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue. The `working` run holds a shared TUI turn at the model, submits a reply through the encrypted relay fixture, checks its receipt through the local channel and verifies consumption by that TUI. When tmux is installed, this run uses a private tmux server with an empty configuration.
+On Darwin the optional native fixture accepts the digest-pinned standalone Codex 0.180.0 binary for x86_64 or arm64. It gives each run an empty home and a loopback Responses model. The real TUI and managed native children run with network and home-directory restrictions. An independent observer verifies the waiting state and completion of the same turn. The fixture checks that a remote TUI receives an answer to the original question, rejects a stale answer and continues on the same thread. Another run checks managed create, question and reply. Both feeds include an image recovered from the stored turn. A third run exercises a foreground embedded TUI and its original queue. The `working` run holds a shared TUI turn at the model, submits a reply through the encrypted relay fixture, checks its receipt through the local channel and verifies consumption by that TUI. The working case requires [tmux 3.8b on PATH](validation.md) and uses a private server with an empty configuration.
 
 ```sh
 python3.12 -IB tests/codex_workspace_fixture.py --native /absolute/path/to/codex
 ```
 
-Two additional opt-in Darwin fixtures use new temporary homes and a synthetic local model. Pi 1.10.0 verifies one allowed read, a refused read on the same session, and abort. OpenCode 2.6.6 verifies a native permission, a question answered through its form, child reuse, saved history, process release, resume and cancellation. The OpenCode binary is pinned to the npm x64 package digest. Its private ACP service requires a loopback port. The fixtures deny access to `/Users` and outbound connections beyond loopback.
+Two additional opt-in Darwin fixtures use new temporary homes and a synthetic local model. Pi 1.12.0 verifies one allowed read, a refused read on the same session, and abort. OpenCode 2.7.0 verifies a native permission, a question answered through its form, child reuse, saved history, process release, resume and cancellation. The OpenCode binary is pinned to the npm x64 package digest. Its private ACP service requires a loopback port. The fixtures deny access to `/Users` and outbound connections beyond loopback.
 
 ```sh
 scratch=$(mktemp -d /tmp/mobterm-fixtures.XXXXXX)
-npm install --prefix "$scratch" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.10.0 @opencode/cli-darwin-x64@2.6.6
+npm install --prefix "$scratch" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.12.0 @opencode/cli-darwin-x64@2.7.0
 MOBTERM_PI_FIXTURE_CLI="$scratch/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" \
 MOBTERM_ACP_FIXTURE_CLI="$scratch/node_modules/@opencode/cli-darwin-x64/bin/opencode" \
 go test -race ./internal/cli -run '^TestWorkspaceProvider(Pi|ACP)IsolatedFixture$' -count=1
 ```
 
-The optional Antigravity CLI 1.6.4 Darwin x64 fixture verifies the official
+The optional Antigravity CLI 1.6.6 Darwin x64 fixture verifies the official
 binary digest, ACP handshake, advertised input capabilities, unauthenticated
 session rejection and process shutdown. It uses an empty home, denies network
 access and sends no model prompt.

@@ -2,7 +2,7 @@
 """Reproduce shared Codex daemon ownership and queue races with synthetic local input.
 
 The named Codex package must be the signed standalone Darwin x86_64 release
-for Codex 0.171.0, 0.178.0 or 0.179.0. Each invocation owns a fresh private fixture.
+for Codex 0.180.0. Each invocation owns a fresh private fixture.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import socket
@@ -60,6 +61,18 @@ enter, notice, visible = fixture.enter, fixture.notice, fixture.visible
 tm = fixture.tm
 
 
+def notify_diagnostics():
+    # Report only the CLI's bounded error codes, never arbitrary callback output.
+    codes = set()
+    for path in root.glob("*.diag"):
+        with path.open("rb") as output:
+            data = output.read(256).strip()
+        if data:
+            match = re.fullmatch(rb"mobterm-cli: notification unavailable \(agent continues\): ([a-z0-9_]{1,80})", data)
+            codes.add(match[1].decode("ascii") if match else "unexpected_diagnostic")
+    return sorted(codes)
+
+
 class Capture(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -91,6 +104,7 @@ class Capture(BaseHTTPRequestHandler):
                 pair_id=pair,
                 installation_id=installation,
                 enabled=True,
+                notifications_enabled=True,
                 inbox=True,
                 states=True,
                 capability_generation=1,
@@ -634,7 +648,11 @@ try:
 
     # A fixture notice records callback entry. Wait for its authenticated delivery
     # before advancing the same thread and testing the intentional queue race.
-    until(lambda: admitted(first) and admitted(second))
+    try:
+        until(lambda: admitted(first) and admitted(second))
+    except TimeoutError:
+        log(notify_diagnostics=notify_diagnostics(), deliveries=len(list(root.glob("*.delivery"))))
+        raise
     # A delivered notice alone does not prove the CLI can resolve an inspect.
     sources = json.loads((store / "reply-append-v2.json").read_text())["sources"].values()
     for notice_record in (first, second):
@@ -663,7 +681,7 @@ try:
         )
         if i == 1:
             current = done
-    assert check(c, current)  # last check in the native dispatch lane
+    until(lambda: check(c, current))  # wait for idle after the last callback as above
     enter(b, "mobile-probe-race-terminal")
     assert wait_model.wait(20)
     # An independent observer, not the simulated sender, reads the new active turn.
@@ -720,11 +738,7 @@ try:
 
     assert admitted(first) and admitted(second)
     log(two_authenticated_completions=True, encrypted_events=len(list(root.glob("*.delivery"))))
-    print(
-        "CLI notify diagnostics",
-        sorted(set(f.read_text().strip() for f in root.glob("*.diag") if f.stat().st_size)),
-        flush=True,
-    )
+    log(notify_diagnostics=notify_diagnostics())
 finally:
     release.set()
     if c:

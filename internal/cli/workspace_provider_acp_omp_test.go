@@ -13,7 +13,7 @@ func TestWorkspaceProviderOMPManaged(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	const script = `#!/bin/sh
-if [ "$1" = --version ]; then echo omp/19.8.14; exit; fi
+if [ "$1" = --version ]; then echo omp/19.9.0; exit; fi
 [ "$MOBTERM_MANAGED_AGENT" = omp ] && [ "$*" = 'acp --approval-mode always-ask --no-extensions' ] || exit 2
 sid=01960ce1-2065-7e7d-815d-24f58ce5d81a
 read_call() {
@@ -23,7 +23,7 @@ read_call() {
 }
 result() { printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$1"; }
 read_call initialize
-result '{"protocolVersion":1,"agentInfo":{"name":"omp","version":"19.8.14"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"promptCapabilities":{"image":true,"embeddedContext":true}}}'
+result '{"protocolVersion":1,"agentInfo":{"name":"omp","version":"19.9.0"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"promptCapabilities":{"image":true,"embeddedContext":true}}}'
 if [ -e opened ]; then
  read_call session/resume
  case "$packet" in *"$sid"*) ;; *) exit 5;; esac

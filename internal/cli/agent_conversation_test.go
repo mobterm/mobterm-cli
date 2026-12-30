@@ -158,7 +158,7 @@ func testConversationLifecycle(t *testing.T, agent string) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	script := `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "codex-cli 0.179.0"; exit; fi
+if [ "$1" = "--version" ]; then echo "codex-cli 0.180.0"; exit; fi
 case "$*" in
   'exec --json -'|'exec --json resume 11111111-1111-4111-8111-111111111111 -') ;;
   *) exit 3 ;;
@@ -173,7 +173,7 @@ echo '{"type":"turn.completed"}'
 `
 	if agent == "omp" {
 		script = `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "omp/19.8.14"; exit; fi
+if [ "$1" = "--version" ]; then echo "omp/19.9.0"; exit; fi
 [ "$MOBTERM_MANAGED_AGENT" = "omp" ] || exit 2
 flags="--print --mode json --no-extensions --no-tools"
 if [ -f calls ]; then
@@ -193,7 +193,7 @@ echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","c
 	}
 	if agent == "antigravity" {
 		script = `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "1.6.4"; exit; fi
+if [ "$1" = "--version" ]; then echo "1.6.6"; exit; fi
 [ "$MOBTERM_MANAGED_AGENT" = "antigravity" ] || exit 2
 sid=11111111-1111-4111-8111-111111111111
 flags="--input-format stream-json --output-format stream-json --disable-slash-commands"

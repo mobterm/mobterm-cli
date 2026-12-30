@@ -22,28 +22,29 @@ runs:
       shell: bash
       env:
         SAMPLE: ${{ inputs.sample }}
-      run: python3 tests/select_agent_samples.py "$SAMPLE" >> "$GITHUB_ENV"
+      run: |
+        python3 tests/select_agent_samples.py "$SAMPLE" >> "$GITHUB_ENV"
+        echo "SAMPLE_ROOT=$RUNNER_TEMP/mobterm-$SAMPLE" >> "$GITHUB_ENV"
     - name: Install exact Codex and Claude packages
       shell: bash
       env:
-        HOME: ${{ runner.temp }}/mobterm-agent-home
-        CODEX_HOME: ${{ runner.temp }}/mobterm-agent-home/.codex
-        CLAUDE_CONFIG_DIR: ${{ runner.temp }}/mobterm-agent-home/.claude
+        HOME: ${{ env.SAMPLE_ROOT }}/agent-home
+        CODEX_HOME: ${{ env.SAMPLE_ROOT }}/agent-home/.codex
+        CLAUDE_CONFIG_DIR: ${{ env.SAMPLE_ROOT }}/agent-home/.claude
         DISABLE_AUTOUPDATER: '1'
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
       run: |
         mkdir -p "$HOME" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR"
-        python3 scripts/ci-npm.py install --global --prefix "$RUNNER_TEMP/mobterm-agents" --no-audit --no-fund \
+        python3 scripts/ci-npm.py install --global --prefix "$SAMPLE_ROOT/agents" --no-audit --no-fund \
           "@openai/codex@$CODEX_TEST_VERSION" "@anthropic-ai/claude-code@$CLAUDE_TEST_VERSION"
-        echo "$RUNNER_TEMP/mobterm-agents/bin" >> "$GITHUB_PATH"
     - name: Real Agent lifecycle and configuration
       shell: bash
       run: |
         args=()
         if [[ "$RUNNER_OS" == macOS ]]; then
-          args+=(--config-only --agent-prefix "$RUNNER_TEMP/mobterm-agents")
+          args+=(--config-only --agent-prefix "$SAMPLE_ROOT/agents")
         fi
-        python3 tests/linux_lifecycle_test.py --binary ./mobterm-cli "${args[@]}" \
+        PATH="$SAMPLE_ROOT/agents/bin:$PATH" python3 tests/linux_lifecycle_test.py --binary ./mobterm-cli "${args[@]}" \
           --expect-codex-version "$CODEX_TEST_VERSION" --expect-claude-version "$CLAUDE_TEST_VERSION" -v
     - name: Real asdf and Node launcher isolation
       if: inputs.hosts == 'true' && inputs.sample == 'minimum' && runner.os == 'Linux'
@@ -52,15 +53,15 @@ runs:
     - name: Install official TUI compatibility endpoints
       if: inputs.hosts == 'true'
       env:
-        HOME: ${{ runner.temp }}/mobterm-native-home
-        PI_CODING_AGENT_DIR: ${{ runner.temp }}/mobterm-native-home/pi
+        HOME: ${{ env.SAMPLE_ROOT }}/native-home
+        PI_CODING_AGENT_DIR: ${{ env.SAMPLE_ROOT }}/native-home/pi
         PI_OFFLINE: '1'
         PI_SKIP_VERSION_CHECK: '1'
         OPENCODE_DISABLE_AUTOUPDATE: '1'
       shell: bash
       run: |
         mkdir -p "$HOME" "$PI_CODING_AGENT_DIR"
-        python3 scripts/ci-npm.py install --prefix "$RUNNER_TEMP/mobterm-native-hosts" --no-audit --no-fund \
+        python3 scripts/ci-npm.py install --prefix "$SAMPLE_ROOT/native-hosts" --no-audit --no-fund \
           "@opencode/cli@$OPENCODE_TEST_VERSION" "@earendil-works/pi-coding-agent@$PI_TEST_VERSION" \
           "@earendil-works/chord@$PI_TEST_VERSION" "@earendil-works/pi-agent-core@$PI_TEST_VERSION" \
           "@earendil-works/pi-ai@$PI_TEST_VERSION" "@earendil-works/pi-codemode@$PI_TEST_VERSION" \
@@ -70,7 +71,7 @@ runs:
       shell: bash
       run: |
         python3 scripts/test-native-adapters-host.py opencode \
-          "$RUNNER_TEMP/mobterm-native-hosts/node_modules/.bin/opencode" ./mobterm-cli "$OPENCODE_TEST_VERSION"
+          "$SAMPLE_ROOT/native-hosts/node_modules/.bin/opencode" ./mobterm-cli "$OPENCODE_TEST_VERSION"
         python3 scripts/test-native-adapters-host.py pi \
-          "$RUNNER_TEMP/mobterm-native-hosts/node_modules/.bin/pi" ./mobterm-cli "$PI_TEST_VERSION" \
-          "$RUNNER_TEMP/mobterm-native-hosts/node_modules/@earendil-works/pi-coding-agent"
+          "$SAMPLE_ROOT/native-hosts/node_modules/.bin/pi" ./mobterm-cli "$PI_TEST_VERSION" \
+          "$SAMPLE_ROOT/native-hosts/node_modules/@earendil-works/pi-coding-agent"

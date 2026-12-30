@@ -17,7 +17,7 @@ actionable reminder.
 
 ## Discovery and privacy
 
-The observer looks for [OpenCode's registration](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/cli/src/services/service-registration.ts)
+The observer looks for [OpenCode's registration](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/cli/src/services/service-registration.ts)
 in `$XDG_STATE_HOME/opencode/service.json` or
 `~/.local/state/opencode/service.json` by default. The file must be a private
 regular file owned by the service account. Its directory must belong to that
@@ -26,7 +26,7 @@ addresses are supported. Remote servers, other channels with separate service
 files, `--standalone` processes and the [private ACP provider](agent-workspace-providers.md)
 have separate event streams.
 
-Before sending [local authentication](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/client/src/service-probe.ts)
+Before sending [local authentication](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/client/src/service-probe.ts)
 over a new connection, the daemon verifies the exact server socket, process
 identity, executable and open local conversation database. It also compares
 the server's reported PID and version with the registration. HTTP requests
@@ -36,7 +36,7 @@ A missing or unverifiable service leaves the plugin path available.
 
 ## Events and recovery
 
-The daemon subscribes to [execution, permission and form events](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/protocol/src/groups/event.ts)
+The daemon subscribes to [execution, permission and form events](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/protocol/src/groups/event.ts)
 and checks each session's root and location. Completion needs a matching
 terminal outcome and idle marker. For releases that lack the busy timestamp
 and idle filter, the most recent message itself must be the matching idle

@@ -36,7 +36,7 @@ func openCodeIsolate(t *testing.T) (string, string) {
 
 func TestExternalOpenCodeRegistration(t *testing.T) {
 	path, _ := openCodeIsolate(t)
-	record := openCodeRegistration{PID: os.Getpid(), Version: "2.6.6", Password: "fixture", URL: "http://127.0.0.1:4321"}
+	record := openCodeRegistration{PID: os.Getpid(), Version: "2.7.0", Password: "fixture", URL: "http://127.0.0.1:4321"}
 	write := func(r openCodeRegistration, ok bool) {
 		t.Helper()
 		b, err := json.Marshal(r)
@@ -115,7 +115,7 @@ func TestExternalOpenCodeSharedServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := openCodeRegistration{PID: cmd.Process.Pid, URL: strings.TrimSpace(endpoint), ID: "server", Password: "fixture", Version: "2.6.6"}
+	record := openCodeRegistration{PID: cmd.Process.Pid, URL: strings.TrimSpace(endpoint), ID: "server", Password: "fixture", Version: "2.7.0"}
 	b, _ := json.Marshal(record)
 	if os.WriteFile(recordPath, b, 0600) != nil {
 		t.Fatal("registration")
@@ -208,7 +208,7 @@ func TestOpenCodeSyntheticPeer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/info":
-			fmt.Fprintf(w, `{"pid":%d,"version":"2.6.6"}`, os.Getpid())
+			fmt.Fprintf(w, `{"pid":%d,"version":"2.7.0"}`, os.Getpid())
 		case "/api/event":
 			if !slices.Contains(r.URL.Query()["types"], "form.created") {
 				w.WriteHeader(400)
@@ -291,7 +291,7 @@ func TestExternalOpenCodeTerminalProof(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	record := openCodeRegistration{PID: os.Getpid(), Version: "2.6.6", Password: "fixture", URL: server.URL}
+	record := openCodeRegistration{PID: os.Getpid(), Version: "2.7.0", Password: "fixture", URL: server.URL}
 	b, _ := json.Marshal(record)
 	if os.WriteFile(path, b, 0600) != nil {
 		t.Fatal("registration")

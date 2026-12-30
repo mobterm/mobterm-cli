@@ -260,11 +260,13 @@ and produces the checksum manifest.
 | macOS amd64 | `macos-15-intel`, `macos-26-intel` |
 | macOS arm64 | `macos-15`, `macos-26` |
 
-When tmux is missing on Intel macOS, [CI fetches MacPorts binaries](../scripts/ci-intel-tmux.sh)
-into the job's temporary directory. The dependency step has a three-minute
-limit and fails on a missing archive or checksum mismatch. To refresh the
-pins, verify the MacPorts archive signatures, update the SHA-256 values and
-check the linked libraries with `otool -L` before running the live tmux tests.
+Native CI and the Linux ARMv7 and FreeBSD guests build [tmux 3.8b](https://github.com/tmux/tmux/releases/tag/3.8b)
+from the same [SHA-256 verified source archive](../scripts/ci-tmux.sh).
+The build checks `tmux -V` before installing the fixture. On Intel macOS the
+[build helper](../scripts/ci-intel-tmux.sh) links the pinned MacPorts archives
+statically. For a local run, use `bin=$(mktemp -d)`, `sh scripts/ci-tmux.sh "$bin"`
+and `export PATH="$bin:$PATH"` before running the live tests. Linux requires
+libevent and ncurses development packages, a C toolchain and yacc.
 
 The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request independently, including committed content removed later in the event range. New daily runs can cancel obsolete validation on the same branch or PR. Each validation attempt owns a separate concurrency group. Newer runs retire only older first-attempt validation groups identified in recent history. If that lookup is unavailable, concurrent validation continues. PRs validate the test merge. A branch with an open PR can have both branch and merge checks. Weekly and manual runs select the full profile.
 
@@ -272,7 +274,7 @@ The [CI workflow](../.github/workflows/ci.yml) scans each push and pull request 
 | --- | --- |
 | Documentation | Public history scan and compatibility document contract. README, LICENSE and THIRD_PARTY are package inputs and select daily validation with packaging. |
 | Daily | Ubuntu 24.04 amd64 short Race suite with real tmux, formatting, vet, shell syntax and CI fixtures. Further checks depend on the affected files. |
-| Release | Ubuntu 24.04 amd64 full Race suite, minimum Agent sample, adapter contracts, all packages, Linux installation and upgrade tests, and a short macOS 26 ARM suite with installation and Runtime reinstall. |
+| Release | Ubuntu 24.04 amd64 full Race suite, minimum and current Agent samples, adapter contracts, all packages, Linux installation and upgrade tests, and a short macOS 26 ARM suite with installation and Runtime reinstall. |
 | Full | Weekly and manual CI requests cover all eight native environments, full Race and installer suites, minimum Agent samples, fixed references and [system guests](#full-system-guests). |
 
 The [planner](../scripts/ci_plan.py) combines both sides of a rename, Go
@@ -367,10 +369,16 @@ for the conditions on native integrations.
 
 ## Agent lifecycle on Linux and macOS
 
-Linux checks the four npm-distributed integration minimums and adds fixed references in full CI. On Intel
-macOS the minimum sample also exercises native configuration and adapter loading.
-The full profile checks the Codex and Claude minimums on all eight native
-environments, reusing results on overlapping hosts. See the
+The Ubuntu 24.04 Agent jobs check the minimum and current samples of the four npm-distributed
+integrations. The current job also [verifies the Linux x64 binaries](../scripts/test-standalone-agents.sh)
+for Antigravity CLI and Oh My Pi against pinned digests. Before installing or removing hooks
+in a disposable home, it checks both reference versions and the exact `actual_version`
+banners from discovery, including the `omp/` prefix. Run `python3 tests/ci_helpers_test.py`
+with jq installed to check rejection of stale or missing banners offline.
+The full profile checks both Codex and Claude samples on all eight native
+environments, reusing results on overlapping hosts. Intel macOS 15 also loads
+the adapters in both OpenCode and Pi samples. Each sample uses a separate
+installation prefix and home directory. See the
 [sample manifest](../testdata/compatibility-samples.json). Antigravity CLI
 ships as a separate native binary. The [isolated ACP fixture](agent-workspace-providers.md)
 checks its reference build. Run `go test ./internal/cli -run '^TestAntigravity'`
@@ -451,9 +459,9 @@ turn completes, first with no grant and then with explicit follow-up consent.
 Verify a repeated decision returns the existing native receipt.
 
 For the real Codex TUI and shared daemon, supply the verified standalone
-Codex 0.171.0, 0.178.0 or 0.179.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
+Codex 0.180.0 Darwin x86_64 executable in `CODEX_BINARY`. The harness
 uses an isolated home, local synthetic services and its own terminal server.
-The shell case uses tmux to drive two test PTYs. It removes both tmux
+The tmux and shell cases require tmux 3.8b on PATH. Check it with `sh scripts/ci-tmux.sh --check`. The shell case uses tmux to drive two test PTYs. It removes both tmux
 environment variables before starting each shell and checks that the
 callbacks have no inherited tmux or Herdr pane ID.
 
@@ -470,6 +478,11 @@ python3 scripts/test-codex-shared-daemon.py tmux --cli ./mobterm-cli --codex "$C
 ```
 
 For Herdr, replace `tmux` with `herdr` and pass `--herdr "$HERDR_BINARY"`.
+The two-pane run waits for both authenticated deliveries before testing queue races.
+On timeout, check `notify_diagnostics` for CLI error codes. The loopback API must
+return the required [v2 capability fields](protocol-v2.md), including the explicit
+`notifications_enabled` boolean. A callback entering the fixture alone does not
+prove delivery.
 The `--embedded-reply` check needs OpenSSL with `req -addext` support.
 It starts a loopback HTTPS relay and isolated MobTerm daemon, verifies
 explicit consent, submits a signed follow-up to the original TUI, checks
@@ -482,7 +495,9 @@ with and without `--resume` to cover a restored native session and a live
 turn. The synthetic provider verifies the resulting conversation. Pi's
 uncorrelated submission still has a `delivery_unknown` receipt.
 The [hook measurement tool](../scripts/measure-codex-hooks.py) documents its
-fixture and real-tmux scenarios in `--help`.
+fixture and real-tmux scenarios in `--help`. Its synthetic dispatch executable
+reports the manifest's current Codex version to the hook probe. The report
+records that version separately from the measured MobTerm CLI build.
 
 To check ordinary replies without a terminal locator, set `CLAUDE_BINARY`,
 `OPENCODE_BINARY` or `PI_BINARY` to a supported absolute executable path and run
@@ -562,7 +577,10 @@ real tmux server, Herdr snapshot projection, installation and policy changes,
 grant loss, bounded subscriptions and a real job's running and final output.
 The query budget test encodes ten minutes of five-second full-tail reads.
 
-With a supported Herdr binary, run
+Native CI runs live directory discovery with [Herdr 0.9.5](../tests/herdr_fixture.py).
+For the same sample locally, set `HERDR_BINARY=$(python3 tests/herdr_fixture.py "$(mktemp -d)")`.
+The helper checks the official release digest before running the binary. The Codex
+daemon fixture checks the same digest when selecting Herdr. Run
 `MOBTERM_DISCOVERY_TEST_HERDR="$HERDR_BINARY" go test -race ./internal/cli -run '^TestLiveHerdrDirectory$' -count=1`.
 Use an absolute path. The test starts an isolated namespace and checks that
 creating, renaming and closing a workspace each change the managed snapshot.

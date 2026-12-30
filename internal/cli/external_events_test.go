@@ -258,7 +258,7 @@ func TestExternalDaemonClaudeNoHooks(t *testing.T) {
 	agent := filepath.Join(f.dir, ".local/bin/claude")
 	providerFixtureFile(t, agent, fmt.Sprintf(`#!/bin/sh
 case "$*" in
-  --version) echo '2.1.353 (Claude Code)' ;;
+  --version) echo '2.1.358 (Claude Code)' ;;
   'agents --json --all')
     if test -f "$HOME/seen"; then
       state=done

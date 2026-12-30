@@ -32,13 +32,13 @@ func listFixture(t *testing.T) workspaceTools {
 [ "$1 $2" = "-S /fixture.sock" ]
 shift 2
 if [ "$1" = "-V" ]; then
-    echo 'tmux 3.5a'
+    echo 'tmux 3.8b'
     exit
 fi
 [ "$1 $2 $3 $4 $5" = "-N -u list-panes -a -F" ]
 i=0
 while [ "$i" -lt "${MOBTERM_FIXTURE_PANE_COUNT:-1}" ]; do
-    printf '$1\tteam\t@2\tmain\t0\t1\t%%%d\t%d\t1\t8\t90:12:14\t3.5a\t/fixture.sock\n' "$i" "$i"
+    printf '$1\tteam\t@2\tmain\t0\t1\t%%%d\t%d\t1\t8\t90:12:14\t3.8b\t/fixture.sock\n' "$i" "$i"
     i=$((i+1))
 done
 `)
@@ -46,7 +46,7 @@ done
 [ "$1 $2" = "--session team" ]
 shift 2
 if [ "$1" = "--version" ]; then
-    echo 'herdr 0.9.3'
+    echo 'herdr 0.9.5'
     exit
 fi
 [ "$*" = "session list --json" ]
@@ -315,7 +315,7 @@ func TestRuntimeWorkspaceListUserHerdr(t *testing.T) {
 			Sessions           []directorySession
 		}
 		if json.Unmarshal(read(single), &directory) != nil || directory.Operation != "herdr.list" ||
-			directory.Version != "herdr 0.9.3" || len(directory.Sessions) != 1 || directory.Sessions[0].Name != "team" {
+			directory.Version != "herdr 0.9.5" || len(directory.Sessions) != 1 || directory.Sessions[0].Name != "team" {
 			t.Fatal("user installation missing from single-tool read")
 		}
 		want := runtimeDirectoryDigest(map[string]any{"sessions": directory.Sessions})

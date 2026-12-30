@@ -21,7 +21,7 @@ func TestWorkspaceProviderAntigravityManaged(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	native := newRuntimeUUID()
 	script := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "--version" ]; then echo '1.6.4'; exit 0; fi
+if [ "$1" = "--version" ]; then echo '1.6.6'; exit 0; fi
 [ "$*" = acp ] && [ "$MOBTERM_MANAGED_AGENT" = antigravity ] && [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 1
 sid=%s
 read_call() {
@@ -229,8 +229,8 @@ func TestWorkspaceProviderAntigravityIsolatedFixture(t *testing.T) {
 	hash := sha256.New()
 	_, err = io.Copy(hash, file)
 	file.Close()
-	if err != nil || hex.EncodeToString(hash.Sum(nil)) != "c36a949c528763f4a4db1a9e615cca06ee65e1f0f1fede79158f7ee7b49622e3" {
-		t.Fatal("requires Antigravity CLI 1.6.4 Darwin x64")
+	if err != nil || hex.EncodeToString(hash.Sum(nil)) != "4db9c6d1ebbd147cd80df655f35f1bc672da180a420634589689c6dbc61a7d16" {
+		t.Fatal("requires Antigravity CLI 1.6.6 Darwin x64")
 	}
 	f := newWorkspaceFixture(t)
 	const policy = `(version 1)(allow default)(deny file-read* file-write* (subpath "/Users"))(deny network-outbound)`

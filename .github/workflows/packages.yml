@@ -190,9 +190,10 @@ jobs:
           copyback: false
           disable-cache: true
           # pkg rwhich's remote file index takes minutes to compress under QEMU.
-          prepare: env ASSUME_ALWAYS_YES=yes PKG_RWHICH_DATABASE=no pkg install -y python3 curl tmux
+          prepare: env ASSUME_ALWAYS_YES=yes PKG_RWHICH_DATABASE=no pkg install -y python3 curl libevent gmake pkgconf
           run: |
             set -eu
+            sh scripts/ci-tmux.sh /usr/local/bin
             pw useradd mtci -m -s /bin/sh
             cp -R vm-fixture /tmp/mtci
             python3 -B /tmp/mtci/tests/ci_guest.py
@@ -200,7 +201,7 @@ jobs:
         if: matrix.system == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-arm cpio mmdebstrap debian-archive-keyring
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-user cpio mmdebstrap debian-archive-keyring gcc-arm-linux-gnueabihf bison
           bash scripts/ci_armv7.sh
       - name: Record verified guest
         run: |

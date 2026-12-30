@@ -15,7 +15,18 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from herdr_fixture import verify as verify_herdr
+from select_agent_samples import MANIFEST
 from darwin_codex import NATIVE_SHA256, assess_native, digest, identity
+
+
+CURRENT_CODEX = json.loads(MANIFEST.read_text())["current"]["codex"]
+
+
+def require_tmux():
+    script = Path(__file__).resolve().parents[1] / "scripts/ci-tmux.sh"
+    subprocess.run(["/bin/sh", script, "--check"], check=True)
+    return shutil.which("tmux")
 
 
 def prepare_runner():
@@ -228,6 +239,9 @@ class CodexFixture:
         self.cli = cli.resolve(strict=True)
         self.native = native.resolve(strict=True)
         self.herdr = herdr.resolve(strict=True) if herdr else None
+        if kind == "herdr":
+            verify_herdr(self.herdr)
+        tools = [str(Path(require_tmux()).parent)] if self.tmux_driver else []
         self.mux = None
         self.stop_daemon = False
         base = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="mt-codex-", dir="/tmp"))).resolve()
@@ -243,21 +257,16 @@ class CodexFixture:
         initial = self.initial = identity(native)
         assess_native(native)
         assert identity(native) == initial
-        releases = {
-            "0.171.0": NATIVE_SHA256["0.171.0", "x64"],
-            "0.178.0": "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b",
-            "0.179.0": NATIVE_SHA256["0.179.0", "x64"],
-        }
         version = json.loads((native.parent.parent / "codex-package.json").read_text())["version"]
-        if digest(native) != releases.get(version):
-            sys.exit("Expected a pinned signed standalone Codex Darwin x86_64 binary (" + ", ".join(releases) + ").")
+        if version != CURRENT_CODEX or digest(native) != NATIVE_SHA256[CURRENT_CODEX, "x64"]:
+            sys.exit(f"Expected the signed standalone Codex {CURRENT_CODEX} Darwin x86_64 binary.")
         env = self.env = dict(
             HOME=str(root),
             CODEX_HOME=str(profile),
             PATH=os.pathsep.join(
                 [
                     str(native.parent),
-                    str(Path(shutil.which("tmux") or "/usr/bin/tmux").parent),
+                    *tools,
                     "/usr/bin",
                     "/bin",
                     "/usr/sbin",
@@ -308,7 +317,7 @@ from pathlib import Path
 root, cli, raw = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 payload = json.loads(raw)
 record = {k: payload.get(k) for k in ("thread-id", "turn-id", "input-messages", "last-assistant-message")}
-record.update(tmux=os.getenv("TMUX_PANE"), herdr=os.getenv("HERDR_PANE_ID"), ppid=os.getppid())
+record.update(tmux=os.getenv("TMUX_PANE"), herdr=os.getenv("HERDR_PANE_ID"), ppid=os.getppid(), notify_pid=os.getpid())
 out = root / (payload["turn-id"] + ".new")
 out.write_text(json.dumps(record))
 out.rename(out.with_suffix(".seen"))
@@ -466,6 +475,18 @@ trust_level = "trusted"
                 [self.native, "app-server", "daemon", "stop"],
                 cwd=self.work, env=self.env, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
+        # A .seen marker is written before exec. A late notifier can still be
+        # flushing its outbox after daemon stop. Do not remove its store yet.
+        def notifiers_finished():
+            for marker in self.root.glob("*.seen"):
+                try:
+                    os.kill(json.loads(marker.read_text())["notify_pid"], 0)
+                except ProcessLookupError:
+                    continue
+                return False
+            return True
+
+        until(notifiers_finished, timeout=30)
         # The standalone updater can outlive "daemon stop". Verify this fixture's
         # exact managed executable and command before stopping only that process.
         f = self.profile / "app-server-daemon/daemon-updater.pid"

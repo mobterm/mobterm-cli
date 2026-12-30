@@ -1,7 +1,7 @@
 {
   "capabilities": {
     "antigravity": {
-      "actual_version": "1.6.4",
+      "actual_version": "1.6.6",
       "installed": true,
       "minimum_version": "1.5.22",
       "mobile_approval": "unsupported",
@@ -9,16 +9,16 @@
       "probe_status": "ok",
       "reason": "No verified external human-wait event",
       "run_state": "requires_v2_and_loaded_adapter",
-      "state_validation_reference": "1.6.4",
+      "state_validation_reference": "1.6.6",
       "supported": true,
       "supported_range": ">=1.5.22",
       "turn_completed": "Stop: fully idle root conversation only",
-      "validation_reference": "1.6.4",
-      "version": "1.6.4",
+      "validation_reference": "1.6.6",
+      "version": "1.6.6",
       "version_role": "validation_reference"
     },
     "claude": {
-      "actual_version": "2.1.353 (Claude Code)",
+      "actual_version": "2.1.358 (Claude Code)",
       "installed": true,
       "minimum_version": "2.1.326",
       "needs_input": [
@@ -29,15 +29,15 @@
       "supported": true,
       "supported_range": ">=2.1.326",
       "turn_completed": "native idle_prompt after user prompt; delayed by Claude",
-      "validation_reference": "2.1.353",
-      "version": "2.1.353",
+      "validation_reference": "2.1.358",
+      "version": "2.1.358",
       "version_role": "validation_reference",
       "run_state": "requires_v2_and_loaded_adapter",
       "mobile_approval": "default_off",
-      "state_validation_reference": "2.1.353"
+      "state_validation_reference": "2.1.358"
     },
     "codex": {
-      "actual_version": "codex-cli 0.179.0",
+      "actual_version": "codex-cli 0.180.0",
       "installed": true,
       "minimum_version": "0.171.0",
       "needs_input": false,
@@ -46,16 +46,16 @@
       "supported": true,
       "supported_range": ">=0.171.0",
       "turn_completed": "agent-turn-complete",
-      "validation_reference": "0.179.0",
-      "version": "0.179.0",
+      "validation_reference": "0.180.0",
+      "version": "0.180.0",
       "version_role": "validation_reference",
       "run_state": "requires_v2_and_loaded_adapter",
       "mobile_approval": "default_off",
-      "state_validation_reference": "0.179.0",
+      "state_validation_reference": "0.180.0",
       "native_trust": "review_required"
     },
     "omp": {
-      "actual_version": "omp/19.8.14",
+      "actual_version": "omp/19.9.0",
       "installed": true,
       "minimum_version": "19.8.14",
       "mobile_approval": "unsupported",
@@ -63,18 +63,18 @@
       "probe_status": "ok",
       "reason": "No verified external human-wait event",
       "run_state": "requires_v2_and_loaded_adapter",
-      "state_validation_reference": "19.8.14",
+      "state_validation_reference": "19.9.0",
       "supported": true,
       "supported_range": ">=19.8.14",
       "turn_completed": "agent_end: completed main TUI run only",
-      "validation_reference": "19.8.14",
-      "version": "19.8.14",
+      "validation_reference": "19.9.0",
+      "version": "19.9.0",
       "version_role": "validation_reference",
       "managed_hooks": true,
       "adapter_revision": 2
     },
     "opencode": {
-      "actual_version": "opencode v2.6.6",
+      "actual_version": "opencode v2.7.0",
       "adapter_revision": 2,
       "installed": true,
       "managed_hooks": true,
@@ -87,15 +87,15 @@
       "supported": true,
       "supported_range": ">=2.0.6",
       "turn_completed": "session.execution.succeeded: visible root only",
-      "validation_reference": "2.6.6",
-      "version": "2.6.6",
+      "validation_reference": "2.7.0",
+      "version": "2.7.0",
       "version_role": "validation_reference",
       "run_state": "requires_v2_and_loaded_adapter",
       "mobile_approval": "default_off",
-      "state_validation_reference": "2.6.6"
+      "state_validation_reference": "2.7.0"
     },
     "pi": {
-      "actual_version": "1.10.0",
+      "actual_version": "1.12.0",
       "adapter_revision": 2,
       "installed": true,
       "managed_hooks": true,
@@ -108,12 +108,12 @@
       "supported": true,
       "supported_range": ">=1.5.1",
       "turn_completed": "agent_settled: aborted=false in TUI",
-      "validation_reference": "1.10.0",
-      "version": "1.10.0",
+      "validation_reference": "1.12.0",
+      "version": "1.12.0",
       "version_role": "validation_reference",
       "run_state": "requires_v2_and_loaded_adapter",
       "mobile_approval": "unsupported",
-      "state_validation_reference": "1.10.0"
+      "state_validation_reference": "1.12.0"
     }
   },
   "commit": "unknown",

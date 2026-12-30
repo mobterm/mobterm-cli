@@ -320,7 +320,7 @@ func TestAgentDiscoveryOpenCodeAlternateCommand(t *testing.T) {
 		t.Fatal("Runtime missed an updated V2 launcher")
 	}
 	// An unusable primary must remain visible even with a supported alias.
-	if err := os.WriteFile(alternate, []byte("#!/bin/sh\nprintf probe >> "+shellQuote(marker)+"\necho 'opencode v2.6.6'\n"), 0700); err != nil {
+	if err := os.WriteFile(alternate, []byte("#!/bin/sh\nprintf probe >> "+shellQuote(marker)+"\necho 'opencode v2.7.0'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(primary, []byte("#!/bin/sh\necho 'opencode v1.0.0'\n"), 0600); err != nil {
@@ -364,7 +364,7 @@ func TestAgentWatchPiPackageSelection(t *testing.T) {
 	pkg := t.TempDir()
 	t.Setenv("PI_PACKAGE_DIR", pkg)
 	before, other := watchAgentDigest(s, "pi"), watchAgentDigest(s, "codex")
-	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"version":"1.10.0"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"version":"1.12.0"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if watchAgentDigest(s, "pi") == before || watchAgentDigest(s, "codex") != other {

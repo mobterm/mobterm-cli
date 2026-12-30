@@ -307,14 +307,14 @@ async function testOpenCodeSparseRequestCaches() {
       return [];
     };
     const client = {
-      server:{info:async()=>({pid:101,version:"2.6.6"})},
+      server:{info:async()=>({pid:101,version:"2.7.0"})},
       permission:{list:list("permission")},
       session:{get:async()=>session,active:async()=>({}),inbox:{list:async()=>[]},form:{list:list("form")},
         prompt:async input => { submissions.push(input); return {...input,type:"user",payload:{text:input.text}}; }},
     };
     const family = change === "missing-root" ? ["child"] : ["S","child"];
     const stop = plugin.default.setup({
-      app:{version:"2.6.6",channel:"latest"}, client, storage:{memory:()=>[memory,mutate=>mutate(memory)]},
+      app:{version:"2.7.0",channel:"latest"}, client, storage:{memory:()=>[memory,mutate=>mutate(memory)]},
       ui:{router:{current:()=>({type:"session",sessionID:"S"})},toast:{show:()=>{}}},
       data:{on:(name,callback)=>{handlers.set(name,callback);return ()=>handlers.delete(name);},session:{
         get:id=>id==="S"?session:{id,location,parentID:"S"}, root:()=>"S",family:()=>family,
@@ -484,7 +484,7 @@ export async function testNativeReply() {
     [{isWorkspaceRemote:true},false], [{transcriptPath:"/different"},false],
   ]) {
     const {emit,waiters,receipts,sent,host,rootTurn} = await claudeFixture();
-    host.version = "2.1.353";
+    host.version = "2.1.358";
     await emit("session.start",{surface:"terminal",isInteractive:true});
     await rootTurn();
     host.authorize = () => { host.info = info; };

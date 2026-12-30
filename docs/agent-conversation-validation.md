@@ -46,9 +46,9 @@ The provider checks themselves use only local services.
   env -i HOME="$fixture/home" PATH="$PATH" npm_config_userconfig=/dev/null \
     npm install --prefix "$fixture" --ignore-scripts --no-fund --no-audit \
       --registry=https://registry.npmjs.org/ \
-      @earendil-works/pi-coding-agent@1.10.0 \
-      @anthropic-ai/claude-code-darwin-x64@2.1.353 \
-      @opencode/cli-darwin-x64@2.6.6
+      @earendil-works/pi-coding-agent@1.12.0 \
+      @anthropic-ai/claude-code-darwin-x64@2.1.358 \
+      @opencode/cli-darwin-x64@2.7.0
   modules="$fixture/node_modules"
   python3 scripts/test-agent-conversation.py pi "$modules/.bin/pi"
   python3 scripts/test-agent-conversation.py claude \

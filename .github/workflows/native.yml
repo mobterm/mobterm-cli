@@ -40,24 +40,25 @@ jobs:
         env:
           LABEL: ${{ inputs.runner }}
         run: bash scripts/check-native-runner.sh "$LABEL" --go
-      - name: Ensure live tmux dependency
+      - name: Build pinned tmux
         shell: bash
-        timeout-minutes: 3
+        timeout-minutes: 6
         run: |
-          if ! command -v tmux >/dev/null; then
-            if [[ "$RUNNER_OS" == Linux ]]; then
-              sudo apt-get update
-              sudo apt-get install -y tmux
-            elif [[ "$(uname -m)" == x86_64 ]]; then
-              bin=$(mktemp -d "$RUNNER_TEMP/tmux.XXXXXXXX")
-              bash scripts/ci-intel-tmux.sh "$bin"
-              echo "$bin" >> "$GITHUB_PATH"
-              export PATH="$bin:$PATH"
-            else
-              brew install tmux
-            fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y libevent-dev libncurses-dev bison
+          elif [[ "$(uname -m)" == arm64 ]]; then
+            brew install libevent ncurses utf8proc pkgconf
           fi
-          tmux -V
+          bin=$(mktemp -d "$RUNNER_TEMP/tmux.XXXXXXXX")
+          sh scripts/ci-tmux.sh "$bin"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Verify pinned Herdr for live directory discovery
+        shell: bash
+        run: |
+          bin=$(mktemp -d "$RUNNER_TEMP/herdr.XXXXXXXX")
+          herdr=$(python3 tests/herdr_fixture.py "$bin")
+          echo "MOBTERM_DISCOVERY_TEST_HERDR=$herdr" >> "$GITHUB_ENV"
       - name: Go suites with test timings
         shell: bash
         env:
@@ -84,10 +85,16 @@ jobs:
           version: ${{ inputs.version }}
           full: ${{ inputs.full }}
           runner: ${{ inputs.runner }}
-      # Ubuntu 24.04 runs the minimum sample in its dedicated compatibility job.
+      # Ubuntu 24.04 runs both samples in the dedicated compatibility job.
       - name: Real minimum Agent sample
         if: inputs.full && inputs.runner != 'ubuntu-24.04'
         uses: ./.github/actions/agent-sample
         with:
           sample: minimum
+          hosts: ${{ inputs.runner == 'macos-15-intel' }}
+      - name: Real current Agent sample
+        if: inputs.full && inputs.runner != 'ubuntu-24.04'
+        uses: ./.github/actions/agent-sample
+        with:
+          sample: current
           hosts: ${{ inputs.runner == 'macos-15-intel' }}

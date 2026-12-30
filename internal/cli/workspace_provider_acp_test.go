@@ -153,7 +153,7 @@ func TestWorkspaceProviderACPRequest(t *testing.T) {
 	}
 }
 
-// Run only against the npm 2.6.6 fixture. The service uses an isolated home,
+// Run only against the npm 2.7.0 fixture. The service uses an isolated home,
 // a synthetic OpenAI-compatible model and a private ephemeral loopback port.
 func TestWorkspaceProviderACPIsolatedFixture(t *testing.T) {
 	binary := os.Getenv("MOBTERM_ACP_FIXTURE_CLI")
@@ -171,8 +171,8 @@ func TestWorkspaceProviderACPIsolatedFixture(t *testing.T) {
 	hash := sha256.New()
 	_, err = io.Copy(hash, file)
 	file.Close()
-	if err != nil || hex.EncodeToString(hash.Sum(nil)) != "692324ea871740db7ab504ee822595bcafe7fa9ded59fd257059148adcc0f360" {
-		t.Fatal("requires @opencode/cli-darwin-x64 2.6.6")
+	if err != nil || hex.EncodeToString(hash.Sum(nil)) != "7e155f26d0e3878dd5e8c6936db25e50c433758b8ee04d090d310babfd75c5bb" {
+		t.Fatal("requires @opencode/cli-darwin-x64 2.7.0")
 	}
 	f := newWorkspaceFixture(t)
 	t.Setenv("XDG_CONFIG_HOME", f.dir+"/config")

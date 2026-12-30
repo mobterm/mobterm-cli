@@ -74,6 +74,7 @@ class Fixture:
                     pair = self.path.split('/')[3]
                     if self.path.endswith('/capabilities'):
                         body = dict(v=2, pair_id=pair, installation_id=INSTALLATION, enabled=True,
+                                    notifications_enabled=True,
                                     states=True, inbox=True, capability_generation=1, policy_generation=1,
                                     expires_at=int(time.time()) + 60,
                                     approvals={name: False for name in ['codex', 'claude', 'opencode', 'pi']},
@@ -126,7 +127,7 @@ class Fixture:
                     with owner.lock:
                         owner.target_queries += 1
                     response = dict(id='mobterm_snapshot', result=dict(type='session_snapshot', snapshot=dict(
-                        version='0.9.3', protocol=22, panes=[dict(pane_id='w1:p1', terminal_id='term_measure', workspace_id='w1', tab_id='w1:t1')])))
+                        version='0.9.5', protocol=22, panes=[dict(pane_id='w1:p1', terminal_id='term_measure', workspace_id='w1', tab_id='w1:t1')])))
                     if request.get('method') == 'pane.process_info':
                         response = dict(id='mobterm_process', result=dict(type='pane_process_info',
                                         process_info=dict(pane_id='w1:p1', shell_pid=os.getpid())))
@@ -234,9 +235,11 @@ def main():
     shutil.copy2(args.binary, binary)
     host = host_root / 'codex'
     repo = Path(__file__).resolve().parents[1]
-    subprocess.run(['go', 'build', '-o', host, './testdata/codex-hook-host'], cwd=repo, check=True)
+    # The CLI verifies the version of the process that dispatched the hook.
+    version = json.loads((repo / 'testdata/compatibility-samples.json').read_text())['current']['codex']
+    subprocess.run(['go', 'build', '-ldflags', f'-X main.version={version}', '-o', host, './testdata/codex-hook-host'], cwd=repo, check=True)
     args.output.mkdir(parents=True, exist_ok=True)
-    metadata = dict(label=args.label, source=args.source, harness_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+    metadata = dict(label=args.label, source=args.source, synthetic_codex_version=version, harness_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     binary_version=subprocess.check_output([str(binary), 'version'], text=True).strip(),
                     platform=platform.platform(), machine=platform.machine(), python=platform.python_version(),
                     go=subprocess.check_output(['go', 'version'], text=True).strip(),

@@ -9,9 +9,11 @@ mkdir "$root"
 # Only the kernel and a small userspace are needed in the disposable initramfs.
 sudo mmdebstrap --mode=root --variant=extract --architectures=armhf \
   --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
-  --include=linux-image-armmp,busybox-static,dash,coreutils,libc-bin,mawk,tar,gzip,grep,diffutils,util-linux,iproute2,ncurses-base,tmux,python3 \
+  --include=linux-image-armmp,busybox-static,dash,coreutils,libc-bin,libc6-dev,mawk,tar,gzip,grep,diffutils,util-linux,iproute2,ncurses-base,libncurses-dev,libevent-dev,python3 \
   bookworm - https://deb.debian.org/debian | \
   tar -xf - -C "$root" --exclude='dev/*' --exclude='*/modules/*' --exclude='var/cache/*' --exclude='var/lib/apt/*'
+# Link against the extracted guest libraries, not the runner's newer libc.
+TMUX_ARMHF_ROOT="$root" sh scripts/ci-tmux.sh "$root/usr/local/bin"
 cp -R vm-fixture "$root/mtci"
 mv "$root"/boot/vmlinuz-*-armmp "$work/kernel"
 mkdir -p "$root"/{proc,dev,sys,tmp,run,home/mtci}
@@ -24,7 +26,7 @@ date +%s > "$root/clock"
 cat > "$root/init" <<'GUEST'
 #!/bin/sh
 set -eu
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 exec </dev/console >/dev/console 2>&1
 /bin/busybox mount -t proc proc /proc

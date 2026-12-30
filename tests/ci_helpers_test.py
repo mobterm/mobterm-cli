@@ -19,6 +19,32 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
 class CIHelpers(unittest.TestCase):
+    def test_standalone_agents_must_report_the_pinned_banners(self):
+        data = SCRIPTS.parent / "testdata"
+        samples = json.loads((data / "compatibility-samples.json").read_text())
+        fixture = (data / "agents-discovery-v1.json").read_text()
+        env = {f"{name.upper()}_TEST_VERSION": version for name, version in samples["current"].items()}
+
+        def check(discovery, expected):
+            result = subprocess.run(
+                ["jq", "-se", "-f", SCRIPTS / "test-standalone-agents.jq"],
+                env={**os.environ, **env}, input=json.dumps(discovery), capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, expected, result.stderr)
+
+        check(json.loads(fixture), 0)
+        for agent, prefix, wrong_prefix in (("antigravity", "", "omp/"), ("omp", "omp/", "")):
+            with self.subTest(agent=agent):
+                discovery = json.loads(fixture)
+                capability = discovery["capabilities"][agent]
+                del capability["actual_version"]
+                check(discovery, 1)
+                if samples["minimum"][agent] != samples["current"][agent]:
+                    capability["actual_version"] = prefix + samples["minimum"][agent]
+                    check(discovery, 1)
+                capability["actual_version"] = wrong_prefix + samples["current"][agent]
+                check(discovery, 1)
+
     def test_parallel_installer_runs_every_case_once_and_propagates_failures(self):
         expected = unittest.defaultTestLoader.getTestCaseNames(install_test.InstallerTests)
         for failure in (None, "test_bad_checksums", "test_runtime_reinstall"):

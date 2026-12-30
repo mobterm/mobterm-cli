@@ -617,7 +617,7 @@ process.stdin.on('end',()=>{
   pe('session_shutdown');
   {
     const ompAdapter = await load('omp'), ompHandlers = new Map();
-    const omp = {pi:{VERSION:'19.8.14'},on:(name,handler)=>ompHandlers.set(name,handler)};
+    const omp = {pi:{VERSION:'19.9.0'},on:(name,handler)=>ompHandlers.set(name,handler)};
     (await load('pi'))(omp);
     assert.equal(ompHandlers.size,0,'Pi must ignore OMP compatibility imports in shared roots');
     ompAdapter({on:()=>assert.fail('OMP must ignore a Pi host')});
@@ -641,7 +641,7 @@ process.stdin.on('end',()=>{
     assert.equal((await allEvents()).length,beforeOMP,'ignore subagents, continuations and incomplete runs');
     ompEnd(done,ompContext);
     assert.deepEqual((await allEvents()).slice(beforeOMP), [{event:'agent_end',session_id:'omp-session',
-      leaf_id:'leaf',runtime_version:'19.8.14',host_token:'__MOBTERM_HOST_TOKEN__'}]);
+      leaf_id:'leaf',runtime_version:'19.9.0',host_token:'__MOBTERM_HOST_TOKEN__'}]);
   }
   console.log('PASS native adapter contracts: OMP main TUI completion, ownership, pending, lifecycle, reload, identity, Pi settled/mode, bridge metadata');
 } finally {

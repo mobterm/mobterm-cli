@@ -59,12 +59,12 @@ action unavailable.
 
 | Agent | Full integration minimum | Fixed reference |
 | --- | --- | --- |
-| Codex | 0.171.0 | [0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) |
-| Claude Code | 2.1.326 | [2.1.353](https://github.com/anthropics/claude-code/releases/tag/v2.1.353) |
-| OpenCode V2 | 2.0.6 | [2.6.6](https://github.com/anomalyco/opencode/releases/tag/v2.6.6) |
-| Pi coding-agent | 1.5.1 | [1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) |
-| Antigravity CLI | 1.5.22 | [1.6.4](https://antigravity.google/docs/changelog/?tab=cli&version=1.6.4) |
-| Oh My Pi | 19.8.14 | [19.8.14](https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/19.8.14) |
+| Codex | 0.171.0 | [0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) |
+| Claude Code | 2.1.326 | [2.1.358](https://github.com/anthropics/claude-code/releases/tag/v2.1.358) |
+| OpenCode V2 | 2.0.6 | [2.7.0](https://github.com/anomalyco/opencode/releases/tag/v2.7.0) |
+| Pi coding-agent | 1.5.1 | [1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0) |
+| Antigravity CLI | 1.5.22 | [1.6.6](https://antigravity.google/docs/changelog/?tab=cli&version=1.6.6) |
+| Oh My Pi | 19.8.14 | [19.9.0](https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/19.9.0) |
 
 OpenCode checks both the TUI version and the running server’s version. If a
 server check times out, later activity in the same session can retry. Replacing
@@ -104,10 +104,10 @@ an upper bound.
   This protects a submitted follow-up against concurrent context switches inside
   the native host. The optional extension-owned tool gate requires separate consent.
 
-The reference contracts are the [Codex notification hook](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/legacy_notify.rs),
-[Claude Code Mod types](https://github.com/anthropics/claude-code/blob/v2.1.353/mods/types/claude-code.d.ts#L17579-L17661),
-[OpenCode V2 permission implementation](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/core/src/permission.ts#L405-L424)
-and [Pi extension API](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/extensions/types.ts#L1813-L1822).
+The reference contracts are the [Codex notification hook](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/legacy_notify.rs),
+[Claude Code Mod types](https://github.com/anthropics/claude-code/blob/v2.1.358/mods/types/claude-code.d.ts#L17611-L17698),
+[OpenCode V2 permission implementation](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/core/src/permission.ts#L491-L513)
+and [Pi extension API](https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/src/core/extensions/types.ts#L1822-L1830).
 Claude's public types describe the Mod contract. Its engine is distributed as a binary.
 OpenCode publishes separate V1 and V2 lines. Pi's event-only extension uses
 `agent_settled`, `session_shutdown` and the void-returning `sendUserMessage`.
@@ -115,7 +115,9 @@ The read-only render result does not affect this extension.
 
 The pinned test samples live in `testdata/compatibility-samples.json`. Go tests
 check minimum/current against the [production registry](../internal/cli/agent_adapters.go)
-and this document. CI reads that manifest. Change these together when intentionally
+and this document. CI reads that manifest. Also update the [Codex macOS digests](../tests/darwin_codex.py)
+and the [standalone Linux downloads](../scripts/test-standalone-agents.sh) for the affected releases.
+Change these together when intentionally
 changing the minimum or recording a new validation reference. No CLI release is
 needed merely to unlock a higher stable Agent version using the same contract.
 
@@ -156,7 +158,7 @@ unsupported version remains visible. Discovery, Doctor, Runtime watches,
 managed launches and upgrade reconciliation use this same selection.
 The CLI keeps the original PATH and does not source shell profiles.
 
-The [OpenCode V2 package](https://registry.npmjs.org/@opencode/cli/2.6.6)
+The [OpenCode V2 package](https://registry.npmjs.org/@opencode/cli/2.7.0)
 also supplies `opencode2`. Selection uses this alias only when `opencode` is
 absent. A broken launcher or unsupported version remains visible. Runtime
 watches use the same launcher selection and track changes to an explicitly

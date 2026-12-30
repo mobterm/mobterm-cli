@@ -160,6 +160,11 @@ func TestWorkspaceProviderPiIsolatedFixture(t *testing.T) {
 	if err != nil || nodeErr != nil || !strings.HasPrefix(path, "/private/tmp/") || !strings.HasSuffix(path, "/node_modules/@earendil-works/pi-coding-agent/dist/cli.js") || !filepath.IsAbs(node) {
 		t.Fatal("requires temporary npm install and system Node")
 	}
+	manifest, err := os.ReadFile(filepath.Join(filepath.Dir(path), "..", "package.json"))
+	var pkg struct{ Name, Version string }
+	if err != nil || json.Unmarshal(manifest, &pkg) != nil || pkg.Name != "@earendil-works/pi-coding-agent" || pkg.Version != agentCompatibilities["pi"].reference {
+		t.Fatalf("requires @earendil-works/pi-coding-agent %s", agentCompatibilities["pi"].reference)
+	}
 	f := newWorkspaceFixture(t)
 	t.Setenv("PI_PACKAGE_DIR", "")
 	var completed atomic.Int64

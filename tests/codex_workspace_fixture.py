@@ -22,14 +22,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from codex_daemon_fixture import Client, NATIVE_SHA256, digest, prepare_runner, start_model, until
+from codex_daemon_fixture import CURRENT_CODEX, Client, NATIVE_SHA256, digest, prepare_runner, require_tmux, start_model, until
 
-WORKSPACE_BINARIES = {
-    NATIVE_SHA256["0.179.0", "x64"],
-    NATIVE_SHA256["0.179.0", "arm64"],
-    # Official standalone 0.180.0 for Darwin x86_64.
-    "7ce6b3eb5897d4606b5640a6ebafd35ff8dc991108843feff05ce29abb081eaa",
-}
+WORKSPACE_BINARIES = {NATIVE_SHA256[CURRENT_CODEX, cpu] for cpu in ("x64", "arm64")}
 
 
 def terminate(process):
@@ -65,7 +60,8 @@ def tui_session(stack, command, env, work, socket, profile, mode):
         route = ["--no-daemon"] if embedded else ["--remote", "unix://" + str(socket)]
         # Exercise the same shared server when the terminal belongs to
         # tmux. Use a private socket and never load the user's tmux config.
-        if mode == "working" and (tmux := shutil.which("tmux")):
+        if mode == "working":
+            tmux = require_tmux()
             server = [tmux, "-f", "/dev/null", "-S", str(work.parent / "tmux.sock")]
             stack.callback(subprocess.run, server + ["kill-server"], env=env, stderr=subprocess.DEVNULL)
             command = server + ["new-session", "-s", "workspace-test"] + command

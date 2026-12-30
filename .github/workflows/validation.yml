@@ -91,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: ${{ fromJSON(inputs.full && '["minimum","current"]' || '["minimum"]') }}
+        sample: [minimum, current]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,6 +103,9 @@ jobs:
         with:
           sample: ${{ matrix.sample }}
           hosts: 'true'
+      - name: Verify standalone Antigravity CLI and Oh My Pi discovery and hook ownership
+        if: matrix.sample == 'current'
+        run: bash scripts/test-standalone-agents.sh ./mobterm-cli
 
   packages:
     permissions:

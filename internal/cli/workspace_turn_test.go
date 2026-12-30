@@ -21,11 +21,11 @@ func codexTurnFixture(t *testing.T, f *workspaceFixture, status string, tools in
 		t.Fatal(err)
 	}
 	script := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'codex-cli 0.179.0'; exit 0; fi
+if [ "$1" = "--version" ]; then echo 'codex-cli 0.180.0'; exit 0; fi
 thread='{"id":"%[1]s","sessionId":"%[1]s","cwd":%[2]q,"source":"cli","status":{"type":"idle"}}'
 while IFS= read -r request; do
   case "$request" in
-    *'"method":"initialize"'*) echo '{"id":1,"result":{"userAgent":"codex/0.179.0","codexHome":%[3]q}}' ;;
+    *'"method":"initialize"'*) echo '{"id":1,"result":{"userAgent":"codex/0.180.0","codexHome":%[3]q}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/read"'*) echo '{"id":2,"result":{"thread":'"$thread"'}}'; id=3 ;;
     *'"method":"thread/resume"'*) echo '{"id":3,"result":{"thread":'"$thread"'}}'; id=4 ;;
     *'"method":"turn/start"'*)

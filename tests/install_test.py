@@ -1574,8 +1574,8 @@ if kind.endswith(".tar.gz"):
         origin = "https://fallback.invalid"
         # Exercise the actual installer with every supported Agent and no
         # access to a user installation, model, pairing or remote service.
-        for name, version in (("codex", "codex-cli 0.179.0"), ("claude", "2.1.353 (Claude Code)"),
-                              ("opencode", "opencode v2.6.6"), ("pi", "1.10.0"), ("agy", "1.6.4"), ("omp", "omp/19.8.14")):
+        for name, version in (("codex", "codex-cli 0.180.0"), ("claude", "2.1.358 (Claude Code)"),
+                              ("opencode", "opencode v2.7.0"), ("pi", "1.12.0"), ("agy", "1.6.6"), ("omp", "omp/19.9.0")):
             self.write_tool(name, f'import sys\nassert sys.argv[1:] == ["--version"]\nprint({version!r})\n')
         (self.home / ".codex/config.toml").write_text("notify=['other-notifier']\n")
         (self.home / ".claude/settings.json").write_text('{"language":"zh"}')

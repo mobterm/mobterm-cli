@@ -14,6 +14,17 @@ from unittest.mock import patch
 
 import darwin_codex as guard
 import linux_lifecycle_test as lifecycle
+from select_agent_samples import MANIFEST
+
+
+class CodexSamplePinsTest(unittest.TestCase):
+    def test_darwin_samples_have_launcher_and_native_digests(self):
+        for group, sample in json.loads(MANIFEST.read_text()).items():
+            version = sample['codex']
+            with self.subTest(group=group, version=version):
+                self.assertRegex(guard.LAUNCHER_SHA256[version], r'^[0-9a-f]{64}$')
+                for cpu in ('arm64', 'x64'):
+                    self.assertRegex(guard.NATIVE_SHA256[version, cpu], r'^[0-9a-f]{64}$')
 
 
 class DarwinCodexTest(unittest.TestCase):
