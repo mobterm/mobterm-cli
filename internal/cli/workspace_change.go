@@ -187,7 +187,8 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 			return fail("session_unavailable")
 		}
 		w := r.public(p)
-		if w.Revision != q.Revision {
+		// Older clients use the ordinary session revision for every action.
+		if w.Revision != q.Revision && !(q.Action == "read" && w.ReadRevision == q.Revision) {
 			return fail("session_changed")
 		}
 		if !workspaceActionAllowed(s, p, w, q) {

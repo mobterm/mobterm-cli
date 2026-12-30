@@ -16,6 +16,7 @@ type workspaceSession struct {
 	State               string          `json:"state"`      // idle, working, waiting, stopped, failed, unknown
 	Updated             int64           `json:"updated_at"` // Unix seconds
 	Revision            string          `json:"revision"`
+	ReadRevision        string          `json:"read_revision,omitempty"`
 	Actions             []string        `json:"actions"`
 	Summary             string          `json:"summary,omitempty"`
 	Model               string          `json:"model,omitempty"`

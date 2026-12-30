@@ -268,6 +268,60 @@ func TestAgentWorkspaceRelayDiscoveryHistoryAndMutations(t *testing.T) {
 	}
 }
 
+func TestAgentWorkspaceReadRevisionTracksSameTurnOutput(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	enabled := true
+	thread := workspaceThread{ID: newRuntimeUUID(), Cwd: f.dir, UpdatedAt: 10, CanAcceptDirectInput: &enabled}
+	thread.Status.Type = "active"
+	turn := workspaceTurn{ID: "turn1", Status: "inProgress"}
+	provider := &workspaceCodex{codexRPC: &codexRPC{peerBirth: "owner"}}
+	row := &workspaceRow{}
+	id := digest("active-codex")
+	row.setExternal(id, thread.row(provider, turn))
+	row.Session.Unread = true
+	first := row.public(f.pair[0])
+	if !first.TextOnly || !bodyHashPattern.MatchString(first.ReadRevision) || first.ReadRevision == first.Revision {
+		t.Fatal("expected an independent read revision for the running turn")
+	}
+	thread.UpdatedAt++
+	row.setExternal(id, thread.row(provider, turn))
+	next := row.public(f.pair[0])
+	if next.Revision != first.Revision || next.ReadRevision == first.ReadRevision {
+		t.Fatal("same-turn output must invalidate only the read revision")
+	}
+	idx, err := f.srv.loadWorkspace(f.frame("list", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.Rows[id] = row
+	if err := idx.save(f.srv.store); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := f.frame("read", &first)
+	stale.Enabled, stale.Revision = &enabled, first.ReadRevision
+	if got := f.call(t, "send", stale); got.Error != "session_changed" {
+		t.Fatal("accepted a stale read marker", got.Error)
+	}
+	pin := f.frame("pin", &next)
+	pin.Enabled, pin.Revision = &enabled, next.ReadRevision
+	if got := f.call(t, "send", pin); got.Error != "session_changed" {
+		t.Fatal("accepted a read revision for a different action", got.Error)
+	}
+	read := f.frame("read", &next)
+	read.Enabled, read.Revision = &enabled, next.ReadRevision
+	receipt := f.relay(t, "send", read)
+	if receipt.State != "completed" || receipt.Session == nil || receipt.Session.Unread ||
+		!bodyHashPattern.MatchString(receipt.Session.ReadRevision) || receipt.Session.ReadRevision == next.ReadRevision {
+		t.Fatal("read did not return a fresh marker", receipt.Error)
+	}
+	legacy := f.frame("read", receipt.Session)
+	legacy.Enabled = new(false)
+	if got := f.call(t, "send", legacy); got.State != "completed" || got.Session == nil || !got.Session.Unread {
+		t.Fatal("legacy client could not mark unread", got.Error)
+	}
+}
+
 func TestAgentWorkspaceMediaUploadDownload(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	var data bytes.Buffer

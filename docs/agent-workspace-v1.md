@@ -336,6 +336,21 @@ valid answer for an active external step is a user-confirmed boolean true.
 
 Text is UTF-8 up to 16 KiB. Files are limited to 16 MiB and four per turn.
 
+**Read markers**
+
+For `read`, send the session's optional `read_revision` as the request's
+`revision` when present. This opaque 64-character lowercase hexadecimal
+value covers the session revision and the host's observed `updated_at`.
+An active Codex turn can receive new output while its reply revision stays
+valid. If the timestamp advances, the host rejects the old read marker
+with `session_changed`. Refresh the session before a new decision. Never
+retry the stale marker with the ordinary revision.
+
+Other actions always use the ordinary session `revision`. Older clients
+can still use that revision for `read`. Hosts that omit `read_revision`
+cannot guarantee that a batch read preserves new output in an active
+external Codex session with `text_only` set.
+
 **Attachment transfers**
 
 Send full 256 KiB blocks except for the last block. Use the same upload

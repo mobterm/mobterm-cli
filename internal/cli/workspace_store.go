@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,6 +129,9 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	if r.Active == "" && r.NativeRevision != "" {
 		w.Revision = digest(w.Revision + "\x00" + r.NativeRevision)
 	}
+	// A running Codex turn keeps its reply revision across new output.
+	// Read markers also cover the latest timestamp observed by the host.
+	w.ReadRevision = digest("mobterm/workspace/read/1\x00" + w.Revision + "\x00" + strconv.FormatInt(w.Updated, 10))
 	w.Actions = slices.Clone(w.Actions)
 	if w.Source == "managed" {
 		w.NotificationSession = audienceSession(p, w.ID)
