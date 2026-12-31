@@ -303,6 +303,7 @@ type herdrPaneRecord struct {
 	TerminalID  string `json:"terminal_id"`
 	WorkspaceID string `json:"workspace_id"`
 	TabID       string `json:"tab_id"`
+	Title       string `json:"title,omitempty"`
 }
 type herdrSnapshot struct {
 	Version  string            `json:"version"`

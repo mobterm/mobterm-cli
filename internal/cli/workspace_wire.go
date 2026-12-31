@@ -28,14 +28,15 @@ func workspaceWireLimit(op string, reply bool) int {
 }
 
 type workspaceReceipt struct {
-	Stream            bool    `json:"stream,omitempty"`
-	FrameSequence     int     `json:"frame_sequence,omitempty"`
-	BlobHeader        string  `json:"blob_header,omitempty"`
-	BufferedOffsets   []int64 `json:"buffered_offsets,omitempty"`
-	SourceSHA256      string  `json:"source_sha256,omitempty"`
-	ClaimFound        bool    `json:"claim_found,omitempty"`
-	NextRequestCursor string  `json:"next_request_cursor,omitempty"`
-	DirectoryDigest   string  `json:"directory_digest,omitempty"`
+	TerminalResolution *terminalResolution `json:"terminal_resolution,omitempty"`
+	Stream             bool                `json:"stream,omitempty"`
+	FrameSequence      int                 `json:"frame_sequence,omitempty"`
+	BlobHeader         string              `json:"blob_header,omitempty"`
+	BufferedOffsets    []int64             `json:"buffered_offsets,omitempty"`
+	SourceSHA256       string              `json:"source_sha256,omitempty"`
+	ClaimFound         bool                `json:"claim_found,omitempty"`
+	NextRequestCursor  string              `json:"next_request_cursor,omitempty"`
+	DirectoryDigest    string              `json:"directory_digest,omitempty"`
 	*WorkspaceWatermark
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`
@@ -144,6 +145,9 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 		}
 	case "providers":
 		required, session = "inspect", false
+	case "terminal_resolve":
+		required = "inspect"
+		keys = []string{"fresh"}
 	case "terminal":
 		required = "inspect"
 	case "resolve":
@@ -233,8 +237,9 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 	return q, nil
 }
 
-// A verified SSH command only forwards a bounded frame to the identical
-// daemon. The local call still needs a confirmed workspace enrollment.
+// A verified SSH command forwards a bounded frame to the identical daemon.
+// Only terminal inspection can also run against an existing index while the
+// service is absent. Both paths need a confirmed workspace enrollment.
 type workspaceIPC struct {
 	Operation string          `json:"operation"`
 	Request   json.RawMessage `json:"request"`
@@ -251,6 +256,11 @@ func agentWorkspaceCommand(ctx context.Context, s Store, op string, in io.Reader
 	}
 	c, reason := dialAgentService(ctx, s, q.agentSessionID, workspaceGreeting)
 	if reason != "" {
+		if reason == "runtime_unavailable" && op == "inspect" && (q.Action == "terminal" || q.Action == "terminal_resolve") {
+			api, done := s.ownedAPI()
+			defer done()
+			return inspectOfflineTerminal(ctx, s, api, q), nil
+		}
 		return q.lookupFailure(op, reason), nil
 	}
 	defer c.Close()
@@ -334,6 +344,10 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	}
 	if !srv.workspaceAllowed(ctx, q) {
 		return workspaceReceipt{}, errors.New("runtime_capability_not_authorized")
+	}
+	if q.Action == "terminal_resolve" {
+		// A relay admission stamp covers only the outer workspace operation.
+		ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).readGrantAt = time.Time{}
 	}
 	if err := refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
 		return workspaceReceipt{}, err

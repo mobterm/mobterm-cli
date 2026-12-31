@@ -40,10 +40,37 @@ change watches. The tmux tests use isolated sockets and a local relay.
 
 ## Agent workspace
 
-Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^TestWorkspaceTerminal' -count=1`
+Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(WorkspaceTerminal|TerminalInventory|TerminalResolution)' -count=1`
 to verify terminal lookup with an isolated tmux socket and a synthetic
 foreground TUI. It checks an inactive pane, replacement, a scoped shell
-hint and lookup without prior notifications.
+hint and lookup without prior notifications. Inventory and resolver checks
+cover private and stale tmux sockets, empty, truncated and unreadable Herdr
+directories, both grants, stopped and offline hosts, candidate ordering,
+replacement, and the absence of private matching data in receipts.
+
+For the real Codex path on Intel macOS, use Python 3.11+, the signed standalone
+Codex 0.180.0 package, and either tmux 3.8b on PATH or the pinned Herdr 0.9.5
+binary. Run from the repository root as a non-root user.
+
+```sh
+python3 -B scripts/test-terminal-manual.py tmux --codex "$CODEX_BINARY"
+python3 -B scripts/test-terminal-manual.py herdr --codex "$CODEX_BINARY" --herdr "$HERDR_BINARY"
+```
+
+The harness opens two interactive shells in the same project on a private
+named server, starts plain `codex` in each and verifies two loaded threads on
+one daemon. For each thread it expects the `shared_daemon` reason and both
+panes as manual choices, with stable IDs across reads.
+A separate `codex --no-daemon` run must return an exact target. Synthetic
+pairing begins only after the TUIs are running. The direct workspace handler,
+encrypted Runtime handler and offline terminal resolver use test grants.
+No integration, notification, production API, SSH transport or iPhone is
+involved.
+
+Each run has a disposable home, a copied package, file-only credential
+storage and a loopback Responses model. The embedded TUI also runs under
+Seatbelt. The shared daemon needs the system's setuid `ps` at startup and
+uses the isolated environment from the [daemon fixture](../tests/codex_daemon_fixture.py).
 
 Run `go test -race ./internal/cli -run '^TestRuntime(WorkspaceStream|Lanes|DirectoryCache)' -count=1`
 to exercise targeted WebSocket updates over a local TLS connector,

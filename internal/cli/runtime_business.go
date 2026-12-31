@@ -365,14 +365,15 @@ func (c runtimeGrantClock) parseRuntimeReadGrant(fields map[string]json.RawMessa
 }
 
 type runtimeBusinessGate struct {
-	TrustedLocal bool
-	readGrantAt  time.Time
-	watchDigest  string
-	Key          string
-	Envelope     runtimeBusinessEnvelope
-	Capability   string
-	Pair         Pair
-	CloudChecked time.Time
+	cloudDirectory bool // Only a direct grant response can authorize terminal candidates.
+	TrustedLocal   bool
+	readGrantAt    time.Time
+	watchDigest    string
+	Key            string
+	Envelope       runtimeBusinessEnvelope
+	Capability     string
+	Pair           Pair
+	CloudChecked   time.Time
 }
 
 func (g *runtimeBusinessGate) permits(capabilities []string) bool {
@@ -451,6 +452,7 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		return nil
 	}
 	g.CloudChecked = time.Time{}
+	g.cloudDirectory = false
 	if at := g.readGrantAt; !at.IsZero() {
 		g.readGrantAt = time.Time{}
 		if age := time.Since(at); age >= 0 && age < runtimeGrantWindow {
@@ -489,6 +491,7 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 				return errors.New("runtime_cloud_grant_unconfirmed")
 			}
 			if ctx.Err() == nil && time.Since(checkedAt) < runtimeGrantWindow {
+				g.cloudDirectory = slices.Contains(grant.Capabilities, runtimeWorkspaceCapability)
 				g.CloudChecked = checkedAt
 				return nil
 			}

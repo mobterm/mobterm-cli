@@ -121,7 +121,7 @@ func TestHerdrNamespaceSocketReplacementAndMembership(t *testing.T) {
 	if second == first {
 		t.Fatal("socket replacement not detected")
 	}
-	snapshot := herdrSnapshot{Version: "0.9.5", Protocol: new(uint32(22)), Panes: []herdrPaneRecord{{"w1:p1", "term_123", "w1", "w1:t1"}, {"w1:p2", "term_123", "w1", "w1:t1"}}}
+	snapshot := herdrSnapshot{Version: "0.9.5", Protocol: new(uint32(22)), Panes: []herdrPaneRecord{{"w1:p1", "term_123", "w1", "w1:t1", ""}, {"w1:p2", "term_123", "w1", "w1:t1", ""}}}
 	if _, err = locatorFromHerdr(l.InstallationID, "work", "w1:p1", first, snapshot); err == nil {
 		t.Fatal("duplicated occupant accepted")
 	}
@@ -240,7 +240,7 @@ func TestMultiplexerReleaseFloors(t *testing.T) {
 		"0.9.1": "", "0.9.3": "", "0.9.5": "", "1.0.0": "", "1.0.0-rc.1+fixture": "",
 		"0.9": "target_version_unknown", "0.09.1": "target_version_unknown", "0.9.5-beta.01": "target_version_unknown",
 	} {
-		s := herdrSnapshot{Version: token, Protocol: new(uint32(23)), Panes: []herdrPaneRecord{{"p1", "term_fixture", "w1", "view1"}}}
+		s := herdrSnapshot{Version: token, Protocol: new(uint32(23)), Panes: []herdrPaneRecord{{"p1", "term_fixture", "w1", "view1", ""}}}
 		_, err := locateHerdr(fixtureLocator().InstallationID, "work", "p1", "", "socket-v1:instance", s)
 		if (err == nil) != (code == "") || err != nil && targetErrorCode(err) != code {
 			t.Errorf("herdr %q: %v, want %q", token, err, code)

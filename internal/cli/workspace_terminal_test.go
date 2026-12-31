@@ -73,7 +73,8 @@ func TestWorkspaceTerminalHerdrNamespaces(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !slices.Equal(workspaceHerdrNamespaces([]string{"work"}), []string{"work", "default", "studio"}) {
+	names, issue := workspaceHerdrNamespaces([]string{"work"})
+	if issue != "" || !slices.Equal(names, []string{"work", "default", "studio"}) {
 		t.Fatal("failed to discover a named session without a previous run")
 	}
 }
@@ -145,6 +146,11 @@ func TestWorkspaceTerminalLiveCodex(t *testing.T) {
 	first := f.call(t, "inspect", f.frame("terminal", &rows[0]))
 	if first.Locator != nil || !bodyHashPattern.MatchString(first.Shell) {
 		t.Fatal("expected a scoped shell hint", first.State, first.Error)
+	}
+	enhanced := f.call(t, "inspect", f.frame("terminal_resolve", &rows[0]))
+	if enhanced.Shell != "" || enhanced.Locator != nil || enhanced.TerminalResolution == nil ||
+		enhanced.TerminalResolution.Reason != "directory_denied" {
+		t.Fatal("hidden multiplexer incorrectly produced a direct shell or bypassed directory consent")
 	}
 	if err := f.srv.store.writeJSON("workspace-tools.json", workspaceTools{TmuxSockets: []string{socket}}); err != nil {
 		t.Fatal(err)

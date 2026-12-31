@@ -29,6 +29,7 @@ var errWorkspaceStore = errors.New("workspace_store_unavailable")
 // with Pair retirement and uninstall. Only the active stream lives in memory.
 // A previous daemon's in-flight turns are never submitted by its successor.
 type workspaceController struct {
+	terminalHints     terminalHintCache
 	headers           map[string]map[string]workspaceHeader
 	timelines         workspaceTimelines
 	files             []string
@@ -178,6 +179,9 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	} else if r.mayHaveTerminal() {
 		// A read-only lookup is available. This does not imply a live PTY.
 		w.Actions = append(w.Actions, "terminal")
+	}
+	if !r.Closed && registeredAgent(w.Agent) {
+		w.Actions = append(w.Actions, "terminal_resolve")
 	}
 	if w.Agent == "codex" {
 		w.Summary = codexPreview(w.Summary)

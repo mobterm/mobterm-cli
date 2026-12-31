@@ -312,6 +312,20 @@ not an iPhone/SSH/APNs or controller-control integration.
 
 ## Codex terminal ownership
 
+Users can start an Agent from a normal shell inside tmux or Herdr, before
+connecting a phone. No aliases, title changes or launch wrappers are needed.
+On a [terminal lookup](agent-workspace-v1.md#terminal-suggestions-for-manually-launched-agents)
+the host searches the account's protected standard tmux socket directory
+(including named servers), configured and previously observed sockets, and
+default and named Herdr sessions. A custom tmux `-S` path outside this set
+needs a trusted [tool binding](runtime-business-v1.md#workspace-directory).
+A partial result can still include windows from another accessible server.
+Foreground Codex, Claude Code, OpenCode, Pi, Oh My Pi and Antigravity
+executables or recognized launchers can supply suggestions. Oh My Pi and
+Antigravity use manual choices until a live session proof is available.
+The App never auto-selects the only foreground Codex or the first pane
+reported by a shared daemon.
+
 Launch Codex normally with `codex`. A shared-daemon completion can reach
 the v2 inbox without a terminal binding on the verified 0.171.0 host.
 On 0.171.0, the status-line provider can receive a displayed-thread snapshot, but the TUI requests that resource through the shared app-server. It supplies no independently checkable TUI PID, birth or current pane. The UserPromptSubmit hook likewise receives no client message ID with which to recognize a pending mobile decision. Shared-daemon navigation still requires a proven current terminal. Conversation append uses the stored original logical thread and independently verified queue endpoint. See [reply v2](reply-v2.md). See the [status-line resource request](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/tui/src/statusline_provider.rs#L197-L222) and [native hook input](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/core/src/hook_runtime.rs#L714-L737).

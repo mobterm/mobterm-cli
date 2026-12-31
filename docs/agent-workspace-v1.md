@@ -50,6 +50,7 @@ resolve the operation. A session alone cannot establish that match.
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
+| terminal_resolve | `session_id`, optional boolean `fresh` | `session`, `terminal_resolution` and a target only for an exact result |
 | terminal | `session_id` | `session` and exactly one of `locator` or `shell` for a live terminal |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
 | upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offsets` array for an incomplete window. |
@@ -124,6 +125,62 @@ session ID against a direct child. Verify the hint with another `terminal`
 read over that connection. Discard it on disconnect, a change of ownership
 or a mismatch. The lookup never creates a shell, selects a pane, sends
 input or resumes an Agent.
+
+### Terminal suggestions for manually launched agents
+
+Use `inspect` with action `terminal_resolve` only when advertised on this
+session. The old `terminal` contract and the notification route remain
+available to older clients. Both SSH and Runtime use the same inspect frame.
+No locator, pane, executable, socket or native ID is accepted from the caller.
+
+A completed result carries the scoped session and a `terminal_resolution`
+object. Its `kind` determines how the App may proceed.
+
+| Kind | Meaning |
+| --- | --- |
+| `exact` | Exactly one top-level `locator` or `shell` as above. Repeat `terminal` on the actual SSH transport before navigation. |
+| `candidates` | One or more suggestions. Require an explicit choice even with only one row. |
+| `partial` | A time, size or backend limit prevented a complete scan. Show available rows and offer refresh. |
+| `unavailable` | No suggestions. The optional reason distinguishes `headless`, `directory_denied` and `no_running_agent`. |
+
+The optional `issues` array can include `tmux_unavailable`, `herdr_unavailable`,
+`timeout` and `limited`. A socket where tmux reports no running server and a
+missing or empty Herdr sessions directory contribute no candidates or issues.
+Herdr discovery inspects up to 64 directory entries. More entries yield
+`partial` with `limited`. A directory read failure yields `partial` with
+`herdr_unavailable`. Both cases retain any candidates found.
+
+A `shared_daemon` reason means a verified Codex server
+confirmed a loaded root thread without proving a displaying client. Other
+unverified matches use `unconfirmed`. No order or score grants navigation.
+
+`candidates` holds at most 48 items in the 96 KiB frame. Each has a 64-digit
+lowercase hex `id`, strong `locator`, optional display `label`, and a `match`
+array containing `agent`. The CLI can compare a registered adapter, a previous
+run, a full or truncated thread ID in an existing title, a project path, a
+repository root and a project title hint locally. A title, directory, or shared
+daemon environment cannot establish an exact result. No screen is sampled.
+Native IDs, raw titles, command lines and working directories are omitted
+from candidate fields. Labels identify the multiplexer location.
+
+Directory suggestions require both the confirmed Agent workspace grant and
+`workspace.directory/v1` on the same current local and cloud grant. The host
+rechecks grants after discovery. A three-second in-memory list on the relay
+can order a repeat lookup. Its scope includes the Pair, session, provider
+binding, revision, grant generations, tools and observed lifecycle changes.
+Use `fresh:true` on refresh. SSH always scans live. Before preview or selection,
+repeat the lookup on authenticated SSH, require the same candidate ID and
+stable locator identity, and resolve the live target again. The ID includes
+the foreground PID and birth, so an Agent replacement in an unchanged shell
+cannot inherit a selection. A mismatch requires a new choice. Suggestions
+never authorize delivery, approval, interruption or closing an Agent.
+
+If the service process is absent, only `terminal` and `terminal_resolve` may
+read a previously indexed session via SSH without starting the daemon. This
+requires the existing installation and enrollment, a reachable grant service,
+the same access checks, no active service lock and no explicit stop. A failed
+IPC check against a running service cannot switch to this path. Discovery of
+new conversations and all writes still require the running service.
 
 ### Managed history and pagination
 

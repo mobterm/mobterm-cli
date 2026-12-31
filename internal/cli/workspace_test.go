@@ -30,6 +30,14 @@ type workspaceFixture struct {
 }
 
 func newWorkspaceFixture(t *testing.T) *workspaceFixture {
+	return workspaceFixtureWithGrants(t, []string{runtimeAgentWorkspace})
+}
+
+func newWorkspaceFixtureWithDirectory(t *testing.T) *workspaceFixture {
+	return workspaceFixtureWithGrants(t, []string{runtimeAgentWorkspace, runtimeWorkspaceCapability})
+}
+
+func workspaceFixtureWithGrants(t *testing.T, capabilities []string) *workspaceFixture {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("unprivileged runtime only")
@@ -70,7 +78,7 @@ func newWorkspaceFixture(t *testing.T) *workspaceFixture {
 		return &http.Response{StatusCode: 404, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})}}
 	fx := replyFixture{s: s, api: f.api, pairs: f.pair[:]}
-	r := businessRuntimeFixture(t, fx, []string{runtimeAgentWorkspace})
+	r := businessRuntimeFixture(t, fx, capabilities)
 	for _, p := range f.pair {
 		g := r.Grants[p.PairID]
 		g.Confirmed = true

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,6 +78,12 @@ func (srv *agentSessionService) inspectWorkspaceTerminal(ctx context.Context, pa
 
 	out := q.result("completed", "")
 	if installationOnly(locator) {
+		// The legacy contract can return a scoped PTY hint even for an
+		// unlisted multiplexer. Enhanced clients can still find candidates
+		// when the exact server query timed out.
+		if q.Action == "terminal_resolve" && workspaceMultiplexerParent(ctx, owner) {
+			return missing
+		}
 		out.Shell = workspaceShell(pair.PairID, q.SessionID, owner)
 		if out.Shell == "" {
 			return missing
@@ -121,29 +128,39 @@ func workspaceShellHint(pair, session string, root, sid int) string {
 }
 
 // Herdr stores the default socket and named sessions in distinct locations.
-// Check previously observed names first. A directory name is only a hint.
-func workspaceHerdrNamespaces(observed []string) []string {
+// Keep known names available to exact lookups even when discovery is partial.
+func workspaceHerdrNamespaces(observed []string) ([]string, string) {
 	names := slices.Clone(observed)
 	if !slices.Contains(names, "default") {
 		names = append(names, "default")
 	}
 	socket, err := herdrSocket("default")
 	if err != nil {
-		return names
+		return names, "herdr_unavailable"
 	}
 	dir, err := os.Open(filepath.Join(filepath.Dir(socket), "sessions"))
+	if os.IsNotExist(err) {
+		return names, ""
+	}
 	if err != nil {
-		return names
+		return names, "herdr_unavailable"
 	}
 	defer dir.Close()
-	entries, _ := dir.ReadDir(maxDiscoverySessions)
+	entries, err := dir.ReadDir(maxDiscoverySessions + 1)
+	issue := ""
+	if err != nil && err != io.EOF {
+		issue = "herdr_unavailable"
+	} else if len(entries) > maxDiscoverySessions {
+		issue = "limited"
+		entries = entries[:maxDiscoverySessions]
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() && herdrSession.MatchString(name) && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
-	return names
+	return names, issue
 }
 
 func workspaceCodexPane(ctx context.Context, store Store, installation, thread string, owner sessionProcess) Locator {
@@ -170,7 +187,8 @@ func workspaceCodexPane(ctx context.Context, store Store, installation, thread s
 	}
 	tmux, configured, err := workspaceTmux(store)
 	if err == nil {
-		sockets = append(append([]string{""}, sockets...), configured...)
+		sockets, _ = inventoryTmuxSockets(append(sockets, configured...))
+		sockets = append([]string{""}, sockets...)
 	} else {
 		sockets = nil
 	}
@@ -178,20 +196,18 @@ func workspaceCodexPane(ctx context.Context, store Store, installation, thread s
 		if ctx.Err() != nil {
 			return Locator{}
 		}
-		args := []string{"-N", "-u", "list-panes", "-a", "-F", "#{socket_path}\t#{pane_id}\t#{pane_pid}"}
-		if socket != "" {
-			if !filepath.IsAbs(socket) {
-				continue
-			}
-			args = append([]string{"-S", socket}, args...)
-		}
-		raw, err := commandOutput(ctx, tmux, args...)
+		// A stale named server must leave time to try the next socket
+		// or a Herdr namespace in the same lookup.
+		scan, stop := context.WithTimeout(ctx, 750*time.Millisecond)
+		q := workspaceQuery{V: 1, Executable: tmux, Socket: socket}
+		raw, err := q.run(scan, "-N", "-u", "list-panes", "-a", "-F", "#{socket_path}\t#{pane_id}\t#{pane_pid}")
+		stop()
 		if err != nil {
 			continue
 		}
 		for line := range strings.SplitSeq(string(raw), "\n") {
 			fields := strings.Split(line, "\t")
-			if len(fields) != 3 || fields[2] != strconv.Itoa(sid) {
+			if len(fields) != 3 || fields[2] != strconv.Itoa(sid) || !inventorySameSocket(socket, fields[0]) {
 				continue
 			}
 			l, pid, err := captureTmuxProcess(ctx, tmux, installation, fields[0], fields[1], processIdentity)
@@ -203,7 +219,8 @@ func workspaceCodexPane(ctx context.Context, store Store, installation, thread s
 	}
 	// Herdr exposes the shell PID separately from its snapshot. Bracket
 	// that read with the socket incarnation and the exact terminal identity.
-	for _, namespace := range workspaceHerdrNamespaces(namespaces) {
+	names, _ := workspaceHerdrNamespaces(namespaces)
+	for _, namespace := range names {
 		path, err := herdrSocket(namespace)
 		if err != nil {
 			continue
@@ -230,4 +247,18 @@ func workspaceCodexPane(ctx context.Context, store Store, installation, thread s
 		}
 	}
 	return Locator{InstallationID: installation}
+}
+
+// A process name can disqualify a direct shell, never select a pane.
+func workspaceMultiplexerParent(ctx context.Context, owner sessionProcess) bool {
+	sid, err := unix.Getsid(owner.PID)
+	if err != nil || sid <= 1 {
+		return false
+	}
+	if parent, err := codexProcessParent(sid); err == nil && parent > 1 {
+		raw, err := commandOutput(ctx, "/bin/ps", "-p", strconv.Itoa(parent), "-o", "comm=")
+		name := filepath.Base(strings.TrimSpace(string(raw)))
+		return err == nil && (name == "tmux" || strings.HasPrefix(name, "tmux:") || name == "herdr")
+	}
+	return false
 }
