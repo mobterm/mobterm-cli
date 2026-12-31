@@ -125,7 +125,7 @@ func (r *workspaceRow) native() workspaceSession {
 func (r *workspaceRow) setNative(w workspaceSession) {
 	w.onRequest, w.onBind = nil, nil
 	w.SyncID, w.ActivitySeq = "", 0
-	w.sample = nil
+	w.sample, w.firstPrompt = nil, nil
 	r.NativeID, r.Storage, r.Binding = w.NativeID, w.Storage, w.Binding
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	r.Session = w
@@ -198,7 +198,7 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	if r.Active != "" && (w.Source == "managed" || r.Resume) {
 		w.NextSelection = r.nextSelection
 	}
-	w.Actions = append(w.Actions, "rename", "pin", "mute", "read", "archive", "fork", "handoff")
+	w.Actions = append(w.Actions, "rename", "pin", "mute", "read", "archive", "fork", "handoff", "session_reference")
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	return w
 }

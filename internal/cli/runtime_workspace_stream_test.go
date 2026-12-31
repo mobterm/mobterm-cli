@@ -543,6 +543,8 @@ func TestRuntimeWorkspaceStreamDirectoryModeScope(t *testing.T) {
 		{"directory_mode": "ambient", "query": "search"},
 		{"directory_mode": "ambient", "action": "history", "session_id": digest("session"), "stream": true},
 		{"directory_mode": "ambient", "action": "providers"},
+		{"directory_mode": "picker", "stream": true},
+		{"directory_mode": "picker", "action": "history", "session_id": digest("session")},
 	} {
 		raw, _ := json.Marshal(f.frame("list", nil))
 		var q map[string]any
@@ -553,6 +555,33 @@ func TestRuntimeWorkspaceStreamDirectoryModeScope(t *testing.T) {
 		raw, _ = json.Marshal(q)
 		if _, err := parseAgentWorkspace(raw, "inspect"); err == nil {
 			t.Fatalf("accepted invalid mode on %v", fields)
+		}
+	}
+}
+
+func TestRuntimeWorkspaceStreamPickerPages(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	f.claudeLog(t, "first")
+	f.claudeLog(t, "second")
+	in := make(chan runtimeWatch, 8)
+	f.ctx = context.WithValue(f.ctx, runtimeWatchContextKey{}, runtimeWatchSink(in))
+	for _, read := range []func(*testing.T, string, workspaceRequestFrame) workspaceReceipt{f.call, f.relay} {
+		for _, query := range []string{"", "prepare this project"} {
+			q := f.frame("list", nil)
+			q.DirectoryMode, q.Limit, q.Query = "picker", 1, query
+			first := read(t, "inspect", q)
+			if first.DirectoryMode != "picker" || first.Stream || len(first.Sessions) != 1 || first.Next == "" {
+				t.Fatal("missing picker head or cursor", first.Error)
+			}
+			q.Operation, q.Cursor = newRuntimeUUID(), first.Next
+			next := read(t, "inspect", q)
+			if next.DirectoryMode != "picker" || next.Stream || len(next.Sessions) != 1 || next.Next != "" ||
+				next.Sessions[0].ID == first.Sessions[0].ID || next.DirectoryDigest != first.DirectoryDigest {
+				t.Fatal("invalid picker continuation", next.Error)
+			}
+			if len(in) != 0 || observingWorkspace(f.srv.store, f.pair[0], 0) {
+				t.Fatal("picker registered a watch or native observer")
+			}
 		}
 	}
 }
@@ -605,6 +634,15 @@ func TestRuntimeWorkspaceStreamParallel(t *testing.T) {
 	thread := hub.byPair[list.Pair].history
 	if !observingWorkspace(f.srv.store, f.pair[0], 0) {
 		t.Fatal("history did not register native observer")
+	}
+	for _, query := range []string{"", "before"} {
+		picker := f.frame("list", nil)
+		picker.DirectoryMode, picker.Query = "picker", query
+		out := f.relay(t, "inspect", picker)
+		if out.DirectoryMode != "picker" || len(out.Sessions) != 1 || out.Stream || len(in) != 0 ||
+			!hub.current(dir, false) || !hub.current(thread, false) {
+			t.Fatal("picker interfered with an existing subscription")
+		}
 	}
 	poll()
 	f.appendStreamMessage(t, path, "incremental")

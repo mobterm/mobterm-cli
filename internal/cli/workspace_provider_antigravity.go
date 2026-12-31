@@ -88,6 +88,7 @@ func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 type antigravityLog struct {
 	Path, Identity string
 	Modified, Size int64
+	inPrefix       bool // single transcript or uninterrupted chunks starting at 1
 }
 
 // Prefer the ordinary transcript over the full diagnostic stream. New CLI
@@ -110,9 +111,10 @@ func antigravityLogs(ctx context.Context, root *os.Root, id string, budget *int)
 		if err != nil || statErr != nil || !os.SameFile(info, current) || identity == "" || info.Size() <= 0 {
 			return antigravityLog{}, false
 		}
-		return antigravityLog{path, identity, info.ModTime().UnixNano(), info.Size()}, true
+		return antigravityLog{Path: path, Identity: identity, Modified: info.ModTime().UnixNano(), Size: info.Size()}, true
 	}
 	if single, ok := inspect(filepath.Join(base, "transcript.jsonl")); ok {
+		single.inPrefix = true
 		return []antigravityLog{single}
 	}
 	chunks := filepath.Join(base, "chunks", "transcript")
@@ -147,7 +149,8 @@ func antigravityLogs(ctx context.Context, root *os.Root, id string, budget *int)
 	}
 	slices.Sort(numbers)
 	var logs []antigravityLog
-	for _, n := range numbers {
+	contiguous := true
+	for i, n := range numbers {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -156,6 +159,8 @@ func antigravityLogs(ctx context.Context, root *os.Root, id string, budget *int)
 		if !ok {
 			return nil
 		}
+		contiguous = contiguous && n == uint64(i+1)
+		log.inPrefix = contiguous
 		logs = append(logs, log)
 	}
 	return logs
@@ -177,6 +182,7 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 	const limit = 32 << 20
 	var bytesLeft int64 = limit
 	var out []workspaceMessage
+	prefixMessages := 0
 	for i := len(logs) - 1; i >= 0 && bytesLeft > 0; i-- {
 		log := logs[i]
 		file, err := workspaceOpenKnownChild(dir, log.Path, false)
@@ -196,6 +202,7 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 			return nil, errProviderChanged
 		}
 		bytesLeft -= int64(len(raw))
+		complete := start == 0 && log.inPrefix
 		if start > 0 {
 			_, raw, _ = bytes.Cut(raw, []byte("\n"))
 			start = log.Size - int64(len(raw))
@@ -258,10 +265,21 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 			}
 			messages = append(messages, providerMsg(fmt.Sprintf("%s/%d", log.Path, offset), role, at, blocks...))
 			if len(messages) > 4096 {
+				complete = false
 				messages = messages[1024:]
 			}
 		}
 		out = append(messages, out...)
+		// Missing chunks do not invalidate the recent history. They do
+		// prevent any later request from establishing the original task.
+		if complete {
+			prefixMessages += len(messages)
+		} else {
+			prefixMessages = 0
+		}
+		if i == 0 && prefixMessages > 0 {
+			w.captureFirstPrompt(out[:prefixMessages])
+		}
 		if len(out) >= 4096 {
 			out = out[len(out)-4096:]
 			break

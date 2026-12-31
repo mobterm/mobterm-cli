@@ -2,10 +2,11 @@ package cli
 
 import "encoding/json"
 
-// Storage and native IDs never leave the host. Each Pair sees opaque session
-// handles. Provider adapters fill in the public fields and the local bindings.
+// Session rows expose opaque handles only. The dedicated session_reference
+// receipt can disclose the provider ID separately, never the storage binding.
 type workspaceSession struct {
 	sample              *workspaceActivitySample
+	firstPrompt         *string // optional, from the start of a verified transcript
 	onRequest           func(workspaceRequest)
 	onBind              func(workspaceSession)
 	TextOnly            bool                     `json:"text_only,omitempty"`

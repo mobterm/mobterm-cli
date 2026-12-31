@@ -273,5 +273,8 @@ func readOpenCodeWorkspace(ctx context.Context, session workspaceSession) ([]wor
 			*session.sample = *s
 		}
 	}
+	if len(records) < 2048 {
+		session.captureFirstPrompt(out)
+	}
 	return out, nil
 }

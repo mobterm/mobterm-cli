@@ -40,9 +40,9 @@ func codexReplies(text string) []codexReply {
 func (r codexReply) block() workspaceBlock {
 	question := strings.Join(strings.Fields(r.Question), " ")
 	b := providerTextBlock("user", question+"\n\n"+r.Answer)
-	if len(b.Text) <= workspaceInlineBody {
-		b.Name = codexAsyncTool
-	}
+	// Keep provenance through storage and reference extraction. Only the
+	// timeline needs to know whether this fits in one answer card.
+	b.Name = codexAsyncTool
 	return b
 }
 

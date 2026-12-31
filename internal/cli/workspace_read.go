@@ -88,6 +88,8 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		return q.result("failed", "session_unavailable")
 	}
 	switch q.Action {
+	case "session_reference":
+		return srv.inspectWorkspaceReference(ctx, p, q, r)
 	case "terminal_resolve":
 		return srv.resolveWorkspaceTerminal(ctx, p, q, r)
 	case "terminal":
@@ -563,6 +565,10 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 		size = 0
 	}
 	for _, b := range m.Blocks {
+		if b.Name == codexAsyncTool && b.Kind == "text" && len(b.Text) > maxBody {
+			// A fragment alone is not a complete question and answer.
+			b.Name = ""
+		}
 		if b.Kind == "tool" {
 			n := min(maxBody, len(b.ToolInput)+len(b.Text))
 			if b.ToolDataID != "" || b.ToolDataUnavailable {

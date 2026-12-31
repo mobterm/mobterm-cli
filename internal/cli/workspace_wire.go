@@ -42,24 +42,27 @@ type workspaceReceipt struct {
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`
 	agentSessionID
-	State        string                 `json:"state"`
-	Error        string                 `json:"error,omitempty"`
-	Session      *workspaceSession      `json:"session,omitempty"`
-	Locator      *Locator               `json:"locator,omitempty"`
-	Shell        string                 `json:"shell,omitempty"`
-	Sessions     []workspaceSession     `json:"sessions,omitempty"`
-	Messages     []workspaceMessage     `json:"messages,omitempty"`
-	Requests     []workspaceRequest     `json:"requests,omitempty"`
-	Next         string                 `json:"next_cursor,omitempty"`
-	Catalog      []workspaceModelChoice `json:"catalog,omitempty"`
-	Providers    []workspaceProvider    `json:"providers,omitempty"`
-	AttachmentID string                 `json:"attachment_id,omitempty"`
-	Offset       int64                  `json:"offset"`
-	Bytes        int64                  `json:"bytes,omitempty"`
-	Name         string                 `json:"name,omitempty"`
-	MIME         string                 `json:"mime,omitempty"`
-	Data         string                 `json:"data,omitempty"`
-	Project      json.RawMessage        `json:"project,omitempty"`
+	State           string                 `json:"state"`
+	Error           string                 `json:"error,omitempty"`
+	Session         *workspaceSession      `json:"session,omitempty"`
+	NativeID        string                 `json:"native_id,omitempty"`
+	ReferenceText   string                 `json:"reference_text,omitempty"`
+	ReferenceRecent string                 `json:"reference_recent,omitempty"`
+	Locator         *Locator               `json:"locator,omitempty"`
+	Shell           string                 `json:"shell,omitempty"`
+	Sessions        []workspaceSession     `json:"sessions,omitempty"`
+	Messages        []workspaceMessage     `json:"messages,omitempty"`
+	Requests        []workspaceRequest     `json:"requests,omitempty"`
+	Next            string                 `json:"next_cursor,omitempty"`
+	Catalog         []workspaceModelChoice `json:"catalog,omitempty"`
+	Providers       []workspaceProvider    `json:"providers,omitempty"`
+	AttachmentID    string                 `json:"attachment_id,omitempty"`
+	Offset          int64                  `json:"offset"`
+	Bytes           int64                  `json:"bytes,omitempty"`
+	Name            string                 `json:"name,omitempty"`
+	MIME            string                 `json:"mime,omitempty"`
+	Data            string                 `json:"data,omitempty"`
+	Project         json.RawMessage        `json:"project,omitempty"`
 }
 
 type workspaceProvider struct {
@@ -128,7 +131,11 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 			}
 			keys = append(keys, "query")
 			if _, present := fields["directory_mode"]; present {
-				if q.Query != "" || !(q.DirectoryMode == "ambient" || q.DirectoryMode == "live" && q.Stream) {
+				switch {
+				case q.DirectoryMode == "picker" && !q.Stream,
+					q.DirectoryMode == "ambient" && q.Query == "",
+					q.DirectoryMode == "live" && q.Stream && q.Query == "":
+				default:
 					return q, invalid
 				}
 				keys = append(keys, "directory_mode")
@@ -162,6 +169,11 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 	case "terminal_resolve":
 		required = "inspect"
 		keys = []string{"fresh"}
+	case "session_reference":
+		required = "inspect"
+		if _, present := fields["revision"]; present && !bodyHashPattern.MatchString(q.Revision) {
+			return q, invalid
+		}
 	case "terminal":
 		required = "inspect"
 	case "resolve":
@@ -371,8 +383,11 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	}
 	ctx = withWorkspaceAPI(ctx, api)
 	var out workspaceReceipt
+	// A picker reads one page without taking ownership of any stream, change
+	// watch or native prompt observer, even for its initial unfiltered list.
+	observe := q.Action == "history" || q.Action == "list" && q.DirectoryMode != "picker"
 	if op == "inspect" || op == "download" {
-		if q.Action == "list" && (q.DirectoryMode != "ambient" || q.Cursor == "") || q.Action == "history" {
+		if observe && (q.DirectoryMode != "ambient" || q.Cursor == "") {
 			g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 			fingerprints := watchWorkspaceDirectory(ctx, s, g.Key)
 			g.watchDigest = fingerprints.history
@@ -384,19 +399,21 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 			}
 		}
 		out = srv.inspectWorkspace(ctx, q)
+		if out.State == "completed" {
+			out.DirectoryMode = q.DirectoryMode
+		}
 	} else {
 		out = srv.changeWorkspace(ctx, op, q)
 	}
 	if !srv.workspaceAllowed(ctx, q) {
 		return q.result("unknown", "authorization_changed"), nil
 	}
-	if op == "inspect" && (q.Action == "list" || q.Action == "history") && out.State == "completed" {
+	if op == "inspect" && observe && out.State == "completed" {
 		g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 		// An offscreen refresh must not make a native hook wait for the phone.
 		if q.DirectoryMode != "ambient" {
 			noteWorkspaceObserver(s, g.Pair)
 		}
-		out.DirectoryMode = q.DirectoryMode
 		if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok {
 			out.Stream = hub.subscribe(ctx, q, out)
 		}

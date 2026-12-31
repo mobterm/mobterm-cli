@@ -83,8 +83,22 @@ func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspac
 	return nil, errors.New("session_changed")
 }
 
-func workspaceTransferText(messages []workspaceMessage, text string) string {
-	const limit = 12 << 10
+func (m workspaceMessage) quotedText(includeAnswers bool) string {
+	var parts []string
+	for _, b := range m.Blocks {
+		if !includeAnswers && b.Name == codexAsyncTool {
+			continue
+		}
+		if b.Kind == "markdown" || b.Kind == "text" || b.Kind == "code" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+const workspaceRecentLimit = 12 << 10
+
+func workspaceRecentText(messages []workspaceMessage, includeAnswers bool, limit int) string {
 	var tail []string
 	size := 0
 	for i := len(messages) - 1; i >= 0 && size < limit; i-- {
@@ -92,24 +106,31 @@ func workspaceTransferText(messages []workspaceMessage, text string) string {
 		if m.Role != "user" && m.Role != "assistant" {
 			continue
 		}
-		var parts []string
-		for _, b := range m.Blocks {
-			if b.Kind == "markdown" || b.Kind == "text" || b.Kind == "code" {
-				parts = append(parts, b.Text)
-			}
-		}
-		if len(parts) == 0 {
+		body := m.quotedText(includeAnswers)
+		if body == "" {
 			continue
 		}
-		line := providerText(m.Role+": "+strings.Join(parts, "\n"), limit-size)
+		if limit-size <= len(m.Role)+2 {
+			break
+		}
+		line := providerText(m.Role+": "+body, limit-size)
 		tail = append(tail, line)
 		size += len(line) + 1
 	}
 	slices.Reverse(tail)
-	if len(tail) == 0 {
+	return strings.Join(tail, "\n")
+}
+
+func workspaceTransferText(messages []workspaceMessage, text string) string {
+	recent := workspaceRecentText(messages, true, workspaceRecentLimit)
+	if recent == "" {
 		return text
 	}
-	return "Previous conversation (quoted context only):\n" + strings.Join(tail, "\n") + "\n\nNew request:\n" + text
+	return "Previous conversation (quoted context only):\n" + recent + "\n\nNew request:\n" + text
+}
+
+func workspaceCreatedID(origin, installation, operation string) string {
+	return digest(strings.Join([]string{origin, installation, operation}, "\x00"))
 }
 
 // Commit an operation claim and the session compare-and-set together before
@@ -294,7 +315,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 			if title == "" {
 				title = filepath.Base(dir)
 			}
-			id := digest(strings.Join([]string{q.Origin, q.Installation, q.Operation}, "\x00"))
+			id := workspaceCreatedID(q.Origin, q.Installation, q.Operation)
 			if _, exists := idx.Rows[id]; exists {
 				return fail("operation_conflict")
 			}

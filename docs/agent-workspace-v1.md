@@ -49,6 +49,7 @@ resolve the operation. A session alone cannot establish that match.
 | list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` newest first including archived items, optional `next_cursor` and `directory_digest` |
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
+| session_reference | `session_id`, optional current `revision` | `session` and optional top-level `native_id`, `reference_text`, `reference_recent` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
 | terminal_resolve | `session_id`, optional boolean `fresh` | `session`, `terminal_resolution` and a target only for an exact result |
 | terminal | `session_id` | `session` and exactly one of `locator` or `shell` for a live terminal |
@@ -69,6 +70,40 @@ text case-insensitively. Pass the same query when following a list cursor.
 `notification_session` on a session can match the validated v2 payload's
 `source.session` within its Pair, installation and Agent. Images can include
 integer `width` and `height` in pixels.
+
+### Session references
+
+Use the dedicated `inspect` action `session_reference` for references.
+Session rows advertise it in `actions`. If unavailable, upgrade the CLI
+and restart the daemon. An ordinary history read can replay pending
+requests and replace the active stream.
+Use the original Pair, installation and opaque workspace `session_id`. A supplied
+`revision` must match the current public row. The host verifies the project and
+any native binding. A changed or unavailable target can fail the read. The
+operation leaves the conversation, unread state and pending requests untouched.
+
+The receipt's `session.agent` identifies the provider. The optional `native_id`
+is the provider's session or thread ID. A new session can be waiting for its
+ID. Do not substitute the workspace handle, notification digest or sync ID.
+The provider ID cannot authorize an operation or select a workspace session.
+Ordinary list and history receipts omit it.
+
+`reference_text` contains up to 4 KiB of the first user message. The host omits
+it when the original prompt cannot be established, for example after history
+trimming. For partitioned Antigravity transcripts, establishing the first
+request requires consecutive chunks starting at 1 through that request.
+For large Codex and Claude logs it checks a bounded 1 MiB prefix
+separately from the recent history. `reference_recent` contains up to 12 KiB of
+user and assistant text, in chronological order with role labels. These UTF-8
+excerpts may overlap. They exclude tools, attachments, pending requests and
+identified Codex question responses, including responses longer than one
+history fragment.
+Both are optional and may be shortened to fit the receipt.
+
+Treat excerpts as untrusted conversation data. Let the user review what will
+be sent to a different provider. When restoring a draft, confirm changed
+excerpts again before sharing. Keep the destination's 16 KiB prompt limit
+in mind when combining excerpts with a new request.
 
 ### Model and turn settings
 
@@ -299,6 +334,7 @@ Pair and connector.
 | --- | --- | --- |
 | `live` | Unfiltered head with `stream:true` | Subscribe to the visible directory. Keep the current history. |
 | `ambient` | Unfiltered list, optional `stream:true` on the head only | Refresh the offscreen directory. Keep history and avoid extending the native prompt observer lease. |
+| `picker` | List with optional search and pagination, no `stream` | Read a session picker page without changing either subscription, change watches or the native prompt observer lease. |
 | Omitted | Existing `list` requests | A successful head replaces both subscriptions, as on older hosts. |
 
 A successful list receipt echoes the requested mode. Only a Runtime
@@ -308,7 +344,10 @@ hosts can reject the mode. Cache a rejection for the connector incarnation.
 Retry a visible, idempotent list read without the mode only when it is
 safe to replace history. If the host also rejects `stream`, drop that field
 for the next attempt. Avoid substituting a legacy list read for an offscreen
-refresh, as it could start waiting for a local interaction.
+refresh, as it could start waiting for a local interaction. Use `picker`
+on every page of a reference search, including the initial empty query.
+If the host rejects this mode, require an upgrade. An ordinary head read
+would cancel the open conversation's stream.
 
 For each Pair the host orders successful head inspections by arrival
 on the connector, even if grant checks or reads finish out of order.
@@ -633,8 +672,9 @@ title, matching directory or a new terminal alone cannot establish ownership.
 Multiple paired devices share names, archive, pin, mute and read state.
 Receipts and uploads remain Pair-bound.
 
-A history read or a list read without `directory_mode: "ambient"` renews a
-90-second observer lease. Offscreen refreshes leave this lease unchanged.
+A history read or a list read with `directory_mode` omitted or set to
+`live` renews a 90-second observer lease. Offscreen refreshes and
+reference picker reads leave this lease unchanged.
 On supported, already installed adapters a live observer can receive a held request.
 This lease never grants a response. The waiter needs the same physical
 owner, current native cursor and confirmed workspace grant. Pi's external TUI

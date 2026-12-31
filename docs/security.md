@@ -437,6 +437,13 @@ Disabling notifications leaves the grant in place. Revoke the Pair or
 stop the daemon to withdraw access. A running native turn may already have
 submitted work. Queued turns require a fresh grant before dispatch.
 
+An enrolled device can request a [session reference](agent-workspace-v1.md#session-references)
+for one workspace conversation. Its provider ID and conversation excerpts
+travel inside the authenticated SSH channel or encrypted Runtime receipt.
+Native transcript paths and physical storage bindings stay on the host.
+Copying a reference to a clipboard or sharing an excerpt with another
+provider can disclose information outside that channel.
+
 A [live history subscription](agent-workspace-v1.md#live-history) exposes
 the original request ID, routing metadata, update timing and frame sizes to
 the relay. The session ID, messages and watermarks stay encrypted. A live

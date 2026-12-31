@@ -540,7 +540,27 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 	if err != nil {
 		return nil, errProviderTarget
 	}
+	if session.firstPrompt != nil && start > 0 && (session.Agent == "claude" || session.Agent == "codex") {
+		// A small independent head read can recover the original request
+		// even after tool output pushed it out of the history window.
+		// Pi and OMP need the active branch, which a prefix cannot prove.
+		head := make([]byte, 1<<20)
+		if _, err := f.ReadAt(head, 0); err == nil {
+			if _, err := workspaceFileMessages(ctx, session, head[:bytes.LastIndexByte(head, '\n')+1], 0); err != nil {
+				return nil, err
+			}
+		}
+	}
+	out, err := workspaceFileMessages(ctx, session, raw, start)
+	if err == nil && session.sample != nil && session.sample.Stamp == 0 {
+		*session.sample = workspaceActivitySample{Stamp: fi.ModTime().UnixNano(), Size: fi.Size()}
+	}
+	return out, err
+}
+
+func workspaceFileMessages(ctx context.Context, session workspaceSession, raw []byte, start int64) ([]workspaceMessage, error) {
 	var out []workspaceMessage
+	captureFirst := start == 0 && session.firstPrompt != nil
 	// Results can arrive out of order. Resolve only IDs from this
 	// transcript and turn, preserving the original call's position.
 	calls := make(map[string]*workspaceBlock)
@@ -577,7 +597,7 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			if e.Type != "user" && e.Type != "assistant" {
 				continue
 			}
-			if session.Source == "managed" && e.Cwd != "" && e.Cwd != session.Directory {
+			if (session.Source == "managed" || session.firstPrompt != nil) && e.Cwd != "" && e.Cwd != session.Directory {
 				// Do not splice a different project (or its later, unscoped
 				// messages) into the managed conversation.
 				if dir, ok := sessionDirectory(e.Cwd); !filepath.IsAbs(e.Cwd) || !ok || dir != session.Directory {
@@ -600,6 +620,10 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			m = projectCodexReplies(workspaceCodexFileMessage(key, session.NativeID, e.Type, e.Payload, at, calls))
 		}
 		if m.Role == "user" && len(m.Blocks) != 0 {
+			if captureFirst {
+				session.captureFirstPrompt([]workspaceMessage{m})
+				captureFirst = false
+			}
 			clear(calls)
 		}
 		for i, b := range m.Blocks {
@@ -625,9 +649,6 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			}
 			out = out[1024:]
 		}
-	}
-	if session.sample != nil && session.sample.Stamp == 0 {
-		*session.sample = workspaceActivitySample{Stamp: fi.ModTime().UnixNano(), Size: fi.Size()}
 	}
 	return out, nil
 }

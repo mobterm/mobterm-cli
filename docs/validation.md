@@ -84,6 +84,11 @@ Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|Wo
 to check session discovery, history paging, media transfers, confirmed
 grants, multiple devices, native replies, pending decisions, streaming,
 queue cancellation and cross-transport deduplication with local fixtures.
+Session reference checks cover consent, action discovery, managed and
+external prompts, a large Codex rollout, long Codex question responses,
+missing Antigravity chunks, replacement of a bound transcript and omission
+of private fields from ordinary reads. The stream tests exercise reference
+picker pagination, search and isolation from active chat subscriptions.
 The activity tests compare Pair-scoped routes and shared positions, including
 same-second appends, history before list refresh, metadata changes, restarts
 and omission of an optional reminder ID at the size limit.
