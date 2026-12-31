@@ -24,6 +24,7 @@ type ApprovalHint struct {
 	ExpiresAt int64  `json:"expires_at"`
 }
 type RunPayload struct {
+	SyncEventID      string           `json:"sync_event_id,omitempty"`
 	WorkspaceRequest string           `json:"workspace_request_id,omitempty"`
 	Source           *noticeSource    `json:"source,omitempty"`
 	Summary          string           `json:"summary,omitempty"`
@@ -69,6 +70,9 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 		return e, errors.New("invalid_v2_identity")
 	}
 	workspace := p.WorkspaceRequest != ""
+	if p.SyncEventID != "" && (workspace || e.Kind == "state" || !bodyHashPattern.MatchString(p.SyncEventID)) {
+		return e, errors.New("invalid_sync_event")
+	}
 	if workspace && (!bodyHashPattern.MatchString(p.WorkspaceRequest) || p.InstallationID == "" || !bodyHashPattern.MatchString(e.EventID) ||
 		e.Kind != "needs_input" || p.State != "waiting_input" && p.State != "waiting_approval" ||
 		p.Source == nil || !bodyHashPattern.MatchString(p.Source.Session) || p.Source.RunOrder <= 0 || p.Source.Retires != "" ||
@@ -126,6 +130,12 @@ func sealRun(key []byte, e Envelope, p RunPayload, nonce []byte) (Envelope, erro
 			if _, err = rand.Read(nonce); err != nil {
 				return e, err
 			}
+		}
+		// Optional cross-device correlation must never crowd out the original
+		// reminder, its display content, or the authenticated request.
+		if p.SyncEventID != "" {
+			p.SyncEventID = ""
+			continue
 		}
 		if p.QuestionPreview != "" {
 			p.QuestionPreview = truncateMessageSummary(p.QuestionPreview, len([]rune(p.QuestionPreview))/2, 512)

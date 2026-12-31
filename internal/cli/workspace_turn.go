@@ -240,13 +240,17 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	}
 	m.Title, m.Parent = w.Title, w.Parent
 	m.Pinned, m.Archived, m.Muted = r.Session.Pinned, r.Session.Archived, r.Session.Muted
-	m.Updated, m.Unread = time.Now().Unix(), true
+	finished := time.Now()
+	m.Updated, m.Unread = finished.Unix(), true
 	if m.Source == "external" && a.State == "queued" {
 		// A provider queue receipt acknowledges handoff. Its subsequent turn
 		// lives in native history and is never resubmitted by this daemon.
 		a.State = "accepted"
 	} else {
 		m.Queued = 0
+		if m.Source != "external" || a.State != "accepted" {
+			r.recordResult(finished)
+		}
 	}
 	if a.State == "unknown" {
 		m.State = "unknown"

@@ -83,6 +83,7 @@ func storeWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent, na
 	if nativeIdentity != "" && !db.externalClaim(intent.PairID, nativeIdentity, externalManaged, 3600, now) {
 		return intent, errNoticeSuppressed
 	}
+	intent.SyncNative = nativeIdentity
 	intent.Payload.Source.RunOrder, err = db.nextSourceOrder()
 	if err != nil {
 		return intent, err

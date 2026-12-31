@@ -81,6 +81,8 @@ type workspaceIndex struct {
 }
 
 type workspaceRow struct {
+	Activity workspaceActivity `json:"activity,omitzero"`
+
 	Session        workspaceSession `json:"session"`
 	NativeID       string           `json:"native_id,omitempty"`
 	NativeRevision string           `json:"native_revision,omitempty"`
@@ -118,6 +120,8 @@ func (r *workspaceRow) native() workspaceSession {
 
 func (r *workspaceRow) setNative(w workspaceSession) {
 	w.onRequest, w.onBind = nil, nil
+	w.SyncID, w.ActivitySeq = "", 0
+	w.sample = nil
 	r.NativeID, r.Storage, r.Binding = w.NativeID, w.Storage, w.Binding
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	r.Session = w
@@ -125,6 +129,8 @@ func (r *workspaceRow) setNative(w workspaceSession) {
 
 func (r *workspaceRow) public(p Pair) workspaceSession {
 	w := r.native()
+	// The original opaque handle is already scoped by origin and installation.
+	w.SyncID, w.ActivitySeq = w.ID, r.activityPosition()
 	w.Revision = digest(w.ID + "\x00" + w.Revision + "\x00" + r.Stamp)
 	if r.Active == "" && r.NativeRevision != "" {
 		w.Revision = digest(w.Revision + "\x00" + r.NativeRevision)
@@ -201,7 +207,7 @@ func readWorkspaceIndex(s Store, q workspaceRequestFrame) (workspaceIndex, error
 		return idx, errWorkspaceStore
 	}
 	for id, r := range idx.Rows {
-		if r == nil || !bodyHashPattern.MatchString(id) || r.Session.ID != id || !registeredAgent(r.Session.Agent) || r.NativeID != "" && !validConversationID(r.Session.Agent, r.NativeID) || r.Session.Source != "external" && r.Session.Source != "managed" {
+		if r == nil || r.Activity.Sequence < 0 || r.Activity.Sequence > maxWorkspaceActivity || !bodyHashPattern.MatchString(id) || r.Session.ID != id || !registeredAgent(r.Session.Agent) || r.NativeID != "" && !validConversationID(r.Session.Agent, r.NativeID) || r.Session.Source != "external" && r.Session.Source != "managed" {
 			return idx, errWorkspaceStore
 		}
 	}

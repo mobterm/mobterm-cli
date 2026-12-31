@@ -101,6 +101,9 @@ func TestExternalCompletionRouteAndRecovery(t *testing.T) {
 				if i.PairID == p.PairID {
 					t.Fatal("late hook doubled notification")
 				}
+				if body["sync_event_id"] != i.syncEventID(f.pair[1]) {
+					t.Fatal("hook and observer identities do not match")
+				}
 			}
 		})
 	}
@@ -148,7 +151,7 @@ func TestExternalWaitLiveChecks(t *testing.T) {
 		t.Fatal("expected one active reminder", len(api.posts))
 	}
 	body := summaryPlaintext(t, p, api.posts[0])
-	if body["workspace_request_id"] != audienceSession(p, e.logical()) || body["session_id"] != body["workspace_request_id"] || body["approval"] != nil || body["interaction"] != nil {
+	if body["sync_event_id"] != nil || body["workspace_request_id"] != audienceSession(p, e.logical()) || body["session_id"] != body["workspace_request_id"] || body["approval"] != nil || body["interaction"] != nil {
 		t.Fatal("wait link must convey no authority")
 	}
 	db, err := loadRuns(f.srv.store)

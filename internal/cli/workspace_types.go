@@ -5,6 +5,7 @@ import "encoding/json"
 // Storage and native IDs never leave the host. Each Pair sees opaque session
 // handles. Provider adapters fill in the public fields and the local bindings.
 type workspaceSession struct {
+	sample              *workspaceActivitySample
 	onRequest           func(workspaceRequest)
 	onBind              func(workspaceSession)
 	TextOnly            bool            `json:"text_only,omitempty"`
@@ -16,6 +17,8 @@ type workspaceSession struct {
 	State               string          `json:"state"`      // idle, working, waiting, stopped, failed, unknown
 	Updated             int64           `json:"updated_at"` // Unix seconds
 	Revision            string          `json:"revision"`
+	SyncID              string          `json:"sync_id,omitempty"`
+	ActivitySeq         int64           `json:"activity_seq,omitempty"`
 	ReadRevision        string          `json:"read_revision,omitempty"`
 	Actions             []string        `json:"actions"`
 	Summary             string          `json:"summary,omitempty"`

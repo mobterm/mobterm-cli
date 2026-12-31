@@ -158,6 +158,7 @@ type StoredRun struct {
 	Approval         *ApprovalHint                       `json:"approval,omitempty"`
 }
 type RunIntent struct {
+	SyncNative     string           `json:"sync_native,omitempty"`
 	Workspace      *workspaceNotice `json:"workspace,omitempty"`
 	RetryAt        int64            `json:"retry_at,omitempty"`
 	AppendOrigin   string           `json:"append_origin,omitempty"`
@@ -659,7 +660,12 @@ func applyActivityLocked(s Store, l Locator, a Activity) (string, StoredRun, boo
 		if payload.codexQuestion() && payload.Interaction != nil {
 			expires = payload.Interaction.ExpiresAt
 		}
-		db.Intents[ik] = RunIntent{AppendSource: appendSource, LegacyAudience: legacyAudience, Navigation: navigation, Reply: replyIntentBinding(a, l, pair, parentBirth), Body: body, PairID: pid, Key: key, Occurrence: a.Occurrence, Kind: kind, Payload: payload, ExpiresAt: expires}
+		var syncNative string
+		if kind == "turn_completed" && a.LogicalSession != "" {
+			// A separate observer can own the same completion for another Pair.
+			syncNative = a.observedEvent().identity(a.LogicalSession)
+		}
+		db.Intents[ik] = RunIntent{SyncNative: syncNative, AppendSource: appendSource, LegacyAudience: legacyAudience, Navigation: navigation, Reply: replyIntentBinding(a, l, pair, parentBirth), Body: body, PairID: pid, Key: key, Occurrence: a.Occurrence, Kind: kind, Payload: payload, ExpiresAt: expires}
 		if kind != "state" {
 			delete(db.Intents, digest(pid+"\x00state\x00"+key))
 		}
@@ -788,6 +794,23 @@ func markFirstInboxPending(ctx context.Context, s Store, key string, intent RunI
 	return saveRuns(s, db)
 }
 
+// Only the sealed payload carries this optional cross-Pair identity. Keep
+// request routing, delivery and deduplication bound to the original Pair.
+func (i RunIntent) syncEventID(p Pair) string {
+	if i.Occurrence == "" || i.Kind == "state" || i.Kind == "test" || i.Payload.WorkspaceRequest != "" {
+		return ""
+	}
+	domain, event := "hook", i.Occurrence
+	if i.Workspace != nil {
+		domain = "workspace"
+	}
+	if i.SyncNative != "" && i.Kind == "turn_completed" {
+		domain, event = "native", i.SyncNative
+	}
+	return digest(strings.Join([]string{"mobterm/reminder/1", strings.TrimSuffix(p.APIURL, "/"), p.InstallationID,
+		i.Payload.Agent, i.Kind, domain, event}, "\x00"))
+}
+
 func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent, c RunCapabilities, p Pair) (RunIntent, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -830,6 +853,7 @@ func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent,
 	// Only the sealed reminder carries the prompt excerpt. Never copy it to
 	// the run store, the outbox's hint, a state update or a different Pair.
 	wire := intent.Payload
+	wire.SyncEventID = intent.syncEventID(p)
 	if intent.Kind == "needs_input" {
 		wire.QuestionPreview = notificationQuestionPreview(s, p, c, wire)
 	}

@@ -157,7 +157,8 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 			}
 			continue
 		}
-		if r != nil && (r.Legacy == "" || r.Active != "" || r.Session.Revision == turn.Operation) {
+		working := turn.State == "working" || turn.State == "closing"
+		if r != nil && (r.Legacy == "" || r.Active != "" || r.Session.Revision == turn.Operation && (working || r.Session.State != "working")) {
 			continue
 		}
 		if r == nil {
@@ -184,6 +185,13 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		w := workspaceSession{ID: id, Agent: turn.Agent, Directory: turn.Directory, Source: "managed", NativeID: turn.Native, Binding: turn.Workspace,
 			Title: filepath.Base(turn.Directory), State: state, Updated: turn.Created, Summary: cleanMessageSummary(turn.Answer), Revision: turn.Operation,
 			Archived: r.Session.Archived, Pinned: r.Session.Pinned, Muted: r.Session.Muted, Unread: r.Session.Unread}
+		if r.Session.ID == "" {
+			r.observeActivity(w)
+		} else if working {
+			r.Activity.Sequence = r.activityPosition()
+		} else if !r.Closed {
+			r.recordResult(time.Unix(turn.Created, 0))
+		}
 		r.setNative(w)
 	}
 	managed := map[string][]*workspaceRow{}
@@ -256,6 +264,7 @@ func (r *workspaceRow) setExternal(id string, w workspaceSession) {
 	w.Pinned, w.Muted, w.Archived = r.Session.Pinned, r.Session.Muted, r.Session.Archived
 	w.Unread = r.Session.Unread || r.Session.Updated > 0 && w.Updated > r.Session.Updated
 	w.ID, w.Source = id, "external"
+	r.observeActivity(w)
 	r.Logical = workspaceLogicalSession(w)
 	r.setNative(w)
 }
@@ -330,6 +339,11 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 		if r == nil {
 			return q.result("failed", "session_unavailable")
 		}
+		// Capture exactly the file or database version used by this read.
+		// A subsequent list must not rediscover the displayed messages as new.
+		if !r.Closed && r.Active == "" && r.Legacy == "" {
+			r.Session.sample = &workspaceActivitySample{}
+		}
 		var observation codexObservation
 		history, requests, err := srv.workspaceHistory(ctx, r, &observation)
 		if errors.Is(err, errWorkspaceAdvanced) {
@@ -374,6 +388,13 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 	observed := prior.Session.Agent == "codex" && prior.Session.Source == "external" && !prior.Closed && prior.Active == "" &&
 		fresh.Binding != "" && fresh.Binding == prior.Binding && fresh.NativeID == prior.NativeID && fresh.Storage == prior.Storage && fresh.Directory == prior.Session.Directory
 	update := observed && (fresh.Revision != prior.Session.Revision || fresh.Updated > prior.Session.Updated || fresh.State != prior.Session.State || !slices.Equal(fresh.Actions, prior.Session.Actions))
+	candidate := *prior
+	if observed {
+		candidate.observeActivity(fresh)
+	} else if sample := prior.Session.sample; sample != nil && sample.Stamp > 0 {
+		candidate.observeActivity(workspaceSession{sample: sample})
+	}
+	update = update || candidate.Activity != prior.Activity
 	if update || observed && len(o.questions) > 0 {
 		unlock, err := srv.store.lock(ctx)
 		if err != nil {
@@ -390,11 +411,15 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 	}
 	current := latest.Rows[q.SessionID]
 	if current == nil || current.Active != prior.Active || current.public(p).Revision != prior.public(p).Revision || current.Closed != prior.Closed || current.Binding != prior.Binding ||
-		current.Session.Updated != prior.Session.Updated || current.Session.State != prior.Session.State || !slices.Equal(current.Session.Actions, prior.Session.Actions) {
+		current.Activity != prior.Activity || current.Session.Updated != prior.Session.Updated || current.Session.State != prior.Session.State || !slices.Equal(current.Session.Actions, prior.Session.Actions) {
 		return nil, errWorkspaceAdvanced
 	}
 	if update {
-		current.setExternal(q.SessionID, fresh)
+		if observed {
+			current.setExternal(q.SessionID, fresh)
+		} else {
+			current.Activity = candidate.Activity
+		}
 		if err := latest.save(srv.store); err != nil {
 			return nil, err
 		}

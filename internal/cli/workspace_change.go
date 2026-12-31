@@ -317,6 +317,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		r.Active, r.Epoch, r.Stamp = q.Operation, srv.runtime.Epoch, q.Operation
 		r.Resume = q.Action == "resume"
 		w := r.native()
+		r.Activity.Sequence = r.activityPosition()
 		r.Session.State, r.Session.Updated, r.Session.Unread = "working", now, false
 		stored := save()
 		if stored.State != "working" {

@@ -227,11 +227,25 @@ func TestAgentWorkspaceManagedCodexTurnsDeduplicateNativeEvents(t *testing.T) {
 			}
 			recoverAgentNotifications(f.ctx, s, f.srv.runtime, f.api)
 			counts := map[string]int{}
+			activityIDs := map[string]bool{}
 			for _, event := range api.posts {
 				counts[event.PairID]++
-				if event.PairID == f.pair[1].PairID && summaryPlaintext(t, f.pair[1], event)["session_id"] == w.ID {
+				p := f.pair[0]
+				if event.PairID == f.pair[1].PairID {
+					p = f.pair[1]
+				}
+				payload := summaryPlaintext(t, p, event)
+				id, _ := payload["sync_event_id"].(string)
+				if !bodyHashPattern.MatchString(id) {
+					t.Fatal("missing event identity")
+				}
+				activityIDs[id] = true
+				if event.PairID == f.pair[1].PairID && payload["session_id"] == w.ID {
 					t.Fatal("managed reminder sent to another Pair")
 				}
+			}
+			if len(activityIDs) != 2 {
+				t.Fatal("one sync identity per native completion", len(activityIDs))
 			}
 			other := 1
 			if mode == "legacy" {

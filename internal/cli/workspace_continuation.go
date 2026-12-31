@@ -29,6 +29,9 @@ func (r *workspaceRow) matchNative(w workspaceSession) bool {
 			return false
 		}
 		r.Logical = workspaceLogicalSession(w)
+		if r.Active == "" {
+			r.observeActivity(w)
+		}
 		return true
 	}
 	if r.Storage == "" {
@@ -42,6 +45,7 @@ func (r *workspaceRow) matchNative(w workspaceSession) bool {
 	}
 	r.Logical = workspaceLogicalSession(w)
 	if r.Active == "" && r.Legacy == "" && w.Storage != "" {
+		r.observeActivity(w)
 		r.NativeRevision = w.Revision
 		if w.Updated > r.Session.Updated {
 			r.Session.Updated, r.Session.Unread = w.Updated, true

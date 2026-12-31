@@ -138,6 +138,21 @@ Envelope event IDs are stable SHA-256 hex of `source_occurrence + NUL + pair_id`
 Terminal-bound Codex completion uses the same notify-derived occurrence as v1. A verified shared-daemon completion without a pane additionally scopes the stable occurrence to its native storage home before deduplication. OpenCode and Pi v2 occurrences bind the native event, session, event ID, adapter instance and logical storage/configuration namespace. The same event keeps its identity when its pane moves. Stored envelope ID, nonce, ciphertext, kind and expiry are immutable.
 Retries use the original envelope. Incompatible generations stop delivery.
 
+An encrypted reminder can include `sync_event_id` for optional reader
+synchronization. This opaque 64-character lowercase hexadecimal value
+matches a single occurrence across Pairs on the same API origin and
+installation. Hook requests use distinct occurrences even within one turn.
+Where the host verifies a shared native completion identity, the hook,
+observer and managed completion can describe the same occurrence. Keep
+the identifier inside the authenticated client and derive a group-specific
+token for reader synchronization. Delivery, deduplication, authorization
+and receipts keep their original Pair-scoped identities.
+
+State updates and closed-schema `workspace_request_id` links omit this
+field. A host also omits it before trimming reminder content to the size
+limit. When it is missing, including on older hosts, keep read state
+local. A session or run ID alone cannot identify an individual reminder.
+
 ## Latest visible notice
 
 New activity carries an encrypted `source` object with an opaque audience-specific `session` digest and positive `run_order`. A host assigns the order when it first records the run under its store lock. Within that run, `revision` orders events. An observed older run that finishes late retains its original order. The pair's visible head advances when a business reminder is frozen for that audience after policy negotiation. State-only activity, including a suppressed reminder, leaves it alone. The CLI checks the original event and envelope digest on new ordinary sends. The App retains the head independently of the archived row, including after the user deletes it. Old frozen decisions remain queryable.
@@ -201,7 +216,7 @@ integers. All indexing/conditional-write metadata is authenticated. Independent
 purposes get independent nonces. A reminder itself supplies the recoverable
 latest snapshot, so the CLI does not send another snapshot at that revision.
 
-Plaintext is `{v:2,locator?,installation_id?,source?,agent,session_id,run_id,stream_id,revision,state,
+Plaintext is `{v:2,locator?,installation_id?,source?,sync_event_id?,agent,session_id,run_id,stream_id,revision,state,
 occurred_at,tools,active_tool_count,tools_truncated,approval?,interaction?,summary?,question_preview?}`. `locator` is the
 existing strong locator. A verified Codex shared-daemon completion with no current terminal binding omits `locator` and carries the Pair installation ID in `installation_id` instead. Its `source` includes an opaque Pair-scoped logical session and integer run order. For shared-daemon completions, the host serializes the native current-turn confirmation and durable order assignment for the same logical session. A delayed callback first seen after a newer completion cannot claim a higher order. Per-Pair policy still determines which admitted completions advance that Pair’s visible head. The wire never includes the native store path, runtime socket or peer PID. This representation requires v2 inbox negotiation. It also applies when policy reduces the completion to state; it carries neither request nor approval authority. The CLI will not manufacture a v1 target if v2 is disabled. Agent is codex/claude/opencode/pi/antigravity/omp. Antigravity CLI Stop and Oh My Pi terminal completion notifications carry no terminal reply or approval authority. State is starting,
 running, tool_pending, tool_running, waiting_input, waiting_approval,

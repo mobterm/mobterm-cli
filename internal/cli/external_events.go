@@ -109,12 +109,19 @@ func (db *RunStore) hasManagedCompletion(key string, now int64) bool {
 	return false
 }
 
-func (db *RunStore) admitHook(pair string, a Activity, now int64) bool {
+func (a Activity) observedEvent() externalEvent {
 	if a.Reminder != "turn_completed" && a.Reminder != "needs_input" || a.ChildWait != nil ||
 		a.Agent != "codex" && a.Agent != "opencode" && a.Agent != "claude" {
+		return externalEvent{}
+	}
+	return externalEvent{Agent: a.Agent, State: a.State, Run: a.Run, EventID: a.serverEvent, RequestID: a.RequestID}
+}
+
+func (db *RunStore) admitHook(pair string, a Activity, now int64) bool {
+	e := a.observedEvent()
+	if e.Agent == "" {
 		return true
 	}
-	e := externalEvent{Agent: a.Agent, State: a.State, Run: a.Run, EventID: a.serverEvent, RequestID: a.RequestID}
 	ttl := int64(3600)
 	if e.waiting() && e.Agent != "opencode" {
 		ttl = 15
@@ -368,7 +375,7 @@ func (srv *agentSessionService) sendExternal(ctx context.Context, api API, g run
 	if e.State == "turn_completed" {
 		notice := workspaceNoticeFor(g)
 		notice.External = e.Agent
-		intent := RunIntent{Workspace: notice, PairID: p.PairID, Key: event, Occurrence: key, Kind: e.State, Payload: body, ExpiresAt: e.At + 3600}
+		intent := RunIntent{SyncNative: key, Workspace: notice, PairID: p.PairID, Key: event, Occurrence: key, Kind: e.State, Payload: body, ExpiresAt: e.At + 3600}
 		if srv.claimExternal(check, p, e, logical, &intent, body.Source) {
 			if wake == nil {
 				_ = flushWorkspaceCompletion(ctx, s, api, p, intent)

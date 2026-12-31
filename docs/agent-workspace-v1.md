@@ -68,6 +68,28 @@ text case-insensitively. Pass the same query when following a list cursor.
 `source.session` within its Pair, installation and Agent. Images can include
 integer `width` and `height` in pixels.
 
+### Reader-local activity positions
+
+A session row can include both `sync_id` and `activity_seq`. This host emits
+them for managed and external sessions. The opaque `sync_id` contains 64
+lowercase hexadecimal characters and is stable across Pairs for the same
+conversation, API origin and host installation. The current host reuses
+the opaque session handle. Keep this identifier inside the authenticated
+client. Use a group-specific token for optional reader synchronization.
+
+Compare `activity_seq` only within a single `sync_id`. It is a positive
+integer up to 9007199254740991. It advances on committed turn outcomes
+and on newer native activity observed by discovery or a history read.
+When available, a finer provider clock or transcript growth distinguishes
+updates within the same second. A provider with no observable change can
+coalesce updates. A stale sample cannot rewind the indexed position.
+Read markers, pinning, mute, archive and rename do not advance it.
+
+An App can save the displayed position locally without sending any host
+command. Keep pending decisions and notification delivery independent.
+Use local fallback for older rows missing either field. Neither field is
+a command revision, a timeline cursor or a notification route.
+
 ### Open the current terminal
 
 Offer `inspect` with `action:"terminal"` when the session advertises
@@ -336,8 +358,9 @@ valid answer for an active external step is a user-confirmed boolean true.
 
 Text is UTF-8 up to 16 KiB. Files are limited to 16 MiB and four per turn.
 
-**Read markers**
+**Legacy host read markers**
 
+Clients maintaining reader-local activity positions skip this action.
 For `read`, send the session's optional `read_revision` as the request's
 `revision` when present. This opaque 64-character lowercase hexadecimal
 value covers the session revision and the host's observed `updated_at`.

@@ -76,7 +76,9 @@ func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 		if w.Binding == "" {
 			continue
 		}
-		w.Updated = logs[len(logs)-1].Modified / int64(time.Second)
+		last := logs[len(logs)-1]
+		w.Updated = last.Modified / int64(time.Second)
+		w.sample = &workspaceActivitySample{Stamp: last.Modified, Size: last.Size}
 		w.Revision = runtimeWatchHash([]any{w.Binding, logs})
 		rows = append(rows, w)
 	}

@@ -381,6 +381,7 @@ func workspaceFileSummary(ctx context.Context, agent, path string, extra *int64,
 	}
 	row.Title = providerTitle(row.Summary, row.Directory)
 	row.Updated = fi.ModTime().Unix()
+	row.sample = &workspaceActivitySample{Stamp: fi.ModTime().UnixNano(), Size: fi.Size()}
 	project := conversationWorkspace(row.Directory)
 	row.Binding = workspaceProviderBinding(row, project)
 	if current, e := os.Lstat(path); row.Binding == "" || e != nil || !os.SameFile(fi, current) {
@@ -624,6 +625,9 @@ func readWorkspaceFile(ctx context.Context, session workspaceSession) ([]workspa
 			}
 			out = out[1024:]
 		}
+	}
+	if session.sample != nil && session.sample.Stamp == 0 {
+		*session.sample = workspaceActivitySample{Stamp: fi.ModTime().UnixNano(), Size: fi.Size()}
 	}
 	return out, nil
 }

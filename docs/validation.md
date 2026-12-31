@@ -55,6 +55,9 @@ Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|Wo
 to check session discovery, history paging, media transfers, confirmed
 grants, multiple devices, native replies, pending decisions, streaming,
 queue cancellation and cross-transport deduplication with local fixtures.
+The activity tests compare Pair-scoped routes and shared positions, including
+same-second appends, history before list refresh, metadata changes, restarts
+and omission of an optional reminder ID at the size limit.
 
 Run `go test -race ./internal/cli -run '^TestExternal' -count=1` for the
 daemon notification path. It covers a simulated CLI without hooks, a

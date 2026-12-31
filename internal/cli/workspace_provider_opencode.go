@@ -104,6 +104,13 @@ sys.stdout.write("]")`
 	return nil
 }
 
+func openCodeActivity(millis int64) *workspaceActivitySample {
+	if millis <= 0 || millis > maxWorkspaceActivity/1_000 {
+		return nil
+	}
+	return &workspaceActivitySample{Stamp: millis * int64(time.Millisecond)}
+}
+
 func discoverOpenCodeWorkspace(ctx context.Context) []workspaceSession {
 	path := workspaceOpenCodeDB()
 	if path == "" {
@@ -137,6 +144,7 @@ func discoverOpenCodeWorkspace(ctx context.Context) []workspaceSession {
 		if row.Binding == "" {
 			continue
 		}
+		row.sample = openCodeActivity(record.Updated)
 		row.Title = providerTitle(record.Title, row.Directory)
 		if record.Input+record.Output > 0 {
 			row.Usage = &workspaceUsage{Input: record.Input, Output: record.Output, CostUSD: record.Cost}
@@ -203,14 +211,14 @@ func readOpenCodeWorkspace(ctx context.Context, session workspaceSession) ([]wor
 	// One database holds multiple projects. Verify the root and project in
 	// the same read-only snapshot as the messages. Only the validated
 	// ses_[a-zA-Z0-9_-]+ ID is interpolated into these queries.
-	const v2 = `SELECT s.directory AS directory,m.id AS id,m.type AS role,m.time_created AS created,
+	const v2 = `SELECT s.directory AS directory,s.time_updated AS updated,m.id AS id,m.type AS role,m.time_created AS created,
  CASE WHEN m.type='user' THEN m.data ELSE p.data END AS part
  FROM session_message m JOIN session_v2 s ON s.id=m.session_id
  LEFT JOIN session_part p ON m.id=p.message_id AND m.session_id=p.session_id
  WHERE m.session_id='%s' AND s.parent_id IS NULL AND s.time_archived IS NULL
  AND (m.type='user' OR (m.type='assistant' AND p.type IN ('text','tool','image','file')))
  ORDER BY m.seq DESC,p.ordinal DESC LIMIT 2048`
-	const old = `SELECT s.directory AS directory,m.id AS id,json_extract(m.data,'$.role') AS role,m.time_created AS created,p.data AS part
+	const old = `SELECT s.directory AS directory,s.time_updated AS updated,m.id AS id,json_extract(m.data,'$.role') AS role,m.time_created AS created,p.data AS part
  FROM message m JOIN session s ON s.id=m.session_id
  JOIN part p ON m.id=p.message_id AND m.session_id=p.session_id
  WHERE m.session_id='%s' AND s.parent_id IS NULL AND s.time_archived IS NULL
@@ -218,7 +226,7 @@ func readOpenCodeWorkspace(ctx context.Context, session workspaceSession) ([]wor
  ORDER BY m.time_created DESC,m.id DESC,p.time_created DESC,p.id DESC LIMIT 2048`
 	var records []struct {
 		ID, Role, Part, Directory string
-		Created                   int64
+		Created, Updated          int64
 	}
 	modern := queryWorkspaceOpenCode(ctx, session.Storage, fmt.Sprintf(v2, session.NativeID), &records) == nil
 	if !modern && queryWorkspaceOpenCode(ctx, session.Storage, fmt.Sprintf(old, session.NativeID), &records) != nil {
@@ -258,6 +266,11 @@ func readOpenCodeWorkspace(ctx context.Context, session workspaceSession) ([]wor
 			out[n-1].Blocks = append(out[n-1].Blocks, blocks...)
 		} else {
 			out = append(out, msg)
+		}
+	}
+	if session.sample != nil && session.sample.Stamp == 0 && len(records) > 0 {
+		if s := openCodeActivity(records[0].Updated); s != nil {
+			*session.sample = *s
 		}
 	}
 	return out, nil

@@ -234,6 +234,13 @@ func (t workspaceThread) row(c *workspaceCodex, turn workspaceTurn) workspaceSes
 	}
 	project := conversationWorkspace(session.Directory)
 	session.Binding = workspaceProviderBinding(session, project)
+	// A live thread exposes seconds and a stable reply fence during streaming.
+	// Use its bound regular transcript for same-second append evidence.
+	if session.Storage != "" && session.Binding != "" {
+		if fi, err := os.Lstat(session.Storage); err == nil && fi.Mode().IsRegular() {
+			session.sample = &workspaceActivitySample{Stamp: fi.ModTime().UnixNano(), Size: fi.Size()}
+		}
+	}
 	switch t.Status.Type {
 	case "active":
 		session.State = "working"
