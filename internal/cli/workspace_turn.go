@@ -87,7 +87,7 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 			return
 		}
 		job.messages = trimWorkspaceTurn(upsertWorkspaceMessage(job.messages, m))
-		srv.board.contentGeneration.Add(1)
+		job.output = srv.board.contentGeneration.Add(1)
 	}
 	if w.Source == "managed" || q.Action == "resume" || q.Action == "reply" {
 		if history != nil {

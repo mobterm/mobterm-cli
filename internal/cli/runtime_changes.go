@@ -32,6 +32,7 @@ type runtimeWatchSink chan<- runtimeWatch
 
 type runtimeWatchID struct {
 	pair, topic, capability, agent string
+	scope                          workspaceScope
 	job                            quickResultIdentity
 	workspace                      runtimeWorkspaceFrame
 }
@@ -43,6 +44,8 @@ type runtimeWatch struct {
 	streamRequest              string
 	generation, stopGeneration int64
 	digest                     string
+	history                    workspaceHistoryHint
+	ambientInterval            time.Duration
 	next, expires              time.Time
 }
 
@@ -58,10 +61,15 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 	w.pair, w.capability = g.Pair.PairID, q.Capability
 	switch {
 	case q.agentWorkspace != nil && q.Operation == "inspect" && g.watchDigest != "":
-		if out, ok := result.(workspaceReceipt); ok && out.Stream {
-			return // Targeted subscription, no additional Pair-wide wakeups.
+		out, ok := result.(workspaceReceipt)
+		if !ok || out.State != "completed" || out.Stream {
+			return
 		}
-		w.topic, w.digest = "sessions", g.watchDigest
+		w.topic, w.digest, w.scope = "sessions", g.watchDigest, q.agentWorkspace.scope()
+		w.history = g.watchHistory
+		if q.agentWorkspace.DirectoryMode == "ambient" {
+			w.ambientInterval = ambientDirectoryInterval(out.Sessions)
+		}
 	case q.Operation == "inspect" && g.watchDigest != "" &&
 		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):
 		w.topic, w.digest = "runtime", g.watchDigest
@@ -146,6 +154,9 @@ func (w runtimeWatch) authorizedRecord(s Store, key string, connected runtimeRec
 }
 
 func (w runtimeWatch) interval() time.Duration {
+	if w.ambientInterval != 0 {
+		return w.ambientInterval
+	}
 	if w.topic == "sessions" {
 		return time.Second
 	}
@@ -160,12 +171,19 @@ type runtimeWatches map[runtimeWatchID]runtimeWatch
 func (ws runtimeWatches) add(w runtimeWatch) {
 	now := time.Now()
 	id := w.runtimeWatchID
+	// Moving a paginated list offscreen replaces its legacy broad hint
+	// even when neither read requested a stream. Keep the history fallback.
+	if w.scope == directoryScope {
+		legacy := id
+		legacy.scope = historyScope | directoryScope
+		delete(ws, legacy)
+	}
 	if old, ok := ws[id]; ok && old.generation == w.generation && old.binding == w.binding && old.stopGeneration == w.stopGeneration {
 		if w.digest == "" {
 			w.digest = old.digest
 		}
 		w.next = old.next
-		if w.streamRequest != "" {
+		if w.streamRequest != "" || w.ambientInterval != old.ambientInterval {
 			w.next = now.Add(w.interval())
 		}
 	} else {
@@ -190,7 +208,8 @@ func (ws runtimeWatches) add(w runtimeWatch) {
 // rotate expensive directory queries so they cannot monopolize the loop.
 func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtimeRecord) map[runtimeChange]runtimeWatch {
 	sessions := sync.OnceValue(func() workspaceFingerprints { return watchWorkspaceDirectory(ctx, s, key) })
-	if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok {
+	hub, _ := ctx.Value(workspaceStreamKey{}).(*workspaceStreams)
+	if hub != nil {
 		hub.poll(ctx, s, key, r, sessions)
 	}
 	changes := map[runtimeChange]runtimeWatch{}
@@ -217,6 +236,13 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 				continue
 			}
 		}
+		// A targeted stream supersedes the matching broad hints. In
+		// particular a stale list watch must not scan on every token,
+		// or wake a phone that only needs ambient directory updates.
+		if w.topic == "sessions" && hub != nil && hub.subscribed(id.pair, id.scope) {
+			delete(ws, id)
+			continue
+		}
 		record, allowed := w.authorizedRecord(s, key, r)
 		if !allowed {
 			delete(ws, id)
@@ -226,11 +252,21 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 		var finished bool
 		switch w.topic {
 		case "sessions":
-			// An earlier, broad watch can overlap a targeted subscription
-			// while navigating. Do not make the phone poll on every token.
-			current = sessions().history
-			if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok && hub.subscribed(id.pair) {
-				w.digest = current
+			sample := sessions()
+			current = sample.history
+			if w.scope == directoryScope {
+				current = sample.directory
+			} else if w.scope == historyScope {
+				// Legacy clients rely on Pair-wide output hints. Narrow them
+				// only alongside an independently negotiated directory.
+				next := sample.historyHint(w.history.target)
+				directory := id
+				directory.scope = directoryScope
+				if next == w.history && (now.Before(ws[directory].expires) ||
+					hub != nil && hub.subscribed(id.pair, directoryScope)) {
+					w.digest = current
+				}
+				w.history = next
 			}
 		case "runtime":
 			current = runtimeHostDigest(record, w.capability)

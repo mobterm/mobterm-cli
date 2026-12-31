@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -15,15 +14,38 @@ const workspaceFramesPerMinute = 120
 type workspaceStreamKey struct{}
 type workspaceInspectionKey struct{}
 
+// Legacy list reads compete with both slots. A negotiated directory and
+// history replace only their own slot, regardless of worker completion order.
+type workspaceScope uint8
+
+const (
+	historyScope workspaceScope = 1 << iota
+	directoryScope
+)
+
+func (q workspaceRequestFrame) scope() workspaceScope {
+	if q.Action == "history" {
+		return historyScope
+	}
+	if q.DirectoryMode != "" {
+		return directoryScope
+	}
+	return historyScope | directoryScope
+}
+
 // The connector records arrival order before workers can race on admission
 // or grant checks. The Pair hint has no effect until the request is verified.
 type workspaceInspection struct {
 	pair       string
-	superseded bool
+	superseded workspaceScope
 }
 
-// Only one visible directory or thread per Pair and connector. Keep its opaque identity,
-// watermarks and fingerprints, never a transcript, request payload or key.
+type workspaceSubscriptions struct {
+	history, directory *workspaceStreamLease
+}
+
+// Keep opaque identities, watermarks and fingerprints, never a transcript,
+// request payload or key.
 type workspaceStreamLease struct {
 	watch                runtimeWatch
 	identity             agentSessionID
@@ -31,7 +53,9 @@ type workspaceStreamLease struct {
 	envelope             runtimeBusinessEnvelope
 	mark                 WorkspaceWatermark
 	frames               int
-	directory            bool
+	scope                workspaceScope
+	ambient              bool
+	interval             time.Duration
 	limit                int
 }
 
@@ -40,7 +64,7 @@ type workspaceStreams struct {
 	metrics *runtimeTraffic
 	wake    chan struct{}
 	mu      sync.Mutex
-	byPair  map[string]*workspaceStreamLease
+	byPair  map[string]workspaceSubscriptions
 	pending []*workspaceInspection
 	// Only the connector observer advances leases and the minute counter.
 	minute int64
@@ -48,7 +72,7 @@ type workspaceStreams struct {
 }
 
 func newWorkspaceStreams(write func(context.Context, []byte) error, metrics *runtimeTraffic) *workspaceStreams {
-	return &workspaceStreams{write: write, metrics: metrics, wake: make(chan struct{}, 1), byPair: make(map[string]*workspaceStreamLease)}
+	return &workspaceStreams{write: write, metrics: metrics, wake: make(chan struct{}, 1), byPair: make(map[string]workspaceSubscriptions)}
 }
 
 func (h *workspaceStreams) active() bool {
@@ -57,10 +81,12 @@ func (h *workspaceStreams) active() bool {
 	return len(h.byPair) != 0
 }
 
-func (h *workspaceStreams) subscribed(pair string) bool {
+func (h *workspaceStreams) subscribed(pair string, scope workspaceScope) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.byPair[pair] != nil
+	slots := h.byPair[pair]
+	return slots.history != nil && slots.history.scope&scope != 0 ||
+		slots.directory != nil && slots.directory.scope&scope != 0
 }
 
 // Only in-flight inspections occupy the list, bounded by the connector's
@@ -94,7 +120,8 @@ func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFram
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	i := slices.Index(h.pending, read)
-	if i < 0 || read.superseded {
+	scope := q.scope()
+	if i < 0 || read.superseded&scope != 0 {
 		// A late directory fingerprint must not renew the Pair-wide watch.
 		g.watchDigest = ""
 		return false
@@ -103,25 +130,38 @@ func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFram
 	// includes a plain read that intentionally returns to broad hints.
 	for _, earlier := range h.pending[:i] {
 		if earlier.pair == q.Pair {
-			earlier.superseded = true
+			earlier.superseded |= scope
 		}
 	}
-	delete(h.byPair, q.Pair)
+	slots := h.byPair[q.Pair]
+	if scope&historyScope != 0 {
+		slots.history = nil
+	}
+	if slots.directory != nil && scope&slots.directory.scope != 0 {
+		slots.directory = nil
+	}
+	h.store(q.Pair, slots)
 	if !q.Stream || g.watchDigest == "" || len(out.Requests) > 0 || out.NextRequestCursor != "" {
 		return false
 	}
-	lease := &workspaceStreamLease{identity: q.agentSessionID, session: q.SessionID}
+	lease := &workspaceStreamLease{identity: q.agentSessionID, session: q.SessionID, scope: scope}
 	switch q.Action {
 	case "list":
 		if out.DirectoryDigest == "" {
 			return false
 		}
-		lease.directory, lease.limit, lease.sessionHash = true, q.Limit, out.DirectoryDigest
+		lease.limit, lease.sessionHash = q.Limit, out.DirectoryDigest
+		lease.ambient = q.DirectoryMode == "ambient"
+		if lease.ambient {
+			lease.interval = ambientDirectoryInterval(out.Sessions)
+		}
+		slots.directory = lease
 	case "history":
 		if out.Session == nil || out.Session.ID != q.SessionID || out.WorkspaceWatermark == nil {
 			return false
 		}
 		lease.mark, lease.sessionHash = *out.WorkspaceWatermark, runtimeWatchHash(out.Session)
+		slots.history = lease
 	default:
 		return false
 	}
@@ -131,11 +171,11 @@ func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFram
 		binding:        accessBinding(g.Pair), generation: e.GrantGeneration, stopGeneration: e.StopGeneration,
 		digest: g.watchDigest, expires: time.Unix(e.IssuedAt, 0).Add(runtimeWatchLease),
 	}
-	if len(h.byPair) >= runtimeWatchLimit && h.byPair[q.Pair] == nil {
+	if _, exists := h.byPair[q.Pair]; !exists && len(h.byPair) >= runtimeWatchLimit {
 		return false
 	}
 	lease.watch, lease.envelope = w, e
-	h.byPair[q.Pair] = lease
+	h.byPair[q.Pair] = slots
 	select {
 	case h.wake <- struct{}{}:
 	default:
@@ -143,44 +183,78 @@ func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFram
 	return true
 }
 
+func ambientDirectoryInterval(rows []workspaceSession) time.Duration {
+	for _, row := range rows {
+		if row.State == "working" || row.State == "waiting" || row.Queued > 0 {
+			return 2 * time.Second
+		}
+	}
+	return 5 * time.Second
+}
+
+// Caller holds h.mu.
+func (h *workspaceStreams) store(pair string, slots workspaceSubscriptions) {
+	if slots == (workspaceSubscriptions{}) {
+		delete(h.byPair, pair)
+	} else {
+		h.byPair[pair] = slots
+	}
+}
+
 func (h *workspaceStreams) current(l *workspaceStreamLease, remove bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.byPair[l.identity.Pair] != l {
+	slots := h.byPair[l.identity.Pair]
+	slot := &slots.history
+	if l.scope&directoryScope != 0 {
+		slot = &slots.directory
+	}
+	if *slot != l {
 		return false
 	}
 	if remove {
-		delete(h.byPair, l.identity.Pair)
+		*slot = nil
+		h.store(l.identity.Pair, slots)
 	}
 	return true
 }
 
 func (h *workspaceStreams) poll(ctx context.Context, s Store, key string, r runtimeRecord, sessions func() workspaceFingerprints) {
 	h.mu.Lock()
-	leases := slices.Collect(maps.Values(h.byPair))
+	// Always serve visible conversations and lists before ambient reads.
+	var history, live, ambient []*workspaceStreamLease
+	for _, pair := range h.byPair {
+		if pair.history != nil {
+			history = append(history, pair.history)
+		}
+		if l := pair.directory; l != nil {
+			if l.ambient {
+				ambient = append(ambient, l)
+			} else {
+				live = append(live, l)
+			}
+		}
+	}
 	h.mu.Unlock()
-	// A directory scan can touch all providers. Run it at most once
-	// per tick for this installation, after the visible history samples.
-	slices.SortStableFunc(leases, func(a, b *workspaceStreamLease) int {
-		if a.directory == b.directory {
-			return 0
-		}
-		if a.directory {
-			return 1
-		}
-		return -1
-	})
+	leases := slices.Concat(history, live, ambient)
+	now := time.Now()
 	var scan workspaceDirectoryScan
 	for _, l := range leases {
 		if ctx.Err() != nil {
 			return
 		}
+		if now.Before(l.watch.next) && now.Before(l.watch.expires) {
+			continue
+		}
 		if _, ok := l.watch.authorizedRecord(s, key, r); !ok {
 			h.current(l, true)
 			continue
 		}
+		if l.ambient {
+			l.watch.next = now.Add(l.interval)
+		}
 		current := sessions().history
-		if l.directory {
+		if l.scope&directoryScope != 0 {
 			current = sessions().directory
 		}
 		if current == "" || current == l.watch.digest {
@@ -222,7 +296,7 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
 	q := workspaceRequestFrame{agentSessionID: l.identity, Action: "history", SessionID: l.session,
 		AfterEpoch: l.mark.Epoch, AfterSequence: &l.mark.Sequence}
-	if l.directory {
+	if l.scope&directoryScope != 0 {
 		q = workspaceRequestFrame{agentSessionID: l.identity, Action: "list", Limit: l.limit}
 	}
 	if !srv.workspaceAllowed(ctx, q) {
@@ -235,7 +309,7 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	var out workspaceReceipt
 	var hash string
 	var valid bool
-	if l.directory {
+	if l.scope&directoryScope != 0 {
 		// Only the installation index is shared. Project the public rows
 		// afresh for each Pair (including its own notification identifiers).
 		if !scan.attempted {
@@ -257,7 +331,7 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 			len(out.Requests) == 0 && out.NextRequestCursor == ""
 	}
 	stop()
-	if valid && hash == l.sessionHash && (l.directory || *out.WorkspaceWatermark == l.mark) {
+	if valid && hash == l.sessionHash && (l.scope&directoryScope != 0 || *out.WorkspaceWatermark == l.mark) {
 		return true // Another conversation changed.
 	}
 	body := runtimeBusinessReply{Error: "refresh_required"}
@@ -296,8 +370,11 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	}
 	l.frames++
 	l.sessionHash = hash
-	if !l.directory {
+	if l.scope == historyScope {
 		l.mark = *out.WorkspaceWatermark
+	} else if l.ambient {
+		l.interval = ambientDirectoryInterval(out.Sessions)
+		l.watch.next = time.Now().Add(l.interval)
 	}
 	return true
 }

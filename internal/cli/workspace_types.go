@@ -106,6 +106,7 @@ type workspaceProviderResult struct {
 
 type workspaceRequestFrame struct {
 	Fresh               bool   `json:"fresh,omitempty"`
+	DirectoryMode       string `json:"directory_mode,omitempty"`
 	Stream              bool   `json:"stream,omitempty"`
 	RequestCursor       string `json:"request_cursor,omitempty"`
 	Through             string `json:"through_message_id,omitempty"`

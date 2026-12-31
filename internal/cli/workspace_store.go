@@ -44,6 +44,7 @@ type workspaceController struct {
 }
 type workspaceJob struct {
 	op        string
+	output    uint64
 	cancel    context.CancelFunc
 	messages  []workspaceMessage
 	pending   []workspaceQueued
@@ -452,10 +453,27 @@ func watchWorkspaceSessions(ctx context.Context, s Store, key string) string {
 
 // Sample native metadata once for all observers. A token edit advances only
 // the timeline. It must not cause another scan of every provider on the host.
-type workspaceFingerprints struct{ directory, history string }
+type workspaceFingerprints struct {
+	directory, history string
+	output             map[string]uint64
+}
+
+// A history fallback can outlive a visit to a conversation. While a
+// negotiated directory is also active, other turns' text alone need not
+// wake this Pair. Still include all metadata and pending request changes.
+type workspaceHistoryHint struct {
+	target, directory string
+	output            uint64
+}
+
+func (f workspaceFingerprints) historyHint(target string) workspaceHistoryHint {
+	return workspaceHistoryHint{target, f.directory, f.output[target]}
+}
 
 func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspaceFingerprints {
 	fields := []any{}
+	var output map[string]uint64
+	var generation uint64
 	srv, _ := ctx.Value(sessionServiceKey{}).(*agentSessionService)
 	files := []string{filepath.Join(s.Dir, conversationFile), filepath.Join(s.Dir, "runs-v2.json"), filepath.Join(s.Dir, nativeHostsFile)}
 	if srv == nil {
@@ -470,7 +488,12 @@ func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspace
 		fields = append(fields, srv.board.generation.Load(), srv.board.nativeChanges(ctx))
 		srv.board.mu.Lock()
 		var pending []string
-		for id := range srv.board.active {
+		generation = srv.board.contentGeneration.Load()
+		if len(srv.board.active) > 0 {
+			output = make(map[string]uint64, len(srv.board.active))
+		}
+		for id, job := range srv.board.active {
+			output[digest(id)] = job.output
 			for _, r := range liveWorkspaceRequests(workspaceSession{ID: id}) {
 				pending = append(pending, id+r.ID)
 			}
@@ -482,9 +505,9 @@ func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspace
 	directory := runtimeWatchHash(fields)
 	history := directory
 	if srv != nil {
-		history = runtimeWatchHash([]any{directory, srv.board.contentGeneration.Load()})
+		history = runtimeWatchHash([]any{directory, generation})
 	}
-	return workspaceFingerprints{directory, history}
+	return workspaceFingerprints{directory, history, output}
 }
 
 func (idx *workspaceIndex) gc(now int64) {

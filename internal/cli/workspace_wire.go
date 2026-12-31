@@ -29,6 +29,7 @@ func workspaceWireLimit(op string, reply bool) int {
 
 type workspaceReceipt struct {
 	TerminalResolution *terminalResolution `json:"terminal_resolution,omitempty"`
+	DirectoryMode      string              `json:"directory_mode,omitempty"`
 	Stream             bool                `json:"stream,omitempty"`
 	FrameSequence      int                 `json:"frame_sequence,omitempty"`
 	BlobHeader         string              `json:"blob_header,omitempty"`
@@ -125,6 +126,12 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 				return q, invalid
 			}
 			keys = append(keys, "query")
+			if _, present := fields["directory_mode"]; present {
+				if q.Query != "" || !(q.DirectoryMode == "ambient" || q.DirectoryMode == "live" && q.Stream) {
+					return q, invalid
+				}
+				keys = append(keys, "directory_mode")
+			}
 		} else if _, present := fields["request_cursor"]; present {
 			if !bodyHashPattern.MatchString(q.RequestCursor) {
 				return q, invalid
@@ -355,11 +362,14 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	ctx = withWorkspaceAPI(ctx, api)
 	var out workspaceReceipt
 	if op == "inspect" || op == "download" {
-		if q.Action == "list" || q.Action == "history" {
+		if q.Action == "list" && (q.DirectoryMode != "ambient" || q.Cursor == "") || q.Action == "history" {
 			g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 			fingerprints := watchWorkspaceDirectory(ctx, s, g.Key)
 			g.watchDigest = fingerprints.history
-			if q.Action == "list" && q.Stream {
+			if q.Action == "history" {
+				g.watchHistory = fingerprints.historyHint(digest(q.SessionID))
+			}
+			if q.Action == "list" && (q.Stream || q.DirectoryMode == "ambient") {
 				g.watchDigest = fingerprints.directory
 			}
 		}
@@ -372,7 +382,11 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 	}
 	if op == "inspect" && (q.Action == "list" || q.Action == "history") && out.State == "completed" {
 		g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
-		noteWorkspaceObserver(s, g.Pair)
+		// An offscreen refresh must not make a native hook wait for the phone.
+		if q.DirectoryMode != "ambient" {
+			noteWorkspaceObserver(s, g.Pair)
+		}
+		out.DirectoryMode = q.DirectoryMode
 		if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok {
 			out.Stream = hub.subscribe(ctx, q, out)
 		}

@@ -60,7 +60,7 @@ func TestRuntimeWorkspaceStream(t *testing.T) {
 	if !first.Stream || len(in) != 0 || first.WorkspaceWatermark == nil || !hub.active() {
 		t.Fatal("missing subscription or broad hint")
 	}
-	lease := hub.byPair[q.Pair]
+	lease := hub.byPair[q.Pair].history
 	if lease == nil || lease.envelope.Ciphertext != "" {
 		t.Fatal("kept a request payload")
 	}
@@ -114,12 +114,12 @@ func TestRuntimeWorkspaceStream(t *testing.T) {
 	if !f.relay(t, "inspect", q).Stream {
 		t.Fatal("could not resubscribe")
 	}
-	lease = hub.byPair[q.Pair]
+	lease = hub.byPair[q.Pair].history
 	q.Operation = newRuntimeUUID()
 	if !f.relay(t, "inspect", q).Stream || hub.current(lease, false) {
 		t.Fatal("superseded subscription survived")
 	}
-	hub.byPair[q.Pair].watch.expires = time.Now().Add(-time.Second)
+	hub.byPair[q.Pair].history.watch.expires = time.Now().Add(-time.Second)
 	poll()
 	if hub.active() {
 		t.Fatal("expired subscription survived")
@@ -279,6 +279,11 @@ func TestRuntimeWorkspaceStreamRevocation(t *testing.T) {
 			if !f.relay(t, "inspect", q).Stream {
 				t.Fatal("no initial lease")
 			}
+			list := f.frame("list", nil)
+			list.Stream, list.DirectoryMode = true, "live"
+			if !f.relay(t, "inspect", list).Stream || hub.byPair[q.Pair].history == nil {
+				t.Fatal("directory and history did not coexist")
+			}
 			current := r
 			current.Grants = maps.Clone(r.Grants)
 			g := current.Grants[q.Pair]
@@ -413,8 +418,8 @@ func TestRuntimeWorkspaceStreamInspectionOrder(t *testing.T) {
 			endLater()
 			stream := hub.subscribe(earlier, old, workspaceReceipt{State: "completed", DirectoryDigest: "directory"})
 			endEarlier()
-			if stream != test.wantStream || hub.subscribed(head.Pair) != test.wantStream || len(hub.pending) != 0 {
-				t.Fatalf("late stream %v, subscribed %v, pending %d", stream, hub.subscribed(head.Pair), len(hub.pending))
+			if stream != test.wantStream || hub.subscribed(head.Pair, directoryScope) != test.wantStream || len(hub.pending) != 0 {
+				t.Fatalf("late stream %v, subscribed %v, pending %d", stream, hub.subscribed(head.Pair, directoryScope), len(hub.pending))
 			}
 			if !stream && earlier.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).watchDigest != "" {
 				t.Fatal("superseded directory would renew broad watch")
@@ -472,7 +477,7 @@ func TestRuntimeWorkspaceStreamDirectory(t *testing.T) {
 	}
 	history := f.frame("history", &updated.Sessions[0])
 	history.Stream = true
-	if !f.relay(t, "inspect", history).Stream || hub.byPair[q.Pair].directory {
+	if !f.relay(t, "inspect", history).Stream || hub.byPair[q.Pair].history == nil {
 		t.Fatal("visible chat did not replace list")
 	}
 	search := q
@@ -524,5 +529,278 @@ func TestRuntimeWorkspaceDirectoryRechecksChangedHeaders(t *testing.T) {
 	}
 	if len(discoverWorkspaceFiles(f.ctx, "claude")) != 0 {
 		t.Fatal("cached header bypassed link validation")
+	}
+}
+
+func TestRuntimeWorkspaceStreamDirectoryModeScope(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	for _, fields := range []map[string]any{
+		{"directory_mode": "unknown", "stream": true},
+		{"directory_mode": ""},
+		{"directory_mode": "live"},
+		{"directory_mode": "live", "stream": true, "cursor": digest("cursor")},
+		{"directory_mode": "ambient", "stream": true, "cursor": digest("cursor")},
+		{"directory_mode": "ambient", "query": "search"},
+		{"directory_mode": "ambient", "action": "history", "session_id": digest("session"), "stream": true},
+		{"directory_mode": "ambient", "action": "providers"},
+	} {
+		raw, _ := json.Marshal(f.frame("list", nil))
+		var q map[string]any
+		if err := json.Unmarshal(raw, &q); err != nil {
+			t.Fatal(err)
+		}
+		maps.Copy(q, fields)
+		raw, _ = json.Marshal(q)
+		if _, err := parseAgentWorkspace(raw, "inspect"); err == nil {
+			t.Fatalf("accepted invalid mode on %v", fields)
+		}
+	}
+}
+
+func TestRuntimeWorkspaceStreamParallel(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	path := f.claudeLog(t, "before")
+	var frames []runtimeBusinessEnvelope
+	hub := newWorkspaceStreams(func(_ context.Context, raw []byte) error {
+		var e runtimeBusinessEnvelope
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return err
+		}
+		frames = append(frames, e)
+		return nil
+	}, &runtimeTraffic{})
+	f.ctx = context.WithValue(f.ctx, workspaceStreamKey{}, hub)
+	in := make(chan runtimeWatch, 4)
+	f.ctx = context.WithValue(f.ctx, runtimeWatchContextKey{}, runtimeWatchSink(in))
+	r := f.srv.runtime
+	ws := runtimeWatches{}
+	sample := func() map[runtimeChange]runtimeWatch {
+		for id, w := range ws {
+			w.next = time.Time{}
+			ws[id] = w
+		}
+		return ws.poll(f.ctx, f.srv.store, digest(r.APIURL), r)
+	}
+	poll := func() {
+		t.Helper()
+		if changes := sample(); len(changes) != 0 {
+			t.Fatal("stream unexpectedly emitted a broad hint")
+		}
+	}
+	list := f.frame("list", nil)
+	list.Stream, list.DirectoryMode = true, "ambient"
+	first := f.relay(t, "inspect", list)
+	if !first.Stream || first.DirectoryMode != "ambient" || len(first.Sessions) != 1 || observingWorkspace(f.srv.store, f.pair[0], 0) {
+		t.Fatal("ambient subscription missing or native interaction enabled")
+	}
+	dir := hub.byPair[list.Pair].directory
+	if dir.interval != 5*time.Second {
+		t.Fatal("idle subscription too frequent")
+	}
+	history := f.frame("history", &first.Sessions[0])
+	history.Stream = true
+	if !f.relay(t, "inspect", history).Stream || !hub.current(dir, false) || len(in) != 0 {
+		t.Fatal("history registration disturbed independent directory")
+	}
+	thread := hub.byPair[list.Pair].history
+	if !observingWorkspace(f.srv.store, f.pair[0], 0) {
+		t.Fatal("history did not register native observer")
+	}
+	poll()
+	f.appendStreamMessage(t, path, "incremental")
+	poll()
+	if len(frames) != 1 || frames[0].RequestID != thread.envelope.RequestID {
+		t.Fatal("active history delayed or ambient sampled early")
+	}
+	dir.watch.next = time.Time{}
+	poll()
+	if len(frames) != 2 || frames[1].RequestID != dir.envelope.RequestID {
+		t.Fatal("missing directory frame")
+	}
+	for i, frame := range frames {
+		reply, _ := businessResultFixture(t, f.pair[0], &frame)
+		var out workspaceReceipt
+		if !reply.OK || json.Unmarshal(reply.Result, &out) != nil || out.FrameSequence != 1 ||
+			(i == 0 && (!out.Delta || out.Operation != history.Operation)) ||
+			(i == 1 && (out.DirectoryDigest == first.DirectoryDigest || out.Operation != list.Operation)) {
+			t.Fatal("independent frame sequence/operation mismatch", i)
+		}
+	}
+	list.Operation, list.DirectoryMode = newRuntimeUUID(), "live"
+	if out := f.relay(t, "inspect", list); !out.Stream || out.DirectoryMode != "live" || hub.current(dir, false) || !hub.current(thread, false) {
+		t.Fatal("visible directory replaced the wrong subscription")
+	}
+	dir = hub.byPair[list.Pair].directory
+	history.Operation, history.Stream = newRuntimeUUID(), false
+	if f.relay(t, "inspect", history).Stream || !hub.current(dir, false) || hub.current(thread, false) {
+		t.Fatal("ordinary history read removed directory")
+	}
+	if len(in) != 1 {
+		t.Fatal("missing history hint fallback")
+	}
+	ws.add(<-in)
+	history.Operation, history.Stream = newRuntimeUUID(), true
+	if !f.relay(t, "inspect", history).Stream {
+		t.Fatal("cannot restore history")
+	}
+	thread = hub.byPair[list.Pair].history
+	poll()
+	if len(ws) != 0 {
+		t.Fatal("stale broad history watch remained")
+	}
+	dir.watch.expires = time.Now().Add(-time.Second)
+	poll()
+	if !hub.current(thread, false) || hub.current(dir, false) {
+		t.Fatal("expired directory also removed history")
+	}
+	list.Operation, list.DirectoryMode, list.Stream = newRuntimeUUID(), "ambient", false
+	if out := f.relay(t, "inspect", list); out.Stream || out.DirectoryMode != "ambient" || !hub.current(thread, false) || len(in) != 1 {
+		t.Fatal("fallback directory displaced history or skipped hint registration")
+	}
+	ws.add(<-in)
+	f.srv.board.contentGeneration.Add(1)
+	poll()
+	if len(ws) != 1 {
+		t.Fatal("history suppressed independent fallback")
+	}
+	f.claudeLog(t, "another session")
+	if changes := sample(); len(changes) != 1 {
+		t.Fatal("new session did not wake independent fallback")
+	}
+}
+
+func TestRuntimeWorkspaceStreamHistoryHints(t *testing.T) {
+	for _, mode := range []string{"legacy", "live", "ambient", "ambient pages"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkspaceFixture(t)
+			f.claudeLog(t, "selected")
+			list := f.call(t, "inspect", f.frame("list", nil))
+			history := f.frame("history", &list.Sessions[0])
+			hub := newWorkspaceStreams(func(context.Context, []byte) error { return nil }, &runtimeTraffic{})
+			f.ctx = context.WithValue(f.ctx, workspaceStreamKey{}, hub)
+			in := make(chan runtimeWatch, 2)
+			f.ctx = context.WithValue(f.ctx, runtimeWatchContextKey{}, runtimeWatchSink(in))
+			if out := f.relay(t, "inspect", history); out.Stream || len(in) != 1 {
+				t.Fatal("missing ordinary history watch")
+			}
+			ws := runtimeWatches{}
+			w := <-in
+			if w.history.target != digest(history.SessionID) {
+				t.Fatal("expected only a digest of the selected session")
+			}
+			ws.add(w)
+			if mode == "ambient pages" {
+				f.relay(t, "inspect", f.frame("list", nil))
+				if len(in) != 1 {
+					t.Fatal("missing legacy list watch")
+				}
+				ws.add(<-in)
+			}
+			if mode != "legacy" {
+				head := f.frame("list", nil)
+				head.Stream, head.DirectoryMode = true, mode
+				if mode == "ambient pages" {
+					head.Stream, head.DirectoryMode = false, "ambient"
+				}
+				if out := f.relay(t, "inspect", head); out.State != "completed" || out.Stream != head.Stream {
+					t.Fatal("missing independent directory")
+				}
+				if !head.Stream {
+					if len(in) != 1 {
+						t.Fatal("missing ambient watch")
+					}
+					dir := <-in
+					ws.add(dir)
+					if len(ws) != 2 || dir.interval() != 5*time.Second || time.Until(ws[dir.runtimeWatchID].next) < 4*time.Second {
+						t.Fatal("ambient hints sampled at the visible rate")
+					}
+				}
+			}
+			r := f.srv.runtime
+			sample := func() int {
+				for id, watch := range ws {
+					watch.next = time.Time{}
+					ws[id] = watch
+				}
+				return len(ws.poll(f.ctx, f.srv.store, digest(r.APIURL), r))
+			}
+			sample() // Drain any initial discovery change.
+			board := &f.srv.board
+			board.active = map[string]*workspaceJob{digest("other"): {output: board.contentGeneration.Add(1)}}
+			if changed := sample() != 0; changed != (mode == "legacy") {
+				t.Fatal("incorrect scope for another turn's output")
+			}
+			board.active[history.SessionID] = &workspaceJob{output: board.contentGeneration.Add(1)}
+			if sample() != 1 || sample() != 0 {
+				t.Fatal("selected history should wake exactly once")
+			}
+			board.generation.Add(1) // A request or other metadata change.
+			if sample() != 1 {
+				t.Fatal("independent directory suppressed history fallback")
+			}
+		})
+	}
+}
+
+func TestRuntimeWorkspaceStreamAmbientPages(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	f.claudeLog(t, "first")
+	f.claudeLog(t, "second")
+	q := f.frame("list", nil)
+	q.Limit, q.DirectoryMode = 1, "ambient"
+	first := f.call(t, "inspect", q)
+	if first.Stream || first.DirectoryMode != "ambient" || first.Next == "" {
+		t.Fatal("missing ambient SSH mode or page")
+	}
+	q.Operation, q.Cursor = newRuntimeUUID(), first.Next
+	next := f.call(t, "inspect", q)
+	if next.Stream || next.DirectoryMode != "ambient" || len(next.Sessions) != 1 || observingWorkspace(f.srv.store, f.pair[0], 0) {
+		t.Fatal("ambient SSH page marked interaction as visible")
+	}
+	if ambientDirectoryInterval([]workspaceSession{{State: "working"}}) != 2*time.Second {
+		t.Fatal("busy directory was not prioritized")
+	}
+	if ambientDirectoryInterval(nil) != 5*time.Second {
+		t.Fatal("idle directory did not slow down")
+	}
+}
+
+func TestRuntimeWorkspaceStreamConcurrentInspections(t *testing.T) {
+	head := workspaceRequestFrame{agentSessionID: agentSessionID{Pair: randomID()}, Action: "list", Stream: true, DirectoryMode: "ambient"}
+	history, live, legacy := head, head, head
+	history.Action, history.SessionID, history.DirectoryMode = "history", digest("chat"), ""
+	live.DirectoryMode, legacy.DirectoryMode = "live", ""
+	for _, tc := range []struct {
+		name           string
+		earlier, later workspaceRequestFrame
+		independent    bool
+	}{
+		{"slow ambient", head, history, true},
+		{"slow history", history, live, true},
+		{"list becomes visible", head, live, false},
+		{"new conversation", history, history, false},
+		{"legacy list first", legacy, history, false},
+		{"legacy list last", history, legacy, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newWorkspaceStreams(nil, &runtimeTraffic{})
+			start := func(q workspaceRequestFrame) func() bool {
+				ctx, finish := hub.begin(t.Context(), q.Pair)
+				e := runtimeBusinessEnvelope{RequestID: newRuntimeUUID(), PairID: q.Pair, Operation: "inspect", Capability: runtimeAgentWorkspace}
+				ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &runtimeBusinessGate{Envelope: e, watchDigest: "before"})
+				return func() bool {
+					defer finish()
+					return hub.subscribe(ctx, q, workspaceReceipt{State: "completed", DirectoryDigest: "head", Session: &workspaceSession{ID: q.SessionID}, WorkspaceWatermark: &WorkspaceWatermark{}})
+				}
+			}
+			first, second := start(tc.earlier), start(tc.later)
+			if !second() || first() != tc.independent {
+				t.Fatal("late read claimed the wrong slot")
+			}
+			slots := hub.byPair[head.Pair]
+			if (slots.history != nil && slots.directory != nil) != tc.independent {
+				t.Fatal("incorrect number of active subscriptions")
+			}
+		})
 	}
 }

@@ -46,7 +46,7 @@ resolve the operation. A session alone cannot establish that match.
 
 | action | Additional request fields | Receipt fields |
 | --- | --- | --- |
-| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100) | `sessions` newest first including archived items, optional `next_cursor` and `directory_digest` |
+| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` newest first including archived items, optional `next_cursor` and `directory_digest` |
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
@@ -259,14 +259,32 @@ The separate session `revision` continues to protect actions.
 ### Live directory and history
 
 On an unfiltered first `list` page, `stream:true` requests encrypted
-replacement pages. The same inspect envelope and limits apply to both
-types of subscription. For each Pair, the host orders successful head
-inspections by arrival on the connector, even if grant checks or reads
-finish out of order. An ordinary head read restores change hints and
-prevents an older request from reopening a stream. Failed inspections,
-searches, pagination and approval-only pages leave the visible
-subscription alone. Older hosts can reject the optional field. Retry
-only this idempotent list read without it, once per connector incarnation.
+replacement pages. The optional `directory_mode` field lets a foreground
+client maintain the directory while reading one conversation on the same
+Pair and connector.
+
+| Mode | Request | Effect |
+| --- | --- | --- |
+| `live` | Unfiltered head with `stream:true` | Subscribe to the visible directory. Keep the current history. |
+| `ambient` | Unfiltered list, optional `stream:true` on the head only | Refresh the offscreen directory. Keep history and avoid extending the native prompt observer lease. |
+| Omitted | Existing `list` requests | A successful head replaces both subscriptions, as on older hosts. |
+
+A successful list receipt echoes the requested mode. Only a Runtime
+receipt with `stream:true` confirms a subscription. A nonstreaming
+`ambient` read is also valid over SSH and on continuation pages. Older
+hosts can reject the mode. Cache a rejection for the connector incarnation.
+Retry a visible, idempotent list read without the mode only when it is
+safe to replace history. If the host also rejects `stream`, drop that field
+for the next attempt. Avoid substituting a legacy list read for an offscreen
+refresh, as it could start waiting for a local interaction.
+
+For each Pair the host orders successful head inspections by arrival
+on the connector, even if grant checks or reads finish out of order.
+A history head replaces only history and any legacy list stream. An
+ordinary head without a stream returns the affected scope to change
+hints. Failed inspections, searches, pagination and approval-only pages
+leave active subscriptions alone. Each stream has its own original
+request ID, sequence and expiry.
 
 The directory frame contains the original operation, `frame_sequence`,
 `directory_digest`, the first page and any continuation cursor. An empty
@@ -280,8 +298,8 @@ It never reuses a cached header to authorize a send or terminal jump.
 
 For the latest `inspect` history request, include `stream:true` without
 `cursor` or `request_cursor`. An authenticated Runtime response with
-`stream:true` starts one subscription for that Pair, replacing its previous
-one. SSH does not start a stream. A response with pending approvals or
+`stream:true` starts one history subscription for that Pair.
+SSH does not start a stream. A response with pending approvals or
 without the echo needs normal refreshes. The daemon samples the workspace
 fingerprint before reading the initial history so a change during the read
 can trigger the next update. A direct history read also registers the
@@ -289,11 +307,17 @@ transcript for metadata checks while its timeline is cached. A restored
 view does not need to list sessions first, even after a daemon restart.
 
 The lease ends at the original request's `issued_at + 90` seconds or on
-connector loss. Up to 32 Pairs can hold a lease on a connector. The daemon
+connector loss. Up to 32 Pairs can hold leases on a connector. The daemon
 checks local authorization before reading and before sending. The relay
 checks the committed inspect receipt, current access and original socket
-before delivery. The daemon samples at 500 ms intervals while subscribed
-and coalesces changes. Each connector can send 120 frames per UTC minute
+before delivery. The daemon checks history and visible directories every
+500 ms, then processes any due ambient samples. After the initial sample
+an ambient directory is checked every two seconds if its first page has
+working, waiting or queued sessions, and every five seconds otherwise.
+An ambient head without a stream uses the same interval for change
+hints, based on its last successful first page. This allows the client
+to maintain a paginated directory without receiving replacement pages.
+Changes are coalesced. Each connector can send 120 frames per UTC minute
 and each request allows up to 90 frames. A dropped frame is recoverable.
 
 A `workspace_stream` uses the 16-field Runtime envelope for
@@ -565,8 +589,9 @@ title, matching directory or a new terminal alone cannot establish ownership.
 Multiple paired devices share names, archive, pin, mute and read state.
 Receipts and uploads remain Pair-bound.
 
-A list or history read renews a 90-second observer lease. On supported,
-already installed adapters a live observer can receive a held request.
+A history read or a list read without `directory_mode: "ambient"` renews a
+90-second observer lease. Offscreen refreshes leave this lease unchanged.
+On supported, already installed adapters a live observer can receive a held request.
 This lease never grants a response. The waiter needs the same physical
 owner, current native cursor and confirmed workspace grant. Pi's external TUI
 tool gate remains opt-in. The runtime never installs a hook or enables a

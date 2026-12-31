@@ -74,6 +74,8 @@ uses the isolated environment from the [daemon fixture](../tests/codex_daemon_fi
 
 Run `go test -race ./internal/cli -run '^TestRuntime(WorkspaceStream|Lanes|DirectoryCache)' -count=1`
 to exercise targeted WebSocket updates over a local TLS connector,
+concurrent directory and history streams, ambient sampling with and without
+a stream, scoped history fallback, legacy hints, native prompt isolation,
 stream recovery and replacement, revocation, restart, negotiated host
 capacity, immediate bursts, transfer and control reservations, request
 cancellation and directory snapshot isolation.

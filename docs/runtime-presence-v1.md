@@ -196,11 +196,23 @@ presence evidence for connection and run changes.
 
 Each watch lasts 90 seconds at most. The host checks local authority before
 sampling and again before sending. It keeps up to 32 watches per connector
-and 16 per Pair. A separate [live history lease](agent-workspace-v1.md#live-history)
-targets the open conversation. It does not renew the broad sessions watch.
+and 16 per Pair. [Live directory and history leases](agent-workspace-v1.md#live-directory-and-history)
+can coexist. Each stream supersedes matching `sessions` hints. A nonstreaming
+ambient head watches the directory fingerprint independently of active
+history. It replaces the previous broad list watch and uses the same
+two- or five-second sampling interval as an ambient stream. Continuation
+pages leave the head's schedule alone.
+
+While an independent directory stream or watch is active, a history
+watch still reports metadata and pending request changes. It reports
+in-memory output changes only for the selected conversation. This
+keeps other managed turns from waking a phone through a lingering
+history watch. A client using the original shared subscription retains
+Pair-wide hints.
+
 The daemon computes a common session fingerprint once per observer pass,
 and checks access separately for every recipient.
-The normal sampling intervals are one second for Agent sessions,
+The normal sampling intervals are one second for other Agent session hints,
 two seconds for jobs and five seconds for other topics. A single observer rotates directory
 queries and combines changes for the same Pair and topic in a sampling pass.
 It queues at most 32 distinct hints and sends up to four per second.

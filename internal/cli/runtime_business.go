@@ -369,6 +369,7 @@ type runtimeBusinessGate struct {
 	TrustedLocal   bool
 	readGrantAt    time.Time
 	watchDigest    string
+	watchHistory   workspaceHistoryHint
 	Key            string
 	Envelope       runtimeBusinessEnvelope
 	Capability     string
