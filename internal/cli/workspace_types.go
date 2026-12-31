@@ -8,32 +8,35 @@ type workspaceSession struct {
 	sample              *workspaceActivitySample
 	onRequest           func(workspaceRequest)
 	onBind              func(workspaceSession)
-	TextOnly            bool            `json:"text_only,omitempty"`
-	ID                  string          `json:"id"`
-	Agent               string          `json:"agent"`
-	Title               string          `json:"title"`
-	Directory           string          `json:"directory"`
-	Source              string          `json:"source"`     // external, managed
-	State               string          `json:"state"`      // idle, working, waiting, stopped, failed, unknown
-	Updated             int64           `json:"updated_at"` // Unix seconds
-	Revision            string          `json:"revision"`
-	SyncID              string          `json:"sync_id,omitempty"`
-	ActivitySeq         int64           `json:"activity_seq,omitempty"`
-	ReadRevision        string          `json:"read_revision,omitempty"`
-	Actions             []string        `json:"actions"`
-	Summary             string          `json:"summary,omitempty"`
-	Model               string          `json:"model,omitempty"`
-	Usage               *workspaceUsage `json:"usage,omitempty"`
-	Parent              string          `json:"parent_id,omitempty"`
-	Pinned              bool            `json:"pinned,omitempty"`
-	Archived            bool            `json:"archived,omitempty"`
-	Muted               bool            `json:"muted,omitempty"`
-	Unread              bool            `json:"unread,omitempty"`
-	Queued              int             `json:"queued,omitempty"`
-	NotificationSession string          `json:"notification_session,omitempty"`
-	NativeID            string          `json:"-"`
-	Storage             string          `json:"-"` // native transcript / storage path
-	Binding             string          `json:"-"` // storage and runtime identity as needed by provider
+	TextOnly            bool                     `json:"text_only,omitempty"`
+	ID                  string                   `json:"id"`
+	Agent               string                   `json:"agent"`
+	Title               string                   `json:"title"`
+	Directory           string                   `json:"directory"`
+	Source              string                   `json:"source"`     // external, managed
+	State               string                   `json:"state"`      // idle, working, waiting, stopped, failed, unknown
+	Updated             int64                    `json:"updated_at"` // Unix seconds
+	Revision            string                   `json:"revision"`
+	SyncID              string                   `json:"sync_id,omitempty"`
+	ActivitySeq         int64                    `json:"activity_seq,omitempty"`
+	ReadRevision        string                   `json:"read_revision,omitempty"`
+	Actions             []string                 `json:"actions"`
+	Summary             string                   `json:"summary,omitempty"`
+	Options             *workspaceModelOptions   `json:"options,omitempty"`
+	NextSelection       *workspaceModelSelection `json:"next_selection,omitempty"`
+	Catalog             []workspaceModelChoice   `json:"catalog,omitempty"`
+	Model               string                   `json:"model,omitempty"`
+	Usage               *workspaceUsage          `json:"usage,omitempty"`
+	Parent              string                   `json:"parent_id,omitempty"`
+	Pinned              bool                     `json:"pinned,omitempty"`
+	Archived            bool                     `json:"archived,omitempty"`
+	Muted               bool                     `json:"muted,omitempty"`
+	Unread              bool                     `json:"unread,omitempty"`
+	Queued              int                      `json:"queued,omitempty"`
+	NotificationSession string                   `json:"notification_session,omitempty"`
+	NativeID            string                   `json:"-"`
+	Storage             string                   `json:"-"` // native transcript / storage path
+	Binding             string                   `json:"-"` // storage and runtime identity as needed by provider
 }
 
 type workspaceUsage struct {
@@ -123,6 +126,7 @@ type workspaceRequestFrame struct {
 	Limit        int                        `json:"limit,omitempty"`
 	Agent        string                     `json:"agent,omitempty"`
 	Directory    string                     `json:"directory,omitempty"`
+	Options      *workspaceModelOptions     `json:"options,omitempty"`
 	Model        string                     `json:"model,omitempty"`
 	Text         string                     `json:"text,omitempty"`
 	Title        string                     `json:"title,omitempty"`

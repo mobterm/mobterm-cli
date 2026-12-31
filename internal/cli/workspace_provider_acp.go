@@ -32,6 +32,7 @@ type workspaceACP struct {
 	resume                                bool
 	inputImage, inputAudio, inputResource bool
 	stopOnce                              sync.Once
+	config                                workspaceACPConfig
 }
 
 type workspaceACPLease struct {
@@ -207,9 +208,19 @@ func (c *workspaceACP) idle() bool {
 			var packet struct {
 				Method string
 				ID     json.RawMessage
+				Params struct {
+					SessionID string
+					Update    struct {
+						SessionUpdate string
+						ConfigOptions []workspaceACPConfigOption
+					}
+				}
 			}
 			if !ok || json.Unmarshal(raw, &packet) != nil || packet.Method != "session/update" || len(packet.ID) != 0 {
 				return false
+			}
+			if packet.Params.SessionID == c.native && packet.Params.Update.SessionUpdate == "config_option_update" {
+				c.config = readWorkspaceACPConfig(c.agent, packet.Params.Update.ConfigOptions)
 			}
 		default:
 			return true
@@ -407,6 +418,7 @@ func (c *workspaceACP) init(ctx context.Context) error {
 }
 
 func (c *workspaceACP) attach(ctx context.Context, w *workspaceSession, model string) error {
+	switching := w.NativeID != "" && model != "" && model != w.Model
 	if c.native == "" {
 		method := "session/new"
 		params := map[string]any{"cwd": w.Directory, "mcpServers": []any{}}
@@ -423,7 +435,7 @@ func (c *workspaceACP) attach(ctx context.Context, w *workspaceSession, model st
 		}
 		var data struct {
 			SessionID     string
-			ConfigOptions []struct{ ID, CurrentValue string }
+			ConfigOptions []workspaceACPConfigOption
 		}
 		if json.Unmarshal(result, &data) != nil {
 			return errProviderUnknown
@@ -440,19 +452,18 @@ func (c *workspaceACP) attach(ctx context.Context, w *workspaceSession, model st
 			return errProviderChanged
 		}
 		c.native = w.NativeID
-		// The saved preference is not proof a newly started server selected it.
-		w.Model = ""
-		for _, o := range data.ConfigOptions {
-			if o.ID == "model" && o.CurrentValue != "" {
-				w.Model = providerText(o.CurrentValue, 160)
-			}
-		}
+		c.config = readWorkspaceACPConfig(c.agent, data.ConfigOptions)
 	}
-	if model != "" && model != w.Model {
-		if _, err := c.call(ctx, "session/set_config_option", map[string]string{"sessionId": c.native, "configId": "model", "value": model}, nil); err != nil {
-			return err
-		}
-		w.Model = model
+	var options workspaceModelOptions
+	if w.Options != nil {
+		options = *w.Options
 	}
-	return nil
+	// An explicit model change replaces the old planning choice. Leave
+	// a new session's native default and an unchanged model alone.
+	if switching && options.Mode == "" && c.config.mode == "plan" {
+		options.Mode = "default"
+	}
+	err := c.configure(ctx, model, options)
+	c.config.publish(w)
+	return err
 }

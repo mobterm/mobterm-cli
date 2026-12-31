@@ -2,6 +2,25 @@
 
 The [workspace API](agent-workspace-v1.md) uses one provider layer for the authenticated Runtime and the SSH fallback. The host reads native IDs, projects and transcript paths from its own stores. A phone sends an opaque session ID, revision and operation ID. Refresh the row after an action, honor its `actions` list and hide model and file controls for `text_only` sessions.
 
+## Discovering model settings
+
+The [model catalog](agent-workspace-v1.md#model-and-turn-settings) is a separate
+inspect request. It does not create or resume an Agent conversation.
+
+- Codex reads `model/list` from an app-server and checks collaboration modes.
+  Persistent is an effort on eligible models. It can use substantially more
+  tokens. Fast is a service tier, sometimes identified as `priority`.
+- Claude Code reports standard aliases through SDK initialization in a disposable
+  profile. Account availability may vary. The adapter rechecks requested options in
+  the real process before sending user input.
+- Pi uses offline RPC discovery for initialized profiles without detected legacy
+  migration requirements. Pi can update its own model cache. Unsupported profiles
+  keep the manual model entry.
+- OpenCode, Oh My Pi and Antigravity use their native model listing commands.
+  The live ACP session can supply additional options such as effort and planning
+  after the initial task. The adapter only applies supported configuration IDs
+  and checks the returned combination before prompting.
+
 ## Session ownership
 
 | Source | Discovery and history | Input |

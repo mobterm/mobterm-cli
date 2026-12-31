@@ -42,23 +42,24 @@ type workspaceReceipt struct {
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`
 	agentSessionID
-	State        string              `json:"state"`
-	Error        string              `json:"error,omitempty"`
-	Session      *workspaceSession   `json:"session,omitempty"`
-	Locator      *Locator            `json:"locator,omitempty"`
-	Shell        string              `json:"shell,omitempty"`
-	Sessions     []workspaceSession  `json:"sessions,omitempty"`
-	Messages     []workspaceMessage  `json:"messages,omitempty"`
-	Requests     []workspaceRequest  `json:"requests,omitempty"`
-	Next         string              `json:"next_cursor,omitempty"`
-	Providers    []workspaceProvider `json:"providers,omitempty"`
-	AttachmentID string              `json:"attachment_id,omitempty"`
-	Offset       int64               `json:"offset"`
-	Bytes        int64               `json:"bytes,omitempty"`
-	Name         string              `json:"name,omitempty"`
-	MIME         string              `json:"mime,omitempty"`
-	Data         string              `json:"data,omitempty"`
-	Project      json.RawMessage     `json:"project,omitempty"`
+	State        string                 `json:"state"`
+	Error        string                 `json:"error,omitempty"`
+	Session      *workspaceSession      `json:"session,omitempty"`
+	Locator      *Locator               `json:"locator,omitempty"`
+	Shell        string                 `json:"shell,omitempty"`
+	Sessions     []workspaceSession     `json:"sessions,omitempty"`
+	Messages     []workspaceMessage     `json:"messages,omitempty"`
+	Requests     []workspaceRequest     `json:"requests,omitempty"`
+	Next         string                 `json:"next_cursor,omitempty"`
+	Catalog      []workspaceModelChoice `json:"catalog,omitempty"`
+	Providers    []workspaceProvider    `json:"providers,omitempty"`
+	AttachmentID string                 `json:"attachment_id,omitempty"`
+	Offset       int64                  `json:"offset"`
+	Bytes        int64                  `json:"bytes,omitempty"`
+	Name         string                 `json:"name,omitempty"`
+	MIME         string                 `json:"mime,omitempty"`
+	Data         string                 `json:"data,omitempty"`
+	Project      json.RawMessage        `json:"project,omitempty"`
 }
 
 type workspaceProvider struct {
@@ -150,6 +151,12 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 			}
 			keys = append(keys, "stream")
 		}
+	case "models":
+		required, session = "inspect", false
+		keys = []string{"agent", "cursor"}
+		if q.Agent == "" || q.Cursor != "" && !bodyHashPattern.MatchString(q.Cursor) {
+			return q, invalid
+		}
 	case "providers":
 		required, session = "inspect", false
 	case "terminal_resolve":
@@ -186,7 +193,10 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 		keys = []string{"project"}
 	case "create", "fork", "handoff", "reply", "resume", "queue":
 		turn, session = true, q.Action != "create"
-		keys = []string{"text", "attachments", "model"}
+		keys = []string{"text", "attachments", "model", "options"}
+		if raw, ok := fields["options"]; ok && (q.Model == "" || !validWorkspaceOptions(raw)) {
+			return q, invalid
+		}
 		if q.Action == "create" || q.Action == "fork" || q.Action == "handoff" {
 			if q.Agent == "" && q.Action != "fork" || q.Action == "create" && q.Directory == "" {
 				return q, invalid
@@ -402,6 +412,14 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 // at the last point before native submission. Provider-only local probes have
 // no runtime envelope and do not acquire an authorization through this helper.
 func workspaceBeforeNative(ctx context.Context) error {
+	return workspaceBeforeProvider(ctx, "send")
+}
+
+func workspaceBeforeCatalog(ctx context.Context) error {
+	return workspaceBeforeProvider(ctx, "inspect")
+}
+
+func workspaceBeforeProvider(ctx context.Context, operation string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -412,7 +430,7 @@ func workspaceBeforeNative(ctx context.Context) error {
 	srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService)
 	api, hasAPI := ctx.Value(workspaceAPIKey{}).(API)
 	denied := errors.New("authorization_changed")
-	if !ok || !hasAPI || original.Capability != runtimeAgentWorkspace || original.Envelope.Operation != "send" {
+	if !ok || !hasAPI || original.Capability != runtimeAgentWorkspace || original.Envelope.Operation != operation {
 		return denied
 	}
 	g := *original

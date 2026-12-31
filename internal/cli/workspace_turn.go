@@ -74,7 +74,7 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 	q.Attachments = paths
 	q.uploadBlocks = blocks
 	if q.Model == "" && w.Source == "managed" {
-		q.Model = w.Model
+		q.Model, q.Options = w.Model, w.Options
 	}
 	emit := func(m workspaceMessage) {
 		if ctx.Err() != nil || len(m.Blocks) == 0 || m.ID == "" {
@@ -295,6 +295,7 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	committed = true
 	if advance {
 		job.op, job.messages = next.q.Operation, nil
+		job.selection = next.q.selection()
 		job.pending = job.pending[1:]
 		job.finishing = false
 	}

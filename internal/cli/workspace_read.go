@@ -17,6 +17,9 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 	p := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).Pair
 	out := q.result("completed", "")
 	failure := func(err error) workspaceReceipt { return q.result("failed", safeCode(err.Error())) }
+	if q.Action == "models" {
+		return inspectWorkspaceModels(ctx, srv.store, q)
+	}
 	if q.Action == "providers" {
 		out.Providers = make([]workspaceProvider, len(agentAdapters))
 		probe, cancel := context.WithTimeout(ctx, 7*time.Second)

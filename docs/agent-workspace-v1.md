@@ -53,6 +53,7 @@ resolve the operation. A session alone cannot establish that match.
 | terminal_resolve | `session_id`, optional boolean `fresh` | `session`, `terminal_resolution` and a target only for an exact result |
 | terminal | `session_id` | `session` and exactly one of `locator` or `shell` for a live terminal |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
+| models | `agent`, optional `cursor` | `catalog` of model choices, optional `next_cursor` |
 | upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offsets` array for an incomplete window. |
 | attachment (operation `download`) | `session_id,attachment_id,offset` (bytes, default 0) | `attachment_id,offset,data,bytes,mime,name`. Native JSON uses padded standard Base64 for `data`. The last block includes `blob_header`. Verify the content ID when offset plus decoded size equals total bytes. |
 
@@ -68,6 +69,37 @@ text case-insensitively. Pass the same query when following a list cursor.
 `notification_session` on a session can match the validated v2 payload's
 `source.session` within its Pair, installation and Agent. Images can include
 integer `width` and `height` in pixels.
+
+### Model and turn settings
+
+Request `models` only for the selected agent. The host runs a bounded discovery
+operation outside the project without submitting a prompt. Follow opaque
+cursors with the same agent. Discard partial results on failure, repeated IDs
+or repeated cursors. The response fits the ordinary inspect frame. A client
+can use a manual model ID if discovery is unavailable or the host predates
+this action. Keep the original `providers` request unchanged.
+
+```json
+{"catalog":[{"id":"sample","label":"Example","is_default":true,
+ "efforts":["low","high","persistent"],"default_effort":"low",
+ "speeds":[{"id":"priority","label":"Fast"}],"default_speed":"default","plan":true}]}
+```
+
+Only `id` is required. The catalog default may differ from the account or
+project configuration. Speed choices omit the standard tier (`default`).
+Use the opaque native IDs when submitting. An existing session can report
+`options` and a session-specific `catalog` for its current model, which takes
+precedence over global capabilities. Missing metadata means unknown.
+An Agent may reject a model or option after a change of version, account or
+workspace. A working or queued receipt only confirms admission.
+
+While the session accepts `queue`, optional `next_selection` contains
+`{model,options?}` from the last explicit selection in the active turn or
+its queue. Show this preview in the composer when following the conversation.
+A model without options replaces earlier overrides. Keep the session's own
+`model` and `options` separate for details. If the preview is absent, follow
+the session fields. The preview disappears when the queue drains or is
+cancelled. Never copy it into a request just to follow the queue.
 
 ### Reader-local activity positions
 
@@ -428,16 +460,28 @@ valid answer for an active external step is a user-confirmed boolean true.
 
 | action | Additional request fields |
 | --- | --- |
-| create | `agent,directory,text`, optional `model,attachments` (array of uploaded IDs) |
-| reply, queue, resume | `session_id,revision,text`, optional `model,attachments` |
+| create | `agent,directory,text`, optional `model,options,attachments` (array of uploaded IDs) |
+| reply, queue, resume | `session_id,revision,text`, optional `model,options,attachments` |
 | respond | `session_id,revision,request_id,decision`, optional `answers` object keyed by field id with typed JSON values |
 | interrupt, close | `session_id,revision` |
 | rename | `session_id,revision,title` |
 | pin, mute, read, archive | `session_id,revision,enabled` (boolean). Read true marks read. |
-| fork, handoff | `session_id,revision,text`, optional `agent` (required for handoff), `model,directory,attachments,through_message_id` |
+| fork, handoff | `session_id,revision,text`, optional `agent` (required for handoff), `model,options,directory,attachments,through_message_id` |
 | upload (operation `upload`) | `attachment_id` (new lowercase UUID per file), `name,mime,offset,bytes,data,source_sha256`. Each chunk has a unique operation id. |
 
 Text is UTF-8 up to 16 KiB. Files are limited to 16 MiB and four per turn.
+
+For a turn with an explicit `model`, `options` may contain one or more of
+`effort`, `speed`, `mode`. Only send advertised options, for example
+`{"model":"sample","options":{"effort":"persistent","speed":"priority","mode":"plan"}}`.
+Mode accepts `plan` and `default` when the adapter supports planning.
+Effort and speed IDs are 1–64 ASCII characters, starting with an alphanumeric
+character and otherwise allowing alphanumerics and `._:+/-`. Text-only reply
+routes reject overrides. Omit both fields to continue a managed conversation
+with its stored selection. A new explicit selection replaces the requested
+settings. Include the current speed and mode to retain them when changing
+effort. Only send settings to a compatible host. Never retry a submitted
+operation without them to recover from a missing receipt.
 
 **Legacy host read markers**
 

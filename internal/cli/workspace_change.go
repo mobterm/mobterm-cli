@@ -22,7 +22,7 @@ func workspaceReplyAllowed(s Store, p Pair, agent string) bool {
 
 func workspaceActionAllowed(s Store, p Pair, w workspaceSession, q workspaceRequestFrame) bool {
 	// Never infer native tool consent from an enrollment or a delivery setting.
-	if q.Action == "reply" && w.TextOnly && (q.Model != "" || len(q.Attachments) > 0) {
+	if (q.Action == "reply" || q.Action == "queue" || q.Action == "resume") && w.TextOnly && (q.Model != "" || q.Options != nil || len(q.Attachments) > 0) {
 		return false
 	}
 	if q.Action == "respond" && w.Agent == "pi" && w.Source == "external" && currentWorkspaceRun(w) == nil {
@@ -261,6 +261,9 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		a.State, a.Epoch = "queued", srv.runtime.Epoch
 		r.Session.Queued++
 		r.Stamp = q.Operation
+		if selection := q.selection(); selection != nil {
+			r.nextSelection = selection
+		}
 		stored := save()
 		if stored.State == "queued" {
 			job.pending = append(job.pending, workspaceQueued{q, *gate})
@@ -317,6 +320,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		r.Active, r.Epoch, r.Stamp = q.Operation, srv.runtime.Epoch, q.Operation
 		r.Resume = q.Action == "resume"
 		w := r.native()
+		r.nextSelection = q.selection()
 		r.Activity.Sequence = r.activityPosition()
 		r.Session.State, r.Session.Updated, r.Session.Unread = "working", now, false
 		stored := save()
@@ -328,7 +332,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 			srv.board.active = map[string]*workspaceJob{}
 		}
 		run, cancel := context.WithTimeout(srv.ctx, time.Hour)
-		job := &workspaceJob{op: q.Operation, cancel: cancel}
+		job := &workspaceJob{op: q.Operation, cancel: cancel, selection: r.nextSelection}
 		srv.board.active[a.SessionID] = job
 		srv.jobs.Add(1)
 		api := ctx.Value(workspaceAPIKey{}).(API)

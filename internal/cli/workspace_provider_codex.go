@@ -34,7 +34,7 @@ type workspaceCodexPacket struct {
 
 type workspaceThread struct {
 	ID, SessionID, Path, Cwd, Preview, Name, Model, ParentThreadID string
-	Originator                                                     string
+	Originator, ReasoningEffort, ServiceTier                       string
 	Source                                                         json.RawMessage
 	Ephemeral                                                      bool
 	CanAcceptDirectInput                                           *bool
@@ -65,8 +65,8 @@ func openWorkspaceCodex(ctx context.Context) (*workspaceCodex, error) {
 	return &workspaceCodex{codexRPC: c}, nil
 }
 
-// A private child is only launched for an explicitly requested turn. Discovery
-// never starts Codex, takes over a terminal, or resumes an inactive thread.
+// Passive session discovery never starts Codex. Explicit turns and model
+// catalog requests use separate authorization checks for a private child.
 func startWorkspaceCodex(ctx context.Context, s Store, dir string) (*workspaceCodex, error) {
 	l, ok := conversationLauncher(ctx, "codex")
 	if !ok {
@@ -76,6 +76,10 @@ func startWorkspaceCodex(ctx context.Context, s Store, dir string) (*workspaceCo
 }
 
 func startWorkspaceCodexChild(ctx context.Context, s Store, dir string, l agentLaunch) (*workspaceCodex, error) {
+	return launchWorkspaceCodexChild(ctx, s, dir, l, workspaceBeforeNative)
+}
+
+func launchWorkspaceCodexChild(ctx context.Context, s Store, dir string, l agentLaunch, beforeStart func(context.Context) error) (*workspaceCodex, error) {
 	childIn, input, err := os.Pipe()
 	if err != nil {
 		return nil, errProviderUnavailable
@@ -92,7 +96,7 @@ func startWorkspaceCodexChild(ctx context.Context, s Store, dir string, l agentL
 	cmd.Dir = dir
 	cmd.Env = append(runtimeEnvironment(s), "PATH="+l.path, "PWD="+dir, "NO_COLOR=1")
 	cmd.Stdin, cmd.Stdout = childIn, childOut
-	if err := workspaceBeforeNative(ctx); err != nil {
+	if err := beforeStart(ctx); err != nil {
 		cancel()
 		input.Close()
 		output.Close()
@@ -191,7 +195,10 @@ func (c *workspaceCodex) call(ctx context.Context, method string, params any, re
 }
 
 func (c *workspaceCodex) thread(ctx context.Context, id string, resume bool) (workspaceThread, error) {
-	var response struct{ Thread workspaceThread }
+	var response struct {
+		Thread             workspaceThread
+		Model, ServiceTier string
+	}
 	method := "thread/read"
 	params := map[string]any{"threadId": id}
 	if resume {
@@ -204,6 +211,10 @@ func (c *workspaceCodex) thread(ctx context.Context, id string, resume bool) (wo
 	if !response.Thread.root() || response.Thread.ID != id {
 		return workspaceThread{}, errProviderTarget
 	}
+	if response.Thread.Model == "" {
+		response.Thread.Model = response.Model
+	}
+	response.Thread.ServiceTier = response.ServiceTier
 	return response.Thread, nil
 }
 
@@ -224,8 +235,11 @@ func (t workspaceThread) currentRow(ctx context.Context, c *workspaceCodex) work
 
 func (t workspaceThread) row(c *workspaceCodex, turn workspaceTurn) workspaceSession {
 	name := codexPreview(t.Name)
-	session := workspaceSession{Agent: "codex", Source: "external", NativeID: t.ID, Directory: t.Cwd, Storage: t.Path, Model: providerText(t.Model, 128),
+	session := workspaceSession{Agent: "codex", Source: "external", NativeID: t.ID, Directory: t.Cwd, Storage: t.Path, Model: providerText(t.Model, 192),
 		Updated: max(t.CreatedAt, t.UpdatedAt), Summary: cleanMessageSummary(codexPreview(t.Preview)), Title: providerTitle(name, t.Cwd), State: "unknown"}
+	if workspaceModelName.MatchString(t.Model) && workspaceOptionID.MatchString(t.ReasoningEffort) {
+		session.Options = &workspaceModelOptions{Effort: t.ReasoningEffort}
+	}
 	if name == "" {
 		session.Title = providerTitle(session.Summary, t.Cwd)
 	}

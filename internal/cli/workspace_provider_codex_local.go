@@ -188,7 +188,7 @@ func workspaceReplyEmbedded(ctx context.Context, s Store, w workspaceSession, q 
 	if !p.valid() || q.Action != "reply" || w.Source != "external" || w.State != "idle" {
 		return out, errors.New("session_busy")
 	}
-	if len(q.Attachments) > 0 || q.Model != "" || strings.TrimSpace(q.Text) == "" {
+	if len(q.Attachments) > 0 || q.Model != "" || q.Options != nil || strings.TrimSpace(q.Text) == "" {
 		return out, errProviderAction
 	}
 	home := embeddedCodexHome()
@@ -241,7 +241,7 @@ func (c *workspaceCodex) queueInTerminal(ctx context.Context, w workspaceSession
 
 func workspaceQueueCodex(ctx context.Context, c *workspaceCodex, w workspaceSession, q workspaceRequestFrame) (workspaceProviderResult, error) {
 	out := workspaceProviderResult{Session: w}
-	if len(q.Attachments) > 0 || q.Model != "" || strings.TrimSpace(q.Text) == "" {
+	if len(q.Attachments) > 0 || q.Model != "" || q.Options != nil || strings.TrimSpace(q.Text) == "" {
 		return out, errProviderAction
 	}
 	if err := workspaceBeforeNative(ctx); err != nil {

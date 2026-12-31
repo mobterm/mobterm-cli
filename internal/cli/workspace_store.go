@@ -44,6 +44,7 @@ type workspaceController struct {
 }
 type workspaceJob struct {
 	op        string
+	selection *workspaceModelSelection
 	output    uint64
 	cancel    context.CancelFunc
 	messages  []workspaceMessage
@@ -83,7 +84,8 @@ type workspaceIndex struct {
 }
 
 type workspaceRow struct {
-	Activity workspaceActivity `json:"activity,omitzero"`
+	nextSelection *workspaceModelSelection
+	Activity      workspaceActivity `json:"activity,omitzero"`
 
 	Session        workspaceSession `json:"session"`
 	NativeID       string           `json:"native_id,omitempty"`
@@ -193,6 +195,9 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	if r.Name != "" {
 		w.Title = r.Name
 	}
+	if r.Active != "" && (w.Source == "managed" || r.Resume) {
+		w.NextSelection = r.nextSelection
+	}
 	w.Actions = append(w.Actions, "rename", "pin", "mute", "read", "archive", "fork", "handoff")
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	return w
@@ -291,6 +296,13 @@ func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, pers
 		}
 		idx.Claims[id] = a
 		changed = true
+	}
+	// Queue contents live only in the daemon. Never persist a preview or
+	// revive it after a restart, failed write or cancelled queue.
+	for id, job := range srv.board.active {
+		if r := idx.Rows[id]; r != nil && r.Active == job.op && r.Active != "" {
+			r.nextSelection = job.nextSelection(r.Session.Queued)
+		}
 	}
 	if persistRecovery && (!changed || idx.save(srv.store) == nil) {
 		clear(srv.board.abandoned)

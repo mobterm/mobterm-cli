@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -202,13 +203,19 @@ func TestWorkspaceProviderPiIsolatedFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerFixtureFile(t, f.dir+"/project/sample.txt", "fixture-data")
-	providerFixtureFile(t, os.Getenv("PI_CODING_AGENT_DIR")+"/models.json", fmt.Sprintf(`{"providers":{"fake":{"api":"openai-completions","apiKey":"fixture","baseUrl":"%s/v1","models":[{"id":"fixture"}]}}}`, model.URL))
+	providerFixtureFile(t, os.Getenv("PI_CODING_AGENT_DIR")+"/models.json", fmt.Sprintf(`{"providers":{"fake":{"api":"openai-completions","apiKey":"fixture","baseUrl":"%s/v1","models":[{"id":"fixture","reasoning":true}]}}}`, model.URL))
+	providerFixtureFile(t, os.Getenv("PI_CODING_AGENT_DIR")+"/auth.json", "{}")
 	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
+	choices, err := workspaceCLICatalog(ctx, f.srv.store, "pi")
+	if err != nil || len(choices) != 1 || choices[0].ID != "fake/fixture" || !slices.Contains(choices[0].Efforts, "high") || completed.Load() != 0 {
+		t.Fatalf("Pi model discovery: choices=%d err=%v", len(choices), err)
+	}
 	session := workspaceSession{ID: digest(newRuntimeUUID())}
 	for round, decision := range []string{"allow_once", "deny", "interrupt"} {
 		q := f.frame("create", nil)
 		q.Agent, q.Model, q.Text, q.Directory = "pi", "fake/fixture", "read the example", f.dir+"/project"
+		q.Options = &workspaceModelOptions{Effort: "high"}
 		if round > 0 {
 			q.Action = "reply"
 		}
@@ -234,7 +241,7 @@ func TestWorkspaceProviderPiIsolatedFixture(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("RPC cancel: %v", err)
 			}
-		} else if err != nil || out.State != "completed" || out.Session.Storage == "" || len(out.Messages) == 0 || out.Messages[len(out.Messages)-1].Blocks[0].Text != "fixture-result" || round > 0 && out.Session.NativeID != session.NativeID {
+		} else if err != nil || out.State != "completed" || out.Session.Storage == "" || out.Session.Options == nil || out.Session.Options.Effort != "high" || len(out.Messages) == 0 || out.Messages[len(out.Messages)-1].Blocks[0].Text != "fixture-result" || round > 0 && out.Session.NativeID != session.NativeID {
 			t.Fatalf("Pi round %d state=%q messages=%d storage=%t err=%v", round, out.State, len(out.Messages), out.Session.Storage != "", err)
 		}
 		if err := <-done; err != nil {

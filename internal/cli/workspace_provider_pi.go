@@ -71,6 +71,7 @@ type workspacePiIdentity struct{ Session, Cwd string }
 
 type workspacePiRPC struct {
 	pair, marker, extension, storage        string
+	model, effort                           string
 	authorize                               func() bool
 	ready                                   workspacePiIdentity
 	dialogs                                 map[string]bool
@@ -81,6 +82,9 @@ type workspacePiRPC struct {
 
 func newWorkspacePiRPC(s Store, q workspaceRequestFrame, tools bool) *workspacePiRPC {
 	p := &workspacePiRPC{pair: q.Pair, dialogs: make(map[string]bool)}
+	if q.Options != nil {
+		p.model, p.effort = q.Model, q.Options.Effort
+	}
 	if tools {
 		if proof := workspacePiProof(s, q); proof != "" {
 			p.authorize = func() bool { return workspacePiProof(s, q) == proof }
@@ -205,10 +209,16 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 				SessionID, SessionFile    string
 				IsStreaming, IsCompacting bool
 				PendingMessageCount       int
-				Model                     struct{ ID, Provider string }
+				Model                     workspacePiModel
+				ThinkingLevel             string
 			}
 			if e.ID != s.operation+"/state" || p.started || json.Unmarshal(e.Data, &v) != nil || !validConversationID("pi", v.SessionID) || w.NativeID != "" && w.NativeID != v.SessionID {
 				return errProviderTarget
+			}
+			// Pi may fuzzy-match a model id or clamp a thinking level. Verify
+			// the effective pair before making the prompt visible to Pi.
+			if p.effort != "" && (v.Model.Provider+"/"+v.Model.ID != p.model || v.ThinkingLevel != p.effort || !slices.Contains(v.Model.efforts(), p.effort)) {
+				return errProviderInvalid
 			}
 			if v.IsStreaming || v.IsCompacting || v.PendingMessageCount != 0 {
 				return errors.New("session_busy")
@@ -235,7 +245,7 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 				}
 			}
 			if v.Model.ID != "" {
-				w.Model = providerText(strings.TrimPrefix(v.Model.Provider+"/"+v.Model.ID, "/"), 128)
+				s.model = providerText(strings.TrimPrefix(v.Model.Provider+"/"+v.Model.ID, "/"), 128)
 			}
 			if err := workspaceBeforeNative(ctx); err != nil {
 				return err

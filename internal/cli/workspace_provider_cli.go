@@ -54,7 +54,11 @@ func workspaceCLIInput(session workspaceSession, q workspaceRequestFrame) ([]str
 	if q.Model != "" {
 		args = append(args, "--model", q.Model)
 	}
-	return args, prompt, nil
+	extra, err := workspaceCLIModelArgs(agent, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(args, extra...), prompt, nil
 }
 
 func runWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage)) (workspaceProviderResult, error) {
@@ -158,10 +162,16 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 			}
 		}
 	}()
+	var awaitingClaude <-chan time.Time
 	if pi != nil {
 		if json.NewEncoder(control).Encode(map[string]string{"id": q.Operation + "/state", "type": "get_state"}) != nil {
 			return out, errProviderUnknown
 		}
+	} else if q.Options != nil {
+		if _, err := io.WriteString(control, claudeModelRequest); err != nil {
+			return out, errProviderUnavailable
+		}
+		awaitingClaude = time.After(15 * time.Second)
 	} else if control != nil {
 		if _, err = control.Write(prompt); err != nil {
 			return out, errProviderUnknown
@@ -172,6 +182,8 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 		select {
 		case <-ctx.Done():
 			return out, ctx.Err()
+		case <-awaitingClaude:
+			return out, errProviderUnavailable
 		case d := <-run.deliver:
 			if err := workspaceBeforeNative(d.ctx); err != nil {
 				d.done <- err
@@ -215,7 +227,33 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 						}
 					}
 				}
+				// Failed and interrupted turns also persist out.Session. Commit
+				// the model and its options together only after a clean exit.
+				if q.Model == "" {
+					q.Model = state.model
+				}
 				return finishWorkspaceCLI(out, q)
+			}
+			if awaitingClaude != nil {
+				status, ok := workspaceClaudeInit(data)
+				if !ok {
+					var msg struct{ Type string }
+					if json.Unmarshal(data, &msg) == nil && msg.Type == "system" {
+						continue
+					}
+					return out, errProviderUnavailable
+				}
+				if !status.accepts(q) {
+					return out, errProviderInvalid
+				}
+				if err := workspaceBeforeNative(ctx); err != nil {
+					return out, err
+				}
+				if _, err = control.Write(prompt); err != nil {
+					return out, errProviderUnknown
+				}
+				awaitingClaude = nil
+				continue
 			}
 			if pi != nil {
 				err = pi.receive(ctx, &state, data, prompt, control)
@@ -237,6 +275,7 @@ type workspaceCLIStream struct {
 	emit      func(workspaceMessage)
 	run       *workspaceRun
 	operation string
+	model     string
 	finished  bool
 	partial   string
 	preview   string
@@ -396,7 +435,7 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 		switch e.Type {
 		case "system":
 			if e.Subtype == "init" && e.Model != "" {
-				w.Model = providerText(e.Model, 128)
+				s.model = providerText(e.Model, 128)
 			}
 		case "control_request":
 			p, ok := workspaceClaudeRequest(w.NativeID, s.operation, data)
@@ -565,7 +604,7 @@ func finishWorkspaceCLI(out workspaceProviderResult, q workspaceRequestFrame) (w
 	out.Session.Updated = time.Now().Unix()
 	out.Session.Revision = digest(out.Session.Binding + "/" + q.Operation)
 	if q.Model != "" {
-		out.Session.Model = q.Model
+		out.Session.Model, out.Session.Options = q.Model, q.Options
 	}
 	out.summarizeReply()
 	return out, nil

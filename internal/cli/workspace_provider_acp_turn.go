@@ -65,6 +65,9 @@ func workspaceACPInput(q workspaceRequestFrame, c *workspaceACP) ([]any, error) 
 
 func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspaceRequestFrame, emit func(workspaceMessage)) (workspaceProviderResult, error) {
 	out := workspaceProviderResult{Session: w}
+	if q.Options != nil && q.Options.Speed != "" {
+		return out, errProviderAction
+	}
 	project := conversationWorkspace(w.Directory)
 	if project == "" || w.NativeID != "" && !workspaceBindingMatches(w, project) {
 		return out, errProviderChanged
@@ -103,7 +106,7 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	if err = c.init(prep); err != nil {
 		// Only an unsupported handshake may fall back. Once a session or
 		// message has been submitted, ambiguity cannot cause a second run.
-		if w.Agent == "opencode" && ctx.Err() == nil && (errors.Is(err, errProviderUnknown) || errors.Is(err, errProviderUnavailable)) {
+		if w.Agent == "opencode" && q.Options == nil && ctx.Err() == nil && (errors.Is(err, errProviderUnknown) || errors.Is(err, errProviderUnavailable)) {
 			return out, errWorkspaceACPUnavailable
 		}
 		return out, err
@@ -121,8 +124,16 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	if conversationWorkspace(w.Directory) != project {
 		return out, errProviderChanged
 	}
-	if err = c.attach(prep, &out.Session, q.Model); err != nil {
-		return out, err
+	out.Session.Options = q.Options
+	attachErr := c.attach(prep, &out.Session, q.Model)
+	if attachErr != nil {
+		if c.native == "" {
+			out.Session.Options = w.Options
+			return out, attachErr
+		}
+		if w.NativeID != "" {
+			return out, attachErr
+		}
 	}
 	if w.Agent == "opencode" && out.Session.Storage == "" {
 		if path := workspaceOpenCodeDB(); path != "" {
@@ -137,9 +148,15 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	if conversationWorkspace(w.Directory) != project || w.Storage != "" && (!workspaceBindingMatches(w, project) || hasWorkspaceOwner(s, w)) {
 		return out, errProviderChanged
 	}
+	if attachErr != nil {
+		// session/new already succeeded. Keep its verified identity so the
+		// user can resume it with corrected settings without replaying input.
+		out.Session.Binding = workspaceProviderBinding(out.Session, project)
+		return out, attachErr
+	}
 	turn := &workspaceACPTurn{
 		workspaceCLIStream: workspaceCLIStream{out: &out, run: run, operation: q.Operation, emit: emit},
-		pair:               q.Pair, seen: make(map[string]bool),
+		pair:               q.Pair, seen: make(map[string]bool), config: &c.config,
 	}
 	result, err := c.call(ctx, "session/prompt", map[string]any{"sessionId": c.native, "prompt": parts}, turn)
 	if err != nil {
@@ -169,12 +186,14 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 		u.Input, u.Output = final.Usage.InputTokens, final.Usage.OutputTokens
 	}
 	out, err = finishWorkspaceCLI(out, q)
+	c.config.publish(&out.Session)
 	keep = err == nil && len(liveWorkspaceRequests(w)) == 0
 	return out, err
 }
 
 type workspaceACPTurn struct {
 	workspaceCLIStream
+	config                *workspaceACPConfig
 	pair, messageID       string
 	blocks                []workspaceBlock
 	textBytes, mediaCount int
@@ -207,6 +226,7 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		Update    struct {
 			SessionUpdate, MessageID, ToolCallID, Name, Kind, Title, Status string
 			Content, RawInput, RawOutput                                    json.RawMessage
+			ConfigOptions                                                   []workspaceACPConfigOption
 			Used, Size                                                      int64
 			Cost                                                            struct {
 				Amount   float64
@@ -219,6 +239,11 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 	}
 	u := p.Update
 	switch u.SessionUpdate {
+	case "config_option_update":
+		if t.config != nil {
+			*t.config = readWorkspaceACPConfig(t.out.Session.Agent, u.ConfigOptions)
+			t.config.publish(&t.out.Session)
+		}
 	case "agent_message_chunk":
 		var block struct {
 			workspaceInlineMedia

@@ -89,6 +89,22 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 		return
 	}
 	if os.Getenv("MOBTERM_FIXTURE_MODE") == "managed" {
+		catalog, err := workspaceCodexCatalog(ctx, store)
+		if err != nil {
+			t.Fatal("isolated model discovery", err)
+		}
+		var model, fast string
+		for _, m := range catalog {
+			if m.Plan && slices.Contains(m.Efforts, "persistent") && slices.Contains(m.Efforts, "high") {
+				if i := slices.IndexFunc(m.Speeds, func(s workspaceSpeed) bool { return s.Label == "Fast" }); i >= 0 {
+					model, fast = m.ID, m.Speeds[i].ID
+					break
+				}
+			}
+		}
+		if model == "" {
+			t.Fatal("pinned build did not advertise the expected reasoning, speed and plan options")
+		}
 		var opened workspaceSession
 		for _, action := range []string{"create", "reply"} {
 			if action == "create" {
@@ -96,6 +112,7 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 			}
 			q := workspaceRequestFrame{Action: action, Agent: "codex", Text: "probe-question", Directory: wd}
 			q.Operation = newRuntimeUUID()
+			q.Model, q.Options = model, &workspaceModelOptions{Effort: "persistent", Speed: fast, Mode: "plan"}
 			done := make(chan error, 1)
 			if action == "create" {
 				go func(w workspaceSession) {
@@ -117,6 +134,7 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 				}(opened)
 			} else {
 				q.Text = "probe-follow-up"
+				q.Options = &workspaceModelOptions{Effort: "high", Speed: "default", Mode: "default"}
 			}
 			result, err := actWorkspaceSession(ctx, store, opened, q, nil)
 			if err != nil || result.State != "completed" || len(result.Messages) == 0 || action == "reply" && result.Session.NativeID != opened.NativeID {
@@ -130,6 +148,37 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 				t.Fatal("missing managed generated image")
 			}
 			opened = result.Session
+		}
+		// Verify the native contexts in the fixture's one disposable rollout,
+		// independently of what MobTerm reports in its session receipt.
+		files, err := filepath.Glob(filepath.Join(root, "p/sessions/*/*/*/*.jsonl"))
+		if err != nil || len(files) != 1 {
+			t.Fatal("expected exactly one managed rollout")
+		}
+		file, err := os.Open(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		dec := json.NewDecoder(file)
+		var applied []string
+		for dec.More() {
+			var row struct {
+				Type    string
+				Payload struct {
+					Model, Effort string
+					Mode          struct{ Mode string } `json:"collaboration_mode"`
+				}
+			}
+			if err := dec.Decode(&row); err != nil {
+				t.Fatal(err)
+			}
+			if row.Type == "turn_context" && row.Payload.Model == model {
+				applied = append(applied, row.Payload.Effort+"/"+row.Payload.Mode.Mode)
+			}
+		}
+		if !slices.Equal(applied, []string{"persistent/plan", "high/default"}) {
+			t.Fatal("native turn contexts did not match selection and reset")
 		}
 		return
 	}

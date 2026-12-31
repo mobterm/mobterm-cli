@@ -17,7 +17,7 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 	if project == "" {
 		return out, errProviderTarget
 	}
-	if session.TextOnly && (len(q.Attachments) > 0 || q.Model != "") {
+	if session.TextOnly && (len(q.Attachments) > 0 || q.Model != "" || q.Options != nil) {
 		return out, errProviderAction
 	}
 	text, binary, err := workspaceTurnFiles(q, session.Agent)
@@ -59,11 +59,17 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 		}
 	}
 	defer c.close()
+	// Validate options against the server that will actually run the turn,
+	// before creating or resuming a thread. The phone's catalog may be stale.
+	selection, err := c.selectTurnOptions(ctx, session, q)
+	if err != nil {
+		return out, err
+	}
 	var t workspaceThread
 	if creating {
 		var response struct {
-			Thread workspaceThread
-			Model  string
+			Thread             workspaceThread
+			Model, ServiceTier string
 		}
 		args := map[string]any{"cwd": session.Directory, "ephemeral": false}
 		if q.Model != "" {
@@ -76,6 +82,7 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 			return out, errProviderUnavailable
 		}
 		t = response.Thread
+		t.ServiceTier = response.ServiceTier
 		if t.Model == "" {
 			t.Model = response.Model
 		}
@@ -130,6 +137,7 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 	if q.Model != "" {
 		args["model"] = q.Model
 	}
+	applied := selection.apply(args, t)
 	var result struct{ Turn workspaceTurn }
 	if err := workspaceBeforeNative(ctx); err != nil {
 		return out, err
@@ -143,7 +151,10 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 	}
 	session.Model = t.Model
 	if q.Model != "" {
-		session.Model = q.Model
+		session.Model, session.Options = q.Model, nil
+		if q.Options != nil {
+			session.Options = applied
+		}
 	}
 	session.Binding = workspaceProviderBinding(session, project)
 	return c.monitor(ctx, session, result.Turn, emit)

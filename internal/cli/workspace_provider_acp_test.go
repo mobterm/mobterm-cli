@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -221,6 +222,11 @@ func TestWorkspaceProviderACPIsolatedFixture(t *testing.T) {
 	providerFixtureFile(t, os.Getenv("OPENCODE_CONFIG_DIR")+"/opencode.json", fmt.Sprintf(`{"model":"fake/fixture","providers":{"fake":{"name":"Fixture","package":"@ai-sdk/openai-compatible","settings":{"apiKey":"fixture","baseURL":"%s/v1"},"models":{"fixture":{"name":"Fixture","capabilities":{"tools":true}}}}},"permissions":[{"action":"*","resource":"*","effect":"ask"}],"update":"disable"}`, model.URL))
 	ctx, cancel := context.WithTimeout(f.ctx, 80*time.Second)
 	defer cancel()
+	query := f.frame("models", nil)
+	query.Agent = "opencode"
+	if page := f.call(t, "inspect", query); !slices.ContainsFunc(page.Catalog, func(m workspaceModelChoice) bool { return m.ID == "fake/fixture" }) {
+		t.Fatalf("missing isolated OpenCode model: %s %s, count=%d", page.State, page.Error, len(page.Catalog))
+	}
 	session := workspaceSession{ID: digest(newRuntimeUUID())}
 	var prior *workspaceACP
 	defer closeWorkspaceACP(session)
@@ -229,6 +235,7 @@ func TestWorkspaceProviderACPIsolatedFixture(t *testing.T) {
 		q.Agent, q.Model, q.Text, q.Directory = "opencode", "fake/fixture", "example", f.dir+"/project"
 		if round > 0 {
 			q.Action = "reply"
+			q.Options = &workspaceModelOptions{Effort: "high", Mode: "default"}
 		}
 		done := make(chan error, 1)
 		pending := make(chan workspaceRequest, 4)
@@ -268,6 +275,11 @@ func TestWorkspaceProviderACPIsolatedFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		session = out.Session
+		if session.Model != q.Model || len(session.Catalog) != 1 || !session.Catalog[0].Plan ||
+			!slices.Contains(session.Catalog[0].Efforts, "high") || session.Options == nil ||
+			round > 0 && *session.Options != *q.Options {
+			t.Fatal("missing OpenCode model options or incorrect selected effort")
+		}
 		if round < 2 {
 			idleWorkspaceACP.Lock()
 			lease := idleWorkspaceACP.clients[session.ID]
