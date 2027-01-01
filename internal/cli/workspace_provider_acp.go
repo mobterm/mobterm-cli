@@ -286,7 +286,8 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-stopped:
-			return nil, context.Canceled
+			// An unacknowledged cancellation must not admit a replacement turn.
+			return nil, errProviderUnknown
 		case d := <-controls:
 			if d.frame.Pair != turn.pair {
 				d.done <- errProviderChanged

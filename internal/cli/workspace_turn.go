@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -72,9 +73,15 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 	if e != nil || r == nil || r.Active != q.Operation || !workspaceProjectRoot(r) {
 		return empty, errors.New("target_unverified")
 	}
+	if len(q.queueFiles) > 0 && !idx.queueFilesReady(q, accessBinding(g.Pair)) {
+		return empty, errWorkspaceAttachment
+	}
 	paths, blocks, e := idx.resolveUploads(srv.store, w, q, accessBinding(g.Pair))
 	if e != nil {
 		return empty, e
+	}
+	if isWorkspaceHistoryAction(q.Action) {
+		return srv.runWorkspaceHistory(check, api, w, input, job)
 	}
 	user := workspaceMessage{ID: q.Operation, Role: "user", Created: time.Now().Unix(), Blocks: append([]workspaceBlock{{Kind: "text", Text: q.Text}}, blocks...)}
 	if q.Action == "fork" || q.Action == "handoff" {
@@ -140,7 +147,10 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 			srv.notifyWorkspacePrompt(api, input, id, req)
 		}()
 	}
-	return actWorkspaceSession(withWorkspaceAPI(context.WithValue(check, sessionServiceKey{}, srv), api), srv.store, w, q, emit)
+	checkpoint := srv.captureHistoryCheckpoint(check, w, q)
+	result, err := actWorkspaceSession(withWorkspaceAPI(context.WithValue(check, sessionServiceKey{}, srv), api), srv.store, w, q, emit)
+	result.checkpoint = checkpoint
+	return result, err
 }
 
 // The provider can create an on-disk transcript before its first answer.
@@ -179,7 +189,14 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 		return none, false, w, false
 	}
 	job.finishing = true
+	stopping := job.stopping
 	srv.board.mu.Unlock()
+	// A provider can publish turn/completed before the control goroutine
+	// observes the matching RPC reply. Settle the two in that order without
+	// holding the store or worker lock across I/O.
+	if stopping != nil {
+		<-stopping
+	}
 	for i, m := range result.Messages {
 		result.Messages[i] = freezeWorkspaceMessage(srv.store, w, m)
 	}
@@ -224,6 +241,9 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	}
 	m := result.Session
 	m.onRequest, m.onBind = nil, nil
+	if q.Action == "rewind_files" {
+		bindRewoundProject(r, &w, m, q)
+	}
 	if m.ID != w.ID || m.Agent != w.Agent || m.Directory != w.Directory || w.NativeID != "" && m.NativeID != w.NativeID ||
 		m.NativeID != "" && !validConversationID(m.Agent, m.NativeID) {
 		m = w
@@ -276,37 +296,67 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	} else if m.Source == "managed" {
 		m.State = "idle"
 	}
-	if job.stop != "" {
+	if job.stop != "" && errors.Is(runErr, context.Canceled) && a.Error == "outcome_unknown" && srv.ctx.Err() == nil {
+		a.State, a.Error = "failed", "turn_interrupted"
 		m.State = "stopped"
-		r.Closed = job.stop == "close"
-		if errors.Is(runErr, context.Canceled) && a.Error == "outcome_unknown" {
-			a.State, a.Error = "failed", "turn_interrupted"
-		}
+	}
+	// An interrupt acknowledgement alone cannot override a normal terminal
+	// event. In particular an interrupt racing completion must never replace it.
+	if job.stop == "close" && (a.Error == "turn_interrupted" || a.State == "completed") {
+		r.Closed = true
+		r.discardHeld(idx)
+	}
+	if job.stop == "interrupt" {
+		r.discardHeld(idx)
 	}
 	// Only reservations that never crossed the native submission fence
 	// still exist. All other outcomes, including uncertainty, stay consumed.
 	r.releaseFollowup(q.Operation)
+	r.rememberHistoryTurn(q, result, a.State)
 	r.setNative(m)
 	r.Active, r.Epoch, r.Stamp = "", "", newRuntimeUUID()
 	r.Resume = false
 	idx.Claims[q.Operation] = a
 	var next workspaceQueued
-	advance := len(job.pending) > 0 && job.stop == "" && a.State == "completed" && m.NativeID != "" && m.Source == "managed"
+	canAdvance := m.NativeID != "" && m.Source == "managed" && !r.Closed
+	replace := job.replacement != nil && canAdvance && a.Error == "turn_interrupted"
+	remaining := slices.Clone(job.pending)
+	if len(remaining) > 0 && (job.stop == "interrupt_hold" || job.stop == "" && job.uncertainStop == "interrupt_hold") {
+		held, err := holdWorkspaceQueue(idx, remaining)
+		if err != nil {
+			return none, false, w, false
+		}
+		r.Held = held
+		remaining = nil
+	}
+	if job.stop == "interrupt_send" && job.replacement != nil && !replace {
+		cancelWorkspaceQueueItem(idx, r, job.replacement.q.Operation)
+	}
+	advance := replace || job.stop == "" && job.uncertainStop == "" && len(remaining) > 0 && canAdvance && a.State == "completed"
 	if advance {
-		next = job.pending[0]
+		if replace {
+			next = *job.replacement
+			remaining = slices.DeleteFunc(remaining, func(item workspaceQueued) bool { return item.q.Operation == next.q.Operation })
+			r.Held = slices.DeleteFunc(r.Held, func(item workspaceHeld) bool { return item.ID == next.q.Operation })
+		} else {
+			next = remaining[0]
+			remaining = remaining[1:]
+		}
 		claim := idx.Claims[next.q.Operation]
-		claim.State = "working"
+		if claim.SessionID != w.ID || claim.Binding != accessBinding(next.gate.Pair) {
+			return none, false, w, false
+		}
+		claim.State, claim.Error, claim.Epoch = "working", "", srv.runtime.Epoch
 		idx.Claims[next.q.Operation] = claim
 		r.Active, r.Epoch, r.Session.State = next.q.Operation, srv.runtime.Epoch, "working"
-		r.Session.Queued = len(job.pending) - 1
 	} else {
-		for _, pending := range job.pending {
-			id := pending.q.Operation
-			r.releaseFollowup(id)
-			claim := idx.Claims[id]
-			claim.State, claim.Error, claim.Epoch = "failed", "queue_cancelled", ""
-			idx.Claims[id] = claim
+		for _, pending := range remaining {
+			cancelWorkspaceQueueItem(idx, r, pending.q.Operation)
 		}
+		remaining = nil
+	}
+	if m.Source == "managed" {
+		r.Session.Queued = len(remaining) + len(r.Held)
 	}
 	if idx.save(srv.store) != nil {
 		return none, false, w, false
@@ -316,13 +366,14 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 		job.op, job.messages = next.q.Operation, nil
 		job.lastActivity = 0
 		job.selection = next.q.selection()
-		job.pending = job.pending[1:]
+		job.pending = remaining
+		job.stop, job.uncertainStop, job.replacement, job.stopping = "", "", nil, nil
 		job.finishing = false
 	}
 	// A native queue receipt isn't completion. A monitored reply, however,
 	// has the exact terminal event even when a separate watcher missed it.
 	monitored := m.Source == "external" && q.Action == "reply" && m.completedCodexTurn(result.nativeTurn)
-	return next, advance, m, job.stop == "" && a.State == "completed" && !m.Muted && (m.Source == "managed" || monitored)
+	return next, advance, m, (!isWorkspaceHistoryAction(q.Action) || q.Action == "edit_retry") && job.stop == "" && a.State == "completed" && !m.Muted && (m.Source == "managed" || monitored)
 }
 
 func (w workspaceSession) completedCodexTurn(turn string) bool {

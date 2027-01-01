@@ -26,6 +26,12 @@ func (r *workspaceRow) mayHaveTerminal() bool {
 // Resolve an opaque workspace handle on demand. No terminal identifiers from
 // the request, APNs history or cached directory are trusted as a destination.
 func (srv *agentSessionService) inspectWorkspaceTerminal(ctx context.Context, pair Pair, q workspaceRequestFrame, row *workspaceRow) workspaceReceipt {
+	return srv.locateWorkspaceTerminal(ctx, pair, q, row, nil)
+}
+
+// A terminal control must retain the proven foreground owner on the host.
+// Neither a shell hint nor a locator received from a client is write authority.
+func (srv *agentSessionService) locateWorkspaceTerminal(ctx context.Context, pair Pair, q workspaceRequestFrame, row *workspaceRow, proven *sessionProcess) workspaceReceipt {
 	missing := q.result("failed", "target_unverified")
 	w := row.native()
 	if !row.mayHaveTerminal() || w.Storage == "" || !validConversationID(w.Agent, w.NativeID) ||
@@ -103,6 +109,12 @@ func (srv *agentSessionService) inspectWorkspaceTerminal(ctx context.Context, pa
 		latest.Session.Source != w.Source || latest.Session.Agent != w.Agent || latest.Storage != w.Storage ||
 		!workspaceBindingMatches(w, conversationWorkspace(w.Directory)) || !nativeForeground(ctx, owner.PID) || !owner.alive() || ctx.Err() != nil {
 		return missing
+	}
+	if proven != nil {
+		if latest.Active != "" || latest.Session.Revision != w.Revision || latest.Stamp != row.Stamp {
+			return missing
+		}
+		*proven = owner
 	}
 	public := latest.public(pair)
 	out.Session = &public

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/term"
 )
 
 func TestWorkspaceTerminalReadContract(t *testing.T) {
@@ -91,6 +93,17 @@ func TestWorkspaceTerminalFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
+	state, err := term.MakeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Restore(int(os.Stdin.Fd()), state)
+	go func() {
+		var key [1]byte
+		if n, err := os.Stdin.Read(key[:]); n == 1 && err == nil {
+			_ = os.WriteFile(path+".key", key[:], 0600)
+		}
+	}()
 	if os.WriteFile(path+".ready", []byte("ready"), 0600) != nil {
 		t.Fatal("failed to signal fixture readiness")
 	}
@@ -180,7 +193,52 @@ func TestWorkspaceTerminalLiveCodex(t *testing.T) {
 	if err != nil || target["locator"] != *resolved.Locator {
 		t.Fatal("could not resolve the bound terminal", err)
 	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n")
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := f.call(t, "inspect", f.frame("list", nil))
+	if len(latest.Sessions) != 1 {
+		t.Fatal("fixture disappeared")
+	}
+	live := latest.Sessions[0]
+	if !slices.Contains(live.Actions, "terminal_interrupt_target") {
+		t.Fatal("no interrupt lookup", live.State, live.Actions)
+	}
+	inspect := f.frame("terminal_interrupt_target", &live)
+	receipt := f.relay(t, "inspect", inspect)
+	if len(receipt.Tasks) != 1 || receipt.Tasks[0].Kind != "terminal" {
+		t.Fatal("missing verified pane", receipt.Error)
+	}
+	stop := f.frame("interrupt_terminal", &live)
+	stop.TaskID = receipt.Tasks[0].StopID
+	run("set-window-option", "-t", pane, "synchronize-panes", "on")
+	blocked := f.call(t, "send", stop)
+	if blocked.State != "failed" || blocked.Session == nil {
+		t.Fatal("synchronization not refused", blocked.State, blocked.Error)
+	}
+	if _, err := os.Stat(path + ".key"); !os.IsNotExist(err) {
+		t.Fatal("keypress with synchronized panes")
+	}
+	run("set-window-option", "-t", pane, "synchronize-panes", "off")
+	stop = f.frame("interrupt_terminal", blocked.Session)
+	stop.TaskID = receipt.Tasks[0].StopID
+	sent := f.call(t, "send", stop)
+	if sent.State != "accepted" {
+		t.Fatal("verified Escape refused", sent.Error)
+	}
+	f.until(t, func() bool { key, err := os.ReadFile(path + ".key"); return err == nil && bytes.Equal(key, []byte{27}) })
 	run("respawn-pane", "-k", "-t", pane, "--", "/bin/sleep", "20")
+	changed := f.frame("interrupt_terminal", sent.Session)
+	changed.TaskID = receipt.Tasks[0].StopID
+	if result := f.call(t, "send", changed); result.State != "failed" {
+		t.Fatal("sent to replacement")
+	}
 	if replaced := read(); replaced.Error != "target_unverified" || replaced.Locator != nil || replaced.Shell != "" {
 		t.Fatal("replacement inherited the original navigation")
 	}

@@ -27,6 +27,18 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
 	defer cancel()
 	store := Store{Dir: t.TempDir()}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "tasks" {
+		testWorkspaceNativeTasks(t, root, wd)
+		return
+	}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "queue" {
+		testWorkspaceNativeQueue(t, root, wd)
+		return
+	}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "history" {
+		testWorkspaceNativeHistory(t, root, wd)
+		return
+	}
 	if os.Getenv("MOBTERM_FIXTURE_MODE") == "followup" {
 		path := os.Getenv("PATH")
 		f := newWorkspaceFixture(t)

@@ -134,7 +134,8 @@ def run_fixture(mode, native, tests):
         socket = profile / "app-server-control/app-server-control.sock"
         requests = []
         gate = root / "followup-queued" if mode == "followup" else None
-        port, waiting, release = start_model(stack, True, workspace_requests=requests, followup_gate=gate)
+        port, waiting, release = start_model(stack, True, workspace_requests=requests, followup_gate=gate,
+                                             child_probe=mode == "tasks")
         # The bundled native catalog advertises request_user_input_async
         # on this model. All Responses traffic stays on the local fixture.
         model = "gpt-6.3-astra" if gate else "gpt-5.1"
@@ -145,6 +146,7 @@ sandbox_mode = "read-only"
 check_for_update_on_startup = false
 [features]
 default_mode_request_user_input = true
+{"multi_agent = true" if mode == "tasks" else ""}
 [analytics]
 enabled = false
 [model_providers.localprobe]
@@ -183,11 +185,35 @@ trust_level = "trusted"
             command = []
             env["MOBTERM_FIXTURE_THREAD"] = identifier
             env["MOBTERM_FIXTURE_SANDBOX"] = sandbox
+        if mode in ("tasks", "queue"):
+            def signal_ready():
+                if waiting.wait(30) and root.is_dir():
+                    (root / "queue-ready").touch()
+
+            threading.Thread(target=signal_ready, daemon=True).start()
+            stack.callback(release.set)
         env.update(MOBTERM_WORKSPACE_FIXTURE=str(root), MOBTERM_FIXTURE_MODE=mode)
         subprocess.run(
             command + [str(tests), "-test.run", "^TestWorkspaceProviderCodexIsolatedFixture$", "-test.v", "-test.timeout", "70s"],
             cwd=work, env=env, check=True, timeout=75,
         )
+        if mode == "tasks":
+            if not waiting.is_set():
+                raise AssertionError("no child turn")
+            print(mode, "child history and individual stop confirmed while parent remains active", flush=True)
+            return
+        if mode == "queue":
+            resumed = [json.dumps(batch) for batch in requests if "fixture-queue-resume" in json.dumps(batch)]
+            if len(resumed) != 1 or not waiting.is_set():
+                raise AssertionError("resume lost or repeated")
+            print(mode, "native steer, interrupt, queue hold and same-thread resume confirmed", flush=True)
+            return
+        if mode == "history":
+            retried = [json.dumps(batch) for batch in requests if "fixture-retry" in json.dumps(batch)]
+            if len(requests) != 3 or len(retried) != 1 or "fixture-first" not in retried[0] or "fixture-second" in retried[0]:
+                raise AssertionError("wrong native fork boundary or duplicate turn")
+            print(mode, "fork, rewind, isolated Git restore and edited retry confirmed", flush=True)
+            return
         if gate:
             if not gate.exists() or not any("send_user_message_question_reply" in json.dumps(batch)
                                            and "call_fixture" in json.dumps(batch)
@@ -212,14 +238,14 @@ def main():
     prepare_runner()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path, required=True)
-    parser.add_argument("--mode", choices=("external", "managed", "embedded", "working", "followup"))
+    parser.add_argument("--mode", choices=("external", "managed", "embedded", "working", "followup", "history", "queue", "tasks"))
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("requires the pinned Darwin binary and sandbox-exec")
     with tempfile.TemporaryDirectory(prefix="mt-cli-", dir="/tmp") as temp:
         tests = Path(temp).resolve() / "cli.test"
         subprocess.run(["go", "test", "-c", "-o", tests, "./internal/cli"], check=True, cwd=Path(__file__).resolve().parents[1])
-        for mode in ([args.mode] if args.mode else ["external", "managed", "embedded", "working", "followup"]):
+        for mode in ([args.mode] if args.mode else ["external", "managed", "embedded", "working", "followup", "history", "queue", "tasks"]):
             run_fixture(mode, args.native.resolve(strict=True), tests)
 
 

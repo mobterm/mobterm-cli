@@ -35,7 +35,7 @@ def prepare_runner():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
-def start_model(stack, queue_lifecycle, *, workspace_requests=None, followup_gate=None):
+def start_model(stack, queue_lifecycle, *, workspace_requests=None, followup_gate=None, child_probe=False):
     wait_model = threading.Event()
     release = threading.Event()
     counter = 0
@@ -56,6 +56,8 @@ def start_model(stack, queue_lifecycle, *, workspace_requests=None, followup_gat
             i = counter
             # This injected barrier is solely a local model callback. No production user input.
             held_turn = "mobile-probe-race-terminal" in json.dumps(body) and not wait_model.is_set()
+            if child_probe and i > 1:
+                held_turn = True
             if held_turn:
                 wait_model.set()
                 release.wait(18)
@@ -115,6 +117,12 @@ def start_model(stack, queue_lifecycle, *, workspace_requests=None, followup_gat
                             "name": name,
                             "arguments": json.dumps(params),
                         }
+            if child_probe and i == 1:
+                events[1]["item"] = {
+                    "type": "function_call", "id": "item_child", "call_id": "call_child",
+                    "name": "spawn_agent", "namespace": "multi_agent_v1",
+                    "arguments": json.dumps({"message": "Test the sample", "task_name": "sample"}),
+                }
             if followup_gate is not None:
                 if i == 1:
                     events[1]["item"] = {

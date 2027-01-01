@@ -43,15 +43,19 @@ type workspaceController struct {
 	searchBytes       int
 }
 type workspaceJob struct {
-	lastActivity int64
-	op           string
-	selection    *workspaceModelSelection
-	output       uint64
-	cancel       context.CancelFunc
-	messages     []workspaceMessage
-	pending      []workspaceQueued
-	stop         string
-	finishing    bool
+	uncertainStop string
+	queueStamp    string
+	replacement   *workspaceQueued
+	stopping      chan struct{}
+	lastActivity  int64
+	op            string
+	selection     *workspaceModelSelection
+	output        uint64
+	cancel        context.CancelFunc
+	messages      []workspaceMessage
+	pending       []workspaceQueued
+	stop          string
+	finishing     bool
 }
 
 // Only retain the identities of operations whose worker could not start
@@ -85,6 +89,10 @@ type workspaceIndex struct {
 }
 
 type workspaceRow struct {
+	queueStamp    string
+	History       []workspaceHistoryTurn `json:"history_turns,omitempty"`
+	Held          []workspaceHeld        `json:"held,omitempty"`
+	queueOwner    string
 	AnswerSample  workspaceActivitySample `json:"answer_sample,omitzero"`
 	Followups     []workspaceFollowup     `json:"followups,omitempty"`
 	lastActivity  int64
@@ -202,6 +210,9 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 		w.NextSelection = r.nextSelection
 	}
 	w.Actions = append(w.Actions, "rename", "pin", "mute", "read", "archive", "fork", "handoff", "session_reference")
+	w.Actions = append(w.Actions, r.historyActions(w)...)
+	w.Actions = append(w.Actions, r.taskActions(w)...)
+	r.addQueueActions(&w, p)
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	return w
 }
@@ -256,7 +267,7 @@ func (r *workspaceRow) abandon() {
 	if r.Session.Source == "managed" && r.Active != "" && slices.ContainsFunc(r.Followups, func(f workspaceFollowup) bool { return f.Reservation == r.Active }) {
 		state = "stopped"
 	}
-	r.Active, r.Epoch, r.Session.State, r.Session.Queued = "", "", state, 0
+	r.Active, r.Epoch, r.Session.State, r.Session.Queued = "", "", state, len(r.Held)
 	r.Resume, r.Legacy, r.Session.Actions = false, "", nil
 	r.Stamp = digest(r.Stamp + "interrupted")
 }
@@ -315,11 +326,15 @@ func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, pers
 		idx.Claims[id] = a
 		changed = true
 	}
-	// Queue contents live only in the daemon. Never persist a preview or
-	// revive it after a restart, failed write or cancelled queue.
+	// An active queue stays in memory. A deliberately held queue remains
+	// sealed on disk and can resume only on a fresh, authorized request.
 	for id, job := range srv.board.active {
 		if r := idx.Rows[id]; r != nil && r.Active == job.op && r.Active != "" {
+			r.queueStamp = job.queueStamp
 			r.nextSelection = job.nextSelection(r.Session.Queued)
+			if len(job.pending) > 0 {
+				r.queueOwner = accessBinding(job.pending[0].gate.Pair)
+			}
 			r.lastActivity = job.lastActivity
 		}
 	}
@@ -548,7 +563,7 @@ func (idx *workspaceIndex) gc(now int64) {
 		}
 	}
 	for id, a := range idx.Claims {
-		if a.Epoch == "" && a.Created < now-7*86400 {
+		if a.Epoch == "" && a.State != "queued" && a.Created < now-7*86400 {
 			delete(idx.Claims, id)
 		}
 	}

@@ -28,18 +28,21 @@ func workspaceWireLimit(op string, reply bool) int {
 }
 
 type workspaceReceipt struct {
-	TerminalResolution *terminalResolution `json:"terminal_resolution,omitempty"`
-	DirectoryMode      string              `json:"directory_mode,omitempty"`
-	Stream             bool                `json:"stream,omitempty"`
-	FrameSequence      int                 `json:"frame_sequence,omitempty"`
-	BlobHeader         string              `json:"blob_header,omitempty"`
-	BufferedOffsets    []int64             `json:"buffered_offsets,omitempty"`
-	SourceSHA256       string              `json:"source_sha256,omitempty"`
-	ClaimFound         bool                `json:"claim_found,omitempty"`
-	NextRequestCursor  string              `json:"next_request_cursor,omitempty"`
-	DirectoryDigest    string              `json:"directory_digest,omitempty"`
-	RunningCount       *int                `json:"running_count,omitempty"`
-	AttentionCount     *int                `json:"attention_count,omitempty"`
+	Tasks []workspaceTaskControl `json:"tasks,omitempty"`
+
+	QueueItems         []workspaceQueueItem `json:"queue_items,omitempty"`
+	TerminalResolution *terminalResolution  `json:"terminal_resolution,omitempty"`
+	DirectoryMode      string               `json:"directory_mode,omitempty"`
+	Stream             bool                 `json:"stream,omitempty"`
+	FrameSequence      int                  `json:"frame_sequence,omitempty"`
+	BlobHeader         string               `json:"blob_header,omitempty"`
+	BufferedOffsets    []int64              `json:"buffered_offsets,omitempty"`
+	SourceSHA256       string               `json:"source_sha256,omitempty"`
+	ClaimFound         bool                 `json:"claim_found,omitempty"`
+	NextRequestCursor  string               `json:"next_request_cursor,omitempty"`
+	DirectoryDigest    string               `json:"directory_digest,omitempty"`
+	RunningCount       *int                 `json:"running_count,omitempty"`
+	AttentionCount     *int                 `json:"attention_count,omitempty"`
 	*WorkspaceWatermark
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`
@@ -169,6 +172,19 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 		}
 	case "providers":
 		required, session = "inspect", false
+	case "task_list", "terminal_interrupt_target", "task_history", "stop_task", "interrupt_terminal":
+		if !bodyHashPattern.MatchString(q.Revision) {
+			return q, invalid
+		}
+		if q.Action != "stop_task" && q.Action != "interrupt_terminal" {
+			required = "inspect"
+		}
+		if q.Action != "task_list" && q.Action != "terminal_interrupt_target" {
+			if !bodyHashPattern.MatchString(q.TaskID) {
+				return q, invalid
+			}
+			keys = []string{"task_id"}
+		}
 	case "terminal_resolve":
 		required = "inspect"
 		keys = []string{"fresh"}
@@ -232,12 +248,48 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 				keys = append(keys, "through_message_id")
 			}
 		}
+	case "native_fork", "edit_retry", "rewind", "rewind_files":
+		if !workspaceMessageID(q.Through) {
+			return q, invalid
+		}
+		keys = []string{"through_message_id"}
+		if q.Action == "edit_retry" {
+			turn = true
+			keys = append(keys, "text")
+		}
 	case "respond":
 		if q.RequestID == "" || len(q.RequestID) > 512 || q.Decision == "" || len(q.Decision) > 64 {
 			return q, invalid
 		}
 		keys = []string{"request_id", "decision", "answers"}
-	case "interrupt", "close":
+	case "queue_list":
+		required = "inspect"
+		keys = []string{"cursor"}
+		if q.Cursor != "" && !bodyHashPattern.MatchString(q.Cursor) {
+			return q, invalid
+		}
+		if _, exists := fields["revision"]; exists && !bodyHashPattern.MatchString(q.Revision) {
+			return q, invalid
+		}
+	case "queue_edit", "queue_remove", "queue_move", "queue_now":
+		if !runtimeBusinessUUID(q.QueueID) {
+			return q, invalid
+		}
+		keys = []string{"queue_id"}
+		if q.Action == "queue_move" {
+			if q.QueueIndex == nil || *q.QueueIndex < 0 || *q.QueueIndex >= workspaceQueueLimit {
+				return q, invalid
+			}
+			keys = append(keys, "queue_index")
+		}
+		if q.Action == "queue_edit" {
+			turn = true
+			keys = append(keys, "text")
+		}
+	case "steer", "interrupt_send":
+		turn = true
+		keys = []string{"text"}
+	case "interrupt", "close", "interrupt_hold", "queue_pause", "queue_resume":
 	case "rename":
 		if strings.TrimSpace(q.Title) == "" || len(q.Title) > 512 || cleanTerminalText(q.Title) != q.Title {
 			return q, invalid

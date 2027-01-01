@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -152,6 +153,9 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 	} else if err := workspaceBeforeNative(ctx); err != nil {
 		return out, err
 	}
+	if q.expectedHistoryHead != nil && !c.hasHistoryHead(ctx, t.ID, *q.expectedHistoryHead) {
+		return out, errProviderChanged
+	}
 	if err = c.call(ctx, "turn/start", args, &result); err != nil || !nativeInteractionID(result.Turn.ID) {
 		return out, errProviderUnknown
 	}
@@ -225,22 +229,38 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			case <-ctx.Done():
 				return out, ctx.Err()
 			case d := <-run.deliver:
-				if err := workspaceBeforeNative(d.ctx); err != nil {
-					d.done <- err
-					continue
-				}
 				if !c.current(d.ctx) {
 					d.done <- errProviderChanged
 					continue
 				}
-				if d.frame.Action == "interrupt" {
-					c.next++
-					frame, _ := json.Marshal(map[string]any{"id": c.next, "method": "turn/interrupt", "params": map[string]string{"threadId": session.NativeID, "turnId": turn.ID}})
-					if c.write(1, frame) != nil {
-						d.done <- errProviderUnknown
-					} else {
-						d.done <- nil
+				call := func(method string, params, result any) error {
+					return c.monitorCall(d.ctx, method, params, result, events, next, &reading)
+				}
+				switch d.frame.Action {
+				case "task_list", "task_history", "stop_task":
+					d.done <- c.handleTask(d, session, call)
+					continue
+				}
+				if err := workspaceBeforeNative(d.ctx); err != nil {
+					d.done <- err
+					continue
+				}
+				switch d.frame.Action {
+				case "interrupt":
+					d.done <- call("turn/interrupt", map[string]string{"threadId": session.NativeID, "turnId": turn.ID}, &struct{}{})
+					continue
+				case "steer":
+					var ack struct{ TurnID string }
+					params := map[string]any{"threadId": session.NativeID, "expectedTurnId": turn.ID,
+						"input": []map[string]any{{"type": "text", "text": d.frame.Text, "text_elements": []any{}}}}
+					err := call("turn/steer", params, &ack)
+					if err == nil && ack.TurnID != turn.ID {
+						err = errProviderUnknown
 					}
+					if err == nil && emit != nil {
+						emit(workspaceMessage{ID: d.frame.Operation, Role: "user", Created: time.Now().Unix(), Blocks: []workspaceBlock{{Kind: "text", Text: d.frame.Text}}})
+					}
+					d.done <- err
 					continue
 				}
 				rpc, err := run.take(d.frame)
@@ -335,6 +355,9 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			}
 			out.Session.Updated = time.Now().Unix()
 			out.Session.Revision = codexTurnRevision(session.Binding, turn.ID, v.Turn.Status)
+			if codexSupportsHistory(c.version) {
+				out.historyTurn = turn.ID
+			}
 			out.Session.State = "idle"
 			out.Session.Actions = []string{"reply"}
 			if v.Turn.Status == "failed" {
@@ -348,7 +371,7 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 				return out, errProviderUnknown
 			}
 			for _, ref := range images {
-				if c.remainingRead < workspaceCodexFrameLimit {
+				if reading || c.remainingRead < workspaceCodexFrameLimit {
 					break
 				}
 				if b, ok := c.image(ctx, session.NativeID, ref); ok {
@@ -372,4 +395,59 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 
 func codexTurnRevision(binding, turn, state string) string {
 	return digest(binding + "/" + turn + "/" + state)
+}
+
+// monitorCall shares the monitor's single reader. Preserve notifications and
+// inbound server requests, including ones whose numeric ID equals our own.
+// A successful write confirms neither admission nor the end of the turn.
+func (c *workspaceCodex) monitorCall(ctx context.Context, method string, params, result any, events <-chan workspaceCodexPacket, next chan<- struct{}, reading *bool) error {
+	if !c.current(ctx) {
+		return errProviderChanged
+	}
+	c.next++
+	id := strconv.Itoa(c.next)
+	body, err := json.Marshal(map[string]any{"id": c.next, "method": method, "params": params})
+	if err != nil {
+		return errProviderInvalid
+	}
+	if c.write(1, body) != nil {
+		return errProviderUnknown
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		if !*reading {
+			next <- struct{}{}
+			*reading = true
+		}
+		select {
+		case <-ctx.Done():
+			return errProviderUnknown
+		case <-timer.C:
+			return errProviderUnknown
+		case packet, ok := <-events:
+			*reading = false
+			if !ok {
+				return errProviderUnknown
+			}
+			if packet.Method != "" {
+				c.events = append(c.events, packet)
+				if len(c.events) >= 512 {
+					return errProviderUnknown
+				}
+				continue
+			}
+			if string(packet.ID) != id {
+				continue
+			}
+			if len(packet.Error) > 0 && string(packet.Error) != "null" {
+				return errProviderChanged
+			}
+			if len(packet.Result) == 0 || string(packet.Result) == "null" ||
+				result != nil && json.Unmarshal(packet.Result, result) != nil {
+				return errProviderUnknown
+			}
+			return nil
+		}
+	}
 }

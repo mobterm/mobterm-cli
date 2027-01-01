@@ -88,6 +88,14 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		return q.result("failed", "session_unavailable")
 	}
 	switch q.Action {
+	case "queue_list":
+		return srv.inspectWorkspaceQueue(q, p, r)
+	case "task_list", "task_history", "terminal_interrupt_target":
+		w := r.public(p)
+		if q.Revision != w.Revision || !slices.Contains(w.Actions, q.Action) {
+			return q.result("failed", "session_changed")
+		}
+		return srv.controlWorkspaceTask(ctx, q, r)
 	case "session_reference":
 		return srv.inspectWorkspaceReference(ctx, p, q, r)
 	case "terminal_resolve":
@@ -580,6 +588,7 @@ func (srv *agentSessionService) workspaceHistory(ctx context.Context, r *workspa
 	if r.Closed {
 		requests = nil
 	}
+	r.decorateHistory(history)
 	return history, requests, nil
 }
 

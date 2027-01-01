@@ -437,6 +437,25 @@ Disabling notifications leaves the grant in place. Revoke the Pair or
 stop the daemon to withdraw access. A running native turn may already have
 submitted work. Queued turns require a fresh grant before dispatch.
 
+This grant also permits [targeted task controls](agent-workspace-v1.md#individual-tasks-and-tmux-interruption).
+The daemon can stop a verified Codex child turn or an individual background
+command. A separate, explicit terminal interrupt may send one Escape to an
+exactly verified foreground Agent in tmux. Terminal navigation, text from
+tool results and manually selected panes cannot direct these operations.
+
+An explicit [pause or stop with retention](agent-workspace-v1.md#mid-turn-input-and-the-managed-queue)
+seals unsent messages with a separate key derived from the originating
+Pair. The host index contains no reusable authorization for those messages.
+Only the original Pair can inspect, edit or release the held queue.
+The daemon never dispatches it automatically after restart.
+
+A [native history action](agent-workspace-v1.md#native-history-and-checkpoint-recovery)
+creates a separate Codex thread at a verified turn boundary. Only an
+explicit edited retry submits a prompt. The optional Git checkpoint stores
+an existing commit ID locally and restores tracked content only to a new
+detached worktree. The host never resets the original checkout or deletes a
+partially created destination after an uncertain outcome.
+
 An enrolled device can request a [session reference](agent-workspace-v1.md#session-references)
 for one workspace conversation. Its provider ID and conversation excerpts
 travel inside the authenticated SSH channel or encrypted Runtime receipt.

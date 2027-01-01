@@ -31,7 +31,7 @@ func workspaceActionAllowed(s Store, p Pair, w workspaceSession, q workspaceRequ
 			return false
 		}
 	}
-	if q.Action == "reply" || q.Action == "resume" || q.Action == "queue" {
+	if slices.Contains([]string{"reply", "resume", "queue", "steer", "interrupt_send", "queue_edit", "queue_now", "queue_resume"}, q.Action) {
 		if !workspaceReplyAllowed(s, p, w.Agent) {
 			return false
 		}
@@ -228,7 +228,10 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		if !workspaceActionAllowed(s, p, w, q) {
 			return fail("unsupported_action")
 		}
-		if q.RequestID != "" && q.Action != "respond" {
+		if isWorkspaceHistoryAction(q.Action) && !r.permitsHistoryAction(q) {
+			return fail("session_changed")
+		}
+		if q.RequestID != "" && q.Action != "respond" && q.Action != "stop_task" {
 			text, err := r.takeFollowup(q)
 			if err != nil {
 				return fail(err.Error())
@@ -248,8 +251,17 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 			}
 		}
 	}
+	if slices.Contains([]string{"queue", "queue_pause", "queue_resume", "queue_edit", "queue_move", "queue_remove"}, q.Action) || q.Action == "queue_now" && r.Active == "" {
+		return srv.changeWorkspaceQueue(ctx, q, idx, r, a, *gate)
+	}
 	queueReply := r != nil && r.Session.codexQueueReply(q)
-	if queueReply || slices.Contains([]string{"close", "interrupt", "respond", "worktree"}, q.Action) {
+	if queueReply || slices.Contains([]string{"close", "interrupt", "respond", "worktree", "steer", "interrupt_send", "interrupt_hold", "queue_now", "stop_task", "interrupt_terminal"}, q.Action) {
+		if q.Action == "steer" || q.Action == "queue_now" || q.Action == "interrupt_send" {
+			if !workspaceProjectRoot(r) {
+				return fail("directory_unavailable")
+			}
+			ctx = context.WithValue(ctx, workspaceReplyAgent{}, r.Session.Agent)
+		}
 		if queueReply {
 			if r.Active != "" {
 				return fail("session_busy")
@@ -263,12 +275,27 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 			if workspaceUsesACP(r.Session.Agent) {
 				closeWorkspaceACP(r.Session)
 			}
+			r.discardHeld(idx)
 			r.Closed, r.Session.State = true, "stopped"
 			r.Stamp = q.Operation
 			return save()
 		}
 		if q.Action == "worktree" && !workspaceProjectRoot(r) {
 			return fail("directory_unavailable")
+		}
+		var promoted *workspaceQueued
+		if q.Action == "queue_now" {
+			srv.board.mu.Lock()
+			queue, err := r.queueSnapshot(srv.board.active[q.SessionID], *gate)
+			srv.board.mu.Unlock()
+			at := slices.IndexFunc(queue, func(item workspaceQueued) bool { return item.q.Operation == q.QueueID })
+			if err != nil || at < 0 {
+				return fail("session_changed")
+			}
+			if !idx.queueFilesReady(queue[at].q, binding) {
+				return fail("attachment_unavailable")
+			}
+			promoted = &queue[at]
 		}
 		a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", srv.runtime.Epoch
 		r.Stamp = q.Operation
@@ -278,7 +305,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		}
 		unlock()
 		unlock = nil
-		out := srv.workspaceControl(ctx, q, r)
+		out := srv.workspaceControl(ctx, q, r, promoted)
 		return srv.finishWorkspaceControl(q, p, out)
 	}
 	switch q.Action {
@@ -295,28 +322,8 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		r.Session.Muted = *q.Enabled
 	case "read":
 		r.Session.Unread = !*q.Enabled
-	case "queue":
-		srv.board.mu.Lock()
-		defer srv.board.mu.Unlock()
-		job := srv.board.active[q.SessionID]
-		if job == nil || job.op != r.Active || job.finishing || job.stop != "" || len(job.pending) >= 8 {
-			return fail("session_busy")
-		}
-		a.State, a.Epoch = "queued", srv.runtime.Epoch
-		r.Session.Queued++
-		r.Stamp = q.Operation
-		if selection := q.selection(); selection != nil {
-			r.nextSelection = selection
-		}
-		stored := save()
-		if stored.State == "queued" {
-			job.pending = append(job.pending, workspaceQueued{q, *gate})
-		} else {
-			srv.board.markAbandoned(q.SessionID, q.Operation, true)
-		}
-		return stored
-	case "create", "reply", "resume", "fork", "handoff":
-		if q.Action == "create" || q.Action == "fork" || q.Action == "handoff" {
+	case "create", "reply", "resume", "fork", "handoff", "native_fork", "edit_retry", "rewind", "rewind_files":
+		if q.Action == "create" || q.Action == "fork" || q.Action == "handoff" || isWorkspaceHistoryAction(q.Action) {
 			if len(idx.Rows) >= workspaceSessionCount {
 				return fail("session_capacity")
 			}
@@ -389,11 +396,14 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 	return save()
 }
 
-func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspaceRequestFrame, r *workspaceRow) workspaceReceipt {
+func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspaceRequestFrame, r *workspaceRow, promoted *workspaceQueued) workspaceReceipt {
 	if !srv.workspaceAllowed(ctx, q) || runtimeBusinessClaim(ctx, srv.store) != nil {
 		return q.result("failed", "authorization_changed")
 	}
 	w := r.native()
+	if q.Action == "stop_task" || q.Action == "interrupt_terminal" {
+		return srv.controlWorkspaceTask(ctx, q, r)
+	}
 	if q.Action == "respond" && r.Active == "" && w.Source == "external" && nativeCompletionAgent(w.Agent) {
 		return srv.respondWorkspacePrompt(ctx, w, q)
 	}
@@ -402,24 +412,53 @@ func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspac
 	}
 	var job *workspaceJob
 	var cancel context.CancelFunc
-	if r.Active != "" && (q.Action == "interrupt" || q.Action == "close") {
+	action := q.Action
+	if r.Active != "" && slices.Contains([]string{"interrupt", "close", "interrupt_hold", "interrupt_send", "queue_now"}, action) {
+		gate := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
 		srv.board.mu.Lock()
 		job = srv.board.active[w.ID]
-		if job == nil || job.op != r.Active || job.stop != "" {
+		if job == nil || job.op != r.Active || job.finishing || job.stop != "" || job.queueStamp != r.queueStamp {
 			srv.board.mu.Unlock()
 			return q.result("failed", "session_changed")
 		}
-		job.stop = q.Action
+		if action == "interrupt_send" {
+			replacement := q
+			replacement.Action = "queue"
+			job.replacement = &workspaceQueued{replacement, *gate}
+		}
+		if action == "queue_now" {
+			job.replacement = promoted
+		}
+		job.stop = action
+		done := make(chan struct{})
+		job.stopping = done
 		cancel = job.cancel
 		srv.board.mu.Unlock()
+		defer close(done)
 		q.Action = "interrupt"
-		if (w.Source == "managed" || r.Resume) && currentWorkspaceRun(w) == nil {
+		if (w.Source == "managed" || r.Resume) && currentWorkspaceRun(w) == nil && job.replacement == nil {
 			cancel()
 			return q.result("accepted", "")
 		}
 	}
-	result, err := actWorkspaceSession(ctx, srv.store, w, q, nil)
-	if job != nil && errors.Is(err, errProviderAction) && (w.Source == "managed" || r.Resume) {
+	var result workspaceProviderResult
+	var err error
+	if action == "steer" {
+		// Bind to the exact running turn. A queued successor must never receive
+		// a delayed steer confirmed against its predecessor.
+		srv.board.mu.Lock()
+		active := srv.board.active[w.ID]
+		live := currentWorkspaceRun(w)
+		valid := active != nil && active.op == r.Active && !active.finishing && active.stop == "" && live != nil
+		srv.board.mu.Unlock()
+		if !valid {
+			return q.result("failed", "session_changed")
+		}
+		result, err = live.act(ctx, w, q)
+	} else {
+		result, err = actWorkspaceSession(ctx, srv.store, w, q, nil)
+	}
+	if job != nil && errors.Is(err, errProviderAction) && (w.Source == "managed" || r.Resume) && job.replacement == nil {
 		cancel()
 		return q.result("accepted", "")
 	}
@@ -427,7 +466,12 @@ func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspac
 		if job != nil {
 			srv.board.mu.Lock()
 			if srv.board.active[w.ID] == job && job.op == r.Active {
-				job.stop = ""
+				// An unknown handoff cannot authorize a replacement or automatic
+				// advancement. Keep an explicit hold if the terminal event arrives.
+				if errors.Is(err, errProviderUnknown) || ctx.Err() != nil {
+					job.uncertainStop = action
+				}
+				job.stop, job.replacement, job.stopping = "", nil, nil
 			}
 			srv.board.mu.Unlock()
 		}
@@ -435,6 +479,9 @@ func (srv *agentSessionService) workspaceControl(ctx context.Context, q workspac
 			return q.result("unknown", "outcome_unknown")
 		}
 		return q.result("failed", safeCode(err.Error()))
+	}
+	if action == "interrupt_send" {
+		return q.result("queued", "")
 	}
 	if w.codexQueueReply(q) && result.State == "queued" {
 		return q.result("accepted", "")
@@ -453,10 +500,17 @@ func (srv *agentSessionService) finishWorkspaceControl(q workspaceRequestFrame, 
 	defer unlock()
 	idx, e := srv.loadWorkspace(q)
 	a, found := idx.Claims[q.Operation]
+	if e == nil && found && q.Action == "interrupt_send" && a.Binding == accessBinding(p) && a.State != "unknown" {
+		// The worker may already have committed the replacement's admission.
+		return workspaceClaimReceipt(q, idx, p, a)
+	}
 	if e != nil || !found || a.Binding != accessBinding(p) || a.Epoch != srv.runtime.Epoch {
 		return unknown
 	}
 	a.State, a.Error, a.Epoch, a.Project = out.State, out.Error, "", out.Project
+	if out.State == "queued" {
+		a.Epoch = srv.runtime.Epoch
+	}
 	idx.Claims[q.Operation] = a
 	if idx.save(srv.store) != nil {
 		return unknown

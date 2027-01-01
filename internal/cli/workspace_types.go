@@ -5,6 +5,7 @@ import "encoding/json"
 // Session rows expose opaque handles only. The dedicated session_reference
 // receipt can disclose the provider ID separately, never the storage binding.
 type workspaceSession struct {
+	QueuePaused         bool `json:"queue_paused,omitempty"`
 	sample              *workspaceActivitySample
 	firstPrompt         *string // optional, from the start of a verified transcript
 	onRequest           func(workspaceRequest)
@@ -51,6 +52,7 @@ type workspaceUsage struct {
 }
 
 type workspaceMessage struct {
+	HistoryActions []string `json:"history_actions,omitempty"`
 	// Public timeline coordinates. Legacy answer-only turns supply their own ID.
 	TurnID   string           `json:"turn_id,omitempty"`
 	Position int64            `json:"position,omitempty"`
@@ -114,14 +116,24 @@ type workspaceField struct {
 }
 
 type workspaceProviderResult struct {
-	Session    workspaceSession
-	State      string // completed, queued, accepted, unknown
-	Messages   []workspaceMessage
-	Requests   []workspaceRequest
-	nativeTurn string // Local correlation with a completed Codex turn. Never sent to the app.
+	historyTurn string
+	checkpoint  string
+	Session     workspaceSession
+	State       string // completed, queued, accepted, unknown
+	Messages    []workspaceMessage
+	Requests    []workspaceRequest
+	nativeTurn  string // Local correlation with a completed Codex turn. Never sent to the app.
 }
 
 type workspaceRequestFrame struct {
+	queueFiles          []string
+	expectedHistoryHead *string
+	TaskID              string `json:"task_id,omitempty"`
+	taskResults         chan []workspaceTaskControl
+	taskRun             string
+
+	QueueID             string `json:"queue_id,omitempty"`
+	QueueIndex          *int   `json:"queue_index,omitempty"`
 	Fresh               bool   `json:"fresh,omitempty"`
 	DirectoryMode       string `json:"directory_mode,omitempty"`
 	Stream              bool   `json:"stream,omitempty"`

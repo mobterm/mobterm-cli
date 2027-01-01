@@ -51,7 +51,12 @@ The host projects child activity from the verified parent's native events
 and saved tool calls. A display ID follows a native child when available.
 Providers that only expose a launch use its call ID and batch position.
 Child observations stay inside the parent history. Discovery skips separate
-child transcripts, and the host never opens a child to fill in missing data.
+child transcripts. The host never opens a child to fill in missing parent data.
+On explicit [live task inspection](agent-workspace-v1.md#individual-tasks-and-tmux-interruption),
+supported Codex app servers can return direct children and background
+terminals. A separate read verifies the child's parent and session before
+requesting recent text or offering an individual interrupt. Only fresh
+provider handles can authorize a stop. A tool result cannot supply one.
 
 | Provider | Available evidence |
 | --- | --- |
@@ -170,6 +175,23 @@ On Darwin the optional native fixture accepts the digest-pinned standalone Codex
 ```sh
 python3.12 -IB tests/codex_workspace_fixture.py --native /absolute/path/to/codex
 ```
+
+Use `--mode queue` to exercise [managed queue controls](agent-workspace-v1.md#mid-turn-input-and-the-managed-queue).
+The loopback model holds the first request open while the client steers
+the active turn, queues a follow-up and interrupts with retention. The
+daemon changes epoch before the client explicitly releases the queue.
+The fixture checks the original thread and one follow-up submission.
+
+Use `--mode tasks` to verify live inspection and interruption of a direct
+Codex child. The loopback model asks Codex to spawn a child and holds
+both turns open. The test reads the child transcript and interrupts the
+child through the relay, then confirms that the parent is still running.
+
+Use `--mode history` to exercise [native history](agent-workspace-v1.md#native-history-and-checkpoint-recovery)
+independently. This run checks the child thread, its prompts, the on-disk
+contents of an isolated worktree, duplicate operation receipts and the
+edited retry as seen by the local model. All commits and checkouts occur
+inside the temporary fixture.
 
 Two additional opt-in Darwin fixtures use new temporary homes and a synthetic local model. Pi 1.12.0 verifies one allowed read, a refused read on the same session, and abort. OpenCode 2.7.0 verifies a native permission, a question answered through its form, child reuse, saved history, process release, resume and cancellation. The OpenCode binary is pinned to the npm x64 package digest. Its private ACP service requires a loopback port. The fixtures deny access to `/Users` and outbound connections beyond loopback.
 

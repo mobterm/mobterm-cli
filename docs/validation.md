@@ -40,9 +40,30 @@ change watches. The tmux tests use isolated sockets and a local relay.
 
 ## Agent workspace
 
+Run `go test -race ./internal/cli -run '^TestWorkspaceHistory' -count=1`
+to check message capabilities, incremental updates and preservation of the
+original checkout. On Darwin, run the [pinned Codex fixture](agent-workspace-providers.md)
+with `--mode history` to verify native forks, rewinds and edited retries.
+
+Run `go test -race ./internal/cli -run '^TestWorkspaceQueue' -count=1`
+to check queue visibility across Pairs, pagination, preserving attachments
+on edit, expiry, rejection, simultaneous completion, a new daemon epoch and
+ACP cancellation followed by a replacement turn.
+
+On Darwin, run the [pinned Codex fixture](agent-workspace-providers.md)
+with `--mode queue` to verify steering and interrupting the same running
+turn and explicitly resuming a held prompt on the original thread.
+
+Run `go test -race ./internal/cli -run '^TestWorkspaceTask' -count=1`
+to check direct child selection, stale handles, duplicate requests and
+individual background command termination against a scripted App Server.
+On Darwin, run the [pinned Codex fixture](agent-workspace-providers.md)
+with `--mode tasks` to verify a native child interrupt during a parent turn.
+
 Run `MOBTERM_REQUIRE_TMUX=1 GORACE=atexit_sleep_ms=0 go test -race ./internal/cli -run '^Test(WorkspaceTerminal|TerminalInventory|TerminalResolution)' -count=1`
 to verify terminal lookup with an isolated tmux socket and a synthetic
-foreground TUI. It checks an inactive pane, replacement, a scoped shell
+foreground TUI. It checks a single Escape key, refusal of synchronized
+input, an inactive pane, replacement, a scoped shell
 hint and lookup without prior notifications. Inventory and resolver checks
 cover private and stale tmux sockets, empty, truncated and unreadable Herdr
 directories, both grants, stopped and offline hosts, candidate ordering,

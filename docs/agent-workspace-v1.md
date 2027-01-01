@@ -49,10 +49,14 @@ resolve the operation. A session alone cannot establish that match.
 | list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` newest first including archived items, optional `next_cursor`, `directory_digest`, `running_count` and `attention_count` |
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
+| queue_list | `session_id`, optional `cursor` and current `revision` | `session`, `queue_items` and optional `next_cursor` |
 | session_reference | `session_id`, optional current `revision` | `session` and optional top-level `native_id`, `reference_text`, `reference_recent` |
 | resolve | `agent,notification_session` from the paired v2 notification | `session` only for an exact, unique match |
 | terminal_resolve | `session_id`, optional boolean `fresh` | `session`, `terminal_resolution` and a target only for an exact result |
 | terminal | `session_id` | `session` and exactly one of `locator` or `shell` for a live terminal |
+| terminal_interrupt_target | `session_id,revision` | One verified tmux target under `tasks` |
+| task_list | `session_id,revision` | Optional `tasks` with live Codex child sessions and background commands |
+| task_history | `session_id,revision,task_id` | One direct child with recent text and an optional stop handle under `tasks` |
 | providers | none | `providers`, array of `{agent,available,version?,models?}` with models as strings |
 | models | `agent`, optional `cursor` | `catalog` of model choices, optional `next_cursor` |
 | upload_status | `attachment_id,source_sha256` | The total `bytes`, source hash, cumulative `offset` and optional `buffered_offsets` array for an incomplete window. |
@@ -250,6 +254,36 @@ requires the existing installation and enrollment, a reachable grant service,
 the same access checks, no active service lock and no explicit stop. A failed
 IPC check against a running service cannot switch to this path. Discovery of
 new conversations and all writes still require the running service.
+
+### Individual tasks and tmux interruption
+
+Only offer these operations when listed in the current session's actions.
+Each `tasks` item contains `id`, `kind` (`child`, `command`, or `terminal`),
+`title` (up to 512 UTF-8 bytes), `state` and an optional `stop_id`. Handles
+are 64 lowercase hexadecimal characters scoped to the Pair and session.
+Use a child `id` as `task_id` for `task_history`. A child may have up to
+32 recent `history` entries with `role` (`user` or `assistant`) and `text`
+(up to 8192 UTF-8 bytes each) from the last four turns. The host limits
+this excerpt to 48 KiB of encoded entries. It never follows attachment links.
+
+The daemon queries the original Codex connection for a managed turn or
+revalidates a loaded external thread. Each list covers up to 32 direct
+children in the same project and 32 background commands. For `stop_task`,
+pass the `stop_id` from the child history or command as `task_id`.
+The host rechecks parentage and the current child turn, or the current
+command item and process. It uses `turn/interrupt` on that child or
+`thread/backgroundTerminals/terminate` for the process. It does not stop
+the parent turn, signal an OS PID or clear other commands.
+
+For a supported external TUI with no native interrupt action, inspect
+`terminal_interrupt_target`. Confirm the server, session and pane, then
+pass its `stop_id` as `task_id` to `interrupt_terminal`. The host repeats
+the owner, turn and pane checks and sends a single Escape only if the tmux
+server still matches. Copy mode, synchronized input and replacement of
+the target prevent delivery. Direct shells, Herdr and manually selected
+windows have no fallback write path. An `accepted` result only confirms
+the key was sent. Inspect the terminal to confirm that the turn ended.
+For an unknown write outcome, query the original operation with `status`.
 
 ### Managed history and pagination
 
@@ -578,10 +612,18 @@ valid answer for an active external step is a user-confirmed boolean true.
 | reply, queue, resume | `session_id,revision,text`, optional `model,options,attachments` |
 | reply, queue, resume for a follow-up | `session_id,revision,request_id,answers` |
 | respond | `session_id,revision,request_id,decision`, optional `answers` object keyed by field id with typed JSON values |
-| interrupt, close | `session_id,revision` |
+| interrupt, interrupt_hold, close | `session_id,revision` |
+| stop_task, interrupt_terminal | `session_id,revision,task_id` with the exact `stop_id` the user confirmed |
+| steer, interrupt_send | `session_id,revision,text` |
+| queue_edit | `session_id,revision,queue_id,text` |
+| queue_remove, queue_now | `session_id,revision,queue_id` |
+| queue_move | `session_id,revision,queue_id,queue_index` with a zero-based final index |
+| queue_pause, queue_resume | `session_id,revision` |
 | rename | `session_id,revision,title` |
 | pin, mute, read, archive | `session_id,revision,enabled` (boolean). Read true marks read. |
 | fork, handoff | `session_id,revision,text`, optional `agent` (required for handoff), `model,options,directory,attachments,through_message_id` |
+| native_fork, rewind, rewind_files | `session_id,revision,through_message_id` (an eligible user message) |
+| edit_retry | `session_id,revision,through_message_id,text` |
 | upload (operation `upload`) | `attachment_id` (new lowercase UUID per file), `name,mime,offset,bytes,data,source_sha256`. Each chunk has a unique operation id. |
 
 Text is UTF-8 up to 16 KiB. Files are limited to 16 MiB and four per turn.
@@ -651,6 +693,94 @@ tool output and pending permissions stay with the original conversation.
 Interrupt stops the current managed turn. Archive changes the
 workspace view. Close retires a managed conversation or asks an independently
 verified native provider to end its own session.
+
+### Mid-turn input and the managed queue
+
+Show only advertised actions. An older client can continue to use `queue`
+and `interrupt`. A newer client should let the user choose whether to keep
+or discard pending work when both stop actions are available.
+
+* `steer` adds plain text to a running managed Codex turn. The daemon binds
+  the request to the original live reader and sends `turn/steer` with
+  `expectedTurnId`. Only a matching native reply admits the message into
+  history. A refusal never falls back to interrupting or queuing.
+* `interrupt_send` requests a stop and schedules the supplied text before
+  the remaining queue. The new message uses this operation ID. Its
+  `queued` receipt can advance to `working`, then to a terminal outcome.
+  Only a confirmed interruption admits the replacement. If the provider
+  finishes normally in the meantime, the original turn keeps its actual
+  result and the replacement is cancelled.
+* `interrupt` discards pending messages. `interrupt_hold` pauses and keeps
+  them. A successful stop prevents automatic advancement even if the
+  provider finishes normally. For Codex, a matching RPC acknowledgement
+  establishes acceptance. The separate terminal event establishes the
+  outcome. A native refusal leaves the running turn in control. A lost
+  acknowledgement yields `unknown`, blocks automatic advancement and
+  preserves an explicit hold when the terminal event arrives.
+* `queue_pause` lets the current turn finish and holds unstarted messages.
+  The session reports `queue_paused:true` while it holds messages.
+  `queue_resume` releases the queue in its current order. On an idle or
+  stopped session the first pending message can start immediately.
+* `queue_now` selects a single pending message by ID. On a running session
+  it requests interruption first. When paused, other messages remain held.
+  The promoted message keeps its original ID for status and history.
+* `queue_edit` replaces text and preserves attachments and model options.
+  `queue_move` places the item at the requested final position.
+  `queue_remove` cancels just that item. A cancelled answer releases the
+  original question if it has not reached the provider.
+
+Use `inspect` with `queue_list` for the current ordered queue. Each item
+has `id` (the original message operation UUID), `text`, `attachment_count`,
+`editable` and optional `model`. A structured answer has `editable:false`
+and empty text to protect the underlying response. Collect all pages
+under one session revision and check that each ID occurs once and the
+count matches `session.queued`. Reload on a changed revision. Each queue
+write needs its own fresh operation UUID, even when it targets a previous
+message using `queue_id`.
+
+The submitting Pair controls its pending queue. An explicit pause stores
+the content encrypted for that Pair in the host index. Credentials and
+live grants stay out of the saved queue. Restarting the daemon never
+sends held messages. Resuming requires an explicit request, fresh
+authorization from the same Pair and a verified session. A queue cannot
+resume into an unknown turn. Uploads retain their original 24-hour limit.
+If an attachment has expired, remove the affected item and upload the
+file again before submitting a new message.
+
+### Native history and checkpoint recovery
+
+For a managed Codex chat, intersect `session.actions` with the user message’s
+optional `history_actions`. The message must be the first prompt of a
+settled turn. An in-turn correction, a question response and a partial
+message cannot select a turn. The daemon keeps the last 64 verified
+mappings recorded with Codex 0.180.0 or later. Existing logs without
+mappings keep the excerpt-based `fork`. History controls are unavailable
+during a turn, with queued messages or after closing the chat.
+
+The send receipt identifies a new managed chat with `parent_id` set to the
+source. `working` confirms admission only. Query `status` with the original
+operation ID to check the result. Each action performs a native
+`thread/fork` with an explicit turn ID and verifies the child’s lineage,
+directory and last turn. The host never rolls back the original chat.
+
+* `native_fork` includes the whole selected turn, including later corrections
+  in that turn. It opens the copy without sending a new message.
+* `rewind` ends just before the selected turn. Both chats use the current
+  project files. A rewind before the first turn opens an empty chat.
+* `edit_retry` forks at the same point and submits only the supplied text
+  as a new turn. Model, directory and attachment overrides are rejected.
+* `rewind_files` requires its own explicit confirmation. It checks out the
+  recorded pre-turn Git commit in a new detached worktree next to the
+  original project and opens the rewound chat there. Never silently switch
+  to this action or fall back to a shared folder.
+
+The optional checkpoint records an existing commit ID on the host only.
+It requires a clean Git root outside the home directory itself. Dirty or
+untracked files, filters, sparse checkouts, submodules, incomplete checks and
+timeouts can suppress it. Ignored files are not captured. An unavailable
+commit, changed project or existing destination fails closed. An interrupted
+checkout or fork can leave an independent directory or chat behind. The host
+never removes an existing path, and a lost receipt does not authorize replay.
 
 ## Project tools
 
@@ -760,20 +890,24 @@ requests apply only to that private run.
 
 A managed session can have one active turn and eight queued messages.
 The daemon runs up to eight sessions at once. A queued turn rechecks the
-original Pair and generation. Only a confirmed completion can start the
-next turn. When Codex reports an interruption, the session is `stopped`
+original Pair and generation. Automatic advancement requires confirmed
+completion. Explicit replacements follow the [mid-turn rules](#mid-turn-input-and-the-managed-queue).
+When Codex reports an interruption, the session is `stopped`
 and the original turn receipt is `failed` with `turn_interrupted`. The
-daemon sends no completion reminder. Interruption, failure or an uncertain
-result cancels unstarted messages with `queue_cancelled`.
+daemon sends no completion reminder. Outside an explicit hold or confirmed
+replacement, interruption, failure or an uncertain result cancels unstarted
+messages with `queue_cancelled`.
 
 The daemon stops accepting queued messages while it finalizes a turn.
 If it cannot record the result, it releases the execution slot. On the
 next successful read, an unresolved turn appears as `unknown` and its
 unstarted queue is cancelled. A status query or write persists the
 recovered receipts when storage permits. A failed enqueue cancels only
-that message if its receipt was already on disk. After restart, a durable
-follow-up reservation proves that the host never submitted the answer. The
-operation returns `queue_cancelled` and the reservation is released. Other
+that message if its receipt was already on disk. Explicitly held messages
+retain their receipts until release or removal. For ordinary unheld queues,
+a durable follow-up reservation after restart proves that the host never
+submitted the answer. The operation returns `queue_cancelled` and the
+reservation is released. Other
 unfinished claims become `unknown`. An interrupted active turn with unknown
 outcome still cannot be replayed.
 
