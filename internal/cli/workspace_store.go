@@ -43,14 +43,15 @@ type workspaceController struct {
 	searchBytes       int
 }
 type workspaceJob struct {
-	op        string
-	selection *workspaceModelSelection
-	output    uint64
-	cancel    context.CancelFunc
-	messages  []workspaceMessage
-	pending   []workspaceQueued
-	stop      string
-	finishing bool
+	lastActivity int64
+	op           string
+	selection    *workspaceModelSelection
+	output       uint64
+	cancel       context.CancelFunc
+	messages     []workspaceMessage
+	pending      []workspaceQueued
+	stop         string
+	finishing    bool
 }
 
 // Only retain the identities of operations whose worker could not start
@@ -84,6 +85,9 @@ type workspaceIndex struct {
 }
 
 type workspaceRow struct {
+	AnswerSample  workspaceActivitySample `json:"answer_sample,omitzero"`
+	Followups     []workspaceFollowup     `json:"followups,omitempty"`
+	lastActivity  int64
 	nextSelection *workspaceModelSelection
 	Activity      workspaceActivity `json:"activity,omitzero"`
 
@@ -104,6 +108,7 @@ type workspaceRow struct {
 }
 
 type workspaceClaim struct {
+	Followup     string          `json:"followup,omitempty"`
 	Created      int64           `json:"created"`
 	Binding      string          `json:"binding"`
 	Hash         string          `json:"hash"`
@@ -133,6 +138,10 @@ func (r *workspaceRow) setNative(w workspaceSession) {
 
 func (r *workspaceRow) public(p Pair) workspaceSession {
 	w := r.native()
+	w.HasFollowups = !r.Closed && slices.ContainsFunc(r.Followups, func(f workspaceFollowup) bool { return f.Reservation == "" })
+	if r.Active != "" && r.lastActivity > w.Updated {
+		w.LastActivityAt = r.lastActivity
+	}
 	// The original opaque handle is already scoped by origin and installation.
 	w.SyncID, w.ActivitySeq = w.ID, r.activityPosition()
 	w.Revision = digest(w.ID + "\x00" + w.Revision + "\x00" + r.Stamp)
@@ -147,10 +156,7 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 		w.NotificationSession = audienceSession(p, w.ID)
 		if r.Active != "" {
 			w.Actions = []string{"interrupt", "close", "queue"}
-			if len(liveWorkspaceRequests(w)) > 0 {
-				w.State = "waiting"
-				w.Actions = append(w.Actions, "respond")
-			}
+			w.includeRequests(liveWorkspaceRequests(w))
 		} else if w.NativeID != "" && !r.Closed && w.State != "working" && w.State != "unknown" {
 			if w.State == "idle" {
 				w.Actions = []string{"reply", "close"}
@@ -170,10 +176,7 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 			if r.Resume {
 				w.Actions = append(w.Actions, "queue")
 			}
-			if len(liveWorkspaceRequests(w)) > 0 {
-				w.State = "waiting"
-				w.Actions = append(w.Actions, "respond")
-			}
+			w.includeRequests(liveWorkspaceRequests(w))
 		}
 	}
 	if r.Closed {
@@ -246,7 +249,14 @@ func readWorkspaceIndex(s Store, q workspaceRequestFrame) (workspaceIndex, error
 }
 
 func (r *workspaceRow) abandon() {
-	r.Active, r.Epoch, r.Session.State, r.Session.Queued = "", "", "unknown", 0
+	// A reserved answer has not crossed the native submission boundary.
+	// Preserve resume only in that proven case. The interrupted predecessor
+	// of a still-queued answer may have run and stays unknown.
+	state := "unknown"
+	if r.Session.Source == "managed" && r.Active != "" && slices.ContainsFunc(r.Followups, func(f workspaceFollowup) bool { return f.Reservation == r.Active }) {
+		state = "stopped"
+	}
+	r.Active, r.Epoch, r.Session.State, r.Session.Queued = "", "", state, 0
 	r.Resume, r.Legacy, r.Session.Actions = false, "", nil
 	r.Stamp = digest(r.Stamp + "interrupted")
 }
@@ -262,20 +272,28 @@ func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, pers
 	if err != nil {
 		return idx, err
 	}
+	changed := false
 	for _, r := range idx.Rows {
 		if r.Active != "" && r.Epoch != srv.runtime.Epoch {
+			changed = true
 			r.abandon()
 		}
 	}
 	for id, a := range idx.Claims {
 		if a.Epoch != "" && a.Epoch != srv.runtime.Epoch {
-			a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", ""
+			changed = true
+			// A durable reservation proves turn/start was never attempted.
+			// Previous builds have no such evidence for an active operation.
+			if r := idx.Rows[a.SessionID]; r != nil && r.releaseFollowup(id) {
+				a.State, a.Error, a.Epoch = "failed", "queue_cancelled", ""
+			} else {
+				a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", ""
+			}
 			idx.Claims[id] = a
 		}
 	}
 	srv.board.mu.Lock()
 	defer srv.board.mu.Unlock()
-	changed := false
 	for id, exit := range srv.board.abandoned {
 		a, ok := idx.Claims[id]
 		if !ok || a.Epoch != srv.runtime.Epoch || a.SessionID != exit.session || a.State != "working" && a.State != "queued" {
@@ -291,7 +309,7 @@ func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, pers
 			}
 		}
 		a.State, a.Error, a.Epoch = "unknown", "outcome_unknown", ""
-		if exit.queued {
+		if r := idx.Rows[a.SessionID]; r != nil && r.releaseFollowup(id) || exit.queued {
 			a.State, a.Error = "failed", "queue_cancelled"
 		}
 		idx.Claims[id] = a
@@ -302,6 +320,7 @@ func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, pers
 	for id, job := range srv.board.active {
 		if r := idx.Rows[id]; r != nil && r.Active == job.op && r.Active != "" {
 			r.nextSelection = job.nextSelection(r.Session.Queued)
+			r.lastActivity = job.lastActivity
 		}
 	}
 	if persistRecovery && (!changed || idx.save(srv.store) == nil) {

@@ -129,6 +129,7 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		return errors.New("discovery_unavailable")
 	}
 	srv.board.observeNativeFiles(native)
+	answers := srv.directoryFollowupAnswers(ctx, q, native)
 	unlock, err := srv.store.lock(ctx)
 	if err != nil {
 		return errWorkspaceStore
@@ -228,6 +229,13 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		}
 		k := workspaceNativeKey(w)
 		if rows := managed[k]; len(rows) == 1 && counts[k] == 1 && rows[0].matchNative(w) {
+			r := rows[0]
+			if o, ok := answers[w.Binding]; ok && r.Active == "" && !r.Closed && w.sample != nil && o.sample == *w.sample {
+				r.AnswerSample = o.sample
+				if r.retireAnswered(o, "") {
+					r.Stamp = newRuntimeUUID()
+				}
+			}
 			continue
 		}
 		id := digest(q.Origin + "\x00" + q.Installation + "\x00external\x00" + w.Binding)
@@ -278,14 +286,23 @@ func (r *workspaceRow) setExternal(id string, w workspaceSession) {
 
 func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx workspaceIndex, p Pair, q workspaceRequestFrame) workspaceReceipt {
 	rows := make([]workspaceSession, 0, len(idx.Rows))
+	running, attention := 0, 0
 	for _, r := range idx.Rows {
-		rows = append(rows, r.public(p))
+		row := r.public(p)
+		if !row.Archived && row.State == "working" {
+			running++
+		}
+		if !row.Archived && (row.State == "waiting" || row.HasFollowups) {
+			attention++
+		}
+		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b workspaceSession) int {
-		if a.Updated > b.Updated {
+		left, right := max(a.Updated, a.LastActivityAt), max(b.Updated, b.LastActivityAt)
+		if left > right {
 			return -1
 		}
-		if a.Updated < b.Updated {
+		if left < right {
 			return 1
 		}
 		return strings.Compare(a.ID, b.ID)
@@ -293,6 +310,8 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 	out := q.result("completed", "")
 	if q.Query == "" {
 		out.DirectoryDigest = runtimeWatchHash(rows)
+		out.RunningCount = &running
+		out.AttentionCount = &attention
 	}
 	if q.Cursor != "" {
 		at := slices.IndexFunc(rows, func(w workspaceSession) bool { return w.ID == q.Cursor })
@@ -372,10 +391,15 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 				requests = append(requests, held.request)
 			}
 		}
-		if len(requests) > 0 {
-			public.State = "waiting"
-			if !slices.Contains(public.Actions, "respond") {
-				public.Actions = append(public.Actions, "respond")
+		public.includeRequests(requests)
+		if !r.Closed {
+			for _, followup := range r.Followups {
+				if followup.Reservation != "" {
+					continue
+				}
+				req := followup.Request
+				req.followupCall = followup.Call
+				requests = append(requests, req)
 			}
 		}
 		out := timeline.page(srv.store, q, public, history, requests)
@@ -401,6 +425,16 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 	} else if sample := prior.Session.sample; sample != nil && sample.Stamp > 0 {
 		candidate.observeActivity(workspaceSession{sample: sample})
 	}
+	if sample := prior.Session.sample; prior.Active == "" && !prior.Closed && len(prior.Followups) != 0 &&
+		sample != nil && sample.Stamp > 0 && *sample != prior.AnswerSample && workspaceProjectRoot(prior) {
+		if evidence, err := readFollowupAnswers(ctx, prior.native(), prior.Followups); err == nil && evidence.sample == *sample {
+			candidate.AnswerSample = evidence.sample
+			if candidate.retireAnswered(evidence, "") {
+				candidate.Stamp = newRuntimeUUID()
+			}
+			update = true
+		}
+	}
 	update = update || candidate.Activity != prior.Activity
 	if update || observed && len(o.questions) > 0 {
 		unlock, err := srv.store.lock(ctx)
@@ -422,6 +456,10 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 		return nil, errWorkspaceAdvanced
 	}
 	if update {
+		if candidate.AnswerSample != prior.AnswerSample {
+			current.AnswerSample = candidate.AnswerSample
+			current.Followups, current.Stamp = candidate.Followups, candidate.Stamp
+		}
 		if observed {
 			current.setExternal(q.SessionID, fresh)
 		} else {
@@ -571,7 +609,7 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 		}
 		if b.Kind == "tool" {
 			n := min(maxBody, len(b.ToolInput)+len(b.Text))
-			if b.ToolDataID != "" || b.ToolDataUnavailable {
+			if b.ToolDataID != "" || b.ToolDataUnavailable || len(b.Subagents) > 0 {
 				n = maxBody
 			}
 			if size+n > maxBody || len(part.Blocks) >= 12 {
@@ -625,9 +663,13 @@ func workspaceRequestPage(q workspaceRequestFrame, out *workspaceReceipt, reques
 		budget = workspaceFrameLimit - 512
 	}
 	for i := start; i < len(requests); i++ {
-		out.Requests = append(out.Requests, requests[i])
+		dst := &out.Requests
+		if requests[i].followupCall != "" {
+			dst = &out.Followups
+		}
+		*dst = append(*dst, requests[i])
 		if b, err := json.Marshal(out); err != nil || len(b) > budget {
-			out.Requests = out.Requests[:len(out.Requests)-1]
+			*dst = (*dst)[:len(*dst)-1]
 			if start == i && q.RequestCursor != "" {
 				return errors.New("request_too_large")
 			}

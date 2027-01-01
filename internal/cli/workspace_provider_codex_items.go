@@ -38,6 +38,9 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 		Action, Results, AgentsStates, Error                         json.RawMessage
 		ImageRef                                                     *workspaceImageRef
 		StartedAtMs                                                  int64
+		Delivery                                                     string
+		Questions                                                    json.RawMessage
+		Moderation                                                   *codexQuestionModeration
 		Content                                                      []struct {
 			Type, Text, URL string
 			ImageRef        *workspaceImageRef
@@ -80,6 +83,9 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 			}
 		}
 	case "agentMessage", "plan":
+		if item.Type == "agentMessage" && item.Delivery == "async" && item.Text == "" {
+			item.Text = codexQuestionFallback(item.Questions, item.Moderation)
+		}
 		if item.Text != "" {
 			add(providerTextBlock("assistant", item.Text))
 		}
@@ -112,7 +118,7 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 				add(workspaceBlock{Kind: "diff", Name: providerText(filepath.Base(f.Path), 180), Text: providerText(f.Diff, 32<<10)})
 			}
 		}
-	case "commandExecution", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "contextCompaction":
+	case "commandExecution", "mcpToolCall", "dynamicToolCall", "subAgentActivity", "collabAgentToolCall", "webSearch", "imageView", "contextCompaction":
 		m.Role = "tool"
 		name := item.Type
 		if item.Tool != "" {
@@ -146,6 +152,13 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 			tool.ToolInput = item.Path
 		case "collabAgentToolCall":
 			tool.ToolInput, tool.Text = item.Prompt, workspaceToolValue(item.AgentsStates)
+			tool.codexSubagents(thread, raw)
+		case "subAgentActivity":
+			tool.codexSubagents(thread, raw)
+			if len(tool.Subagents) == 0 {
+				return workspaceMessage{}, nil
+			}
+			tool.ToolInput, tool.State = tool.Subagents[0].Title, tool.Subagents[0].State
 		}
 		if detail := workspaceToolValue(item.Error); detail != "" {
 			if tool.Text != "" {
@@ -244,6 +257,7 @@ func codexWorkspaceRequest(peer, thread, turn string, p workspaceCodexPacket) (w
 		ThreadID, TurnID, ItemID, Command, Reason, Cwd, GrantRoot string
 		Kind, EnvironmentID                                       string
 		ServerName, Mode, Message                                 string
+		IsBlocking                                                *bool
 		RequestedSchema, Permissions                              json.RawMessage
 		AdditionalPermissions, NetworkApprovalContext             json.RawMessage
 		AvailableDecisions                                        []json.RawMessage
@@ -298,6 +312,7 @@ func codexWorkspaceRequest(peer, thread, turn string, p workspaceCodexPacket) (w
 			return pending, false
 		}
 		r.Kind, r.Title, r.Actions = "question", "Codex", []string{"answer"}
+		r.Nonblocking = v.IsBlocking != nil && !*v.IsBlocking
 		seen := map[string]bool{}
 		for _, q := range v.Questions {
 			if !nativeInteractionID(q.ID) || seen[q.ID] || q.IsSecret || strings.TrimSpace(q.Question) == "" || len(q.Options) > 64 {
@@ -317,7 +332,7 @@ func codexWorkspaceRequest(peer, thread, turn string, p workspaceCodexPacket) (w
 					r.Detail += option.Label + " · " + cleanTerminalText(option.Description) + "\n"
 				}
 			}
-			if len(field.Options) > 0 {
+			if len(field.Options) > 0 && !q.IsOther {
 				field.Type = "select"
 			}
 			r.Fields = append(r.Fields, field)

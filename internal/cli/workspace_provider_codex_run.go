@@ -139,11 +139,24 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 	}
 	applied := selection.apply(args, t)
 	var result struct{ Turn workspaceTurn }
-	if err := workspaceBeforeNative(ctx); err != nil {
+	if q.RequestID != "" {
+		// Only a reserved, still unanswered workspace question can cross
+		// this boundary. The queue may have waited through several turns.
+		srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService)
+		if !ok {
+			return out, errProviderChanged
+		}
+		if err = srv.consumeFollowup(ctx, q, session, t.Path); err != nil {
+			return out, err
+		}
+	} else if err := workspaceBeforeNative(ctx); err != nil {
 		return out, err
 	}
 	if err = c.call(ctx, "turn/start", args, &result); err != nil || !nativeInteractionID(result.Turn.ID) {
 		return out, errProviderUnknown
+	}
+	if q.RequestID != "" && emit != nil {
+		emit(workspaceMessage{ID: q.Operation, Role: "user", Created: time.Now().Unix(), Blocks: []workspaceBlock{{Kind: "text", Text: q.Text}}})
 	}
 	session.NativeID = t.ID
 	if session.Storage == "" && t.Path != "" && workspaceFileIdentity(t.Path) != "" {
@@ -291,6 +304,11 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			publish(providerMsg(session.NativeID+"/"+turn.ID+"/"+v.ItemID, "assistant", turn.StartedAt, providerTextBlock("assistant", partial[v.ItemID])))
 		case "item/started", "item/completed":
 			msg, refs := codexWorkspaceMessage(session.NativeID, turn.ID, v.Item, turn.StartedAt)
+			if p.Method == "item/completed" && msg.Role == "assistant" && session.onRequest != nil {
+				if req, ok := codexFollowupRequest(session, turn.ID, v.Item); ok {
+					session.onRequest(req)
+				}
+			}
 			if p.Method == "item/completed" && len(partial) > 0 && msg.Role == "assistant" {
 				var item struct{ ID string }
 				if json.Unmarshal(v.Item, &item) == nil {

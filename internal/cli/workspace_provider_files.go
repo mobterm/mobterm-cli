@@ -564,12 +564,6 @@ func workspaceFileMessages(ctx context.Context, session workspaceSession, raw []
 	// Results can arrive out of order. Resolve only IDs from this
 	// transcript and turn, preserving the original call's position.
 	calls := make(map[string]*workspaceBlock)
-	complete := func(result workspaceBlock) {
-		if tool := calls[result.ToolID]; tool != nil {
-			tool.State, tool.Text = result.State, result.Text
-			delete(calls, result.ToolID)
-		}
-	}
 	if session.Agent == "pi" || session.Agent == "omp" {
 		raw = workspacePiBranch(raw, session.Agent == "omp")
 	}
@@ -590,6 +584,14 @@ func workspaceFileMessages(ctx context.Context, session workspaceSession, raw []
 		at := session.Updated
 		if t, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
 			at = t.Unix()
+		}
+		complete := func(result workspaceBlock) {
+			if tool := calls[result.ToolID]; tool != nil {
+				tool.State, tool.Text = result.State, result.Text
+				tool.delegation(session.Agent, tool.ToolID, at)
+				tool.taskResults(session.Agent, tool.ToolID, e.Message, at)
+				delete(calls, result.ToolID)
+			}
 		}
 		var m workspaceMessage
 		switch session.Agent {
@@ -628,6 +630,7 @@ func workspaceFileMessages(ctx context.Context, session workspaceSession, raw []
 		}
 		for i, b := range m.Blocks {
 			if b.ToolID != "" {
+				m.Blocks[i].delegation(session.Agent, b.ToolID, at)
 				calls[b.ToolID] = &m.Blocks[i]
 			}
 		}
@@ -715,8 +718,10 @@ type codexRolloutItem struct {
 	Thread                              string `json:"thread_id"`
 	Turn                                string `json:"turn_id"`
 	Item                                struct {
-		ID, Type string
-		Content  []struct{ Type, Text, URL string }
+		ID, Type, Delivery string
+		Questions          json.RawMessage
+		Moderation         *codexQuestionModeration
+		Content            []struct{ Type, Text, URL string }
 	}
 	Info struct {
 		Total struct {
@@ -734,6 +739,9 @@ func workspaceCodexFileMessage(key, thread, kind string, raw json.RawMessage, at
 	var p codexRolloutItem
 	if json.Unmarshal(raw, &p) != nil {
 		return workspaceMessage{}
+	}
+	if kind == "event_msg" && p.Type == "item_completed" && p.Item.Type == "SubAgentActivity" && p.Thread == thread && nativeInteractionID(p.Turn) && nativeInteractionID(p.Item.ID) {
+		return codexStoredActivity(thread, p.Turn, p.Item.ID, raw, at)
 	}
 	return p.message(key, thread, kind, at, calls)
 }
@@ -762,6 +770,11 @@ func (p *codexRolloutItem) message(key, thread, kind string, at int64, calls map
 					if b, ok := providerInlineImage(part.URL); ok {
 						m.Blocks = append(m.Blocks, b)
 					}
+				}
+			}
+			if role == "assistant" && p.Item.Delivery == "async" && len(m.Blocks) == 0 {
+				if text := codexQuestionFallback(p.Item.Questions, p.Item.Moderation); text != "" {
+					m.Blocks = append(m.Blocks, providerTextBlock(role, text))
 				}
 			}
 			return m
@@ -796,6 +809,9 @@ func (p *codexRolloutItem) message(key, thread, kind string, at int64, calls map
 				delete(calls, id)
 				var media []workspaceBlock
 				call.Text, media = workspaceConversationContent(p.Output)
+				if p.Type == "function_call_output" {
+					call.codexAgentResult(thread, at)
+				}
 				if len(media) != 0 {
 					return providerMsg(key, "tool", at, media...)
 				}

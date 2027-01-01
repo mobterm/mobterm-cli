@@ -249,10 +249,12 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 				blocks = append(blocks, providerTextBlock(role, text))
 			}
 			if role == "assistant" {
-				for _, call := range step.Calls {
+				for i, call := range step.Calls {
 					if call.Name != "" {
-						blocks = append(blocks, workspaceBlock{Kind: "tool", Name: providerText(call.Name, 128),
-							ToolInput: workspaceToolValue(call.Args), Text: workspaceToolValue(call.Output)})
+						b := workspaceBlock{Kind: "tool", Name: providerText(call.Name, 128),
+							ToolInput: workspaceToolValue(call.Args), Text: workspaceToolValue(call.Output)}
+						b.delegation("antigravity", fmt.Sprintf("%s/%d/%d", log.Path, offset, i), 0)
+						blocks = append(blocks, b)
 					}
 				}
 			}

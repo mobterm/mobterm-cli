@@ -795,10 +795,17 @@ func TestRuntimeWorkspaceStreamAmbientPages(t *testing.T) {
 	if next.Stream || next.DirectoryMode != "ambient" || len(next.Sessions) != 1 || observingWorkspace(f.srv.store, f.pair[0], 0) {
 		t.Fatal("ambient SSH page marked interaction as visible")
 	}
-	if ambientDirectoryInterval([]workspaceSession{{State: "working"}}) != 2*time.Second {
+	active := 1
+	if ambientDirectoryInterval(workspaceReceipt{RunningCount: &active}) != 2*time.Second {
+		t.Fatal("working sessions outside the visible page need prompt updates")
+	}
+	if ambientDirectoryInterval(workspaceReceipt{AttentionCount: &active}) != 2*time.Second {
+		t.Fatal("pending questions outside the visible page need prompt updates")
+	}
+	if ambientDirectoryInterval(workspaceReceipt{Sessions: []workspaceSession{{State: "working"}}}) != 2*time.Second {
 		t.Fatal("busy directory was not prioritized")
 	}
-	if ambientDirectoryInterval(nil) != 5*time.Second {
+	if ambientDirectoryInterval(workspaceReceipt{}) != 5*time.Second {
 		t.Fatal("idle directory did not slow down")
 	}
 }

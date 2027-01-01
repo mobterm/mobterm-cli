@@ -38,6 +38,8 @@ type workspaceReceipt struct {
 	ClaimFound         bool                `json:"claim_found,omitempty"`
 	NextRequestCursor  string              `json:"next_request_cursor,omitempty"`
 	DirectoryDigest    string              `json:"directory_digest,omitempty"`
+	RunningCount       *int                `json:"running_count,omitempty"`
+	AttentionCount     *int                `json:"attention_count,omitempty"`
 	*WorkspaceWatermark
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`
@@ -53,6 +55,7 @@ type workspaceReceipt struct {
 	Sessions        []workspaceSession     `json:"sessions,omitempty"`
 	Messages        []workspaceMessage     `json:"messages,omitempty"`
 	Requests        []workspaceRequest     `json:"requests,omitempty"`
+	Followups       []workspaceRequest     `json:"followups,omitempty"`
 	Next            string                 `json:"next_cursor,omitempty"`
 	Catalog         []workspaceModelChoice `json:"catalog,omitempty"`
 	Providers       []workspaceProvider    `json:"providers,omitempty"`
@@ -205,6 +208,14 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 		keys = []string{"project"}
 	case "create", "fork", "handoff", "reply", "resume", "queue":
 		turn, session = true, q.Action != "create"
+		if _, hasRequest := fields["request_id"]; hasRequest {
+			if q.Action != "reply" && q.Action != "queue" && q.Action != "resume" ||
+				!bodyHashPattern.MatchString(q.RequestID) || len(q.Answers) < 1 || len(q.Answers) > 64 {
+				return q, invalid
+			}
+			keys, turn = []string{"request_id", "answers"}, false
+			break
+		}
 		keys = []string{"text", "attachments", "model", "options"}
 		if raw, ok := fields["options"]; ok && (q.Model == "" || !validWorkspaceOptions(raw)) {
 			return q, invalid

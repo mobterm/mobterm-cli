@@ -133,8 +133,12 @@ def run_fixture(mode, native, tests):
             path.mkdir(parents=True, mode=0o700)
         socket = profile / "app-server-control/app-server-control.sock"
         requests = []
-        port, waiting, release = start_model(stack, True, workspace_requests=requests)
-        (profile / "config.toml").write_text(f'''model = "gpt-5.1"
+        gate = root / "followup-queued" if mode == "followup" else None
+        port, waiting, release = start_model(stack, True, workspace_requests=requests, followup_gate=gate)
+        # The bundled native catalog advertises request_user_input_async
+        # on this model. All Responses traffic stays on the local fixture.
+        model = "gpt-6.3-astra" if gate else "gpt-5.1"
+        (profile / "config.toml").write_text(f'''model = "{model}"
 model_provider = "localprobe"
 approval_policy = "on-request"
 sandbox_mode = "read-only"
@@ -184,6 +188,13 @@ trust_level = "trusted"
             command + [str(tests), "-test.run", "^TestWorkspaceProviderCodexIsolatedFixture$", "-test.v", "-test.timeout", "70s"],
             cwd=work, env=env, check=True, timeout=75,
         )
+        if gate:
+            if not gate.exists() or not any("send_user_message_question_reply" in json.dumps(batch)
+                                           and "call_fixture" in json.dumps(batch)
+                                           and "Other answer" in json.dumps(batch) for batch in requests):
+                raise AssertionError("missing same-thread async answer")
+            print(mode, "native question, queue handoff and typed answer confirmed", flush=True)
+            return
         if mode in ("working", "embedded"):
             release.set()
             until(lambda: any("probe-follow-up" in json.dumps(batch) for batch in requests), timeout=22)
@@ -201,14 +212,14 @@ def main():
     prepare_runner()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path, required=True)
-    parser.add_argument("--mode", choices=("external", "managed", "embedded", "working"))
+    parser.add_argument("--mode", choices=("external", "managed", "embedded", "working", "followup"))
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("requires the pinned Darwin binary and sandbox-exec")
     with tempfile.TemporaryDirectory(prefix="mt-cli-", dir="/tmp") as temp:
         tests = Path(temp).resolve() / "cli.test"
         subprocess.run(["go", "test", "-c", "-o", tests, "./internal/cli"], check=True, cwd=Path(__file__).resolve().parents[1])
-        for mode in ([args.mode] if args.mode else ["external", "managed", "embedded", "working"]):
+        for mode in ([args.mode] if args.mode else ["external", "managed", "embedded", "working", "followup"]):
             run_fixture(mode, args.native.resolve(strict=True), tests)
 
 

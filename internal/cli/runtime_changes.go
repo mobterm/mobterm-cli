@@ -68,7 +68,7 @@ func registerRuntimeWatch(ctx context.Context, q runtimeBusinessRequest, result 
 		w.topic, w.digest, w.scope = "sessions", g.watchDigest, q.agentWorkspace.scope()
 		w.history = g.watchHistory
 		if q.agentWorkspace.DirectoryMode == "ambient" {
-			w.ambientInterval = ambientDirectoryInterval(out.Sessions)
+			w.ambientInterval = ambientDirectoryInterval(out)
 		}
 	case q.Operation == "inspect" && g.watchDigest != "" &&
 		(q.Capability == runtimeInventoryCapability || q.Capability == runtimeLifecycleCapability && q.lifecycle != nil && q.lifecycle.Action == "status"):

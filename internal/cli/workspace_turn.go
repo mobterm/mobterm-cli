@@ -34,6 +34,16 @@ func (srv *agentSessionService) runWorkspaceTurns(ctx context.Context, api API, 
 	}
 }
 
+// Called under board.mu. Coalesce token edits while keeping the visible minute
+// current. This clock never changes the reply fence or advances the read cursor.
+func (b *workspaceController) recordOutput(job *workspaceJob, now int64) {
+	job.output = b.contentGeneration.Add(1)
+	if now > job.lastActivity && (now/60 != job.lastActivity/60 || now-job.lastActivity >= 15) {
+		job.lastActivity = now
+		b.generation.Add(1)
+	}
+}
+
 func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w workspaceSession, input workspaceQueued, history []workspaceMessage, job *workspaceJob) (workspaceProviderResult, error) {
 	q, g := input.q, input.gate
 	empty := workspaceProviderResult{Session: w}
@@ -87,7 +97,7 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 			return
 		}
 		job.messages = trimWorkspaceTurn(upsertWorkspaceMessage(job.messages, m))
-		job.output = srv.board.contentGeneration.Add(1)
+		srv.board.recordOutput(job, time.Now().Unix())
 	}
 	if w.Source == "managed" || q.Action == "resume" || q.Action == "reply" {
 		if history != nil {
@@ -103,7 +113,9 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 				return empty, err
 			}
 		}
-		emit(user)
+		if q.RequestID == "" {
+			emit(user)
+		}
 	}
 	if !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(check, srv.store, api) != nil || !srv.workspaceAllowed(check, q) || runtimeBusinessClaim(check, srv.store) != nil {
 		return empty, errors.New("authorization_changed")
@@ -117,6 +129,9 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 		}
 	}
 	w.onRequest = func(req workspaceRequest) {
+		if req.followupCall != "" && !srv.recordFollowup(ctx, input, id, req) {
+			return
+		}
 		// Native answer delivery must never wait for a push service.
 		srv.board.generation.Add(1)
 		srv.jobs.Add(1)
@@ -268,6 +283,9 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 			a.State, a.Error = "failed", "turn_interrupted"
 		}
 	}
+	// Only reservations that never crossed the native submission fence
+	// still exist. All other outcomes, including uncertainty, stay consumed.
+	r.releaseFollowup(q.Operation)
 	r.setNative(m)
 	r.Active, r.Epoch, r.Stamp = "", "", newRuntimeUUID()
 	r.Resume = false
@@ -284,6 +302,7 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	} else {
 		for _, pending := range job.pending {
 			id := pending.q.Operation
+			r.releaseFollowup(id)
 			claim := idx.Claims[id]
 			claim.State, claim.Error, claim.Epoch = "failed", "queue_cancelled", ""
 			idx.Claims[id] = claim
@@ -295,6 +314,7 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	committed = true
 	if advance {
 		job.op, job.messages = next.q.Operation, nil
+		job.lastActivity = 0
 		job.selection = next.q.selection()
 		job.pending = job.pending[1:]
 		job.finishing = false

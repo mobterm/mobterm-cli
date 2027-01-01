@@ -153,7 +153,7 @@ func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFram
 		lease.limit, lease.sessionHash = q.Limit, out.DirectoryDigest
 		lease.ambient = q.DirectoryMode == "ambient"
 		if lease.ambient {
-			lease.interval = ambientDirectoryInterval(out.Sessions)
+			lease.interval = ambientDirectoryInterval(out)
 		}
 		slots.directory = lease
 	case "history":
@@ -183,9 +183,12 @@ func (h *workspaceStreams) subscribe(ctx context.Context, q workspaceRequestFram
 	return true
 }
 
-func ambientDirectoryInterval(rows []workspaceSession) time.Duration {
-	for _, row := range rows {
-		if row.State == "working" || row.State == "waiting" || row.Queued > 0 {
+func ambientDirectoryInterval(page workspaceReceipt) time.Duration {
+	if page.RunningCount != nil && *page.RunningCount > 0 || page.AttentionCount != nil && *page.AttentionCount > 0 {
+		return 2 * time.Second
+	}
+	for _, row := range page.Sessions {
+		if row.State == "working" || row.State == "waiting" || row.HasFollowups || row.Queued > 0 {
 			return 2 * time.Second
 		}
 	}
@@ -373,7 +376,7 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	if l.scope == historyScope {
 		l.mark = *out.WorkspaceWatermark
 	} else if l.ambient {
-		l.interval = ambientDirectoryInterval(out.Sessions)
+		l.interval = ambientDirectoryInterval(out)
 		l.watch.next = time.Now().Add(l.interval)
 	}
 	return true

@@ -216,7 +216,13 @@ func (c *workspaceACP) idle() bool {
 					}
 				}
 			}
-			if !ok || json.Unmarshal(raw, &packet) != nil || packet.Method != "session/update" || len(packet.ID) != 0 {
+			if !ok || json.Unmarshal(raw, &packet) != nil || len(packet.ID) != 0 {
+				return false
+			}
+			if c.agent == "opencode" && packet.Method == openChildMethod {
+				continue
+			}
+			if packet.Method != "session/update" {
 				return false
 			}
 			if packet.Params.SessionID == c.native && packet.Params.Update.SessionUpdate == "config_option_update" {
@@ -332,6 +338,13 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 				}
 				return packet.Result, nil
 			}
+			if packet.Method == openChildMethod && len(packet.ID) == 0 && turn != nil && c.agent == "opencode" {
+				var child openChildUpdate
+				if json.Unmarshal(packet.Params, &child) == nil {
+					turn.openChild(child)
+				}
+				continue
+			}
 			if packet.Method == "session/update" && len(packet.ID) == 0 {
 				// session/load replays the saved conversation before returning.
 				if turn != nil {
@@ -395,7 +408,11 @@ func (c *workspaceACP) init(ctx context.Context) error {
 	if c.initialized {
 		return nil
 	}
-	init, err := c.call(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}}, nil)
+	caps := map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}
+	if c.agent == "opencode" {
+		caps["_meta"] = map[string]bool{"opencode/child-session-updates": true}
+	}
+	init, err := c.call(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": caps}, nil)
 	if err != nil {
 		return err
 	}

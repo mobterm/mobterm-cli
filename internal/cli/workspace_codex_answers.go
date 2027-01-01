@@ -19,12 +19,35 @@ type codexReply struct {
 // Only a whole native user message is an answer. In particular, an assistant
 // quoting the format or a user pasting a code sample must remain ordinary text.
 func codexReplies(text string) []codexReply {
+	return parseCodexReplies(strings.TrimSpace(text), false)
+}
+
+// The desktop also emits single answers and IDE-prefixed envelopes. Keep
+// the stricter hook withdrawal policy separate from managed chat history.
+func codexDesktopText(text string) string {
 	raw := strings.TrimSpace(text)
+	const divider = "\n## My request for Codex:\n"
+	if strings.HasPrefix(raw, "# Context from my IDE setup:\n") {
+		if i := strings.LastIndex(raw, divider); i >= 0 {
+			return strings.TrimSpace(raw[i+len(divider):])
+		}
+	}
+	return raw
+}
+
+func parseCodexReplies(raw string, desktop bool) []codexReply {
 	if len(raw) > 512<<10 || !strings.HasPrefix(raw, codexReplyStart) || !strings.HasSuffix(raw, codexReplyEnd) {
 		return nil
 	}
 	var replies []codexReply
-	if interactionJSON([]byte(raw[len(codexReplyStart):len(raw)-len(codexReplyEnd)]), &replies) != nil || len(replies) == 0 || len(replies) > 64 {
+	body := strings.TrimSpace(raw[len(codexReplyStart) : len(raw)-len(codexReplyEnd)])
+	if desktop && strings.HasPrefix(body, "{") {
+		var one codexReply
+		if interactionJSON([]byte(body), &one) != nil {
+			return nil
+		}
+		replies = []codexReply{one}
+	} else if interactionJSON([]byte(body), &replies) != nil || len(replies) == 0 || len(replies) > 64 {
 		return nil
 	}
 	seen := make(map[string]bool)
@@ -47,10 +70,11 @@ func (r codexReply) block() workspaceBlock {
 }
 
 func codexPreview(text string) string {
-	if !strings.HasPrefix(strings.TrimSpace(text), codexReplyStart) {
+	raw := codexDesktopText(text)
+	if !strings.HasPrefix(raw, codexReplyStart) {
 		return text
 	}
-	if replies := codexReplies(text); len(replies) > 0 {
+	if replies := parseCodexReplies(raw, true); len(replies) > 0 {
 		return replies[0].Question
 	}
 	// Provider previews and old directory records may end inside the envelope.
@@ -66,7 +90,7 @@ func projectCodexReplies(m workspaceMessage) workspaceMessage {
 	var blocks []workspaceBlock
 	for i, b := range m.Blocks {
 		if b.Kind == "text" && b.Name == "" {
-			if answers := codexReplies(b.Text); len(answers) > 0 {
+			if answers := parseCodexReplies(codexDesktopText(b.Text), true); len(answers) > 0 {
 				if blocks == nil {
 					blocks = append(blocks, m.Blocks[:i]...)
 				}

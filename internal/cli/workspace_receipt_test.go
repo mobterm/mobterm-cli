@@ -7,6 +7,74 @@ import (
 	"testing"
 )
 
+func TestAgentWorkspaceDirectoryRunningCountAndOutputClock(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	list := f.frame("list", nil)
+	list.Limit = 1
+	idx, err := f.srv.loadWorkspace(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"working", "waiting", "archived"} {
+		id := digest(state)
+		w := workspaceSession{ID: id, Agent: "codex", Source: "managed", State: state, Updated: 102}
+		if state == "archived" {
+			w.State, w.Archived, w.Updated = "working", true, 103
+		}
+		idx.Rows[id] = &workspaceRow{Session: w}
+	}
+	active := idx.Rows[digest("working")]
+	active.Active, active.Epoch, active.Session.Updated = newRuntimeUUID(), f.srv.runtime.Epoch, 100
+	active.Followups = []workspaceFollowup{{Call: "call", Request: workspaceRequest{ID: "pending"}}}
+	idx.Rows[digest("archived")].Followups = active.Followups
+	if err := idx.save(f.srv.store); err != nil {
+		t.Fatal(err)
+	}
+	job := &workspaceJob{op: active.Active}
+	f.srv.board.active = map[string]*workspaceJob{active.Session.ID: job}
+	first := f.call(t, "inspect", list)
+	if first.RunningCount == nil || *first.RunningCount != 1 || first.Next == "" || !first.Sessions[0].Archived {
+		t.Fatal("running total must include later pages and exclude waiting and archived chats")
+	}
+	if first.AttentionCount == nil || *first.AttentionCount != 2 {
+		t.Fatal("attention total must include read waiting and working chats, excluding archived chats")
+	}
+	more := list
+	more.Cursor = first.Next
+	tail := f.call(t, "inspect", more)
+	if tail.RunningCount == nil || *tail.RunningCount != 1 || tail.DirectoryDigest != first.DirectoryDigest {
+		t.Fatal("continuation lost the summary")
+	}
+	before := active.public(f.pair[0])
+	f.srv.board.recordOutput(job, 115)
+	live := f.call(t, "inspect", list)
+	if len(live.Sessions) != 1 || live.Sessions[0].ID != before.ID || live.DirectoryDigest == first.DirectoryDigest {
+		t.Fatal("recent output must move a running chat to the head")
+	}
+	after := live.Sessions[0]
+	if !after.HasFollowups || after.State != "working" {
+		t.Fatal("a nonblocking question must preserve running status")
+	}
+	if after.LastActivityAt != 115 || after.Updated != before.Updated || after.ReadRevision != before.ReadRevision ||
+		after.Revision != before.Revision || after.ActivitySeq != before.ActivitySeq {
+		t.Fatal("display clock changed a read or action target")
+	}
+	metadata, output := f.srv.board.generation.Load(), job.output
+	f.srv.board.recordOutput(job, 116)
+	if job.output == output || job.lastActivity != 115 || f.srv.board.generation.Load() != metadata {
+		t.Fatal("a token edit triggered directory discovery")
+	}
+	f.srv.board.recordOutput(job, 120)
+	if job.lastActivity != 120 || f.srv.board.generation.Load() == metadata {
+		t.Fatal("new minute did not advance the directory")
+	}
+	job.op = newRuntimeUUID()
+	idx, err = f.srv.loadWorkspace(list)
+	if err != nil || idx.Rows[before.ID].public(f.pair[0]).LastActivityAt != 0 {
+		t.Fatal("output leaked across turns")
+	}
+}
+
 func TestAgentWorkspaceStatusLookupRetainsOriginalClaim(t *testing.T) {
 	f := newWorkspaceFixture(t)
 	f.claudeLog(t, "initial")

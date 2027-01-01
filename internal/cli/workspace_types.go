@@ -14,9 +14,11 @@ type workspaceSession struct {
 	Agent               string                   `json:"agent"`
 	Title               string                   `json:"title"`
 	Directory           string                   `json:"directory"`
-	Source              string                   `json:"source"`     // external, managed
-	State               string                   `json:"state"`      // idle, working, waiting, stopped, failed, unknown
-	Updated             int64                    `json:"updated_at"` // Unix seconds
+	Source              string                   `json:"source"`                     // external, managed
+	State               string                   `json:"state"`                      // idle, working, waiting, stopped, failed, unknown
+	Updated             int64                    `json:"updated_at"`                 // Unix seconds
+	LastActivityAt      int64                    `json:"last_activity_at,omitempty"` // display only
+	HasFollowups        bool                     `json:"has_followups,omitempty"`
 	Revision            string                   `json:"revision"`
 	SyncID              string                   `json:"sync_id,omitempty"`
 	ActivitySeq         int64                    `json:"activity_seq,omitempty"`
@@ -61,34 +63,45 @@ type workspaceMessage struct {
 }
 
 type workspaceBlock struct {
-	Kind                string `json:"kind"` // markdown, text, code, diff, tool, image, audio, video, file
-	Text                string `json:"text,omitempty"`
-	Language            string `json:"language,omitempty"`
-	Name                string `json:"name,omitempty"`
-	State               string `json:"state,omitempty"`
-	ToolInput           string `json:"tool_input,omitempty"`
-	ToolDataID          string `json:"tool_data_id,omitempty"`
-	ToolDataUnavailable bool   `json:"tool_data_unavailable,omitempty"`
-	ToolID              string `json:"-"` // provider-local call/result correlation
-	Attachment          string `json:"attachment_id,omitempty"`
-	MIME                string `json:"mime,omitempty"`
-	Bytes               int64  `json:"bytes,omitempty"`
-	Width               int    `json:"width,omitempty"`
-	Height              int    `json:"height,omitempty"`
-	Path                string `json:"-"` // trusted provider-owned artifact only
-	Data                []byte `json:"-"` // inline bytes
+	Subagents           []workspaceSubagent `json:"subagents,omitempty"`
+	Kind                string              `json:"kind"` // markdown, text, code, diff, tool, image, audio, video, file
+	Text                string              `json:"text,omitempty"`
+	Language            string              `json:"language,omitempty"`
+	Name                string              `json:"name,omitempty"`
+	State               string              `json:"state,omitempty"`
+	ToolInput           string              `json:"tool_input,omitempty"`
+	ToolDataID          string              `json:"tool_data_id,omitempty"`
+	ToolDataUnavailable bool                `json:"tool_data_unavailable,omitempty"`
+	ToolID              string              `json:"-"` // provider-local call/result correlation
+	Attachment          string              `json:"attachment_id,omitempty"`
+	MIME                string              `json:"mime,omitempty"`
+	Bytes               int64               `json:"bytes,omitempty"`
+	Width               int                 `json:"width,omitempty"`
+	Height              int                 `json:"height,omitempty"`
+	Path                string              `json:"-"` // trusted provider-owned artifact only
+	Data                []byte              `json:"-"` // inline bytes
 }
 
 type workspaceRequest struct {
-	ID      string           `json:"id"`
-	Kind    string           `json:"kind"` // approval, question, form, elicitation, plan
-	Title   string           `json:"title"`
-	Detail  string           `json:"detail,omitempty"`
-	Actions []string         `json:"actions"`
-	Fields  []workspaceField `json:"fields,omitempty"`
-	Expires int64            `json:"expires_at,omitempty"`
+	Nonblocking bool             `json:"nonblocking,omitempty"`
+	ID          string           `json:"id"`
+	Kind        string           `json:"kind"` // approval, question, form, elicitation, plan
+	Title       string           `json:"title"`
+	Detail      string           `json:"detail,omitempty"`
+	Actions     []string         `json:"actions"`
+	Fields      []workspaceField `json:"fields,omitempty"`
+	Expires     int64            `json:"expires_at,omitempty"`
 
-	nativeTurn string // Local correlation with a Codex hook, never on the wire.
+	nativeTurn   string // Local correlation with a Codex hook, never on the wire.
+	followupCall string
+}
+
+// The native item identity stays on the host. Only the public request
+// travels to clients in a history receipt.
+type workspaceFollowup struct {
+	Reservation string           `json:"reservation,omitempty"` // operation ID only, never an answer
+	Call        string           `json:"call"`
+	Request     workspaceRequest `json:"request"`
 }
 type workspaceField struct {
 	When     []InteractionCondition `json:"when,omitempty"`

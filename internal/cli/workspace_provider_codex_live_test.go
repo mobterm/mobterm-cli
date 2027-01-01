@@ -27,6 +27,56 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
 	defer cancel()
 	store := Store{Dir: t.TempDir()}
+	if os.Getenv("MOBTERM_FIXTURE_MODE") == "followup" {
+		path := os.Getenv("PATH")
+		f := newWorkspaceFixture(t)
+		t.Setenv("HOME", filepath.Join(root, "home"))
+		t.Setenv("CODEX_HOME", filepath.Join(root, "p"))
+		t.Setenv("PATH", path)
+		create := f.frame("create", nil)
+		create.Agent, create.Directory, create.Text = "codex", wd, "probe-async"
+		first := f.call(t, "send", create)
+		if first.Session == nil || first.State != "working" {
+			t.Fatal("create failed", first.Error)
+		}
+		var history workspaceReceipt
+		for ctx.Err() == nil {
+			history = f.call(t, "inspect", f.frame("history", first.Session))
+			if len(history.Followups) > 0 {
+				break
+			}
+			if history.Session != nil && history.Session.State != "working" {
+				t.Fatal("missing live question", history.Session.State, f.call(t, "status", workspaceRequestFrame{agentSessionID: create.agentSessionID}).Error)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if len(history.Followups) != 1 || len(history.Requests) != 0 || history.Session.State != "working" || !history.Session.HasFollowups ||
+			!slices.Equal(history.Followups[0].Fields[0].Options, []string{"A", "B"}) {
+			t.Fatal("no native question")
+		}
+		answer := f.frame("queue", history.Session)
+		answer.RequestID = history.Followups[0].ID
+		answer.Answers = map[string]json.RawMessage{"q1": json.RawMessage(`"Other answer"`)}
+		queued := f.call(t, "send", answer)
+		if queued.State != "queued" || queued.Session.HasFollowups {
+			t.Fatal("queue receipt", queued.Error)
+		}
+		if err := os.WriteFile(filepath.Join(root, "followup-queued"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f.srv.jobs.Wait()
+		final := f.call(t, "status", workspaceRequestFrame{agentSessionID: answer.agentSessionID})
+		if final.State != "completed" || final.Session.ID != first.Session.ID {
+			t.Fatal("async answer", final.State, final.Error)
+		}
+		history = f.call(t, "inspect", f.frame("history", final.Session))
+		if len(history.Followups) != 0 || !slices.ContainsFunc(history.Messages, func(m workspaceMessage) bool {
+			return m.Role == "user" && len(m.Blocks) > 0 && m.Blocks[0].Name == codexAsyncTool && m.Blocks[0].Text == "Pick a letter?\n\nOther answer"
+		}) {
+			t.Fatal("missing native answer projection", history.Error)
+		}
+		return
+	}
 	if os.Getenv("MOBTERM_FIXTURE_MODE") == "working" {
 		f := newWorkspaceFixture(t)
 		t.Setenv("HOME", filepath.Join(root, "home"))

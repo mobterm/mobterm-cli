@@ -270,7 +270,7 @@ func workspaceInteractionRequest(spec InteractionSpec) (workspaceRequest, bool) 
 		prior[field.ID] = field
 		if b.Type == "string" {
 			b.Type = "text"
-			if len(field.Options) > 0 {
+			if len(field.Options) > 0 && !field.Custom {
 				b.Type = "select"
 			}
 		}

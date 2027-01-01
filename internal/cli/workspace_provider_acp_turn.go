@@ -225,10 +225,13 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		SessionID string
 		Update    struct {
 			SessionUpdate, MessageID, ToolCallID, Name, Kind, Title, Status string
-			Content, RawInput, RawOutput                                    json.RawMessage
-			ConfigOptions                                                   []workspaceACPConfigOption
-			Used, Size                                                      int64
-			Cost                                                            struct {
+			Meta                                                            struct {
+				Child json.RawMessage `json:"opencode/child-session"`
+			} `json:"_meta"`
+			Content, RawInput, RawOutput json.RawMessage
+			ConfigOptions                []workspaceACPConfigOption
+			Used, Size                   int64
+			Cost                         struct {
 				Amount   float64
 				Currency string
 			}
@@ -238,6 +241,10 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		return errProviderChanged
 	}
 	u := p.Update
+	if t.out.Session.Agent == "opencode" && len(u.Meta.Child) > 0 {
+		t.taggedChild(u.Meta.Child, u.SessionUpdate, u.Title)
+		return nil
+	}
 	switch u.SessionUpdate {
 	case "config_option_update":
 		if t.config != nil {
@@ -328,6 +335,20 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 			tool.Text = output
 		} else if len(text) != 0 {
 			tool.Text = strings.Join(text, "\n")
+		}
+		observed := time.Now().Unix()
+		switch t.out.Session.Agent {
+		case "opencode":
+			var v struct{ Metadata json.RawMessage }
+			if json.Unmarshal(u.RawOutput, &v) == nil {
+				tool.openCodeTask(p.SessionID, v.Metadata, observed)
+			}
+		case "antigravity", "omp":
+			if u.Name == "" && (t.out.Session.Agent == "omp" && u.Title == "task" || t.out.Session.Agent == "antigravity" && u.Title == "invoke_subagent") {
+				tool.Name = u.Title
+			}
+			tool.delegation(t.out.Session.Agent, u.ToolCallID, observed)
+			tool.taskResults(t.out.Session.Agent, u.ToolCallID, u.RawOutput, observed)
 		}
 		m.Blocks[0] = tool
 		t.publish(m)

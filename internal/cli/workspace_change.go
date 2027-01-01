@@ -49,7 +49,8 @@ func (w workspaceSession) codexQueueReply(q workspaceRequestFrame) bool {
 func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspaceRequestFrame, p Pair) ([]workspaceMessage, error) {
 	// Read any handoff or imported history before taking the mutation lock.
 	// The selected session revision is checked again under that lock.
-	if q.SessionID == "" || !slices.Contains([]string{"fork", "handoff", "resume", "reply"}, q.Action) {
+	queuedAnswer := q.Action == "queue" && q.RequestID != ""
+	if q.SessionID == "" || !queuedAnswer && !slices.Contains([]string{"fork", "handoff", "resume", "reply"}, q.Action) {
 		return nil, nil
 	}
 	idx, e := srv.loadWorkspace(q)
@@ -63,7 +64,19 @@ func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspac
 	if r == nil || r.public(p).Revision != q.Revision {
 		return nil, errors.New("session_changed")
 	}
-	if r.Session.codexQueueReply(q) || (q.Action == "reply" || q.Action == "resume") && r.Legacy == "" && r.Session.Source == "managed" {
+	if q.RequestID != "" {
+		if r.Session.Agent != "codex" || !workspaceProjectRoot(r) {
+			return nil, errProviderChanged
+		}
+		evidence, err := readFollowupAnswers(ctx, r.native(), r.Followups)
+		if err != nil {
+			return nil, err
+		}
+		if r.retireAnswered(evidence, q.RequestID) {
+			return nil, errProviderChanged
+		}
+	}
+	if queuedAnswer || r.Session.codexQueueReply(q) || (q.Action == "reply" || q.Action == "resume") && r.Legacy == "" && r.Session.Source == "managed" {
 		return nil, nil
 	}
 	messages, _, err := srv.workspaceHistory(ctx, r, nil)
@@ -214,6 +227,16 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		}
 		if !workspaceActionAllowed(s, p, w, q) {
 			return fail("unsupported_action")
+		}
+		if q.RequestID != "" && q.Action != "respond" {
+			text, err := r.takeFollowup(q)
+			if err != nil {
+				return fail(err.Error())
+			}
+			// The claim hashes the original wire frame. Only the selected
+			// provider receives the host-constructed native answer.
+			a.Followup = q.RequestID
+			q.Text, q.Answers = text, nil
 		}
 		// The legacy and workspace endpoints must never claim the same turn,
 		// even if a v2 caller advanced between discovery and a close request.

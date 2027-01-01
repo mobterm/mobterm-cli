@@ -271,22 +271,32 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 }
 
 type workspaceCLIStream struct {
-	out       *workspaceProviderResult
-	emit      func(workspaceMessage)
-	run       *workspaceRun
-	operation string
-	model     string
-	finished  bool
-	partial   string
-	preview   string
-	last      time.Time
-	sequence  int
-	positions map[string]int
+	out         *workspaceProviderResult
+	emit        func(workspaceMessage)
+	run         *workspaceRun
+	operation   string
+	model       string
+	finished    bool
+	partial     string
+	preview     string
+	last        time.Time
+	sequence    int
+	positions   map[string]int
+	claudeTasks map[string]string
 }
 
 func (s *workspaceCLIStream) publish(m workspaceMessage) {
 	if m.ID == "" || len(m.Blocks) == 0 || m.Role == "user" {
 		return
+	}
+	if (s.out.Session.Agent == "claude" || s.out.Session.Agent == "pi") && m.Role == "assistant" {
+		for i := range m.Blocks {
+			b := &m.Blocks[i]
+			b.delegation(s.out.Session.Agent, b.ToolID, m.Created)
+			if len(b.Subagents) > 0 && b.State == "" {
+				b.Subagents[0].State = "working"
+			}
+		}
 	}
 	if m.Usage != nil {
 		s.out.Session.Usage = m.Usage
@@ -341,6 +351,10 @@ func (s *workspaceCLIStream) updateTool(event workspaceBlock, media []workspaceB
 				b.ToolInput = event.ToolInput
 			}
 			b.State, b.Text = event.State, event.Text
+			b.delegation(s.out.Session.Agent, b.ToolID, time.Now().Unix())
+			if s.out.Session.Agent == "pi" && b.Name == event.Name {
+				b.applyChildResults(event.Subagents)
+			}
 			m.Blocks = append(slices.Clone(m.Blocks), media...)
 			m.Blocks[j] = b
 			// A late result must not roll back the session's latest usage.
@@ -354,6 +368,9 @@ func (s *workspaceCLIStream) updateTool(event workspaceBlock, media []workspaceB
 	// Only Pi's native execution events identify a standalone call. Never
 	// promote an unpaired Claude user-wrapped result into a message.
 	if event.Name != "" {
+		if len(event.Subagents) == 0 {
+			event.delegation(s.out.Session.Agent, event.ToolID, time.Now().Unix())
+		}
 		s.publish(providerMsg(s.operation+"/tool/"+event.ToolID, "tool", 0, append([]workspaceBlock{event}, media...)...))
 	}
 }
@@ -392,6 +409,7 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 	var e struct {
 		Type, ID, Subtype, SessionID, Model string
 		Session                             string  `json:"session_id"`
+		ParentToolID                        string  `json:"parent_tool_use_id"`
 		Error                               bool    `json:"is_error"`
 		Cost                                float64 `json:"total_cost_usd"`
 		Usage                               struct {
@@ -424,6 +442,11 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 		}
 		return true
 	}
+	// A child stream cannot bind, end or fail the parent, replace its
+	// preview or contribute to the parent token accounting.
+	if w.Agent == "claude" && e.ParentToolID != "" && (e.Type == "assistant" || e.Type == "user" || e.Type == "stream_event" || e.Type == "result" || e.Type == "error") {
+		return nil
+	}
 	if e.Type == "error" || e.Error {
 		return errors.New("turn_failed")
 	}
@@ -434,6 +457,9 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 		}
 		switch e.Type {
 		case "system":
+			if w.NativeID != "" && e.Session == w.NativeID && strings.HasPrefix(e.Subtype, "task_") {
+				s.claudeTask(e.Subtype, data)
+			}
 			if e.Subtype == "init" && e.Model != "" {
 				s.model = providerText(e.Model, 128)
 			}
@@ -538,6 +564,8 @@ func workspaceClaudeRequest(session, operation string, raw []byte) (workspacePen
 			field := workspaceField{Type: "select", ID: f.ID, Label: f.Label, Required: true}
 			if f.Type == "multiselect" {
 				field.Type = f.Type
+			} else if f.Custom {
+				field.Type = "text"
 			}
 			for _, o := range f.Options {
 				field.Options = append(field.Options, o.Label)

@@ -45,6 +45,23 @@ For an unclaimed asynchronous follow-up, a shared daemon history read can retire
 
 The client rechecks an exact request on submission. For a shared Codex question this includes the server instance, native thread, turn, item, RPC ID and request body. Native JSON-RPC responses retain the original ID, including numeric zero. `serverRequest/resolved` may be broadcast when another client wins a race. A submission receipt does not prove that a specific answer won. An acknowledged native queue submission is `queued` inside the provider and `accepted` in the workspace receipt. The public `queued` state refers to a message waiting in the daemon's own queue. Reconcile unknown outcomes through the original operation before attempting any further write.
 
+## Child activity
+
+The host projects child activity from the verified parent's native events
+and saved tool calls. A display ID follows a native child when available.
+Providers that only expose a launch use its call ID and batch position.
+Child observations stay inside the parent history. Discovery skips separate
+child transcripts, and the host never opens a child to fill in missing data.
+
+| Provider | Available evidence |
+| --- | --- |
+| Codex | App Server `subAgentActivity` and `collabAgentToolCall` items provide lifecycle and per-recipient snapshots. File history also recognizes paired spawn and wait results within a turn. |
+| Claude Code | `Agent` and `Task` calls and their results. Live task notifications and progress must match a delegated call. A child's streamed prose and usage stay out of the parent reply. |
+| OpenCode | The private ACP connection advertises `opencode/child-session-updates`. The host checks the root of each `opencode/session/child_update` and accepts [tagged parent updates](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/content/cli/acp.mdx#child-sessions) on versions that use them. A saved tool may also identify a child through its session metadata. |
+| Pi | Existing `subagent` tool calls and structured extension results, including parallel and chained tasks. The private RPC launch keeps its existing extension and tool restrictions. |
+| Oh My Pi | Flat or batched [task](https://github.com/can1357/oh-my-pi/blob/main/docs/tools/task.md) calls. A structured result can identify the outcome for each child. |
+| Antigravity | ACP and saved planner calls named `invoke_subagent`. A successful dispatch alone leaves the child outcome unconfirmed. |
+
 ## Notifications for manually started sessions
 
 The installer offers optional integrations for manually started Agents. See [installation and upgrades](install.md) for ownership checks and
@@ -84,6 +101,8 @@ and terminal escape sequences never trigger a reminder.
 
 ## Interactions and content
 
+- A managed Codex turn can emit an `agentMessage` with `delivery: "async"` and structured `questions`. Only completed items on that exact monitored thread and turn can create a [follow-up](agent-workspace-v1.md#history-order-and-recovery). Availability depends on the model and native tool catalog. Plain asynchronous messages remain chat text. The host keeps up to 32 pending questions per session within 96 KiB of private index data. Each question can have up to 64 fields and 256 suggestions. Reopening the conversation after completion preserves pending questions. Reading an old rollout cannot create an actionable question. Terminal sessions keep their [native hook](native-interactions.md) route.
+- For a pending managed question, the host checks user answers in the same verified native transcript on idle history or directory changes and before starting an answer turn. Each answer must match the original call ID, question index and title, allowing the native editor’s 512-byte title format. Two event formats for the same answer count once. An answer from another client can retire one field of a batch. The host rejects the stale submission and never sends a modified subset on the user’s behalf.
 - Codex supports non-secret questions, command decisions, scoped turn permissions and validated MCP form schemas. A file-change prompt without the exact change permits denial or cancellation. A session-wide grant is never inferred from a one-time choice.
 - Claude control requests support one-time decisions, single and multiple choice questions, and complete plans. A plan with missing text or additional grants cannot be approved through the workspace.
 - OpenCode [ACP](https://opencode.ai/docs/cli/acp/) starts through `opencode acp` and uses stdio. Each idle child belongs to a single Runtime, Pair, project and session. Up to eight are retained for 90 seconds. The next turn reuses that child or attaches to the saved session via `session/resume` or `session/load`. Closing or archiving an idle session releases its child. A failed initialization can fall back to `run --standalone --format json` before submission. No fallback replays a submitted prompt.

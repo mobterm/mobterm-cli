@@ -46,7 +46,7 @@ resolve the operation. A session alone cannot establish that match.
 
 | action | Additional request fields | Receipt fields |
 | --- | --- | --- |
-| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` newest first including archived items, optional `next_cursor` and `directory_digest` |
+| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` newest first including archived items, optional `next_cursor`, `directory_digest`, `running_count` and `attention_count` |
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | session_reference | `session_id`, optional current `revision` | `session` and optional top-level `native_id`, `reference_text`, `reference_recent` |
@@ -161,8 +161,10 @@ a command revision, a timeline cursor or a notification route.
 ### Open the current terminal
 
 Offer `inspect` with `action:"terminal"` when the session advertises
-`terminal` in `actions`. This lookup runs only on demand, including when
-notification delivery is disabled. The host resolves an external Codex TUI
+`terminal` in `actions`. A visible chat can check without prompting for authentication,
+preferring `terminal_resolve` if available. Only an exact pane or a shell
+matched to a connected tab enables the shortcut. A tap repeats the check
+before navigation. Lookup also works when notifications are disabled. The host resolves an external Codex TUI
 from the exact open rollout or challenges a registered Claude Code,
 OpenCode or Pi adapter for the current session. A managed daemon task has
 no dedicated terminal. A native TUI that continues its pinned transcript
@@ -274,6 +276,19 @@ On a change, rebuild the loaded range using fresh cursors. Discard a
 partial refresh if the digest changes between pages. Hosts that omit the
 digest require re-reading the range on refresh.
 
+Unfiltered pages and replacement frames can include two independent totals
+over all non-archived sessions in the snapshot, including later pages.
+`running_count` counts sessions with `state: "working"`. `attention_count`
+counts sessions with `state: "waiting"` or `has_followups: true`, even when
+the user has already read the messages. A running session with a pending
+question contributes to both. Use history to check current requests.
+
+For ordering and display, use the later of `updated_at` and the optional
+`last_activity_at` in Unix seconds. The daemon coalesces live output updates
+to this display clock within each minute, at intervals of at least 15 seconds.
+The first output of a new minute can advance it sooner. Only the active
+turn supplies this clock. Action revisions and read positions remain independent.
+
 Follow `next_request_cursor` separately from message pagination, even if
 the first page has no requests. A continuation identifies the same Pair,
 session and pending request snapshot. On `cursor_expired`, start again at
@@ -383,8 +398,9 @@ checks local authorization before reading and before sending. The relay
 checks the committed inspect receipt, current access and original socket
 before delivery. The daemon checks history and visible directories every
 500 ms, then processes any due ambient samples. After the initial sample
-an ambient directory is checked every two seconds if its first page has
-working, waiting or queued sessions, and every five seconds otherwise.
+an ambient directory is checked every two seconds if either total is
+positive or its first page has working, waiting or queued sessions,
+and every five seconds otherwise.
 An ambient head without a stream uses the same interval for change
 hints, based on its last successful first page. This allows the client
 to maintain a paginated directory without receiving replacement pages.
@@ -456,6 +472,29 @@ and `text` is the result. Either field may be absent. A later revision of
 the same message can add output or change the state. Use the original
 message and block positions to keep concurrent calls separate.
 
+A tool block can also include a `subagents` array of child observations.
+Clients that do not recognize it can display the ordinary tool fields.
+
+```json
+{"kind":"tool","name":"spawnAgent","state":"completed","subagents":[
+  {"id":"opaque-child","title":"Check the layout","state":"working","updated_at":1797900000}
+]}
+```
+
+Each entry has an opaque `id` and may include `parent_id` for a nested child,
+`title`, `state`, `model`, `effort`, `summary` and `updated_at` in Unix seconds.
+Group by ID within the current conversation only. Apply messages in timeline
+order, retaining previous optional fields when absent and ignoring older
+timestamps. The child state uses `working`, `waiting`, `idle` (completed),
+`failed`, `stopped` or `unknown`. A completed launch can leave a child running.
+These fields describe the last observed activity. They never grant permission
+to open a child session, respond to a request or control a process.
+
+The host includes up to 16 observations and 8 KiB of encoded child metadata
+per block. The UTF-8 limits in bytes are 200 for a title, 128 for a model,
+40 for effort and 384 for a summary. No child array means the host has no
+structured observation to display for that block.
+
 If the combined UTF-8 body exceeds 8 KiB, the block includes a
 `tool_data_id` for the attachment operation. Download it for
 the same session and verify its content ID before decoding the UTF-8 JSON
@@ -474,6 +513,42 @@ a complete, pending native request. A Codex plan text block by itself
 provides no decision authority. Classic Claude hooks cannot attest the
 resulting permission mode. A managed Claude request with an incomplete
 plan or additional permissions is deny-only.
+
+A question in `requests` may carry `nonblocking: true`. Keep the current
+session state and composer available. This request still uses `respond`
+with its live RPC identity. A `text` field may offer suggested `options`
+alongside custom input. Clients may fold canonically equivalent text
+suggestions for display while keeping the first spelling. A `select`
+field requires one listed option.
+
+The optional history array `followups` carries questions answered by sending
+a new user message. It shares the request cursor and snapshot with
+`requests`. Read both arrays on each page, including empty message deltas.
+A follow-up does not grant `respond` or change the turn to `waiting`.
+
+```json
+{"followups":[{"id":"opaque","kind":"question","title":"Codex","actions":["answer"],"fields":[{"id":"q1","label":"Pick a letter?","type":"text","options":["A","B"],"required":true}]}]}
+```
+
+Use the current session's advertised `queue`, `reply` or `resume` action.
+Send `request_id` and an `answers` object with one nonblank string per
+field. Omit text, model, options and attachments. The host constructs
+the native reply from the verified question and checks its encoded 16 KiB
+limit. The host follows Codex's 512-byte UTF-8 question limit and escapes
+`$` and `@` in the quoted question and identifier. The user's own answer
+retains its original mentions. It reserves the question and records the operation in one transaction.
+The reservation hides the card while a reply is queued or preparing to run.
+A cancellation before submission releases the reservation, so the next
+history read can show the unanswered fields again. The user chooses whether
+to send another answer. The host consumes the reservation immediately
+before native submission. Query the original operation if its outcome is
+uncertain.
+
+When a verified Codex transcript contains an answer from another client,
+the host retires the matching fields. The request ID and surviving field IDs
+stay stable. A partial answer changes the session revision and request
+snapshot. Refresh the form after `session_changed` and use its exact field
+IDs, which may have gaps.
 
 OpenCode fields can depend on earlier visible answers. Each entry of
 `when` must match. Use type-sensitive equality with `eq` or inequality
@@ -501,6 +576,7 @@ valid answer for an active external step is a user-confirmed boolean true.
 | --- | --- |
 | create | `agent,directory,text`, optional `model,options,attachments` (array of uploaded IDs) |
 | reply, queue, resume | `session_id,revision,text`, optional `model,options,attachments` |
+| reply, queue, resume for a follow-up | `session_id,revision,request_id,answers` |
 | respond | `session_id,revision,request_id,decision`, optional `answers` object keyed by field id with typed JSON values |
 | interrupt, close | `session_id,revision` |
 | rename | `session_id,revision,title` |
@@ -622,7 +698,7 @@ the next task after the user reviews the new directory.
 
 ## Optional reminders
 
-Managed completions and new waiting requests can notify the Pair that
+Managed completions, waiting requests and follow-up questions can notify the Pair that
 started a turn. A muted session, an absent device decoder, disabled
 notifications, a disabled event type or lost workspace authorization
 suppresses that reminder. Before contacting the service, the host records
@@ -695,8 +771,11 @@ If it cannot record the result, it releases the execution slot. On the
 next successful read, an unresolved turn appears as `unknown` and its
 unstarted queue is cancelled. A status query or write persists the
 recovered receipts when storage permits. A failed enqueue cancels only
-that message if its receipt was already on disk. After restart any
-unfinished claims become `unknown`.
+that message if its receipt was already on disk. After restart, a durable
+follow-up reservation proves that the host never submitted the answer. The
+operation returns `queue_cancelled` and the reservation is released. Other
+unfinished claims become `unknown`. An interrupted active turn with unknown
+outcome still cannot be replayed.
 
 A receipt of `accepted` represents handoff to the native
 interaction or reply path. Only native history can establish subsequent

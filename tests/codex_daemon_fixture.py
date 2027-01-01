@@ -35,7 +35,7 @@ def prepare_runner():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
-def start_model(stack, queue_lifecycle, *, workspace_requests=None):
+def start_model(stack, queue_lifecycle, *, workspace_requests=None, followup_gate=None):
     wait_model = threading.Event()
     release = threading.Event()
     counter = 0
@@ -115,6 +115,19 @@ def start_model(stack, queue_lifecycle, *, workspace_requests=None):
                             "name": name,
                             "arguments": json.dumps(params),
                         }
+            if followup_gate is not None:
+                if i == 1:
+                    events[1]["item"] = {
+                        "type": "function_call",
+                        "id": "item_fixture",
+                        "call_id": "call_fixture",
+                        "name": "request_user_input_async",
+                        "arguments": json.dumps({"questions": [{"title": "Pick a letter?", "options": ["A", "B"]}]}),
+                    }
+                elif i == 2:
+                    # Keep the first turn active until the phone's answer
+                    # has a queue receipt. A blocking card cannot pass.
+                    until(followup_gate.exists, timeout=20)
             if workspace_requests is not None:
                 workspace_requests.append(body["input"])
                 if "probe-follow-up" in json.dumps(body["input"]):

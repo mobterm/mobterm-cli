@@ -158,7 +158,7 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 		Type, Command, ID, Method, ToolName, ToolCallID string
 		Success, IsError                                bool
 		Aborted                                         *bool
-		Message, Result, Data, Args                     json.RawMessage
+		Message, Result, Data, Args, PartialResult      json.RawMessage
 		AssistantMessageEvent                           struct{ Type, Delta string }
 	}
 	if json.Unmarshal(raw, &e) != nil || e.Type == "" {
@@ -289,7 +289,10 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 				s.publish(providerConversationMessage(key, e.Message, 0, nil))
 			}
 		}
-	case "tool_execution_start", "tool_execution_end":
+	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		if e.Type == "tool_execution_update" && e.ToolName != "subagent" {
+			return nil
+		}
 		if !p.started || !nativeInteractionID(e.ToolCallID) || !nativeInteractionID(e.ToolName) {
 			return errProviderUnknown
 		}
@@ -305,6 +308,14 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 		var result struct{ Content json.RawMessage }
 		if e.Type == "tool_execution_end" && json.Unmarshal(e.Result, &result) == nil {
 			block.Text, media = workspaceConversationContent(result.Content)
+		}
+		if e.Type == "tool_execution_update" {
+			block.taskResults("pi", e.ToolCallID, e.PartialResult, time.Now().Unix())
+			if len(block.Subagents) == 0 {
+				return nil
+			}
+		} else {
+			block.taskResults("pi", e.ToolCallID, e.Result, time.Now().Unix())
 		}
 		s.updateTool(block, media)
 	case "agent_settled":

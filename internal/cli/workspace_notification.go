@@ -24,8 +24,15 @@ func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQu
 	current := func() *workspaceRow {
 		idx, err := srv.loadWorkspace(q)
 		r := idx.Rows[id]
-		if err != nil || r == nil || r.Active != q.Operation || r.Epoch != srv.runtime.Epoch || r.Closed || r.Session.Muted ||
-			req.Expires != 0 && time.Now().Unix() >= req.Expires ||
+		if err != nil || r == nil || r.Closed || r.Session.Muted ||
+			req.Expires != 0 && time.Now().Unix() >= req.Expires {
+			return nil
+		}
+		if req.followupCall != "" {
+			if !slices.ContainsFunc(r.Followups, func(f workspaceFollowup) bool { return f.Request.ID == req.ID && f.Reservation == "" }) {
+				return nil
+			}
+		} else if r.Active != q.Operation || r.Epoch != srv.runtime.Epoch ||
 			!slices.ContainsFunc(liveWorkspaceRequests(r.Session), func(other workspaceRequest) bool { return other.ID == req.ID }) {
 			return nil
 		}
