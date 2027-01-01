@@ -277,7 +277,7 @@ type workspaceCLIStream struct {
 	operation   string
 	model       string
 	finished    bool
-	partial     string
+	partial     providerStreamBody
 	preview     string
 	last        time.Time
 	sequence    int
@@ -308,12 +308,23 @@ func (s *workspaceCLIStream) publish(m workspaceMessage) {
 		// A completion may carry only the result of the original call.
 		previous := s.out.Messages[pos]
 		for i, b := range m.Blocks {
-			if b.Kind != "tool" || b.ToolInput != "" || i >= len(previous.Blocks) {
+			if b.Kind != "tool" || i >= len(previous.Blocks) {
 				continue
 			}
 			old := previous.Blocks[i]
 			if old.Kind == "tool" && old.Name == b.Name && old.ToolID == b.ToolID {
-				m.Blocks[i].ToolInput = old.ToolInput
+				if b.ToolInput == "" {
+					m.Blocks[i].ToolInput = old.ToolInput
+				}
+				if b.Cwd == "" {
+					m.Blocks[i].Cwd = old.Cwd
+				}
+				if b.Server == "" {
+					m.Blocks[i].Server = old.Server
+				}
+				if b.Name == "commandExecution" {
+					m.Created = previous.Created
+				}
 			}
 		}
 		s.out.Messages[pos] = m
@@ -351,6 +362,10 @@ func (s *workspaceCLIStream) updateTool(event workspaceBlock, media []workspaceB
 				b.ToolInput = event.ToolInput
 			}
 			b.State, b.Text = event.State, event.Text
+			if event.Cwd != "" {
+				b.Cwd = providerText(event.Cwd, 2048)
+			}
+			b.DurationMS, b.ExitCode = event.DurationMS, event.ExitCode
 			b.delegation(s.out.Session.Agent, b.ToolID, time.Now().Unix())
 			if s.out.Session.Agent == "pi" && b.Name == event.Name {
 				b.applyChildResults(event.Subagents)
@@ -383,7 +398,7 @@ func (s *workspaceCLIStream) key() string {
 // this assistant message. Keep the preview's identity through that boundary.
 func (s *workspaceCLIStream) finishText() string {
 	key := s.preview
-	s.preview, s.partial, s.last = "", "", time.Time{}
+	s.preview, s.partial, s.last = "", providerStreamBody{}, time.Time{}
 	if key == "" {
 		return s.key()
 	}
@@ -391,10 +406,10 @@ func (s *workspaceCLIStream) finishText() string {
 }
 
 func (s *workspaceCLIStream) delta(text string) {
-	if text == "" || len(s.partial)+len(text) > 512<<10 || s.emit == nil {
+	if text == "" || s.emit == nil {
 		return
 	}
-	s.partial += text
+	s.partial.write(text)
 	if time.Since(s.last) < 150*time.Millisecond {
 		return
 	}
@@ -402,7 +417,7 @@ func (s *workspaceCLIStream) delta(text string) {
 	if s.preview == "" {
 		s.preview = s.key() + "/preview"
 	}
-	s.emit(providerMsg(s.preview, "assistant", 0, providerTextBlock("assistant", s.partial)))
+	s.emit(providerMsg(s.preview, "assistant", 0, s.partial.markdown()))
 }
 
 func (s *workspaceCLIStream) consume(data []byte) error {
@@ -448,6 +463,25 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 		return nil
 	}
 	if e.Type == "error" || e.Error {
+		if w.NativeID != "" && ((w.Agent == "claude" && w.NativeID == e.Session) || (w.Agent == "opencode" && w.NativeID == e.SessionID && (e.Part.SessionID == "" || e.Part.SessionID == w.NativeID))) {
+			var detail struct {
+				Errors []string
+				Error  struct {
+					Message string
+					Data    struct{ Message string }
+				}
+			}
+			if json.Unmarshal(data, &detail) == nil {
+				message := strings.Join(detail.Errors, "\n")
+				if message == "" {
+					message = detail.Error.Message
+				}
+				if message == "" {
+					message = detail.Error.Data.Message
+				}
+				s.publish(providerFailure(s.operation, 0, false, message))
+			}
+		}
 		return errors.New("turn_failed")
 	}
 	switch w.Agent {
@@ -481,9 +515,11 @@ func (s *workspaceCLIStream) consume(data []byte) error {
 				break
 			}
 			update := func(event workspaceBlock) { s.updateTool(event, nil) }
-			if media := providerConversationMessage(s.key(), e.Message, 0, update); media.Role == "tool" {
-				s.publish(media)
+			m, media := providerConversationParts(s.key(), e.Message, 0, update)
+			if m.Role == "tool" {
+				s.publish(m)
 			}
+			s.publish(media)
 		case "assistant":
 			if w.NativeID == "" {
 				return errProviderUnknown

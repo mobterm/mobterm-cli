@@ -13,17 +13,21 @@ import (
 // These handles are regenerated from the live provider, never from transcript
 // tool outputs. A child history handle cannot stop a child or enter its shell.
 type workspaceTaskControl struct {
-	ID      string              `json:"id"`
-	Kind    string              `json:"kind"`
-	Title   string              `json:"title"`
-	State   string              `json:"state"`
-	StopID  string              `json:"stop_id,omitempty"`
-	History []workspaceTaskLine `json:"history,omitempty"`
+	Observation string              `json:"observation_id,omitempty"`
+	ID          string              `json:"id"`
+	Kind        string              `json:"kind"`
+	Title       string              `json:"title"`
+	State       string              `json:"state"`
+	StopID      string              `json:"stop_id,omitempty"`
+	History     []workspaceTaskLine `json:"history,omitempty"`
 }
 
 type workspaceTaskLine struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+	BodyID  string `json:"body_id,omitempty"`
+	body    string
+	Partial bool   `json:"partial,omitempty"`
+	Role    string `json:"role"`
+	Text    string `json:"text"`
 }
 
 func (r *workspaceRow) taskActions(w workspaceSession) []string {
@@ -89,6 +93,18 @@ func (srv *agentSessionService) controlWorkspaceTask(ctx context.Context, q work
 	out := q.result("completed", "")
 	select {
 	case out.Tasks = <-q.taskResults:
+		if q.Action == "task_history" && len(out.Tasks) == 1 && out.Tasks[0].ID == q.TaskID {
+			for i, line := range out.Tasks[0].History {
+				if line.body == "" {
+					continue
+				}
+				blob := cacheWorkspaceBlock(srv.store, w, workspaceBlock{Name: "reply.md", MIME: "text/markdown", Data: []byte(line.body)})
+				line.body = ""
+				line.BodyID = blob.Attachment
+				line.Partial = line.BodyID == ""
+				out.Tasks[0].History[i] = line
+			}
+		}
 	default:
 		return q.result("failed", "target_unverified")
 	}
@@ -221,7 +237,7 @@ func codexTasks(rpc workspaceTaskRPC, w workspaceSession, q workspaceRequestFram
 			}
 			t = detail.Thread
 		}
-		child := workspaceTaskControl{ID: id, Kind: "child", State: "unknown", Title: providerText(firstSubagentText(t.Name, t.Preview), 512)}
+		child := workspaceTaskControl{ID: id, Observation: subagentID("codex", t.ID), Kind: "child", State: "unknown", Title: providerText(firstSubagentText(t.Name, t.Preview), 512)}
 		switch t.Status.Type {
 		case "active":
 			child.State = "working"
@@ -300,17 +316,26 @@ func codexTaskHistory(turns []workspaceTurn) []workspaceTaskLine {
 			default:
 				continue
 			}
+			var body string
+			partial := len(text) > 8192
+			if partial && role == "assistant" && len(text) <= 512<<10 {
+				body = cleanTerminalText(text)
+			}
 			text = providerText(text, 8192)
 			if text == "" {
 				continue
 			}
-			line := workspaceTaskLine{Role: role, Text: text}
+			line := workspaceTaskLine{Role: role, Text: text, Partial: partial, body: body}
 			data, _ := json.Marshal(line)
-			if remaining < len(data) || len(lines) >= 32 {
+			cost := len(data)
+			if body != "" {
+				cost += len(`,"body_id":""`) + 64
+			}
+			if remaining < cost || len(lines) >= 32 {
 				slices.Reverse(lines)
 				return lines
 			}
-			remaining -= len(data)
+			remaining -= cost
 			lines = append(lines, line)
 		}
 	}

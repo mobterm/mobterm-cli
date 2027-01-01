@@ -20,6 +20,10 @@ func startControlTurn(t *testing.T, mode string) (*workspaceFixture, workspaceRe
 	t.Helper()
 	f := newWorkspaceFixture(t)
 	create := codexTurnFixture(t, f, "completed", 0)
+	turn := "turn"
+	if mode == "changes" {
+		turn = newRuntimeUUID()
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--version" ]; then echo 'codex-cli 0.180.0'; exit 0; fi
 thread='{"id":"%[1]s","sessionId":"%[1]s","cwd":%[2]q,"source":"cli","status":{"type":"idle"}}'
@@ -30,16 +34,25 @@ while IFS= read -r request; do
   *'"method":"thread/start"'*|*'"method":"thread/read"'*|*'"method":"thread/resume"'*) echo '{"id":'"$id"',"result":{"thread":'"$thread"'}}' ;;
   *'"method":"turn/start"'*)
    echo "$request" >> calls
-   echo '{"id":'"$id"',"result":{"turn":{"id":"turn","status":"inProgress"}}}'
+   echo '{"id":'"$id"',"result":{"turn":{"id":"%[5]s","status":"inProgress"}}}'
    if [ "$id" = "4" ]; then
-    echo '{"method":"turn/completed","params":{"threadId":"%[1]s","turn":{"id":"turn","status":"completed"}}}'
+    echo '{"method":"turn/completed","params":{"threadId":"%[1]s","turn":{"id":"%[5]s","status":"completed"}}}'
     exit 0
+   elif [ "%[4]s" = "changes" ]; then
+    echo '{"method":"item/completed","params":{"threadId":"%[1]s","turnId":"%[5]s","item":{"id":"first","type":"fileChange","changes":[{"path":"a","kind":{"type":"add"},"diff":"a"}]}}}'
+    echo '{"method":"turn/diff/updated","params":{"threadId":"%[1]s","turnId":"%[5]s","diff":"+a"}}'
    fi ;;
   *'"method":"turn/steer"'*)
-   case "$request" in *'"expectedTurnId":"turn"'*) ;; *) exit 50 ;; esac
+   case "$request" in *'"expectedTurnId":"%[5]s"'*) ;; *) exit 50 ;; esac
    echo '{"id":90,"result":{}}'
-   echo '{"method":"item/agentMessage/delta","params":{"threadId":"%[1]s","turnId":"turn","itemId":"reply","delta":"streaming"}}'
-   echo '{"id":'"$id"',"result":{"turnId":"turn"}}' ;;
+   echo '{"method":"item/agentMessage/delta","params":{"threadId":"%[1]s","turnId":"%[5]s","itemId":"reply","delta":"streaming"}}'
+   echo '{"id":'"$id"',"result":{"turnId":"%[5]s"}}'
+   if [ "%[4]s" = "changes" ]; then
+    echo '{"method":"item/completed","params":{"threadId":"%[1]s","turnId":"%[5]s","item":{"id":"second","type":"fileChange","changes":[{"path":"b","kind":{"type":"add"},"diff":"b"}]}}}'
+    printf '%%s\n' '{"method":"turn/diff/updated","params":{"threadId":"%[1]s","turnId":"%[5]s","diff":"+a\n+b"}}'
+    echo '{"method":"turn/completed","params":{"threadId":"%[1]s","turn":{"id":"%[5]s","status":"completed"}}}'
+    exit 0
+   fi ;;
   *'"method":"turn/interrupt"'*)
    if [ "%[4]s" = "reject" ] && [ ! -f refused ]; then
     touch refused
@@ -48,13 +61,13 @@ while IFS= read -r request; do
    fi
    status=interrupted
    if [ "%[4]s" = "completed" ]; then status=completed; fi
-   echo '{"method":"turn/completed","params":{"threadId":"%[1]s","turn":{"id":"turn","status":"'"$status"'"}}}'
+   echo '{"method":"turn/completed","params":{"threadId":"%[1]s","turn":{"id":"%[5]s","status":"'"$status"'"}}}'
    if [ "%[4]s" = "lost_ack" ]; then exit 0; fi
    echo '{"id":'"$id"',"result":{}}'
    exit 0 ;;
  esac
 done
-`, newRuntimeUUID(), f.dir, os.Getenv("CODEX_HOME"), mode)
+`, newRuntimeUUID(), f.dir, os.Getenv("CODEX_HOME"), mode, turn)
 	if err := os.WriteFile(filepath.Join(f.dir, "codex"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +85,64 @@ done
 		return w != nil && slices.Contains(w.Actions, "steer")
 	})
 	return f, create, w
+}
+
+func TestWorkspaceCodexSteerChangesStayInTurn(t *testing.T) {
+	f, create, w := startControlTurn(t, "changes")
+	var first workspaceMessage
+	f.until(t, func() bool {
+		page := f.call(t, "inspect", f.frame("history", w))
+		for _, m := range page.Messages {
+			if m.Blocks[0].Category == "turn_diff" && m.Blocks[0].Text == "+a" {
+				first = m
+				return true
+			}
+		}
+		return false
+	})
+	steer := f.frame("steer", w)
+	steer.Text = "Also add b"
+	if got := f.relay(t, "send", steer); got.State != "accepted" {
+		t.Fatal("steer", got.State, got.Error)
+	}
+	f.srv.jobs.Wait()
+	page := f.call(t, "inspect", f.frame("history", w))
+	var prompts, files []string
+	var totals int
+	for _, m := range page.Messages {
+		if m.TurnID != create.Operation {
+			t.Fatal("steering split a single native turn")
+		}
+		if m.Role == "user" {
+			prompts = append(prompts, m.ID)
+			if slices.Contains(m.HistoryActions, "native_fork") != (m.ID == create.Operation) {
+				t.Fatal("only the initiating message can anchor a native history action")
+			}
+		}
+		for _, b := range m.Blocks {
+			if b.Category == "turn_diff" {
+				totals++
+				if m.ID != first.ID || m.Position != first.Position || b.Text != "+a\n+b" {
+					t.Fatal("turn aggregate was not revised in place")
+				}
+			} else if b.Kind == "diff" {
+				files = append(files, b.File)
+			}
+		}
+	}
+	if !slices.Equal(prompts, []string{create.Operation, steer.Operation}) || !slices.Equal(files, []string{"a", "b"}) || totals != 1 {
+		t.Fatal("missing prompt, steer, patches or aggregate", page.Error)
+	}
+	// A retained history window can begin after the original prompt.
+	saved, err := loadWorkspaceHistory(f.srv.store, w.ID)
+	if err != nil || len(saved) < 2 {
+		t.Fatal("missing saved turn", err)
+	}
+	var timeline workspaceTimeline
+	tail, err := timeline.project(f.srv.store, *page.Session, saved[1:])
+	if err != nil || len(tail) != len(page.Messages)-1 || slices.ContainsFunc(tail, func(m workspaceMessage) bool { return m.TurnID != create.Operation }) {
+		t.Fatal("clipped prompt split the steered turn", err)
+	}
 }
 
 func TestWorkspaceQueueStopHoldRestart(t *testing.T) {

@@ -231,7 +231,7 @@ func providerTextBlock(role, text string) workspaceBlock {
 	if role == "assistant" {
 		kind = "markdown"
 	}
-	return workspaceBlock{Kind: kind, Text: providerText(text, 512<<10)}
+	return providerBody(kind, "", text, providerBodyLimit)
 }
 
 func providerInlineImage(encoded string) (workspaceBlock, bool) {

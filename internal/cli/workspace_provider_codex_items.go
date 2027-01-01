@@ -16,6 +16,22 @@ type workspaceImageRef struct {
 	SourceKey string `json:"sourceKey,omitempty"`
 }
 
+// Native histories can contain several user items in one turn. Scope their
+// group to the thread without exposing a provider ID as a workspace action.
+func codexHistoryTurn(thread, turn string) string {
+	if !nativeInteractionID(turn) {
+		return ""
+	}
+	return digest(thread + "\x00turn\x00" + turn)
+}
+
+func (b *workspaceBlock) codexSearch(query string, action, results json.RawMessage) {
+	b.ToolInput, b.Text = workspaceToolValue(action), workspaceToolValue(results)
+	if b.ToolInput == "" {
+		b.ToolInput = query
+	}
+}
+
 func (c *workspaceCodex) image(ctx context.Context, thread string, ref workspaceImageRef) (workspaceBlock, bool) {
 	var image struct{ URL, Result string }
 	params := struct {
@@ -35,17 +51,27 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 	var item struct {
 		ID, Type, Text, Status, Tool, SavedPath, Query, Path, Prompt string
 		Command, AggregatedOutput, Arguments, Result, ContentItems   json.RawMessage
-		Action, Results, AgentsStates, Error                         json.RawMessage
+		Action, Results, AgentsStates, Error, Summary                json.RawMessage
+		Cwd, Server                                                  string
+		ExitCode                                                     *int
+		DurationMs                                                   *int64
 		ImageRef                                                     *workspaceImageRef
 		StartedAtMs                                                  int64
 		Delivery                                                     string
 		Questions                                                    json.RawMessage
 		Moderation                                                   *codexQuestionModeration
-		Content                                                      []struct {
-			Type, Text, URL string
-			ImageRef        *workspaceImageRef
+		Content                                                      json.RawMessage
+		Changes                                                      []struct {
+			Path, Diff string
+			Kind       struct {
+				Type, MovePath string
+				Move           string `json:"move_path"`
+			}
 		}
-		Changes []struct{ Path, Diff string }
+	}
+	type input struct {
+		Type, Text, URL string
+		ImageRef        *workspaceImageRef
 	}
 	if json.Unmarshal(raw, &item) != nil || !nativeInteractionID(item.ID) {
 		return workspaceMessage{}, nil
@@ -64,7 +90,12 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 	switch item.Type {
 	case "userMessage":
 		m.Role = "user"
-		for i, v := range item.Content {
+		m.TurnID = codexHistoryTurn(thread, turn)
+		var values []input
+		if json.Unmarshal(item.Content, &values) != nil {
+			return m, nil
+		}
+		for i, v := range values {
 			switch v.Type {
 			case "text":
 				if v.Text != "" {
@@ -82,8 +113,18 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 				}
 			}
 		}
-	case "agentMessage", "plan":
-		if item.Type == "agentMessage" && item.Delivery == "async" && item.Text == "" {
+	case "reasoning":
+		m.Role = "system"
+		if summary := codexReasoningSummary(item.Summary); summary != "" {
+			add(providerBody("markdown", "reasoning", summary, providerBodyLimit))
+		}
+	case "plan":
+		m.Role = "system"
+		if item.Text != "" {
+			add(providerBody("markdown", "plan", item.Text, providerBodyLimit))
+		}
+	case "agentMessage":
+		if item.Delivery == "async" && item.Text == "" {
 			item.Text = codexQuestionFallback(item.Questions, item.Moderation)
 		}
 		if item.Text != "" {
@@ -110,12 +151,18 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 			paths = append(paths, f.Path)
 		}
 		add(workspaceBlock{Kind: "tool", Name: item.Type, State: providerText(item.Status, 64), ToolInput: strings.Join(paths, "\n")})
+		budget := providerPatchBudget
 		for _, f := range item.Changes {
-			if len(m.Blocks) > 16 {
+			if len(m.Blocks) > 256 {
+				m.Blocks[0].Partial = true
 				break
 			}
-			if f.Diff != "" {
-				add(workspaceBlock{Kind: "diff", Name: providerText(filepath.Base(f.Path), 180), Text: providerText(f.Diff, 32<<10)})
+			if f.Diff != "" || f.Kind.Type != "" {
+				move := f.Kind.MovePath
+				if move == "" {
+					move = f.Kind.Move
+				}
+				add(codexPatch(f.Path, f.Kind.Type, move, f.Diff, &budget))
 			}
 		}
 	case "commandExecution", "mcpToolCall", "dynamicToolCall", "subAgentActivity", "collabAgentToolCall", "webSearch", "imageView", "contextCompaction":
@@ -125,11 +172,16 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 			name = providerText(item.Tool, 180)
 		}
 		tool := workspaceBlock{Kind: "tool", Name: name, State: providerText(item.Status, 64)}
+		if item.DurationMs != nil && *item.DurationMs >= 0 {
+			tool.DurationMS = item.DurationMs
+		}
 		var media []workspaceBlock
 		switch item.Type {
 		case "commandExecution":
+			tool.Cwd, tool.ExitCode = providerText(item.Cwd, 2048), item.ExitCode
 			tool.ToolInput, tool.Text = workspaceToolValue(item.Command), workspaceToolValue(item.AggregatedOutput)
 		case "mcpToolCall":
+			tool.Server = providerText(item.Server, 180)
 			tool.ToolInput = workspaceToolValue(item.Arguments)
 			var result struct{ Content, StructuredContent json.RawMessage }
 			_ = json.Unmarshal(item.Result, &result)
@@ -144,10 +196,7 @@ func codexWorkspaceMessage(thread, turn string, raw json.RawMessage, at int64) (
 			tool.ToolInput = workspaceToolValue(item.Arguments)
 			tool.Text, media = workspaceConversationContent(item.ContentItems)
 		case "webSearch":
-			tool.ToolInput, tool.Text = workspaceToolValue(item.Action), workspaceToolValue(item.Results)
-			if tool.ToolInput == "" {
-				tool.ToolInput = item.Query
-			}
+			tool.codexSearch(item.Query, item.Action, item.Results)
 		case "imageView":
 			tool.ToolInput = item.Path
 		case "collabAgentToolCall":

@@ -74,8 +74,18 @@ func (b *workspaceBlock) delegation(agent, callID string, at int64) {
 		if a.Title == "" && len(item.Steps) != 0 {
 			a.Title = item.Steps[0]
 		}
-		if i < len(old) && old[i].ID == a.ID && (old[i].State == "failed" || old[i].State == "idle" || old[i].State == "stopped") {
-			a = old[i]
+		if i < len(old) && old[i].ID == a.ID {
+			switch old[i].State {
+			case "failed", "idle", "stopped":
+				a = old[i]
+			default:
+				if agent == "claude" {
+					// A tool result updates the launcher's state. Keep the
+					// task's own progress, usage and full summary intact.
+					a = old[i]
+					a.State, a.Updated = state, at
+				}
+			}
 		}
 		b.addSubagent(a)
 	}
@@ -160,6 +170,11 @@ func (s *workspaceCLIStream) claudeTask(event string, data []byte) {
 		ToolID                       string `json:"tool_use_id"`
 		Patch                        struct{ Status string }
 		Description, Status, Summary string
+		Usage                        struct {
+			Total  int64 `json:"total_tokens"`
+			Input  int64 `json:"input_tokens"`
+			Output int64 `json:"output_tokens"`
+		}
 	}
 	if json.Unmarshal(data, &v) != nil || !nativeInteractionID(v.TaskID) {
 		return
@@ -186,8 +201,8 @@ func (s *workspaceCLIStream) claudeTask(event string, data []byte) {
 					return
 				}
 				a.State = "working"
-				if event == "task_progress" {
-					a.Summary = v.Description
+				if event == "task_progress" && v.Description != "" {
+					a.Summary, a.Partial, a.result, a.ResultID = v.Description, false, "", ""
 				}
 			case "task_notification", "task_updated":
 				a.State = subagentState(firstSubagentText(v.Patch.Status, v.Status))
@@ -195,7 +210,7 @@ func (s *workspaceCLIStream) claudeTask(event string, data []byte) {
 					return
 				}
 				if v.Summary != "" {
-					a.Summary = v.Summary
+					a.Summary, a.Partial, a.result, a.ResultID = v.Summary, false, "", ""
 				}
 			default:
 				return
@@ -205,6 +220,9 @@ func (s *workspaceCLIStream) claudeTask(event string, data []byte) {
 			}
 			if len(s.claudeTasks) < workspaceTurnLimit {
 				s.claudeTasks[v.TaskID] = v.ToolID
+			}
+			if v.Usage.Input > 0 || v.Usage.Output > 0 || v.Usage.Total > 0 {
+				a.Usage = &workspaceUsage{Input: max(v.Usage.Input, 0), Output: max(v.Usage.Output, 0), Total: max(v.Usage.Total, 0)}
 			}
 			a.Title = firstSubagentText(a.Title, v.Description)
 			a.Updated = time.Now().Unix()

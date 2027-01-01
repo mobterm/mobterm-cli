@@ -164,8 +164,8 @@ type workspaceOpenPart struct {
 	ID, SessionID, Type, Name, Tool, Text, URL string
 	Synthetic, Ignored                         bool
 	State                                      struct {
-		Status                                  string
-		Input, Output, Error, Content, Metadata json.RawMessage
+		Status                                        string
+		Input, Output, Error, Content, Metadata, Time json.RawMessage
 	}
 	Tokens struct{ Input, Output, Total int64 }
 	Cost   float64
@@ -197,6 +197,12 @@ func workspaceOpenBlock(role string, p workspaceOpenPart) []workspaceBlock {
 			ToolInput: workspaceToolValue(p.State.Input), Text: output}
 		if role == "tool" || role == "assistant" {
 			tool.openCodeTask(p.SessionID, p.State.Metadata, 0)
+			tool.commandDetails(p.State.Metadata)
+			var interval struct{ Start, End int64 }
+			if json.Unmarshal(p.State.Time, &interval) == nil && interval.Start > 0 && interval.End >= interval.Start {
+				duration := interval.End - interval.Start
+				tool.DurationMS = &duration
+			}
 		}
 		return append([]workspaceBlock{tool}, media...)
 	case "file", "image", "audio", "video":

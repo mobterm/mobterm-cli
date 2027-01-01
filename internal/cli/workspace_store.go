@@ -451,6 +451,10 @@ func saveWorkspaceHistory(s Store, id string, messages []workspaceMessage) error
 	if !bodyHashPattern.MatchString(id) || checkUninstallFence(s) != nil || ensureDir(filepath.Join(s.Dir, workspaceStoreDir), true) != nil {
 		return errWorkspaceStore
 	}
+	messages = slices.Clone(messages)
+	for i, m := range messages {
+		messages[i] = projectWorkspaceBodies(s, workspaceSession{ID: id}, m, false, nil)
+	}
 	if len(messages) > workspaceHistoryCount {
 		messages = messages[len(messages)-workspaceHistoryCount:]
 	}
@@ -458,14 +462,15 @@ func saveWorkspaceHistory(s Store, id string, messages []workspaceMessage) error
 	if e == nil && len(raw) > workspaceHistoryLimit {
 		// Preserve the conversation before trimming a history filled by
 		// large tool results. Only overflow uses expiring attachment storage.
-		messages = slices.Clone(messages)
 		for i, message := range messages {
+			message = projectWorkspaceBodies(s, workspaceSession{ID: id}, message, true, nil)
+			messages[i] = message
 			if !slices.ContainsFunc(message.Blocks, largeWorkspaceTool) {
 				continue
 			}
 			messages[i].Blocks = slices.Clone(message.Blocks)
 			for j, b := range message.Blocks {
-				messages[i].Blocks[j] = projectWorkspaceTool(s, workspaceSession{ID: id}, b)
+				messages[i].Blocks[j] = projectWorkspaceTool(s, workspaceSession{ID: id}, b, nil)
 			}
 		}
 		raw, e = json.Marshal(messages)

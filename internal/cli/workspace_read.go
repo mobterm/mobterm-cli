@@ -599,7 +599,7 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 	var result []workspaceMessage
 	part := m
 	part.Blocks = nil
-	size := 0
+	size, metadata := 0, 0
 	flush := func() {
 		if len(part.Blocks) == 0 {
 			return
@@ -609,9 +609,12 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 		}
 		result = append(result, part)
 		part.Blocks = nil
-		size = 0
+		size, metadata = 0, 0
 	}
 	for _, b := range m.Blocks {
+		// Long paths can grow sixfold under JSON escaping. Bound aggregate
+		// file and command metadata separately from the 8 KiB text budget.
+		extra := len(b.File) + len(b.MoveTo) + len(b.Cwd) + len(b.Server)
 		if b.Name == codexAsyncTool && b.Kind == "text" && len(b.Text) > maxBody {
 			// A fragment alone is not a complete question and answer.
 			b.Name = ""
@@ -621,11 +624,12 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 			if b.ToolDataID != "" || b.ToolDataUnavailable || len(b.Subagents) > 0 {
 				n = maxBody
 			}
-			if size+n > maxBody || len(part.Blocks) >= 12 {
+			if size+n > maxBody || metadata+extra > 4096 || len(part.Blocks) >= 12 {
 				flush()
 			}
 			part.Blocks = append(part.Blocks, b)
 			size += n
+			metadata += extra
 			continue
 		}
 		for {
@@ -633,21 +637,28 @@ func workspaceFragments(m workspaceMessage) []workspaceMessage {
 			for n < len(b.Text) && n > 0 && !utf8.RuneStart(b.Text[n]) {
 				n--
 			}
-			if size+n > maxBody || len(part.Blocks) >= 12 {
+			if size+n > maxBody || metadata+extra > 4096 || len(part.Blocks) >= 12 {
 				flush()
 			}
 			block := b
 			block.Text = b.Text[:n]
 			part.Blocks = append(part.Blocks, block)
 			size += n
+			metadata += extra
 			if n >= len(b.Text) {
 				break
 			}
 			b.Text = b.Text[n:]
+			b.Continuation = true
 			flush()
 		}
 	}
 	flush()
+	if len(result) > 1 {
+		for i := range result {
+			result[i].SourceID, result[i].Part, result[i].Parts = m.ID, i+1, len(result)
+		}
+	}
 	return result
 }
 

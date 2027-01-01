@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -31,7 +32,7 @@ func largeWorkspaceTool(b workspaceBlock) bool {
 
 // Keep a long tool call at one timeline position. The attachment is scoped
 // to the session and can be recreated from history on a later read.
-func projectWorkspaceTool(s Store, w workspaceSession, b workspaceBlock) workspaceBlock {
+func projectWorkspaceTool(s Store, w workspaceSession, b workspaceBlock, live *workspaceLiveBodies) workspaceBlock {
 	if !largeWorkspaceTool(b) {
 		return b
 	}
@@ -40,7 +41,12 @@ func projectWorkspaceTool(s Store, w workspaceSession, b workspaceBlock) workspa
 		Output string `json:"output"`
 	}{b.ToolInput, b.Text})
 	if err == nil {
-		blob := cacheWorkspaceBlock(s, w, workspaceBlock{Name: "tool.json", MIME: "application/json", Data: data})
+		switch strings.ToLower(b.State) {
+		case "running", "inprogress", "in_progress":
+		default:
+			live = nil
+		}
+		blob := cacheWorkspaceBody(s, w, workspaceBlock{Name: "tool.json", MIME: "application/json", Data: data}, live)
 		b.ToolDataID = blob.Attachment
 	}
 	if b.ToolDataID == "" {
@@ -79,7 +85,9 @@ func (s codexStoredTurn) mergeTools(messages []workspaceMessage) []workspaceMess
 	start := 0
 	for i, m := range messages {
 		byID[m.ID] = i
-		if m.Role == "user" || turnTruncationNotice(m) {
+		// Only the initial prompt is a lower bound. Later user items
+		// can be steers sent after the first tool completed.
+		if start == 0 && m.Role == "user" || turnTruncationNotice(m) {
 			start = i + 1
 		}
 	}
@@ -93,11 +101,16 @@ func (s codexStoredTurn) mergeTools(messages []workspaceMessage) []workspaceMess
 		seen[m.ID] = true
 		if i, found := byID[m.ID]; found {
 			if b := messages[i].Blocks; len(b) > 0 && b[0].Kind == "tool" && m.Blocks[0].Kind == "tool" {
-				if m.Blocks[0].ToolInput != "" {
-					b[0].ToolInput = m.Blocks[0].ToolInput
+				saved := m.Blocks[0]
+				search := saved.Name == "webSearch" && saved.ToolID == ""
+				if search && b[0].Name != "webSearch" {
+					continue
 				}
-				if b[0].Text == "" {
-					b[0].Text = m.Blocks[0].Text
+				if saved.ToolInput != "" && (!search || b[0].ToolInput == "") {
+					b[0].ToolInput = saved.ToolInput
+				}
+				if b[0].Text == "" || search && b[0].Text == "[]" && saved.Text != "" {
+					b[0].Text = saved.Text
 				}
 			}
 			start = max(start, i+1)

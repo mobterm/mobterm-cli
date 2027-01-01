@@ -29,6 +29,7 @@ type workspaceVersion struct {
 type workspaceTimeline struct {
 	WorkspaceWatermark
 	rows []workspaceVersion
+	live *workspaceLiveBodies
 
 	gate  chan struct{}
 	used  uint64
@@ -43,6 +44,7 @@ type workspaceTimelines struct {
 	mu      sync.Mutex
 	clock   uint64
 	entries map[string]*workspaceTimeline
+	live    workspaceLiveBodies
 }
 
 // Parallel reads must not publish an older snapshot after a newer one.
@@ -67,7 +69,7 @@ func (c *workspaceTimelines) acquire(ctx context.Context, id string) (*workspace
 			}
 			delete(c.entries, oldest)
 		}
-		t = &workspaceTimeline{gate: make(chan struct{}, 1)}
+		t = &workspaceTimeline{gate: make(chan struct{}, 1), live: &c.live}
 		c.entries[id] = t
 	}
 	c.clock++
@@ -92,6 +94,13 @@ func (c *workspaceTimelines) acquire(ctx context.Context, id string) (*workspace
 // provider rewrite, or inserting a historical turn requires a fresh epoch.
 // The returned fragments own their metadata independently of persisted rows.
 func (t *workspaceTimeline) project(s Store, w workspaceSession, messages []workspaceMessage) ([]workspaceMessage, error) {
+	var live *workspaceLiveBodies
+	if w.State == "working" || w.State == "waiting" {
+		if t.live == nil {
+			t.live = &workspaceLiveBodies{}
+		}
+		live = t.live
+	}
 	var all []workspaceMessage
 	ids := make(map[string]bool, len(messages))
 	turn := ""
@@ -107,6 +116,7 @@ func (t *workspaceTimeline) project(s Store, w workspaceSession, messages []work
 		}
 		m.TurnID = turn
 		m.Position, m.Revision = 0, 0
+		m = projectWorkspaceBodies(s, w, m, true, live)
 		for _, part := range workspaceFragments(m) {
 			if part.ID == "" || ids[part.ID] {
 				return nil, errors.New("session_changed")
@@ -133,7 +143,7 @@ func (t *workspaceTimeline) project(s Store, w workspaceSession, messages []work
 			}
 		}
 		for j, b := range m.Blocks {
-			m.Blocks[j] = projectWorkspaceTool(s, w, b)
+			m.Blocks[j] = projectWorkspaceTool(s, w, b, live)
 		}
 		raw, err := json.Marshal(m)
 		if err != nil {

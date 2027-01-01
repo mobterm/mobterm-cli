@@ -121,6 +121,39 @@ and terminal escape sequences never trigger a reminder.
 - Codex images may arrive inline, in a provider-owned generation path, through a deferred `thread/images/read` reference, or only in a saved `image_generation_call`. The last case requires the same stored thread and turn when merging with RPC history. Images are deduplicated within that turn.
 - Explicit inline media blocks can contain PNG, JPEG, GIF, WebP, recognized audio or video, or PDF. Typed tool media is allowed. Terminal text, arbitrary paths, model output links and remote URLs never authorize downloads or host filesystem reads. The workspace attachment API applies session scope and byte limits.
 
+## Reading agent output
+
+The fields in [workspace history](agent-workspace-v1.md#history-order-and-recovery)
+depend on the native source. Older records can lack details available during
+a live turn. Plans, progress, retry messages, failures and public reasoning
+summaries are display-only system messages. They never become an approval,
+a final answer, a notification excerpt or part of the text handed to another
+agent.
+
+- Codex App Server publishes plan drafts and command output in place. The
+  completed item supplies the authoritative text. Commands can include the
+  working directory, exit code and elapsed milliseconds. MCP calls can
+  identify the server. Only the public reasoning summary is read. Raw model
+  reasoning, encrypted reasoning and unrelated thought events stay out of
+  history. Saved web searches can be `WebSearch` items or `Extension`
+  items with `kind` set to `web.search`. Both supply the query and any
+  recorded results. Matching saved items can fill gaps in App Server history.
+- ACP checklist updates replace earlier steps. A removed plan retires the
+  existing card. For file edits, the host compares the supplied versions in
+  memory and includes three lines of surrounding context. It never reads a
+  path from a diff. Comparing inputs over 8 MiB or 200,000 newline characters
+  yields a partial change without a computed patch.
+- Claude tool images retain the tool role even if the same event carries
+  the next user message. A matching tool result preserves the latest
+  reported child summary and token usage. Pi can update shell output before completion.
+  OpenCode can report exit status and timing in saved tool records.
+
+Text blocks retain up to 512 KiB. Individual patches retain up to 4 MiB,
+with a 6 MiB combined patch budget per message. Excess data is marked
+partial, including changes omitted after the file limit. A known original
+size counts UTF-8 bytes before sanitizing terminal controls. These limits
+are independent of transport fragments and locally collapsed previews.
+
 ## Sending files
 
 A finalized upload belongs to the sending Pair. The host verifies the upload digest before calling the provider. Native model capabilities and provider limits may be narrower than the transport limits.

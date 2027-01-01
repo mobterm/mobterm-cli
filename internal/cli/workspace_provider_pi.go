@@ -77,7 +77,8 @@ type workspacePiRPC struct {
 	dialogs                                 map[string]bool
 	timers                                  []*time.Timer
 	started, accepted, settled, interrupted bool
-	stopReason                              string
+	stopReason, failure                     string
+	lastOutput                              map[string]time.Time
 }
 
 func newWorkspacePiRPC(s Store, q workspaceRequestFrame, tools bool) *workspacePiRPC {
@@ -278,19 +279,19 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 			s.delta(e.AssistantMessageEvent.Delta)
 		}
 	case "message_end":
-		var m struct{ Role, StopReason string }
+		var m struct{ Role, StopReason, ErrorMessage string }
 		if !p.started || json.Unmarshal(e.Message, &m) != nil {
 			return errProviderUnknown
 		}
 		if m.Role == "assistant" {
-			p.stopReason = m.StopReason
+			p.stopReason, p.failure = m.StopReason, m.ErrorMessage
 			key := s.finishText()
 			if m.StopReason != "error" {
 				s.publish(providerConversationMessage(key, e.Message, 0, nil))
 			}
 		}
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		if e.Type == "tool_execution_update" && e.ToolName != "subagent" {
+		if e.Type == "tool_execution_update" && e.ToolName != "subagent" && e.ToolName != "bash" {
 			return nil
 		}
 		if !p.started || !nativeInteractionID(e.ToolCallID) || !nativeInteractionID(e.ToolName) {
@@ -305,11 +306,25 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 			}
 		}
 		var media []workspaceBlock
-		var result struct{ Content json.RawMessage }
+		var result struct{ Content, Details json.RawMessage }
 		if e.Type == "tool_execution_end" && json.Unmarshal(e.Result, &result) == nil {
 			block.Text, media = workspaceConversationContent(result.Content)
+			block.commandDetails(result.Details)
+			delete(p.lastOutput, e.ToolCallID)
 		}
-		if e.Type == "tool_execution_update" {
+		if e.Type == "tool_execution_update" && e.ToolName == "bash" {
+			if p.lastOutput == nil {
+				p.lastOutput = make(map[string]time.Time)
+			}
+			if time.Since(p.lastOutput[e.ToolCallID]) < 150*time.Millisecond || len(p.lastOutput) >= workspaceTurnLimit || json.Unmarshal(e.PartialResult, &result) != nil {
+				return nil
+			}
+			block.Text, _ = workspaceConversationContent(result.Content)
+			if block.Text == "" {
+				return nil
+			}
+			p.lastOutput[e.ToolCallID] = time.Now()
+		} else if e.Type == "tool_execution_update" {
 			block.taskResults("pi", e.ToolCallID, e.PartialResult, time.Now().Unix())
 			if len(block.Subagents) == 0 {
 				return nil
@@ -318,6 +333,10 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 			block.taskResults("pi", e.ToolCallID, e.Result, time.Now().Unix())
 		}
 		s.updateTool(block, media)
+	case "auto_retry_start":
+		if p.started && p.stopReason == "error" {
+			s.publish(providerFailure(s.operation, 0, true, p.failure))
+		}
 	case "agent_settled":
 		if !p.started || e.Aborted == nil {
 			return errProviderUnknown
@@ -336,6 +355,7 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 		case "stop", "length":
 			s.finished = true
 		case "error":
+			s.publish(providerFailure(s.operation, 0, false, p.failure))
 			return errors.New("turn_failed")
 		case "aborted":
 			return context.Canceled

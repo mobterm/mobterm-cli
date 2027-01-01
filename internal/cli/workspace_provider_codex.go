@@ -49,6 +49,7 @@ type workspaceTurn struct {
 	ID, Status             string
 	StartedAt, CompletedAt int64
 	Items                  []json.RawMessage
+	Error                  struct{ Message string }
 }
 
 func openWorkspaceCodex(ctx context.Context) (*workspaceCodex, error) {
@@ -413,6 +414,11 @@ func (c *workspaceCodex) history(ctx context.Context, session workspaceSession, 
 					observation.observe(msg)
 				}
 				messages = append(messages, projectCodexReplies(msg))
+			}
+		}
+		if turn.Status == "failed" {
+			if m := providerFailure(t.ID+"/"+turn.ID, turn.StartedAt, false, turn.Error.Message); m.ID != "" {
+				messages = append(messages, m)
 			}
 		}
 		extras := stored[turn.ID]

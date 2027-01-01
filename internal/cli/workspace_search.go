@@ -41,7 +41,7 @@ func (srv *agentSessionService) workspaceSearch(ctx context.Context, r *workspac
 	var text strings.Builder
 	for _, m := range messages {
 		for _, part := range m.Blocks {
-			for _, value := range []string{part.ToolInput, part.Text} {
+			for _, value := range []string{part.ToolInput, part.Text, part.File, part.MoveTo, part.Cwd, part.Server} {
 				if value != "" {
 					text.WriteString(strings.ToLower(value))
 					text.WriteByte('\n')

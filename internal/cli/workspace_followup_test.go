@@ -84,7 +84,7 @@ func TestWorkspaceFollowupMonitor(t *testing.T) {
 		packet("item/started", thread, turn), packet("item/completed", thread, turn),
 		{Method: "turn/completed", Params: json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turn":{"id":%q,"status":"completed"}}`, thread, turn))},
 	}
-	result, err := c.monitor(t.Context(), w, workspaceTurn{ID: turn, StartedAt: time.Now().Unix()}, nil)
+	result, err := c.monitor(t.Context(), w, workspaceTurn{ID: turn, StartedAt: time.Now().Unix()}, newRuntimeUUID(), nil)
 	if err != nil || result.State != "completed" || len(result.Messages) != 1 || len(got) != 1 || got[0].followupCall != "call_synthetic" {
 		t.Fatal("lost, duplicate, or blocking follow-up", err, len(got), len(result.Messages))
 	}

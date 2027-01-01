@@ -9,14 +9,18 @@ import (
 // Subagents are observations on an existing tool block. Their identifiers
 // never grant session access and cannot be used as native delivery targets.
 type workspaceSubagent struct {
-	ID      string `json:"id"`
-	Parent  string `json:"parent_id,omitempty"`
-	Title   string `json:"title,omitempty"`
-	State   string `json:"state,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
-	Summary string `json:"summary,omitempty"`
-	Updated int64  `json:"updated_at,omitempty"`
+	Partial  bool            `json:"partial,omitempty"`
+	ResultID string          `json:"result_id,omitempty"`
+	Usage    *workspaceUsage `json:"usage,omitempty"`
+	result   string
+	ID       string `json:"id"`
+	Parent   string `json:"parent_id,omitempty"`
+	Title    string `json:"title,omitempty"`
+	State    string `json:"state,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	Updated  int64  `json:"updated_at,omitempty"`
 }
 
 const maxWorkspaceSubagents = 16
@@ -55,13 +59,28 @@ func (b *workspaceBlock) addSubagent(a workspaceSubagent) {
 	a.Title = providerText(strings.TrimSpace(a.Title), 200)
 	a.Model = providerText(a.Model, 128)
 	a.Effort = providerText(a.Effort, 40)
-	a.Summary = providerText(strings.TrimSpace(a.Summary), 384)
+	summary := strings.TrimSpace(a.Summary)
+	if len(summary) > 384 {
+		a.Partial = true
+		if len(summary) <= 512<<10 {
+			a.result = cleanTerminalText(summary)
+		}
+	}
+	a.Summary = providerText(summary, 384)
 	if a.State != "" {
 		a.State = subagentState(a.State)
 	}
 	a.Updated = max(0, a.Updated)
 	items := append(b.Subagents, a)
-	if data, err := json.Marshal(items); err == nil && len(data) <= workspaceInlineBody {
+	// The digest is assigned after the session's attachment cache is available.
+	// Include its encoded cost in the budget for each pending child.
+	reserve := 0
+	for _, child := range items {
+		if child.result != "" && child.ResultID == "" {
+			reserve += len(`,"result_id":""`) + 64
+		}
+	}
+	if data, err := json.Marshal(items); err == nil && len(data)+reserve <= workspaceInlineBody {
 		b.Subagents = items
 	}
 }

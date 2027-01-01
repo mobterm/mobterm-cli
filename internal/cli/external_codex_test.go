@@ -95,7 +95,7 @@ func TestExternalCodexMonitoredWorkspaceCompletion(t *testing.T) {
 			f.srv.board.active = map[string]*workspaceJob{w.ID: job}
 			c := observedCodexFixture(t, fmt.Sprintf(`{"method":"turn/completed","params":{"threadId":%q,"turn":{"id":%q,"status":"completed"}}}
 `, e.Session, e.Run))
-			result, err := c.monitor(f.ctx, w, workspaceTurn{ID: e.Run}, func(workspaceMessage) {})
+			result, err := c.monitor(f.ctx, w, workspaceTurn{ID: e.Run}, op, func(workspaceMessage) {})
 			if err != nil || result.nativeTurn != e.Run {
 				t.Fatal("missing monitor result", err)
 			}

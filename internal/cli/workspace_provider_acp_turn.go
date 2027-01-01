@@ -193,11 +193,11 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 
 type workspaceACPTurn struct {
 	workspaceCLIStream
-	config                *workspaceACPConfig
-	pair, messageID       string
-	blocks                []workspaceBlock
-	textBytes, mediaCount int
-	seen                  map[string]bool
+	config          *workspaceACPConfig
+	pair, messageID string
+	blocks          []workspaceBlock
+	mediaCount      int
+	seen            map[string]bool
 }
 
 // A provider can resume a message after an intervening tool event. Each
@@ -205,19 +205,18 @@ type workspaceACPTurn struct {
 // Use that same key for every preview, even when messageId is absent.
 func (t *workspaceACPTurn) segment() workspaceMessage {
 	blocks := t.blocks
-	if t.partial != "" {
+	if t.partial.bytes != 0 {
 		// Don't let future media mutate a preview retained by the live reader.
-		blocks = append(blocks[:len(blocks):len(blocks)], providerTextBlock("assistant", t.partial))
+		blocks = append(blocks[:len(blocks):len(blocks)], t.partial.markdown())
 	}
 	return providerMsg(t.key(), "assistant", 0, blocks...)
 }
 
 func (t *workspaceACPTurn) flush() {
-	if t.partial != "" || len(t.blocks) != 0 {
+	if t.partial.bytes != 0 || len(t.blocks) != 0 {
 		t.publish(t.segment())
 	}
-	t.messageID, t.partial, t.blocks = "", "", nil
-	t.textBytes, t.mediaCount = 0, 0
+	t.messageID, t.partial, t.blocks, t.mediaCount = "", providerStreamBody{}, nil, 0
 }
 
 func (t *workspaceACPTurn) update(raw json.RawMessage) error {
@@ -229,9 +228,15 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 				Child json.RawMessage `json:"opencode/child-session"`
 			} `json:"_meta"`
 			Content, RawInput, RawOutput json.RawMessage
-			ConfigOptions                []workspaceACPConfigOption
-			Used, Size                   int64
-			Cost                         struct {
+			Entries                      []providerStep
+			Plan                         struct {
+				Type, PlanID, Content string
+				Entries               []providerStep
+			}
+			PlanID        string
+			ConfigOptions []workspaceACPConfigOption
+			Used, Size    int64
+			Cost          struct {
 				Amount   float64
 				Currency string
 			}
@@ -251,6 +256,42 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 			*t.config = readWorkspaceACPConfig(t.out.Session.Agent, u.ConfigOptions)
 			t.config.publish(&t.out.Session)
 		}
+	case "plan", "plan_update", "plan_removed":
+		id := t.operation + "/plan"
+		var b workspaceBlock
+		if u.SessionUpdate == "plan" {
+			if u.Entries == nil {
+				return nil
+			}
+			b = providerSteps(u.Entries, "")
+		} else {
+			planID := u.Plan.PlanID
+			if u.SessionUpdate == "plan_removed" {
+				planID = u.PlanID
+			}
+			if !nativeInteractionID(planID) {
+				return nil
+			}
+			id += "/" + planID
+			switch {
+			case u.SessionUpdate == "plan_removed":
+				b = providerBody("markdown", "steps", "", providerBodyLimit)
+			case u.Plan.Type == "markdown":
+				b = providerBody("markdown", "plan", u.Plan.Content, providerBodyLimit)
+			case u.Plan.Type == "items" && u.Plan.Entries != nil:
+				b = providerSteps(u.Plan.Entries, "")
+			default:
+				return nil
+			}
+		}
+		if b.Text == "" {
+			if _, exists := t.positions[digest(id)]; !exists {
+				return nil
+			}
+			b.State = "removed"
+		}
+		t.flush()
+		t.publish(providerMsg(id, "system", 0, b))
 	case "agent_message_chunk":
 		var block struct {
 			workspaceInlineMedia
@@ -263,18 +304,17 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 			t.flush()
 			t.messageID = u.MessageID
 		}
-		if block.Type == "text" && t.textBytes+len(block.Text) <= 512<<10 {
-			t.textBytes += len(block.Text)
-			t.partial += block.Text
-			if t.partial != "" && t.emit != nil && time.Since(t.last) > 150*time.Millisecond {
+		if block.Type == "text" {
+			t.partial.write(block.Text)
+			if t.partial.bytes != 0 && t.emit != nil && time.Since(t.last) > 150*time.Millisecond {
 				t.last = time.Now()
 				t.emit(t.segment())
 			}
 		} else if t.mediaCount < 16 {
 			if b, ok := block.media(); ok {
-				if t.partial != "" {
-					t.blocks = append(t.blocks, providerTextBlock("assistant", t.partial))
-					t.partial = ""
+				if t.partial.bytes != 0 {
+					t.blocks = append(t.blocks, t.partial.markdown())
+					t.partial = providerStreamBody{}
 				}
 				t.blocks = append(t.blocks, b)
 				t.mediaCount++
@@ -308,8 +348,10 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 			tool.ToolInput = input
 		}
 		var data []struct {
-			Type, OldText, NewText string
-			Content                struct {
+			Type, Path string
+			OldText    *string
+			NewText    *string
+			Content    struct {
 				workspaceInlineMedia
 				Text string
 			}
@@ -317,17 +359,22 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		var text []string
 		if json.Unmarshal(u.Content, &data) == nil && data != nil {
 			m.Blocks = m.Blocks[:1]
+			budget := providerPatchBudget
+			media := 0
 			for _, d := range data {
 				if d.Type == "content" && d.Content.Type == "text" {
 					text = append(text, d.Content.Text)
-				} else if len(m.Blocks) < 10 {
-					if d.Type == "content" {
-						if media, ok := d.Content.media(); ok {
-							m.Blocks = append(m.Blocks, media)
-						}
-					} else if d.Type == "diff" && len(d.OldText)+len(d.NewText) <= 64<<10 {
-						m.Blocks = append(m.Blocks, workspaceBlock{Kind: "diff", Text: "-" + strings.ReplaceAll(cleanTerminalText(d.OldText), "\n", "\n-") + "\n+" + strings.ReplaceAll(cleanTerminalText(d.NewText), "\n", "\n+")})
+				} else if d.Type == "content" && media < 9 {
+					if block, ok := d.Content.media(); ok {
+						m.Blocks = append(m.Blocks, block)
+						media++
 					}
+				} else if d.Type == "diff" {
+					if d.NewText == nil || len(m.Blocks) > 256 {
+						tool.Partial = true
+						continue
+					}
+					m.Blocks = append(m.Blocks, acpPatch(d.Path, d.OldText, *d.NewText, &budget))
 				}
 			}
 		}
@@ -336,12 +383,14 @@ func (t *workspaceACPTurn) update(raw json.RawMessage) error {
 		} else if len(text) != 0 {
 			tool.Text = strings.Join(text, "\n")
 		}
+		tool.commandDetails(u.RawOutput)
 		observed := time.Now().Unix()
 		switch t.out.Session.Agent {
 		case "opencode":
 			var v struct{ Metadata json.RawMessage }
 			if json.Unmarshal(u.RawOutput, &v) == nil {
 				tool.openCodeTask(p.SessionID, v.Metadata, observed)
+				tool.commandDetails(v.Metadata)
 			}
 		case "antigravity", "omp":
 			if u.Name == "" && (t.out.Session.Agent == "omp" && u.Title == "task" || t.out.Session.Agent == "antigravity" && u.Title == "invoke_subagent") {

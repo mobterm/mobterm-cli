@@ -332,6 +332,13 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 					return nil, errProviderUnknown
 				}
 				if len(packet.Error) > 0 {
+					if turn != nil && method == "session/prompt" {
+						var detail struct{ Message string }
+						if json.Unmarshal(packet.Error, &detail) == nil {
+							turn.flush()
+							turn.publish(providerFailure(turn.operation, 0, false, detail.Message))
+						}
+					}
 					return nil, c.callError(method, params, packet.Error)
 				}
 				if len(packet.Result) == 0 {

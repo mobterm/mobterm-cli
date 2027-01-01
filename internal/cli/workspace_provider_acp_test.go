@@ -95,7 +95,7 @@ func TestWorkspaceProviderACPInterleavedMedia(t *testing.T) {
 		t.Fatal("preview was mutated or split")
 	}
 	blocks := out.Messages[0].Blocks
-	if len(blocks) != 3 || blocks[0].Text != "before" || blocks[1].Kind != "image" || blocks[2].Text != "after" ||
+	if len(blocks) != 3 || blocks[0].Text != "before" || blocks[1].Kind != "image" || blocks[2].Text != "after" || blocks[2].Partial ||
 		!reflect.DeepEqual(blocks, previews[len(previews)-2].Blocks) {
 		t.Fatal("streamed or committed content moved across inline media")
 	}

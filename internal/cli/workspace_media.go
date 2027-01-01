@@ -233,6 +233,10 @@ func workspaceBlobPath(s Store, session, id string) string {
 }
 
 func cacheWorkspaceBlock(s Store, w workspaceSession, b workspaceBlock) workspaceBlock {
+	return cacheWorkspaceBody(s, w, b, nil)
+}
+
+func cacheWorkspaceBody(s Store, w workspaceSession, b workspaceBlock, live *workspaceLiveBodies) workspaceBlock {
 	// Only native binary blocks can publish a file. Markdown links and model
 	// text are never interpreted as host file paths or network URLs.
 	invalid := workspaceBlock{Kind: "file", Name: "attachment", State: "unavailable"}
@@ -289,6 +293,12 @@ func cacheWorkspaceBlock(s Store, w workspaceSession, b workspaceBlock) workspac
 		return invalid
 	}
 	b.Attachment = digest(string(header) + "\x00" + nativeDigest(data))
+	if live != nil {
+		if !live.put(w.ID, b, header, data) {
+			return invalid
+		}
+		return b
+	}
 	path := workspaceBlobPath(s, w.ID, b.Attachment)
 	workspaceMediaLock.Lock()
 	defer workspaceMediaLock.Unlock()
@@ -322,6 +332,13 @@ func freezeWorkspaceMessage(s Store, w workspaceSession, m workspaceMessage) wor
 
 func (srv *agentSessionService) readWorkspaceAttachment(q workspaceRequestFrame) workspaceReceipt {
 	failure := q.result("failed", "attachment_unavailable")
+	if q.Offset < 0 {
+		return failure
+	}
+	if body, ok := srv.board.timelines.live.read(q); ok {
+		end := min(q.Offset+workspaceChunk, body.block.Bytes)
+		return workspaceAttachmentChunk(q, body.block, body.header, body.data[q.Offset:end])
+	}
 	f, err := doctorPrivateFile(workspaceBlobPath(srv.store, q.SessionID, q.AttachmentID))
 	if err != nil {
 		return failure
@@ -344,6 +361,10 @@ func (srv *agentSessionService) readWorkspaceAttachment(q workspaceRequestFrame)
 	if _, err = f.ReadAt(raw, 4+int64(n)+q.Offset); err != nil {
 		return failure
 	}
+	return workspaceAttachmentChunk(q, b, header, raw)
+}
+
+func workspaceAttachmentChunk(q workspaceRequestFrame, b workspaceBlock, header, raw []byte) workspaceReceipt {
 	out := q.result("completed", "")
 	out.Name, out.MIME, out.Bytes, out.Offset, out.AttachmentID = b.Name, b.MIME, b.Bytes, q.Offset, q.AttachmentID
 	if q.Offset+int64(len(raw)) == b.Bytes {

@@ -86,7 +86,7 @@ func (srv *agentSessionService) workspaceContext(ctx context.Context, q workspac
 	// A split message exposes distinct fragment IDs. Never hand any text
 	// after the exact fragment selected on the phone to the next Agent.
 	for i, m := range messages {
-		parts := workspaceFragments(m)
+		parts := workspaceFragments(projectWorkspaceBodies(srv.store, r.Session, m, true, nil))
 		for j, part := range parts {
 			if part.ID == q.Through {
 				return append(messages[:i:i], parts[:j+1]...), nil

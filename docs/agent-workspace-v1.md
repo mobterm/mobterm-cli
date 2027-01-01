@@ -261,10 +261,16 @@ Only offer these operations when listed in the current session's actions.
 Each `tasks` item contains `id`, `kind` (`child`, `command`, or `terminal`),
 `title` (up to 512 UTF-8 bytes), `state` and an optional `stop_id`. Handles
 are 64 lowercase hexadecimal characters scoped to the Pair and session.
-Use a child `id` as `task_id` for `task_history`. A child may have up to
+Use a child `id` as `task_id` for `task_history`. An optional `observation_id`
+matches a subagent in this conversation. Refresh `task_list` before opening
+history from an observation and require one matching child. Only the current
+task handle is accepted by `task_history`. A child may have up to
 32 recent `history` entries with `role` (`user` or `assistant`) and `text`
 (up to 8192 UTF-8 bytes each) from the last four turns. The host limits
-this excerpt to 48 KiB of encoded entries. It never follows attachment links.
+this excerpt to 48 KiB of encoded entries. A long assistant line may include
+a `body_id` for its complete UTF-8 text up to 512 KiB under the parent
+session. A prefix without a complete body carries `partial:true`. The host
+does not follow attachment links in child messages.
 
 The daemon queries the original Codex connection for a managed turn or
 revalidates a loaded external thread. Each list covers up to 32 direct
@@ -346,9 +352,19 @@ three coordinates:
 Each row has a stable `id`, an opaque `turn_id`, a one-based `position`
 within the epoch, and a positive `revision` equal to the sequence at which
 that row last changed. A long reply can span multiple positions. Each
-fragment has its own ID and shares its turn ID. A tool result updates its
+fragment has its own ID and shares its turn ID. For multipart messages,
+`source_id` identifies the first row and `part` counts from 1 to `parts`.
+Join adjacent positions in the same turn and role with matching source,
+count and consecutive part numbers for presentation. Only concatenate the
+first block of the next part to the previous block when `continuation:true`
+is present. Retain individual rows for pagination, deltas and fork selection.
+Treat an incomplete sequence as an excerpt. A tool result updates its
 original position. Text before and after a tool has separate positions
 even when the provider reuses a message ID. Order content blocks as received.
+An accepted Codex steer has its own user message ID and keeps the active
+`turn_id`. Group changes by that ID even if a second user message appears
+before the combined patch finishes updating. If the page starts with a
+patch and omits the preceding tool status, its outcome is unconfirmed.
 
 To resume, send the last applied `epoch` and `sequence` as `after_epoch` and
 `after_sequence`. A response with `delta:true` repeats the requested
@@ -506,6 +522,22 @@ and `text` is the result. Either field may be absent. A later revision of
 the same message can add output or change the state. Use the original
 message and block positions to keep concurrent calls separate.
 
+Optional `cwd`, `server`, `exit_code` and `duration_ms` describe a call.
+Zero is a valid exit code or elapsed time. A command can receive several
+updates before it finishes. A `category` of `steps`, `plan`, `reasoning`,
+`retry` or `failure` identifies display-only content. Reasoning is limited
+to provider-published summaries. Each step begins with `- [ ] `, `- [~] `
+or `- [x] ` for pending, active or complete. Ignore retired rows marked
+`state:removed`. Only explicit request objects can authorize a response.
+
+A diff may include `file`, `change`, `move_to`, `additions` and `deletions`.
+A `turn_diff` category gives the combined patch for a turn. Avoid counting
+its lines again alongside individual changes. A diff larger than 32 KiB
+can carry a preview and `body_id`. Fetch and verify that UTF-8 attachment
+under the same session before copying. For any block, `partial:true` means
+content was omitted even after retrieving any available body. Optional
+`total_bytes` records the known original size. A path grants no file access.
+
 A tool block can also include a `subagents` array of child observations.
 Clients that do not recognize it can display the ordinary tool fields.
 
@@ -526,7 +558,11 @@ to open a child session, respond to a request or control a process.
 
 The host includes up to 16 observations and 8 KiB of encoded child metadata
 per block. The UTF-8 limits in bytes are 200 for a title, 128 for a model,
-40 for effort and 384 for a summary. No child array means the host has no
+40 for effort and 384 for a summary. A `partial` summary may carry a
+`result_id` for the full UTF-8 result up to 512 KiB via the session attachment
+operation. A new summary replaces its old body reference. Optional `usage`
+can include `input_tokens`, `output_tokens` and `total_tokens` for that child.
+No child array means the host has no
 structured observation to display for that block.
 
 If the combined UTF-8 body exceeds 8 KiB, the block includes a
@@ -535,9 +571,16 @@ the same session and verify its content ID before decoding the UTF-8 JSON
 object with string fields `input` and `output`. The inline `tool_input` in
 this case is only a prefix for the closed row. A true
 `tool_data_unavailable` means the host could not store the full body under
-the 16 MiB attachment limit or the shared media budget. Only offer a
+the 16 MiB attachment limit or the applicable cache budget. Only offer a
 copy action for complete values. Older hosts may supply just the name
 and state.
+
+During a turn the daemon holds changing tool output, combined patches
+and running child summaries in memory, separately from uploads and
+final attachments. All sessions share a limit of 128 snapshots and
+32 MiB. Each snapshot keeps its own content ID. Download all chunks
+against that ID. If an older snapshot is unavailable after eviction
+or a restart, refresh history and use the current reference.
 
 Request kinds include `approval`, `plan`, `question`, `form`, `elicitation`.
 Use the supplied action names and fields. Field types are `text`, `number`,

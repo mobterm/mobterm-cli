@@ -147,12 +147,72 @@ func TestWorkspaceProviderClaudeSubagents(t *testing.T) {
 	consume(`"type":"assistant","parent_tool_use_id":"call","message":{"role":"assistant","content":"private"}`)
 	consume(`"type":"system","subtype":"task_notification","task_id":"other","status":"completed"`)
 	consume(`"type":"system","subtype":"task_progress","task_id":"task","description":"checking"`)
+	consume(`"type":"system","subtype":"task_progress","task_id":"task","usage":{"total_tokens":852}`)
+	if usage := out.Messages[0].Blocks[0].Subagents[0].Usage; usage == nil || usage.Total != 852 || usage.Context != 0 {
+		t.Fatal("child token total should not imply context size")
+	}
 	if len(out.Messages) != 1 || out.Messages[0].Blocks[0].Subagents[0].Summary != "checking" {
 		t.Fatal("unexpected progress")
 	}
 	consume(`"type":"system","subtype":"task_updated","task_id":"task","patch":{"status":"killed"}`)
 	if out.Messages[0].Blocks[0].Subagents[0].State != "stopped" || before.Blocks[0].Subagents[0].State != "working" {
 		t.Fatal("wrong final or original state")
+	}
+}
+
+func TestWorkspaceClaudeTaskProgressSurvivesToolResult(t *testing.T) {
+	_, store := workspaceProviderFixture(t)
+	summary := strings.Repeat("进度", 100)
+	for _, tc := range []struct {
+		name, state        string
+		background, failed bool
+	}{
+		{"Agent", "idle", false, false},
+		{"Task", "failed", false, true},
+		{"Agent", "unknown", true, false},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			w := workspaceSession{ID: digest(tc.state), Agent: "claude", NativeID: newRuntimeUUID()}
+			out := workspaceProviderResult{Session: w}
+			var live []workspaceMessage
+			s := workspaceCLIStream{out: &out, emit: func(m workspaceMessage) { live = upsertWorkspaceMessage(live, m) }}
+			consume := func(event string) {
+				t.Helper()
+				if err := s.consume([]byte(`{"session_id":"` + w.NativeID + `",` + event + `}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			consume(fmt.Sprintf(`"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call","name":%q,"input":{"description":"check","run_in_background":%t}}]}`, tc.name, tc.background))
+			consume(fmt.Sprintf(`"type":"system","subtype":"task_progress","task_id":"task","tool_use_id":"call","description":%q,"usage":{"input_tokens":28,"output_tokens":14,"total_tokens":42}`, summary))
+			before := live[0]
+			consume(fmt.Sprintf(`"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":%t,"content":"returned"}]}`, tc.failed))
+			if before.Blocks[0].Subagents[0].State != "working" {
+				t.Fatal("tool completion mutated the published progress")
+			}
+			if err := saveWorkspaceHistory(store, w.ID, mergeWorkspaceTurn(live, out.Messages)); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := loadWorkspaceHistory(store, w.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for source, messages := range map[string][]workspaceMessage{"live": live, "saved": saved} {
+				var timeline workspaceTimeline
+				rows, err := timeline.project(store, w, messages)
+				if err != nil || len(rows) != 1 || len(rows[0].Blocks[0].Subagents) != 1 {
+					t.Fatalf("%s: task lost, %v", source, err)
+				}
+				child := rows[0].Blocks[0].Subagents[0]
+				if child.State != tc.state || child.Usage == nil || child.Usage.Total != 42 || child.Usage.Input != 28 || child.Usage.Output != 14 ||
+					!child.Partial || child.Summary == "" || child.ResultID == "" {
+					t.Fatalf("%s: wrong state or lost task details", source)
+				}
+				blob, err := secureRead(workspaceBlobPath(store, w.ID, child.ResultID), 1<<20)
+				if err != nil || !strings.HasSuffix(string(blob), summary) {
+					t.Fatalf("%s: missing task summary body", source)
+				}
+			}
+		})
 	}
 }
 

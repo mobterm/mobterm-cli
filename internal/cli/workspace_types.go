@@ -44,6 +44,7 @@ type workspaceSession struct {
 }
 
 type workspaceUsage struct {
+	Total   int64   `json:"total_tokens,omitempty"`
 	Input   int64   `json:"input_tokens,omitempty"`
 	Output  int64   `json:"output_tokens,omitempty"`
 	Context int64   `json:"context_tokens,omitempty"`
@@ -52,6 +53,10 @@ type workspaceUsage struct {
 }
 
 type workspaceMessage struct {
+	// Only set on the wire for consecutive parts of a single native message.
+	SourceID       string   `json:"source_id,omitempty"`
+	Part           int      `json:"part,omitempty"`
+	Parts          int      `json:"parts,omitempty"`
 	HistoryActions []string `json:"history_actions,omitempty"`
 	// Public timeline coordinates. Legacy answer-only turns supply their own ID.
 	TurnID   string           `json:"turn_id,omitempty"`
@@ -65,6 +70,20 @@ type workspaceMessage struct {
 }
 
 type workspaceBlock struct {
+	Additions           *int                `json:"additions,omitempty"`
+	Deletions           *int                `json:"deletions,omitempty"`
+	Category            string              `json:"category,omitempty"`
+	File                string              `json:"file,omitempty"`
+	MoveTo              string              `json:"move_to,omitempty"`
+	Change              string              `json:"change,omitempty"`
+	Cwd                 string              `json:"cwd,omitempty"`
+	Server              string              `json:"server,omitempty"`
+	ExitCode            *int                `json:"exit_code,omitempty"`
+	DurationMS          *int64              `json:"duration_ms,omitempty"`
+	Partial             bool                `json:"partial,omitempty"`
+	TotalBytes          int                 `json:"total_bytes,omitempty"`
+	Continuation        bool                `json:"continuation,omitempty"`
+	BodyID              string              `json:"body_id,omitempty"`
 	Subagents           []workspaceSubagent `json:"subagents,omitempty"`
 	Kind                string              `json:"kind"` // markdown, text, code, diff, tool, image, audio, video, file
 	Text                string              `json:"text,omitempty"`
@@ -82,6 +101,7 @@ type workspaceBlock struct {
 	Height              int                 `json:"height,omitempty"`
 	Path                string              `json:"-"` // trusted provider-owned artifact only
 	Data                []byte              `json:"-"` // inline bytes
+	streaming           bool                // cumulative patch from the active turn only
 }
 
 type workspaceRequest struct {

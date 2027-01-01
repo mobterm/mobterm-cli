@@ -174,10 +174,10 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 		}
 	}
 	session.Binding = workspaceProviderBinding(session, project)
-	return c.monitor(ctx, session, result.Turn, emit)
+	return c.monitor(ctx, session, result.Turn, q.Operation, emit)
 }
 
-func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, turn workspaceTurn, emit func(workspaceMessage)) (workspaceProviderResult, error) {
+func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, turn workspaceTurn, operation string, emit func(workspaceMessage)) (workspaceProviderResult, error) {
 	out := workspaceProviderResult{Session: session}
 	run, end, err := newWorkspaceRun(session)
 	if err != nil {
@@ -210,10 +210,15 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			}
 		}
 	}()
-	partial := map[string]string{}
-	last := map[string]time.Time{}
+	prefix := session.NativeID + "/" + turn.ID
+	partial := map[string]*workspaceCodexDelta{}
 	stream := workspaceCLIStream{out: &out, emit: emit}
-	publish := stream.publish
+	publish := func(m workspaceMessage) {
+		// A saved window can drop the original prompt while retaining
+		// patches on both sides of a steer and the aggregate turn diff.
+		m.TurnID = operation
+		stream.publish(m)
+	}
 	var images []workspaceImageRef
 	for {
 		var p workspaceCodexPacket
@@ -258,7 +263,10 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 						err = errProviderUnknown
 					}
 					if err == nil && emit != nil {
-						emit(workspaceMessage{ID: d.frame.Operation, Role: "user", Created: time.Now().Unix(), Blocks: []workspaceBlock{{Kind: "text", Text: d.frame.Text}}})
+						// A steer is a distinct user message inside the original
+						// turn. Its ID acknowledges the steer, never a new fork point.
+						emit(workspaceMessage{ID: d.frame.Operation, TurnID: operation, Role: "user", Created: time.Now().Unix(),
+							Blocks: []workspaceBlock{{Kind: "text", Text: d.frame.Text}}})
 					}
 					d.done <- err
 					continue
@@ -286,8 +294,16 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 		var v struct {
 			ThreadID, TurnID, ItemID, Delta, Diff string
 			Item, RequestID                       json.RawMessage
-			Turn                                  struct{ ID, Status string }
-			TokenUsage                            struct {
+			Turn                                  struct {
+				ID, Status string
+				Error      struct{ Message string }
+			}
+			Plan         []providerStep
+			Explanation  string
+			SummaryIndex int
+			Error        struct{ Message string }
+			WillRetry    bool
+			TokenUsage   struct {
 				Total              struct{ InputTokens, OutputTokens int64 }
 				Last               struct{ TotalTokens int64 }
 				ModelContextWindow int64
@@ -312,16 +328,41 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 		switch p.Method {
 		case "serverRequest/resolved":
 			run.resolved(v.RequestID)
-		case "item/agentMessage/delta":
-			if !nativeInteractionID(v.ItemID) || len(partial[v.ItemID])+len(v.Delta) > 512<<10 {
+		case "turn/plan/updated":
+			if v.TurnID == turn.ID && v.Plan != nil {
+				b := providerSteps(v.Plan, v.Explanation)
+				if b.Text == "" {
+					if _, exists := stream.positions[digest(prefix+"\x00steps")]; !exists {
+						continue
+					}
+					b.State = "removed"
+				}
+				publish(providerMsg(prefix+"\x00steps", "system", turn.StartedAt, b))
+			}
+		case "error":
+			if v.TurnID == turn.ID {
+				publish(providerFailure(prefix, turn.StartedAt, v.WillRetry, v.Error.Message))
+			}
+		case "item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/commandExecution/outputDelta":
+			if v.TurnID != turn.ID || !nativeInteractionID(v.ItemID) || v.Delta == "" {
 				continue
 			}
-			partial[v.ItemID] += v.Delta
-			if time.Since(last[v.ItemID]) < 150*time.Millisecond {
+			entry := partial[v.ItemID]
+			if entry == nil {
+				if len(partial) >= workspaceTurnLimit {
+					continue
+				}
+				entry = &workspaceCodexDelta{method: p.Method}
+				partial[v.ItemID] = entry
+			}
+			if entry.method != p.Method {
 				continue
 			}
-			last[v.ItemID] = time.Now()
-			publish(providerMsg(session.NativeID+"/"+turn.ID+"/"+v.ItemID, "assistant", turn.StartedAt, providerTextBlock("assistant", partial[v.ItemID])))
+			entry.append(v.Delta, v.SummaryIndex)
+			if time.Since(entry.last) >= 150*time.Millisecond {
+				entry.last = time.Now()
+				publish(entry.message(prefix+"/"+v.ItemID, turn.StartedAt))
+			}
 		case "item/started", "item/completed":
 			msg, refs := codexWorkspaceMessage(session.NativeID, turn.ID, v.Item, turn.StartedAt)
 			if p.Method == "item/completed" && msg.Role == "assistant" && session.onRequest != nil {
@@ -329,11 +370,17 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 					session.onRequest(req)
 				}
 			}
-			if p.Method == "item/completed" && len(partial) > 0 && msg.Role == "assistant" {
-				var item struct{ ID string }
+			if p.Method == "item/completed" {
+				var item struct {
+					ID, Type         string
+					AggregatedOutput *string
+				}
 				if json.Unmarshal(v.Item, &item) == nil {
+					entry := partial[item.ID]
 					delete(partial, item.ID)
-					delete(last, item.ID)
+					if entry != nil && item.Type == "commandExecution" && entry.method == "item/commandExecution/outputDelta" && item.AggregatedOutput == nil && len(msg.Blocks) != 0 {
+						entry.fillOutput(&msg.Blocks[0])
+					}
 				}
 			}
 			if p.Method == "item/completed" && msg.Role == "assistant" && len(images) < 8 {
@@ -346,8 +393,16 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			u := v.TokenUsage
 			out.Session.Usage = &workspaceUsage{Input: u.Total.InputTokens, Output: u.Total.OutputTokens, Context: u.Last.TotalTokens, Limit: u.ModelContextWindow}
 		case "turn/diff/updated":
-			if v.Diff != "" {
-				publish(providerMsg(session.NativeID+"/"+turn.ID+"/diff", "tool", turn.StartedAt, workspaceBlock{Kind: "diff", Text: providerText(v.Diff, 64<<10)}))
+			if v.TurnID == turn.ID {
+				b := providerBody("diff", "turn_diff", v.Diff, providerPatchLimit)
+				b.streaming = true
+				if b.Text == "" {
+					if _, exists := stream.positions[digest(prefix+"\x00diff")]; !exists {
+						continue
+					}
+					b.State = "removed"
+				}
+				publish(providerMsg(prefix+"\x00diff", "tool", turn.StartedAt, b))
 			}
 		case "turn/completed":
 			if v.Turn.ID != turn.ID {
@@ -361,6 +416,7 @@ func (c *workspaceCodex) monitor(ctx context.Context, session workspaceSession, 
 			out.Session.State = "idle"
 			out.Session.Actions = []string{"reply"}
 			if v.Turn.Status == "failed" {
+				publish(providerFailure(prefix, turn.StartedAt, false, v.Turn.Error.Message))
 				return out, errors.New("turn_failed")
 			}
 			if v.Turn.Status == "interrupted" {
@@ -450,4 +506,45 @@ func (c *workspaceCodex) monitorCall(ctx context.Context, method string, params,
 			return nil
 		}
 	}
+}
+
+// An item occupies one position throughout streaming. The completed item
+// replaces previews, including when a proposed plan was revised in flight.
+type workspaceCodexDelta struct {
+	method string
+	providerStreamBody
+	summaryIndex int
+	last         time.Time
+}
+
+func (d *workspaceCodexDelta) append(delta string, summaryIndex int) {
+	if d.method == "item/reasoning/summaryTextDelta" && d.summaryIndex != summaryIndex {
+		if d.bytes > 0 {
+			delta = "\n\n" + delta
+		}
+		d.summaryIndex = summaryIndex
+	}
+	d.write(delta)
+}
+
+func (d *workspaceCodexDelta) message(key string, at int64) workspaceMessage {
+	b := workspaceBlock{Kind: "markdown"}
+	role := "system"
+	switch d.method {
+	case "item/commandExecution/outputDelta":
+		role, b.Kind, b.Name, b.State = "tool", "tool", "commandExecution", "inProgress"
+	case "item/agentMessage/delta":
+		role = "assistant"
+	case "item/plan/delta":
+		b.Category = "plan"
+	case "item/reasoning/summaryTextDelta":
+		b.Category = "reasoning"
+	default:
+		return workspaceMessage{}
+	}
+	d.fillOutput(&b)
+	if b.Kind != "tool" {
+		b.Text = cleanTerminalText(b.Text)
+	}
+	return providerMsg(key, role, at, b)
 }
