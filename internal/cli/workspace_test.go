@@ -144,9 +144,9 @@ func (f *workspaceFixture) relay(t *testing.T, op string, q workspaceRequestFram
 	raw, _ := json.Marshal(req)
 	ctx := f.ctx
 	if hub, ok := ctx.Value(workspaceStreamKey{}).(*workspaceStreams); ok && op == "inspect" {
-		var finish func()
+		var finish func(bool)
 		ctx, finish = hub.begin(ctx, req.PairID)
-		defer finish()
+		defer finish(true)
 	}
 	receipt, err := handleRuntimeBusiness(ctx, f.srv.store, digest(r.APIURL), r, f.api, raw)
 	if err != nil {
@@ -469,6 +469,7 @@ func (f *workspaceFixture) until(t *testing.T, test func() bool) {
 
 func TestAgentWorkspaceManagedQueueApprovalAndPersistence(t *testing.T) {
 	f := newWorkspaceFixture(t)
+	f.srv.board.urgent = make(chan struct{}, 8)
 	native := newRuntimeUUID()
 	script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--version" ]; then echo '2.1.326 (Claude Code)'; exit 0; fi
@@ -509,6 +510,14 @@ echo '{"type":"result","subtype":"success","session_id":"%s","result":"Done **no
 	if len(pending.Messages) != 2 || pending.Messages[1].Blocks[0].Text != "Working" || !slices.Contains(pending.Session.Actions, "respond") || !slices.Contains(pending.Session.Actions, "queue") {
 		t.Fatal("missing prompt, stream or controls", len(pending.Messages), pending.Session.Actions)
 	}
+	live := f.call(t, "inspect", f.frame("list", nil))
+	if len(live.Sessions) != 1 || live.Sessions[0].LastMessagePreview != "Working" || live.Sessions[0].LastMessageRole != "assistant" ||
+		live.Sessions[0].LastMessageAt > max(live.Sessions[0].Updated, live.Sessions[0].LastActivityAt) || len(f.srv.board.urgent) < 2 {
+		t.Fatal("first user or assistant text did not wake the observer and update the directory")
+	}
+	for len(f.srv.board.urgent) != 0 {
+		<-f.srv.board.urgent
+	}
 	q := f.frame("queue", pending.Session)
 	q.Text = "Next"
 	enqueued := f.relay(t, "send", q)
@@ -525,6 +534,9 @@ echo '{"type":"result","subtype":"success","session_id":"%s","result":"Done **no
 	final := f.relay(t, "status", workspaceRequestFrame{agentSessionID: q.agentSessionID})
 	if final.State != "completed" || final.Session.State != "idle" || final.Session.Usage == nil || final.Session.Usage.Input != 8 {
 		t.Fatal("queue unresolved", final.State, final.Error)
+	}
+	if final.Session.LastMessagePreview != "Done **now**" || final.Session.LastMessageRole != "assistant" || len(f.srv.board.urgent) == 0 {
+		t.Fatal("completion did not publish the durable final preview")
 	}
 	calls, _ := os.ReadFile(filepath.Join(f.dir, "calls"))
 	if string(calls) != "turn\nturn\n" {

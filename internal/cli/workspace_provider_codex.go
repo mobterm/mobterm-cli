@@ -294,9 +294,12 @@ func (t workspaceThread) row(c *workspaceCodex, turn workspaceTurn) workspaceSes
 	return session
 }
 
-func discoverCodexWorkspace(ctx context.Context, files []workspaceSession) []workspaceSession {
+func (scan *workspaceProviderScan) discoverCodexWorkspace(ctx context.Context, files []workspaceSession) []workspaceSession {
 	c, err := openWorkspaceCodex(ctx)
 	if err != nil {
+		// A thread without a bound transcript depends entirely on the
+		// live socket. Its absence here cannot establish deletion.
+		scan.skip("")
 		return files
 	}
 	defer c.close()
@@ -312,6 +315,7 @@ func discoverCodexWorkspace(ctx context.Context, files []workspaceSession) []wor
 			params["cursor"] = cursor
 		}
 		if c.call(ctx, "thread/loaded/list", params, &page) != nil {
+			scan.incomplete = true
 			return files
 		}
 		for _, id := range page.Data {
@@ -326,17 +330,25 @@ func discoverCodexWorkspace(ctx context.Context, files []workspaceSession) []wor
 		cursor = page.NextCursor
 	}
 	var rows []workspaceSession
+	byBinding := make(map[string]workspacePreview, len(files))
+	for _, f := range files {
+		byBinding[f.Binding] = f.preview()
+	}
 	for id := range loaded {
 		if ctx.Err() != nil {
 			break
 		}
 		t, err := c.thread(ctx, id, false)
 		if err != nil {
+			scan.skip(id)
 			continue
 		}
 		row := t.currentRow(ctx, c)
 		if row.Binding != "" {
+			row.setPreview(byBinding[row.Binding])
 			rows = append(rows, row)
+		} else {
+			scan.skip(id)
 		}
 	}
 	for _, file := range files {

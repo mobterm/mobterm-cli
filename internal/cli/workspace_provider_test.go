@@ -73,7 +73,7 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	rows, err := discoverWorkspaceSessions(ctx, s)
+	rows, _, err := discoverWorkspaceSessions(ctx, s)
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
 	}
@@ -83,6 +83,9 @@ func TestWorkspaceProviderNativeFiles(t *testing.T) {
 			t.Fatalf("unexpected %s native summary: %v", r.Agent, r.Actions)
 		}
 		found[r.Agent] = true
+		if r.LastMessagePreview != "**ok**" || r.LastMessageRole != "assistant" {
+			t.Fatal("latest public message omitted or private metadata included", r.Agent)
+		}
 		messages, requests, err := readWorkspaceSession(ctx, nil, r)
 		if err != nil || len(messages) < 2 || len(requests) != 0 {
 			t.Fatalf("%s messages=%d err=%v", r.Agent, len(messages), err)
@@ -140,12 +143,15 @@ INSERT INTO part VALUES('1','u','ses_abcdef1234',2000,'{"type":"text","text":"as
 `, project)
 			}
 			workspaceFixtureSQLite(t, root, path, query)
-			rows := discoverOpenCodeWorkspace(t.Context())
+			rows := (&workspaceProviderScan{agent: "opencode"}).discoverOpenCodeWorkspace(t.Context())
 			if len(rows) != 1 || rows[0].Updated != 4 || !slices.Contains(rows[0].Actions, "resume") {
 				t.Fatalf("OpenCode %d rows=%d", version, len(rows))
 			}
 			if version == 2 && (rows[0].Usage == nil || rows[0].Usage.Input != 15) {
 				t.Fatal("usage unavailable")
+			}
+			if rows[0].LastMessagePreview != "ok" || rows[0].LastMessageRole != "assistant" || rows[0].LastMessageAt != 3 {
+				t.Fatal("missing safe OpenCode preview")
 			}
 			msgs, _, err := readWorkspaceSession(t.Context(), nil, rows[0])
 			if err != nil || len(msgs) != 2 || msgs[0].Role != "user" || msgs[0].Blocks[0].Text != "ask" || len(msgs[1].Blocks) != 2 || msgs[1].Blocks[1].Kind != "tool" {

@@ -28,21 +28,29 @@ func workspaceWireLimit(op string, reply bool) int {
 }
 
 type workspaceReceipt struct {
-	Tasks []workspaceTaskControl `json:"tasks,omitempty"`
+	windowBusy bool
+	Tasks      []workspaceTaskControl `json:"tasks,omitempty"`
 
-	QueueItems         []workspaceQueueItem `json:"queue_items,omitempty"`
-	TerminalResolution *terminalResolution  `json:"terminal_resolution,omitempty"`
-	DirectoryMode      string               `json:"directory_mode,omitempty"`
-	Stream             bool                 `json:"stream,omitempty"`
-	FrameSequence      int                  `json:"frame_sequence,omitempty"`
-	BlobHeader         string               `json:"blob_header,omitempty"`
-	BufferedOffsets    []int64              `json:"buffered_offsets,omitempty"`
-	SourceSHA256       string               `json:"source_sha256,omitempty"`
-	ClaimFound         bool                 `json:"claim_found,omitempty"`
-	NextRequestCursor  string               `json:"next_request_cursor,omitempty"`
-	DirectoryDigest    string               `json:"directory_digest,omitempty"`
-	RunningCount       *int                 `json:"running_count,omitempty"`
-	AttentionCount     *int                 `json:"attention_count,omitempty"`
+	QueueItems         []workspaceQueueItem    `json:"queue_items,omitempty"`
+	TerminalResolution *terminalResolution     `json:"terminal_resolution,omitempty"`
+	DirectoryMode      string                  `json:"directory_mode,omitempty"`
+	Stream             bool                    `json:"stream,omitempty"`
+	FrameSequence      int                     `json:"frame_sequence,omitempty"`
+	BlobHeader         string                  `json:"blob_header,omitempty"`
+	BufferedOffsets    []int64                 `json:"buffered_offsets,omitempty"`
+	SourceSHA256       string                  `json:"source_sha256,omitempty"`
+	ClaimFound         bool                    `json:"claim_found,omitempty"`
+	NextRequestCursor  string                  `json:"next_request_cursor,omitempty"`
+	DirectoryDigest    string                  `json:"directory_digest,omitempty"`
+	DirectoryBase      string                  `json:"directory_base,omitempty"`
+	DirectoryWindow    *int                    `json:"directory_window,omitempty"`
+	RemovedIDs         []string                `json:"removed_ids,omitempty"`
+	ActivityBase       string                  `json:"activity_base,omitempty"`
+	ActivityRemovedIDs []string                `json:"activity_removed_ids,omitempty"`
+	ActivityDigest     string                  `json:"activity_digest,omitempty"`
+	Activities         *[]workspaceActivityRow `json:"activities,omitempty"`
+	RunningCount       *int                    `json:"running_count,omitempty"`
+	AttentionCount     *int                    `json:"attention_count,omitempty"`
 	*WorkspaceWatermark
 	BaseSequence *int64 `json:"base_sequence,omitempty"`
 	Delta        bool   `json:"delta,omitempty"`
@@ -136,11 +144,21 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 				return q, invalid
 			}
 			keys = append(keys, "query")
+			if _, window := fields["directory_window"]; window {
+				if q.DirectoryWindow < 1 || q.DirectoryWindow > workspaceSessionCount || q.Query != "" ||
+					q.Cursor != "" || q.DirectoryMode == "picker" {
+					return q, invalid
+				}
+				keys = append(keys, "directory_window", "after_digest")
+				if _, after := fields["after_digest"]; after && !bodyHashPattern.MatchString(q.AfterDigest) {
+					return q, invalid
+				}
+			}
 			if _, present := fields["directory_mode"]; present {
 				switch {
 				case q.DirectoryMode == "picker" && !q.Stream,
 					q.DirectoryMode == "ambient" && q.Query == "",
-					q.DirectoryMode == "live" && q.Stream && q.Query == "":
+					q.DirectoryMode == "live" && (q.Stream || q.DirectoryWindow > 0) && q.Query == "":
 				default:
 					return q, invalid
 				}
@@ -163,6 +181,12 @@ func parseAgentWorkspace(raw []byte, op string) (workspaceRequestFrame, error) {
 				return q, invalid
 			}
 			keys = append(keys, "stream")
+		}
+	case "activity_index":
+		required, session = "inspect", false
+		keys = []string{"cursor", "limit"}
+		if q.Cursor != "" && !bodyHashPattern.MatchString(q.Cursor) {
+			return q, invalid
 		}
 	case "models":
 		required, session = "inspect", false
@@ -457,8 +481,9 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 			if q.Action == "history" {
 				g.watchHistory = fingerprints.historyHint(digest(q.SessionID))
 			}
-			if q.Action == "list" && (q.Stream || q.DirectoryMode == "ambient") {
+			if q.Action == "list" && (q.Stream || q.DirectoryMode == "ambient" || q.DirectoryWindow != 0) {
 				g.watchDigest = fingerprints.directory
+				g.watchHistory = fingerprints.historyHint("")
 			}
 		}
 		out = srv.inspectWorkspace(ctx, q)

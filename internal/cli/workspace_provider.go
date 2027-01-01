@@ -32,43 +32,76 @@ func withWorkspaceAPI(ctx context.Context, api API) context.Context {
 	return context.WithValue(ctx, workspaceAPIKey{}, api)
 }
 
+// Missing rows only establish deletion after a complete scan. An unreadable
+// log must not suppress the successful discovery of other sessions.
+type workspaceProviderScan struct {
+	agent      string
+	rows       []workspaceSession
+	incomplete bool
+	unreadable map[string]bool
+}
+
+func (s *workspaceProviderScan) skip(path string) {
+	if s.unreadable == nil {
+		s.unreadable = make(map[string]bool)
+	}
+	s.unreadable[path] = true
+}
+
+func (s workspaceProviderScan) pending(r *workspaceRow) bool {
+	if s.incomplete || s.unreadable[r.NativeID] || s.unreadable[r.Storage] {
+		return true
+	}
+	// A directory that could not be enumerated leaves only its own
+	// descendants uncertain. Other projects can still confirm removals.
+	if len(s.unreadable) > 0 && filepath.IsAbs(r.Storage) {
+		for path := filepath.Dir(r.Storage); path != "/"; path = filepath.Dir(path) {
+			if s.unreadable[path] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // All identifiers used in a write came from a native read on this host. Pair
 // authorization, the operation journal and the per-session fence live above us.
-func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession, error) {
-	type scan struct {
-		agent string
-		rows  []workspaceSession
-	}
+func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession, map[string]workspaceProviderScan, error) {
 	agents := []string{"codex", "pi", "claude", "opencode", "antigravity", "omp"}
-	ch := make(chan scan, len(agents))
+	ch := make(chan workspaceProviderScan, len(agents))
 	for _, agent := range agents {
 		go func() {
-			var rows []workspaceSession
+			batch := workspaceProviderScan{agent: agent}
 			switch agent {
 			case "opencode":
-				rows = discoverOpenCodeWorkspace(ctx)
+				batch.rows = batch.discoverOpenCodeWorkspace(ctx)
 			case "antigravity":
-				rows = discoverAntigravityWorkspace(ctx)
+				batch.rows = batch.discoverAntigravityWorkspace(ctx)
 			default:
-				rows = discoverWorkspaceFiles(ctx, agent)
+				batch.rows = batch.discoverWorkspaceFiles(ctx, agent)
 			}
 			if agent == "codex" {
-				rows = discoverCodexWorkspace(ctx, rows)
-				workspaceMarkEmbeddedCodex(ctx, rows)
+				batch.rows = batch.discoverCodexWorkspace(ctx, batch.rows)
+				workspaceMarkEmbeddedCodex(ctx, batch.rows)
 			}
-			ch <- scan{agent, rows}
+			ch <- batch
 		}()
 	}
 	var rows []workspaceSession
+	issues := make(map[string]workspaceProviderScan)
 	for range agents {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case batch := <-ch:
 			if batch.agent != "codex" {
 				markWorkspaceOwners(s, batch.rows)
 			}
 			rows = append(rows, batch.rows...)
+			if batch.incomplete || len(batch.unreadable) > 0 {
+				batch.rows = nil
+				issues[batch.agent] = batch
+			}
 		}
 	}
 	slices.SortFunc(rows, func(a, b workspaceSession) int {
@@ -80,7 +113,7 @@ func discoverWorkspaceSessions(ctx context.Context, s Store) ([]workspaceSession
 		}
 		return strings.Compare(a.Binding, b.Binding)
 	})
-	return rows, nil
+	return rows, issues, ctx.Err()
 }
 
 func readWorkspaceSession(ctx context.Context, observation *codexObservation, session workspaceSession) ([]workspaceMessage, []workspaceRequest, error) {

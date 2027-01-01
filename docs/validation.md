@@ -40,6 +40,11 @@ change watches. The tmux tests use isolated sockets and a local relay.
 
 ## Agent workspace
 
+Run `go test -race ./internal/cli -run '^TestAgentWorkspace(ManagedClaudePreview|ManagedPreviewHistory|IncompleteDiscovery|PendingDiscovery|FullIndex)' -count=1`
+to check project changes inside Claude transcripts, clipped previews,
+multiple writes within one second, scoped discovery failures, repair and
+admission of new conversations at the index limit.
+
 Run `go test -race ./internal/cli -run '^TestWorkspaceHistory' -count=1`
 to check message capabilities, incremental updates and preservation of the
 original checkout. On Darwin, run the [pinned Codex fixture](agent-workspace-providers.md)
@@ -100,6 +105,13 @@ a stream, scoped history fallback, legacy hints, native prompt isolation,
 stream recovery and replacement, revocation, restart, negotiated host
 capacity, immediate bursts, transfer and control reservations, request
 cancellation and directory snapshot isolation.
+
+Run `go test ./internal/cli -run '^$' -bench '^BenchmarkWorkspaceDirectoryDelta$' -benchmem`
+for a local two-Pair directory benchmark at 100, 500 and 2000 sessions.
+Each iteration changes one conversation and projects both devices' updates.
+The benchmark reports JSON bytes per Pair for a 60-row head and its delta,
+plus elapsed time and allocations for both projections together. It excludes
+provider discovery, disk reads, encryption and network transport.
 
 Run `go test -race ./internal/cli -run '^Test(AgentWorkspace|WorkspaceProject|WorkspaceProvider|RuntimeBusinessRoutesAndJournalKinds)' -count=1`
 to check session discovery, history paging, media transfers, confirmed

@@ -407,7 +407,7 @@ func TestRuntimeWorkspaceStreamInspectionOrder(t *testing.T) {
 			begin := func(q workspaceRequestFrame) (context.Context, func()) {
 				e := runtimeBusinessEnvelope{RequestID: newRuntimeUUID(), PairID: q.Pair, Operation: "inspect", Capability: runtimeAgentWorkspace}
 				ctx, end := hub.begin(t.Context(), q.Pair)
-				return context.WithValue(ctx, runtimeBusinessContextKey{}, &runtimeBusinessGate{Envelope: e, watchDigest: "before"}), end
+				return context.WithValue(ctx, runtimeBusinessContextKey{}, &runtimeBusinessGate{Envelope: e, watchDigest: "before"}), func() { end(true) }
 			}
 			// The newer worker can finish and leave before the older one runs.
 			old := head
@@ -496,7 +496,7 @@ func TestRuntimeWorkspaceDirectoryRechecksChangedHeaders(t *testing.T) {
 	path := f.claudeLog(t, "first answer")
 	scan := func() workspaceSession {
 		t.Helper()
-		rows := discoverWorkspaceFiles(f.ctx, "claude")
+		rows := new(workspaceProviderScan).discoverWorkspaceFiles(f.ctx, "claude")
 		if len(rows) != 1 {
 			t.Fatal("missing file")
 		}
@@ -527,7 +527,7 @@ func TestRuntimeWorkspaceDirectoryRechecksChangedHeaders(t *testing.T) {
 	if err := os.Link(path, path+".copy"); err != nil {
 		t.Fatal(err)
 	}
-	if len(discoverWorkspaceFiles(f.ctx, "claude")) != 0 {
+	if len(new(workspaceProviderScan).discoverWorkspaceFiles(f.ctx, "claude")) != 0 {
 		t.Fatal("cached header bypassed link validation")
 	}
 }
@@ -834,7 +834,7 @@ func TestRuntimeWorkspaceStreamConcurrentInspections(t *testing.T) {
 				e := runtimeBusinessEnvelope{RequestID: newRuntimeUUID(), PairID: q.Pair, Operation: "inspect", Capability: runtimeAgentWorkspace}
 				ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &runtimeBusinessGate{Envelope: e, watchDigest: "before"})
 				return func() bool {
-					defer finish()
+					defer finish(true)
 					return hub.subscribe(ctx, q, workspaceReceipt{State: "completed", DirectoryDigest: "head", Session: &workspaceSession{ID: q.SessionID}, WorkspaceWatermark: &WorkspaceWatermark{}})
 				}
 			}

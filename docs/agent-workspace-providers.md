@@ -173,6 +173,24 @@ Each file is limited to 16 MiB. A quoted UTF-8 document is limited to 256 KiB wi
 
 History reads are bounded. The discovery walker inspects up to 8,192 directory entries and 256 recent transcript candidates per provider. Each file gets a 128 KiB header scan. A Claude Code transcript can start with an inline image. To find its session ID and project, discovery reads complete records up to 32 MiB per file, with 64 MiB of additional reads shared across the scan. It skips oversized message bodies when extracting metadata. Partial records cannot establish a session.
 
+For a directory preview the daemon can also inspect up to the last 16 KiB
+of a verified transcript or the most recent Antigravity chunk. It applies
+the history reader's message and branch filters. OpenCode uses a single
+additional read-only query with a 200 ms budget for recent root sessions.
+Unavailable previews do not block directory discovery. Claude Code can
+switch projects within one transcript. A managed preview stops at the
+first change of project, including when later messages omit the working
+directory. If the 16 KiB window omits the start, discovery leaves that
+preview empty. A history read can supply the reconciled preview when its
+32 MiB window includes the beginning of the transcript.
+
+An unreadable file or directory leaves only its own external conversations
+pending. A completed scan of another directory can still confirm removals.
+Pending rows show an unknown state with actions disabled. Across providers
+the host retains up to 256 of the most recent ordinary pending rows, and
+reclaims the oldest first when new sessions need space. Renamed, pinned,
+muted or archived conversations keep their settings outside this cache.
+
 File readers use up to the last 32 MiB. When matching these records to a managed history, the host first uses shared message IDs. For streams with separate IDs, it aligns complete turns by matching the prompt and final reply in order. The host reads the original files and checks OpenCode session ownership in the same read-only query as the messages.
 
 Codex App Server history reads up to 256 turns and resolves up to eight deferred images per request within a 64 MiB RPC budget. The OpenCode reader uses the [local database path](https://opencode.ai/docs/cli/#paths), [V2 tables](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/sql.ts) and [message schema](https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/session-message.ts). It also understands legacy `session`, `message` and `part` tables. Its fixed read-only queries require the system SQLite shell or isolated system Python with SQLite. No server is started by those reads.

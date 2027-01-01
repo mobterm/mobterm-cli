@@ -137,7 +137,7 @@ func runWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q workspa
 	}
 	if w.Agent == "opencode" && out.Session.Storage == "" {
 		if path := workspaceOpenCodeDB(); path != "" {
-			for _, row := range discoverOpenCodeWorkspace(ctx) {
+			for _, row := range new(workspaceProviderScan).discoverOpenCodeWorkspace(ctx) {
 				if row.NativeID == out.Session.NativeID && row.Directory == w.Directory {
 					out.Session.Storage = path
 					break

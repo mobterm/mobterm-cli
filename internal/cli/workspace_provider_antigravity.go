@@ -18,9 +18,10 @@ import (
 // session/load can import a conversation and run project hooks. Only inspect
 // local CLI records here. A transcript alone names no project, and a summary
 // alone contains neither a safe message stream nor proof of terminal ownership.
-func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
+func (scan *workspaceProviderScan) discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 	root := workspaceProviderRoot("antigravity")
 	if root == "" {
+		scan.incomplete = true
 		return nil
 	}
 	db := filepath.Join(root, "conversation_summaries.db")
@@ -41,10 +42,12 @@ func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 	}
 	immutable := clean()
 	if queryWorkspaceSQLite(ctx, db, query, &records, immutable) != nil || immutable && !clean() {
+		scan.incomplete = true
 		return nil
 	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {
+		scan.incomplete = true
 		return nil
 	}
 	defer dir.Close()
@@ -52,6 +55,7 @@ func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 	budget := 8192
 	for _, record := range records {
 		if ctx.Err() != nil || budget <= 0 {
+			scan.incomplete = true
 			break
 		}
 		var uris []string
@@ -69,6 +73,7 @@ func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 		w := workspaceSession{Agent: "antigravity", NativeID: record.ID, Directory: project, Source: "external", State: "unknown", Title: providerTitle(record.Title, project)}
 		logs := antigravityLogs(ctx, dir, record.ID, &budget)
 		if len(logs) == 0 {
+			scan.skip(record.ID)
 			continue
 		}
 		w.Storage = filepath.Join(root, logs[0].Path)
@@ -80,6 +85,9 @@ func discoverAntigravityWorkspace(ctx context.Context) []workspaceSession {
 		w.Updated = last.Modified / int64(time.Second)
 		w.sample = &workspaceActivitySample{Stamp: last.Modified, Size: last.Size}
 		w.Revision = runtimeWatchHash([]any{w.Binding, logs})
+		if messages, err := readAntigravityLogs(ctx, root, dir, w, logs[len(logs)-1:], workspacePreviewBytes); err == nil {
+			w.setPreview(latestWorkspacePreview(w.Agent, messages))
+		}
 		rows = append(rows, w)
 	}
 	return rows
@@ -179,8 +187,10 @@ func readAntigravityWorkspace(ctx context.Context, w workspaceSession) ([]worksp
 		!workspaceBindingMatches(w, conversationWorkspace(w.Directory)) || runtimeWatchHash([]any{w.Binding, logs}) != w.Revision {
 		return nil, errProviderChanged
 	}
-	const limit = 32 << 20
-	var bytesLeft int64 = limit
+	return readAntigravityLogs(ctx, root, dir, w, logs, 32<<20)
+}
+
+func readAntigravityLogs(ctx context.Context, root string, dir *os.Root, w workspaceSession, logs []antigravityLog, bytesLeft int64) ([]workspaceMessage, error) {
 	var out []workspaceMessage
 	prefixMessages := 0
 	for i := len(logs) - 1; i >= 0 && bytesLeft > 0; i-- {

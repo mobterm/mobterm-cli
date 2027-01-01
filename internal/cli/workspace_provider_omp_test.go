@@ -46,7 +46,7 @@ func TestWorkspaceProviderOMPHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := t.Context()
-			rows, err := discoverWorkspaceSessions(ctx, store)
+			rows, _, err := discoverWorkspaceSessions(ctx, store)
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("rows=%d err=%v", len(rows), err)
 			}

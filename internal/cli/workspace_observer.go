@@ -95,17 +95,43 @@ func (c *workspaceTimelines) observeHistory(t *workspaceTimeline, r *workspaceRo
 	c.mu.Lock()
 	t.watchFile = r.Storage
 	t.watchWAL = r.Session.Agent == "opencode"
+	// These providers have one authoritative file per transcript. Shared
+	// databases, live RPC threads and multi-chunk logs still require the
+	// broad fingerprint when any of their sources changes.
+	switch r.Session.Agent {
+	case "claude", "pi", "omp":
+		t.watchRow = runtimeWatchHash(r)
+	}
 	c.mu.Unlock()
 }
 
-func (b *workspaceController) nativeChanges(ctx context.Context) string {
+// Discovery can change ownership, actions or followups without a file edit.
+// Keep a fingerprint for just the recently observed timelines, so a directory
+// commit affecting another session does not force a full transcript reread.
+func (b *workspaceController) indexChanged(idx workspaceIndex) {
+	b.timelines.mu.Lock()
+	for id, t := range b.timelines.entries {
+		if t.watchRow != "" {
+			t.watchRow = runtimeWatchHash(idx.Rows[id])
+		}
+	}
+	b.indexGeneration.Add(1)
+	b.timelines.mu.Unlock()
+}
+
+func (b *workspaceController) nativeChanges(ctx context.Context) (string, map[string]string) {
 	b.mu.Lock()
 	paths := slices.Clone(b.files)
 	b.mu.Unlock()
 	b.timelines.mu.Lock()
-	for _, t := range b.timelines.entries {
+	type target struct{ id, row string }
+	selected := map[string][]target{}
+	for id, t := range b.timelines.entries {
 		if t.watchFile != "" {
 			paths = append(paths, t.watchFile)
+			if t.watchRow != "" {
+				selected[t.watchFile] = append(selected[t.watchFile], target{digest(id), t.watchRow})
+			}
 			if t.watchWAL {
 				paths = append(paths, t.watchFile+"-wal")
 			}
@@ -115,13 +141,22 @@ func (b *workspaceController) nativeChanges(ctx context.Context) string {
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	values := make([]string, 0, len(paths))
+	var transcripts map[string]string
+	if len(selected) > 0 {
+		transcripts = make(map[string]string, len(selected))
+	}
 	for _, path := range paths {
 		if ctx.Err() != nil {
 			break
 		}
+		var stamp string
 		if info, err := os.Lstat(path); err == nil {
-			values = append(values, path+" "+strconv.FormatInt(info.ModTime().UnixNano(), 10)+" "+strconv.FormatInt(info.Size(), 10))
+			stamp = path + " " + strconv.FormatInt(info.ModTime().UnixNano(), 10) + " " + strconv.FormatInt(info.Size(), 10)
+			values = append(values, stamp)
+		}
+		for _, t := range selected[path] {
+			transcripts[t.id] = t.row + stamp
 		}
 	}
-	return runtimeWatchHash(values)
+	return runtimeWatchHash(values), transcripts
 }

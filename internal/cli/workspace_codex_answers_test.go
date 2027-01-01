@@ -169,14 +169,14 @@ func TestWorkspaceCodexHistoryMetadata(t *testing.T) {
 	}
 	w.Pinned, w.Muted = false, false
 	w.Updated++
-	progress, err := f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, codexObservation{row: w})
+	progress, err := f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, codexObservation{row: w}, w.preview())
 	if err != nil || progress.Session.Updated != w.Updated || progress.Session.Revision != prior.Session.Revision {
 		t.Fatal("same-turn output did not advance the directory timestamp", err)
 	}
 	prior = progress
 	w.State, w.Revision, w.Updated, w.Actions = "idle", digest("new"), 3, []string{"reply"}
 	obs := codexObservation{row: w}
-	cur, err := f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, obs)
+	cur, err := f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, obs, w.preview())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestWorkspaceCodexHistoryMetadata(t *testing.T) {
 	if shown.Title != "mine" || !shown.Pinned || !shown.Muted || !shown.Unread || shown.State != "idle" || shown.Actions[0] != "reply" || shown.Revision == prior.public(f.pair[0]).Revision {
 		t.Fatal("stale action or lost local settings")
 	}
-	if _, err = f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, obs); !errors.Is(err, errWorkspaceAdvanced) {
+	if _, err = f.srv.currentHistoryRow(ctx, f.pair[0], q, prior, obs, w.preview()); !errors.Is(err, errWorkspaceAdvanced) {
 		t.Fatal("concurrent update overwritten", err)
 	}
 }

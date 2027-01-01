@@ -35,13 +35,21 @@ func (srv *agentSessionService) runWorkspaceTurns(ctx context.Context, api API, 
 	}
 }
 
+// Called with board.mu held. The connector owns sampling and backpressure.
+func (b *workspaceController) signalChange() {
+	select {
+	case b.urgent <- struct{}{}:
+	default:
+	}
+}
+
 // Called under board.mu. Coalesce token edits while keeping the visible minute
 // current. This clock never changes the reply fence or advances the read cursor.
 func (b *workspaceController) recordOutput(job *workspaceJob, now int64) {
 	job.output = b.contentGeneration.Add(1)
 	if now > job.lastActivity && (now/60 != job.lastActivity/60 || now-job.lastActivity >= 15) {
 		job.lastActivity = now
-		b.generation.Add(1)
+		b.previewGeneration.Add(1)
 	}
 }
 
@@ -104,7 +112,26 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 			return
 		}
 		job.messages = trimWorkspaceTurn(upsertWorkspaceMessage(job.messages, m))
-		srv.board.recordOutput(job, time.Now().Unix())
+		now := time.Now().Unix()
+		if m.Role == "user" || m.Role == "assistant" {
+			// Publish the first user/assistant text without waiting for
+			// the next clock change. Coalesce edits to that text.
+			if job.preview.role != m.Role || now > job.previewSample {
+				// A delayed edit may target an older bubble. Always choose
+				// the latest prose on the current timeline.
+				preview := latestWorkspacePreview(w.Agent, job.messages)
+				job.previewSample = now
+				if preview.text != "" && (preview.text != job.preview.text || preview.role != job.preview.role) {
+					if preview.role != job.preview.role {
+						srv.board.signalChange()
+					}
+					preview.at = now
+					job.preview = preview
+					srv.board.previewGeneration.Add(1)
+				}
+			}
+		}
+		srv.board.recordOutput(job, now)
 	}
 	if w.Source == "managed" || q.Action == "resume" || q.Action == "reply" {
 		if history != nil {
@@ -141,6 +168,9 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 		}
 		// Native answer delivery must never wait for a push service.
 		srv.board.generation.Add(1)
+		srv.board.mu.Lock()
+		srv.board.signalChange()
+		srv.board.mu.Unlock()
 		srv.jobs.Add(1)
 		go func() {
 			defer srv.jobs.Done()
@@ -215,6 +245,7 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	}
 	committed := false
 	defer func() {
+		srv.board.signalChange()
 		if !job.finishing {
 			return // The same worker took ownership of the next turn.
 		}
@@ -267,6 +298,9 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 				history = upsertWorkspaceMessage(history, item)
 			}
 			err = saveWorkspaceHistory(srv.store, w.ID, history)
+			if err == nil {
+				m.setPreview(latestWorkspacePreview(m.Agent, history))
+			}
 		}
 		if err != nil {
 			a.State, a.Error = "unknown", "storage_unavailable"
@@ -364,6 +398,8 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	committed = true
 	if advance {
 		job.op, job.messages = next.q.Operation, nil
+		job.preview, job.previewSample = workspacePreview{}, 0
+		srv.board.generation.Add(1)
 		job.lastActivity = 0
 		job.selection = next.q.selection()
 		job.pending = remaining

@@ -7,7 +7,8 @@ import "encoding/json"
 type workspaceSession struct {
 	QueuePaused         bool `json:"queue_paused,omitempty"`
 	sample              *workspaceActivitySample
-	firstPrompt         *string // optional, from the start of a verified transcript
+	projectPreview      workspacePreview // discovery only, checked against the original project
+	firstPrompt         *string          // optional, from the start of a verified transcript
 	onRequest           func(workspaceRequest)
 	onBind              func(workspaceSession)
 	TextOnly            bool                     `json:"text_only,omitempty"`
@@ -19,6 +20,9 @@ type workspaceSession struct {
 	State               string                   `json:"state"`                      // idle, working, waiting, stopped, failed, unknown
 	Updated             int64                    `json:"updated_at"`                 // Unix seconds
 	LastActivityAt      int64                    `json:"last_activity_at,omitempty"` // display only
+	LastMessagePreview  string                   `json:"last_message_preview,omitempty"`
+	LastMessageRole     string                   `json:"last_message_role,omitempty"`
+	LastMessageAt       int64                    `json:"last_message_at,omitempty"`
 	HasFollowups        bool                     `json:"has_followups,omitempty"`
 	Revision            string                   `json:"revision"`
 	SyncID              string                   `json:"sync_id,omitempty"`
@@ -156,6 +160,8 @@ type workspaceRequestFrame struct {
 	QueueIndex          *int   `json:"queue_index,omitempty"`
 	Fresh               bool   `json:"fresh,omitempty"`
 	DirectoryMode       string `json:"directory_mode,omitempty"`
+	DirectoryWindow     int    `json:"directory_window,omitempty"`
+	AfterDigest         string `json:"after_digest,omitempty"`
 	Stream              bool   `json:"stream,omitempty"`
 	RequestCursor       string `json:"request_cursor,omitempty"`
 	Through             string `json:"through_message_id,omitempty"`

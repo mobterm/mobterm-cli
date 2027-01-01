@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,12 +16,13 @@ import (
 )
 
 const (
-	workspaceStoreDir     = "agent-workspace-v1"
-	workspaceIndexLimit   = 16 << 20
-	workspaceHistoryLimit = 12 << 20
-	workspaceHistoryCount = 4096
-	workspaceSessionCount = 2048
-	workspaceClaimLimit   = 8192
+	workspaceStoreDir       = "agent-workspace-v1"
+	workspaceIndexLimit     = 16 << 20
+	workspaceHistoryLimit   = 12 << 20
+	workspaceHistoryCount   = 4096
+	workspaceSessionCount   = 2048
+	workspaceDiscoveryLimit = 256
+	workspaceClaimLimit     = 8192
 )
 
 var errWorkspaceStore = errors.New("workspace_store_unavailable")
@@ -29,15 +31,19 @@ var errWorkspaceStore = errors.New("workspace_store_unavailable")
 // with Pair retirement and uninstall. Only the active stream lives in memory.
 // A previous daemon's in-flight turns are never submitted by its successor.
 type workspaceController struct {
+	directories       workspaceDirectoryCache
 	terminalHints     terminalHintCache
 	headers           map[string]map[string]workspaceHeader
 	timelines         workspaceTimelines
 	files             []string
 	mu                sync.Mutex
+	urgent            chan struct{}
 	active            map[string]*workspaceJob
 	abandoned         map[string]workspaceAbandoned
 	generation        atomic.Uint64
+	indexGeneration   atomic.Uint64
 	contentGeneration atomic.Uint64
+	previewGeneration atomic.Uint64
 	searchMu          sync.Mutex
 	search            map[string]workspaceSearchEntry
 	searchBytes       int
@@ -48,6 +54,8 @@ type workspaceJob struct {
 	replacement   *workspaceQueued
 	stopping      chan struct{}
 	lastActivity  int64
+	preview       workspacePreview
+	previewSample int64
 	op            string
 	selection     *workspaceModelSelection
 	output        uint64
@@ -96,23 +104,25 @@ type workspaceRow struct {
 	AnswerSample  workspaceActivitySample `json:"answer_sample,omitzero"`
 	Followups     []workspaceFollowup     `json:"followups,omitempty"`
 	lastActivity  int64
+	livePreview   workspacePreview
 	nextSelection *workspaceModelSelection
 	Activity      workspaceActivity `json:"activity,omitzero"`
 
-	Session        workspaceSession `json:"session"`
-	NativeID       string           `json:"native_id,omitempty"`
-	NativeRevision string           `json:"native_revision,omitempty"`
-	Binding        string           `json:"binding,omitempty"`
-	Storage        string           `json:"storage,omitempty"`
-	Project        string           `json:"project,omitempty"`
-	Legacy         string           `json:"legacy,omitempty"`
-	Name           string           `json:"name,omitempty"`
-	Logical        string           `json:"logical,omitempty"`
-	Stamp          string           `json:"stamp"`
-	Epoch          string           `json:"epoch,omitempty"`
-	Active         string           `json:"active,omitempty"`
-	Closed         bool             `json:"closed,omitempty"`
-	Resume         bool             `json:"resuming,omitempty"`
+	Session          workspaceSession `json:"session"`
+	NativeID         string           `json:"native_id,omitempty"`
+	NativeRevision   string           `json:"native_revision,omitempty"`
+	Binding          string           `json:"binding,omitempty"`
+	Storage          string           `json:"storage,omitempty"`
+	Project          string           `json:"project,omitempty"`
+	Legacy           string           `json:"legacy,omitempty"`
+	Name             string           `json:"name,omitempty"`
+	Logical          string           `json:"logical,omitempty"`
+	Stamp            string           `json:"stamp"`
+	Epoch            string           `json:"epoch,omitempty"`
+	Active           string           `json:"active,omitempty"`
+	Closed           bool             `json:"closed,omitempty"`
+	DiscoveryPending bool             `json:"discovery_pending,omitempty"`
+	Resume           bool             `json:"resuming,omitempty"`
 }
 
 type workspaceClaim struct {
@@ -139,9 +149,20 @@ func (r *workspaceRow) setNative(w workspaceSession) {
 	w.onRequest, w.onBind = nil, nil
 	w.SyncID, w.ActivitySeq = "", 0
 	w.sample, w.firstPrompt = nil, nil
+	w.projectPreview = workspacePreview{}
 	r.NativeID, r.Storage, r.Binding = w.NativeID, w.Storage, w.Binding
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	r.Session = w
+}
+
+func (r *workspaceRow) notificationSession(p Pair) string {
+	if r.Session.Source == "managed" {
+		return audienceSession(p, r.Session.ID)
+	}
+	if r.Logical != "" {
+		return audienceSession(p, r.Logical)
+	}
+	return ""
 }
 
 func (r *workspaceRow) public(p Pair) workspaceSession {
@@ -149,6 +170,13 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	w.HasFollowups = !r.Closed && slices.ContainsFunc(r.Followups, func(f workspaceFollowup) bool { return f.Reservation == "" })
 	if r.Active != "" && r.lastActivity > w.Updated {
 		w.LastActivityAt = r.lastActivity
+	}
+	if r.Active != "" && r.livePreview.text != "" {
+		w.setPreview(r.livePreview)
+	}
+	w.LastMessageAt = min(w.LastMessageAt, max(w.Updated, w.LastActivityAt))
+	if w.LastMessageAt <= 0 {
+		w.setPreview(workspacePreview{})
 	}
 	// The original opaque handle is already scoped by origin and installation.
 	w.SyncID, w.ActivitySeq = w.ID, r.activityPosition()
@@ -160,8 +188,8 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	// Read markers also cover the latest timestamp observed by the host.
 	w.ReadRevision = digest("mobterm/workspace/read/1\x00" + w.Revision + "\x00" + strconv.FormatInt(w.Updated, 10))
 	w.Actions = slices.Clone(w.Actions)
+	w.NotificationSession = r.notificationSession(p)
 	if w.Source == "managed" {
-		w.NotificationSession = audienceSession(p, w.ID)
 		if r.Active != "" {
 			w.Actions = []string{"interrupt", "close", "queue"}
 			w.includeRequests(liveWorkspaceRequests(w))
@@ -174,8 +202,6 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 		} else {
 			w.Actions = nil
 		}
-	} else if r.Logical != "" {
-		w.NotificationSession = audienceSession(p, r.Logical)
 	}
 	if w.Source == "external" && r.Active != "" {
 		w.Actions = []string{}
@@ -213,6 +239,11 @@ func (r *workspaceRow) public(p Pair) workspaceSession {
 	w.Actions = append(w.Actions, r.historyActions(w)...)
 	w.Actions = append(w.Actions, r.taskActions(w)...)
 	r.addQueueActions(&w, p)
+	if r.DiscoveryPending {
+		w.Revision = digest(w.Revision + "\x00discovery_pending")
+		w.Actions = []string{}
+		w.HasFollowups = false
+	}
 	w.NativeID, w.Storage, w.Binding = "", "", ""
 	return w
 }
@@ -336,6 +367,7 @@ func (srv *agentSessionService) loadWorkspaceIndex(q workspaceRequestFrame, pers
 				r.queueOwner = accessBinding(job.pending[0].gate.Pair)
 			}
 			r.lastActivity = job.lastActivity
+			r.livePreview = job.preview
 		}
 	}
 	if persistRecovery && (!changed || idx.save(srv.store) == nil) {
@@ -505,8 +537,9 @@ func watchWorkspaceSessions(ctx context.Context, s Store, key string) string {
 // Sample native metadata once for all observers. A token edit advances only
 // the timeline. It must not cause another scan of every provider on the host.
 type workspaceFingerprints struct {
-	directory, history string
-	output             map[string]uint64
+	structure, directory, history string
+	transcripts                   map[string]string
+	output                        map[string]uint64
 }
 
 // A history fallback can outlive a visit to a conversation. While a
@@ -518,13 +551,18 @@ type workspaceHistoryHint struct {
 }
 
 func (f workspaceFingerprints) historyHint(target string) workspaceHistoryHint {
-	return workspaceHistoryHint{target, f.directory, f.output[target]}
+	if selected := f.transcripts[target]; selected != "" {
+		return workspaceHistoryHint{target, selected, f.output[target]}
+	}
+	return workspaceHistoryHint{target, f.structure, f.output[target]}
 }
 
 func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspaceFingerprints {
 	fields := []any{}
 	var output map[string]uint64
-	var generation uint64
+	var native string
+	var transcripts map[string]string
+	var generation, preview uint64
 	srv, _ := ctx.Value(sessionServiceKey{}).(*agentSessionService)
 	files := []string{filepath.Join(s.Dir, conversationFile), filepath.Join(s.Dir, "runs-v2.json"), filepath.Join(s.Dir, nativeHostsFile)}
 	if srv == nil {
@@ -536,10 +574,12 @@ func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspace
 		}
 	}
 	if srv != nil {
-		fields = append(fields, srv.board.generation.Load(), srv.board.nativeChanges(ctx))
+		native, transcripts = srv.board.nativeChanges(ctx)
+		fields = append(fields, srv.board.generation.Load())
 		srv.board.mu.Lock()
 		var pending []string
 		generation = srv.board.contentGeneration.Load()
+		preview = srv.board.previewGeneration.Load()
 		if len(srv.board.active) > 0 {
 			output = make(map[string]uint64, len(srv.board.active))
 		}
@@ -552,13 +592,50 @@ func watchWorkspaceDirectory(ctx context.Context, s Store, key string) workspace
 		srv.board.mu.Unlock()
 		slices.Sort(pending)
 		fields = append(fields, pending)
+		if len(transcripts) > 0 {
+			shared := runtimeWatchHash(fields)
+			for id, stamp := range transcripts {
+				transcripts[id] = digest(shared + stamp)
+			}
+		}
+		fields = append(fields, native, srv.board.indexGeneration.Load())
 	}
-	directory := runtimeWatchHash(fields)
-	history := directory
+	structure := runtimeWatchHash(fields)
+	directory, history := structure, structure
 	if srv != nil {
-		history = runtimeWatchHash([]any{directory, generation})
+		directory = runtimeWatchHash([]any{structure, preview})
+		history = runtimeWatchHash([]any{structure, generation})
 	}
-	return workspaceFingerprints{directory, history, output}
+	return workspaceFingerprints{structure, directory, history, transcripts, output}
+}
+
+func (r *workspaceRow) customized() bool {
+	return r.Name != "" || r.Session.Archived || r.Session.Pinned || r.Session.Muted
+}
+
+// A permanently unreadable subtree must not fill the installation index.
+// Keep at most one recent discovery window of ordinary pending rows and
+// give verified sessions and explicit creations priority over that cache.
+func (idx *workspaceIndex) trimPending(reserve int) bool {
+	var pending []*workspaceRow
+	for _, r := range idx.Rows {
+		if r.DiscoveryPending && r.Session.Source == "external" && r.Active == "" && !r.customized() {
+			pending = append(pending, r)
+		}
+	}
+	drop := max(len(pending)-workspaceDiscoveryLimit, len(idx.Rows)+reserve-workspaceSessionCount)
+	if drop > 0 {
+		slices.SortFunc(pending, func(a, b *workspaceRow) int {
+			if c := cmp.Compare(a.Session.Updated, b.Session.Updated); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Session.ID, b.Session.ID)
+		})
+		for _, r := range pending[:min(drop, len(pending))] {
+			delete(idx.Rows, r.Session.ID)
+		}
+	}
+	return len(idx.Rows)+reserve <= workspaceSessionCount
 }
 
 func (idx *workspaceIndex) gc(now int64) {

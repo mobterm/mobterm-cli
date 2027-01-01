@@ -197,7 +197,11 @@ presence evidence for connection and run changes.
 Each watch lasts 90 seconds at most. The host checks local authority before
 sampling and again before sending. It keeps up to 32 watches per connector
 and 16 per Pair. [Live directory and history leases](agent-workspace-v1.md#live-directory-and-history)
-can coexist. Each stream supersedes matching `sessions` hints. A nonstreaming
+can coexist. Each stream supersedes matching `sessions` watches. When
+the connector's frame budget defers an update, the stream itself can
+offer a `sessions` hint at most once per five seconds without advancing
+its last delivered position. An `activity_index` inspection never takes
+over a watch or stream. A nonstreaming
 ambient head watches the directory fingerprint independently of active
 history. It replaces the previous broad list watch and uses the same
 two- or five-second sampling interval as an ambient stream. Continuation
@@ -205,10 +209,11 @@ pages leave the head's schedule alone.
 
 While an independent directory stream or watch is active, a history
 watch still reports metadata and pending request changes. It reports
-in-memory output changes only for the selected conversation. This
-keeps other managed turns from waking a phone through a lingering
-history watch. A client using the original shared subscription retains
-Pair-wide hints.
+in-memory output changes only for the selected conversation. For Claude
+Code, Pi and Oh My Pi, an individually observed transcript and its
+indexed row can also distinguish different conversations on disk. Live
+RPC, shared databases and multi-file histories retain broader checks.
+A client using the original shared subscription retains Pair-wide hints.
 
 The daemon computes a common session fingerprint once per observer pass,
 and checks access separately for every recipient.

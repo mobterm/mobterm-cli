@@ -220,6 +220,9 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		if r == nil {
 			return fail("session_unavailable")
 		}
+		if r.DiscoveryPending {
+			return fail("discovery_unavailable")
+		}
 		w := r.public(p)
 		// Older clients use the ordinary session revision for every action.
 		if w.Revision != q.Revision && !(q.Action == "read" && w.ReadRevision == q.Revision) {
@@ -324,7 +327,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		r.Session.Unread = !*q.Enabled
 	case "create", "reply", "resume", "fork", "handoff", "native_fork", "edit_retry", "rewind", "rewind_files":
 		if q.Action == "create" || q.Action == "fork" || q.Action == "handoff" || isWorkspaceHistoryAction(q.Action) {
-			if len(idx.Rows) >= workspaceSessionCount {
+			if len(idx.Rows) >= workspaceSessionCount && !idx.trimPending(1) {
 				return fail("session_capacity")
 			}
 			parent := q.SessionID

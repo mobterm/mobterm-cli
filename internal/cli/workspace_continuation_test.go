@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkspaceProviderLargeClaudeHeader(t *testing.T) {
@@ -21,7 +22,7 @@ func TestWorkspaceProviderLargeClaudeHeader(t *testing.T) {
 			// prefix. Nested text must not become identity or a title.
 			user := fmt.Sprintf(`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"see attached"},{"type":"image","source":{"type":"base64","data":"%s","cwd":"/other"}}]},"sessionId":%q,"cwd":%q}`, strings.Repeat("A", size), id, dir)
 			providerFixtureFile(t, path, prefix+user+"\n")
-			rows := discoverWorkspaceFiles(t.Context(), "claude")
+			rows := new(workspaceProviderScan).discoverWorkspaceFiles(t.Context(), "claude")
 			if len(rows) != 1 || rows[0].NativeID != id || rows[0].Directory != dir || rows[0].Binding == "" {
 				t.Fatal("large first record lost or bound to another session")
 			}
@@ -183,6 +184,115 @@ func TestAgentWorkspaceManagedNativeContinuation(t *testing.T) {
 	for _, r := range replaced.Sessions {
 		if r.ID == w.ID {
 			t.Fatal("stale search result from replaced file")
+		}
+	}
+}
+
+func TestAgentWorkspaceManagedClaudePreviewBoundary(t *testing.T) {
+	for _, clipped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("clipped=%t", clipped), func(t *testing.T) {
+			f, w, after, _ := workspaceContinuationFixture(t)
+			raw, err := os.ReadFile(w.Storage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			extra := fmt.Sprintf(`{"type":"user","sessionId":%q,"cwd":%q,"uuid":"q3","message":{"role":"user","content":"other project"}}
+`, w.NativeID, f.dir+"/other")
+			if clipped {
+				extra += `{"type":"progress","data":"` + strings.Repeat("x", workspacePreviewBytes) + "\"}\n"
+			}
+			extra += `{"type":"assistant","uuid":"a3","message":{"role":"assistant","content":"unrelated"}}
+`
+			providerFixtureFile(t, w.Storage, string(raw)+extra)
+			stamp := time.Unix(after.Updated+1, 0)
+			if err := os.Chtimes(w.Storage, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			// Prime the provider cache. A standalone external row may still
+			// show the last answer from the whole transcript.
+			rows := new(workspaceProviderScan).discoverWorkspaceFiles(f.ctx, "claude")
+			if len(rows) != 1 || rows[0].LastMessagePreview != "unrelated" {
+				t.Fatal("missing external preview")
+			}
+			q := f.frame("list", nil)
+			list := f.call(t, "inspect", q)
+			want := "desktop assistant"
+			if clipped {
+				want = ""
+			}
+			if len(list.Sessions) != 1 || list.Sessions[0].ID != w.ID || list.Sessions[0].LastMessagePreview != want {
+				t.Fatal("managed directory used an unverified project preview")
+			}
+			h := f.relay(t, "inspect", f.frame("history", &list.Sessions[0]))
+			if h.Session == nil || h.Session.LastMessagePreview != "desktop assistant" || len(h.Messages) != 4 {
+				t.Fatal("managed history crossed the project boundary")
+			}
+			if got := f.call(t, "inspect", q); len(got.Sessions) != 1 || got.Sessions[0].LastMessagePreview != h.Session.LastMessagePreview {
+				t.Fatal("directory lost the reconciled preview")
+			}
+		})
+	}
+}
+
+func TestAgentWorkspaceManagedClaudePreviewClippedHistory(t *testing.T) {
+	f, w, after, _ := workspaceContinuationFixture(t)
+	tail, err := os.ReadFile(w.Storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The retained window contains recognizable turns in the original
+	// project. A project switch before that window is no longer visible.
+	file, err := os.OpenFile(w.Storage, os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	write := func(s string) {
+		t.Helper()
+		if _, err := file.WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(fmt.Sprintf(`{"type":"user","sessionId":%q,"cwd":%q,"uuid":"old","message":{"role":"user","content":"before"}}
+{"type":"user","sessionId":%q,"cwd":%q,"uuid":"switch","message":{"role":"user","content":"other project"}}
+{"type":"progress","data":"`, w.NativeID, w.Directory, w.NativeID, f.dir+"/other"))
+	block := strings.Repeat("x", 64<<10)
+	for range workspaceHistoryTailBytes / len(block) {
+		write(block)
+	}
+	write("\"}\n" + string(tail))
+	h := f.call(t, "inspect", f.frame("history", &after))
+	if h.Session == nil || len(h.Messages) != 4 || h.Messages[3].Blocks[0].Text != "desktop assistant" {
+		t.Fatal("clipped history lost its aligned continuation", h.Error)
+	}
+	if h.Session.preview() != (workspacePreview{}) {
+		t.Fatal("unverified clipped history supplied a preview")
+	}
+	idx, err := f.srv.loadWorkspace(f.frame("list", nil))
+	if err != nil || idx.Rows[w.ID].Session.preview() != (workspacePreview{}) {
+		t.Fatal("unverified clipped preview was persisted", err)
+	}
+}
+
+func TestAgentWorkspaceManagedPreviewHistoryFirst(t *testing.T) {
+	f, w, after, _ := workspaceContinuationFixture(t)
+	// Force a clipped discovery tail, then two append samples in one
+	// second. History and directory leases normally poll in this order.
+	f.appendStreamMessage(t, w.Storage, strings.Repeat("x", workspacePreviewBytes))
+	for i, answer := range []string{"first sample", "second sample"} {
+		f.appendStreamMessage(t, w.Storage, answer)
+		stamp := time.Unix(after.Updated+1, int64(i+1)*100_000_000)
+		if err := os.Chtimes(w.Storage, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		h := f.call(t, "inspect", f.frame("history", &after))
+		if h.Session == nil || h.Session.LastMessagePreview != answer {
+			t.Fatal("missing newest history sample", h.Error)
+		}
+		list := f.call(t, "inspect", f.frame("list", nil))
+		if len(list.Sessions) != 1 || list.Sessions[0].LastMessagePreview != answer ||
+			list.Sessions[0].LastMessageRole != "assistant" || list.Sessions[0].ActivitySeq != h.Session.ActivitySeq {
+			t.Fatal("discovery lost the history preview or double-counted activity", i)
 		}
 	}
 }

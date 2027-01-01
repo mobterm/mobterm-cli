@@ -45,10 +45,22 @@ func (r *workspaceRow) matchNative(w workspaceSession) bool {
 	}
 	r.Logical = workspaceLogicalSession(w)
 	if r.Active == "" && r.Legacy == "" && w.Storage != "" {
+		before := r.activityPosition()
+		sample := r.Activity.workspaceActivitySample
 		r.observeActivity(w)
 		r.NativeRevision = w.Revision
-		if w.Updated > r.Session.Updated {
+		if w.Updated > r.Session.Updated || w.Updated == r.Session.Updated && r.activityPosition() > before {
 			r.Session.Updated, r.Session.Unread = w.Updated, true
+			// A history read can publish the reconciled preview and precise
+			// sample before discovery updates the whole-second display clock.
+			// Don't replace it with a shorter tail or an older scan.
+			if w.sample == nil || *w.sample != sample && *w.sample == r.Activity.workspaceActivitySample {
+				preview := w.preview()
+				if w.Agent == "claude" {
+					preview = w.projectPreview
+				}
+				r.Session.setPreview(preview)
+			}
 		}
 	}
 	return true

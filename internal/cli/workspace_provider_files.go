@@ -110,9 +110,10 @@ func workspaceNativeLog(agent, path string) (*os.File, os.FileInfo, error) {
 	return f, fi, nil
 }
 
-func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSession {
+func (scan *workspaceProviderScan) discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSession {
 	root := workspaceProviderRoot(agent)
 	if root == "" {
+		scan.incomplete = true
 		return nil
 	}
 	sub, depth := "sessions", 1
@@ -124,6 +125,7 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {
+		scan.incomplete = true
 		return nil
 	}
 	defer dir.Close()
@@ -136,18 +138,24 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 	var walk func(string, int)
 	walk = func(rel string, level int) {
 		if budget <= 0 || ctx.Err() != nil {
+			scan.skip(filepath.Join(root, rel))
 			return
 		}
 		f, err := workspaceOpenChild(dir, rel, true)
 		if err != nil {
+			scan.skip(filepath.Join(root, rel))
 			return
 		}
 		entries, err := f.ReadDir(budget)
 		f.Close()
 		if err != nil && err != io.EOF {
+			scan.skip(filepath.Join(root, rel))
 			return
 		}
 		budget -= len(entries)
+		if budget == 0 {
+			scan.skip(filepath.Join(root, rel))
+		}
 		if agent == "codex" {
 			slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(b.Name(), a.Name()) })
 		}
@@ -171,6 +179,8 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 			fi, err := dir.Lstat(path)
 			if err == nil && fi.Mode().IsRegular() {
 				files = append(files, candidate{filepath.Join(root, path), fi.ModTime().UnixNano()})
+			} else if err != nil {
+				scan.skip(filepath.Join(root, path))
 			}
 		}
 	}
@@ -210,12 +220,13 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 	// Large inline media in a Claude header must not multiply the scan
 	// budget by the number of candidates. Reserve ordinary reads for all.
 	extra := int64(64 << 20)
-	for _, v := range files[:min(len(files), 256)] {
+	for _, v := range files[:min(len(files), workspaceDiscoveryLimit)] {
 		if ctx.Err() != nil {
 			break
 		}
 		row, err := workspaceFileSummary(ctx, agent, v.path, &extra, previous, next)
 		if err != nil {
+			scan.skip(v.path)
 			continue
 		}
 		if index, ok := byID[row.NativeID]; ok {
@@ -233,6 +244,7 @@ func discoverWorkspaceFiles(ctx context.Context, agent string) []workspaceSessio
 const (
 	workspaceHeaderBytes       = 128 << 10
 	workspaceClaudeHeaderBytes = 32 << 20
+	workspaceHistoryTailBytes  = 32 << 20
 )
 
 // A later spelling of the same field must not override the session, project
@@ -321,9 +333,9 @@ func inspectWorkspaceFile(agent, path string) (workspaceSession, error) {
 	return inspectWorkspaceFileBudget(context.Background(), agent, path, &extra)
 }
 
-// Cache only header fields. Never cache access checks, project bindings,
-// provider ownership, actions or transcript bodies. Direct history, resume
-// and terminal operations always parse their own fresh header.
+// Cache only header fields and a bounded public preview. Never cache access
+// checks, project bindings, provider ownership, actions or transcript bodies.
+// Direct history, resume and terminal operations parse their own fresh header.
 type workspaceHeaderStamp struct {
 	dev, inode        uint64
 	size              int64
@@ -342,6 +354,7 @@ type workspaceHeader struct {
 	stamp                        workspaceHeaderStamp
 	nativeID, directory, summary string
 	ompSlot                      bool
+	preview, projectPreview      workspacePreview
 }
 
 func inspectWorkspaceFileBudget(ctx context.Context, agent, path string, extra *int64) (workspaceSession, error) {
@@ -355,6 +368,7 @@ func workspaceFileSummary(ctx context.Context, agent, path string, extra *int64,
 		return row, err
 	}
 	defer f.Close()
+	row.Updated = fi.ModTime().Unix()
 	var stamp workspaceHeaderStamp
 	var available bool
 	if next != nil {
@@ -367,20 +381,22 @@ func workspaceFileSummary(ctx context.Context, agent, path string, extra *int64,
 		if err := readWorkspaceHeader(ctx, agent, f, fi, extra, &row, &cached.ompSlot); err != nil {
 			return row, err
 		}
+		cached = workspaceHeader{stamp: stamp, nativeID: row.NativeID, directory: row.Directory, summary: row.Summary, ompSlot: cached.ompSlot}
 		if available {
+			cached.preview, cached.projectPreview = workspaceFilePreviews(ctx, f, fi.Size(), row)
 			after, valid := workspaceHeaderIdentity(f)
 			available = valid && after == stamp
 		}
-		cached = workspaceHeader{stamp, row.NativeID, row.Directory, row.Summary, cached.ompSlot}
 	}
 	if available {
+		row.setPreview(cached.preview)
+		row.projectPreview = cached.projectPreview
 		next[path] = cached
 	}
 	if dir, ok := sessionDirectory(row.Directory); ok {
 		row.Directory = dir
 	}
 	row.Title = providerTitle(row.Summary, row.Directory)
-	row.Updated = fi.ModTime().Unix()
 	row.sample = &workspaceActivitySample{Stamp: fi.ModTime().UnixNano(), Size: fi.Size()}
 	project := conversationWorkspace(row.Directory)
 	row.Binding = workspaceProviderBinding(row, project)
@@ -507,7 +523,7 @@ headers:
 
 func checkWorkspaceHistory(ctx context.Context, session workspaceSession) error {
 	if session.Agent == "opencode" {
-		for _, r := range discoverOpenCodeWorkspace(ctx) {
+		for _, r := range new(workspaceProviderScan).discoverOpenCodeWorkspace(ctx) {
 			if r.NativeID == session.NativeID && r.Revision == session.Revision && r.Binding == session.Binding {
 				return nil
 			}
@@ -674,7 +690,7 @@ func workspaceFileMessages(ctx context.Context, session workspaceSession, raw []
 }
 
 func workspaceReadTail(f *os.File, fi os.FileInfo) ([]byte, int64, error) {
-	start := max(0, fi.Size()-(32<<20))
+	start := max(0, fi.Size()-workspaceHistoryTailBytes)
 	// The exact bounded size is known. Avoid growing and copying the entire
 	// buffer repeatedly on each history sample, and reject a concurrent shrink.
 	raw := make([]byte, fi.Size()-start)

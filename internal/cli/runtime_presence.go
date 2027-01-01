@@ -472,7 +472,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 					continue
 				}
 			}
-			var finishInspection func()
+			var finishInspection func(bool)
 			if lane >= 0 && capability == runtimeAgentWorkspace && operation == "inspect" {
 				var pair string
 				if json.Unmarshal(fields["pair_id"], &pair) == nil && opaqueID.MatchString(pair) {
@@ -495,8 +495,9 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 					onAdmit(time.Now().Add(runtimeBusinessBudget))
 					defer func() { health.deadlines[lane].Store(nil); lanes.release(lane) }()
 				}
+				sent := false
 				if finishInspection != nil {
-					defer finishInspection()
+					defer func() { finishInspection(sent) }()
 				}
 				receipt, err := admitRuntimeBusiness(request, s, key, r, api, raw, lane < 0, onAdmit)
 				if err != nil || receipt == nil {
@@ -509,6 +510,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 				write, stop := context.WithTimeout(stream, runtimeReceiptBudget)
 				defer stop()
 				if c.Write(write, websocket.MessageText, body) == nil {
+					sent = true
 					health.metrics.receipts.Add(1)
 				}
 			}()

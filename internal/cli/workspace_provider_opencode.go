@@ -111,9 +111,10 @@ func openCodeActivity(millis int64) *workspaceActivitySample {
 	return &workspaceActivitySample{Stamp: millis * int64(time.Millisecond)}
 }
 
-func discoverOpenCodeWorkspace(ctx context.Context) []workspaceSession {
+func (scan *workspaceProviderScan) discoverOpenCodeWorkspace(ctx context.Context) []workspaceSession {
 	path := workspaceOpenCodeDB()
 	if path == "" {
+		scan.incomplete = true
 		return nil
 	}
 	var records []struct {
@@ -127,7 +128,9 @@ func discoverOpenCodeWorkspace(ctx context.Context) []workspaceSession {
  ORDER BY time_updated DESC LIMIT 256`
 	const old = `SELECT id, title, directory, time_updated AS updated FROM session
  WHERE parent_id IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT 256`
-	if queryWorkspaceOpenCode(ctx, path, v2, &records) != nil && queryWorkspaceOpenCode(ctx, path, old, &records) != nil {
+	modern := queryWorkspaceOpenCode(ctx, path, v2, &records) == nil
+	if !modern && queryWorkspaceOpenCode(ctx, path, old, &records) != nil {
+		scan.incomplete = true
 		return nil
 	}
 	var rows []workspaceSession
@@ -157,7 +160,69 @@ func discoverOpenCodeWorkspace(ctx context.Context) []workspaceSession {
 		row.Revision = digest(fmt.Sprintf("%s/%d/%d/%d", row.Binding, record.Updated, record.Busy, record.Idle))
 		rows = append(rows, row)
 	}
+	if scan.agent == "opencode" && len(rows) > 0 {
+		openCodeDirectoryPreviews(ctx, path, modern, rows)
+	}
 	return rows
+}
+
+// Fetch one text excerpt for each recent root in one read-only query.
+// A schema without the optional message tables still supplies its directory.
+// Verify each row against the exact project, update and database identity
+// observed by discovery before including any text.
+func openCodeDirectoryPreviews(ctx context.Context, path string, modern bool, rows []workspaceSession) {
+	const v2 = `WITH recent AS (
+ SELECT id,directory,time_updated FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL
+ ORDER BY time_updated DESC LIMIT 256
+), candidates AS (
+ SELECT s.id,s.directory,s.time_updated AS updated,m.type AS role,m.time_created AS created,
+ CASE WHEN m.type='user' THEN m.data ELSE p.data END AS part
+ FROM recent s JOIN session_message m ON m.session_id=s.id AND m.id=(
+  SELECT id FROM session_message WHERE session_id=s.id AND type IN ('assistant','user') ORDER BY seq DESC LIMIT 1)
+ LEFT JOIN session_part p ON m.type='assistant' AND p.session_id=s.id AND p.message_id=m.id AND p.ordinal=(
+  SELECT ordinal FROM session_part WHERE session_id=s.id AND message_id=m.id AND type='text' ORDER BY ordinal DESC LIMIT 1)
+) `
+	const old = `WITH recent AS (
+ SELECT id,directory,time_updated FROM session WHERE parent_id IS NULL AND time_archived IS NULL
+ ORDER BY time_updated DESC LIMIT 256
+), candidates AS (
+ SELECT s.id,s.directory,s.time_updated AS updated,json_extract(m.data,'$.role') AS role,m.time_created AS created,p.data AS part
+ FROM recent s JOIN message m ON m.session_id=s.id AND m.id=(
+  SELECT id FROM message WHERE session_id=s.id AND json_extract(data,'$.role') IN ('assistant','user') ORDER BY time_created DESC,id DESC LIMIT 1)
+ JOIN part p ON p.session_id=s.id AND p.message_id=m.id AND p.id=(
+  SELECT id FROM part WHERE session_id=s.id AND message_id=m.id AND json_extract(data,'$.type')='text' ORDER BY time_created DESC,id DESC LIMIT 1)
+) `
+	const prose = `SELECT id,directory,updated,role,created,substr(json_extract(part,'$.text'),1,2048) AS text
+ FROM candidates WHERE json_type(part,'$.text')='text'
+ AND coalesce(json_extract(part,'$.sessionID'),id)=id
+ AND coalesce(json_extract(part,'$.type'),'text')='text'
+ AND NOT coalesce(json_extract(part,'$.ignored'),0) AND NOT coalesce(json_extract(part,'$.synthetic'),0)
+ LIMIT 256`
+	query := old
+	if modern {
+		query = v2
+	}
+	var previews []struct {
+		ID, Directory, Role, Text string
+		Updated, Created          int64
+	}
+	probe, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	if queryWorkspaceOpenCode(probe, path, query+prose, &previews) != nil {
+		return
+	}
+	byID := make(map[string]*workspaceSession, len(rows))
+	for i := range rows {
+		byID[rows[i].NativeID] = &rows[i]
+	}
+	for _, item := range previews {
+		w := byID[item.ID]
+		if w == nil || w.Directory != item.Directory || w.sample == nil || w.sample.Stamp != item.Updated*int64(time.Millisecond) ||
+			!workspaceBindingMatches(*w, conversationWorkspace(w.Directory)) {
+			continue
+		}
+		w.setPreview(workspacePreview{cleanMessageSummary(item.Text), item.Role, item.Created / 1000})
+	}
 }
 
 type workspaceOpenPart struct {

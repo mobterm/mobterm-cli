@@ -59,14 +59,19 @@ func TestAgentWorkspaceDirectoryRunningCountAndOutputClock(t *testing.T) {
 		after.Revision != before.Revision || after.ActivitySeq != before.ActivitySeq {
 		t.Fatal("display clock changed a read or action target")
 	}
-	metadata, output := f.srv.board.generation.Load(), job.output
+	fingerprint := func() workspaceFingerprints { return watchWorkspaceDirectory(f.ctx, f.srv.store, "") }
+	metadata, output := fingerprint(), job.output
 	f.srv.board.recordOutput(job, 116)
-	if job.output == output || job.lastActivity != 115 || f.srv.board.generation.Load() != metadata {
+	if job.output == output || job.lastActivity != 115 || fingerprint().directory != metadata.directory {
 		t.Fatal("a token edit triggered directory discovery")
 	}
 	f.srv.board.recordOutput(job, 120)
-	if job.lastActivity != 120 || f.srv.board.generation.Load() == metadata {
+	later := fingerprint()
+	if job.lastActivity != 120 || later.directory == metadata.directory {
 		t.Fatal("new minute did not advance the directory")
+	}
+	if metadata.historyHint("other") != later.historyHint("other") || metadata.structure != later.structure {
+		t.Fatal("a display change invalidated other transcripts or native discovery")
 	}
 	job.op = newRuntimeUUID()
 	idx, err = f.srv.loadWorkspace(list)

@@ -183,6 +183,9 @@ func TestWorkspaceProviderAntigravityHistory(t *testing.T) {
 		if w.Agent != "antigravity" || w.Source != "external" || w.NotificationSession == "" || slices.Contains(w.Actions, "resume") || slices.Contains(w.Actions, "reply") {
 			t.Fatal("external session authority")
 		}
+		if w.LastMessagePreview != "**answer**" || w.LastMessageRole != "assistant" {
+			t.Fatal("incorrect latest public text from the selected chunk")
+		}
 		history := f.call(t, "inspect", f.frame("history", &w))
 		raw, _ := json.Marshal(history)
 		if len(history.Messages) != 2 || history.Messages[0].Blocks[0].Text != "question" || history.Messages[1].Blocks[0].Text != "**answer**" || strings.Contains(string(raw), "hidden") {
@@ -205,7 +208,7 @@ func TestWorkspaceProviderAntigravityHistory(t *testing.T) {
 	if err := os.Symlink(target+".other", target); err != nil {
 		t.Fatal(err)
 	}
-	rows := discoverAntigravityWorkspace(t.Context())
+	rows := new(workspaceProviderScan).discoverAntigravityWorkspace(t.Context())
 	if len(rows) != 1 || rows[0].NativeID != split {
 		t.Fatal("followed symlink")
 	}

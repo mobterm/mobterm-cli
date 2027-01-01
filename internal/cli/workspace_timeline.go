@@ -38,6 +38,7 @@ type workspaceTimeline struct {
 	// Protected by workspaceTimelines.mu, independently of the reader gate.
 	watchFile string
 	watchWAL  bool
+	watchRow  string
 }
 
 type workspaceTimelines struct {

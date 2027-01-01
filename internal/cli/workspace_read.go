@@ -34,8 +34,10 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		wg.Wait()
 		return out
 	}
-	if q.Action == "list" || q.Action == "resolve" {
-		if q.Cursor == "" {
+	if q.Action == "list" || q.Action == "resolve" || q.Action == "activity_index" {
+		// The activity index follows a directory digest. Avoid another native
+		// scan on each page and report any intervening change in its digest.
+		if q.Cursor == "" && q.Action != "activity_index" {
 			if err := srv.refreshWorkspace(ctx, q); err != nil {
 				return failure(err)
 			}
@@ -43,6 +45,9 @@ func (srv *agentSessionService) inspectWorkspace(ctx context.Context, q workspac
 		idx, e := srv.loadWorkspace(q)
 		if e != nil {
 			return failure(e)
+		}
+		if q.Action == "activity_index" {
+			return q.activityIndex(idx, p)
 		}
 		if q.Action == "resolve" {
 			for _, r := range idx.Rows {
@@ -132,11 +137,10 @@ func workspaceNativeKey(w workspaceSession) string {
 func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspaceRequestFrame) error {
 	// Discovery never takes ownership. Merge an old managed receipt with a
 	// native row only on one unambiguous account, provider and project identity.
-	native, err := discoverWorkspaceSessions(ctx, srv.store)
+	native, issues, err := discoverWorkspaceSessions(ctx, srv.store)
 	if err != nil {
 		return errors.New("discovery_unavailable")
 	}
-	srv.board.observeNativeFiles(native)
 	answers := srv.directoryFollowupAnswers(ctx, q, native)
 	unlock, err := srv.store.lock(ctx)
 	if err != nil {
@@ -178,7 +182,7 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 			continue
 		}
 		if r == nil {
-			if len(idx.Rows) >= workspaceSessionCount {
+			if len(idx.Rows) >= workspaceSessionCount && !idx.trimPending(1) {
 				continue
 			}
 			r = &workspaceRow{Project: turn.Workspace, Legacy: turn.Start}
@@ -231,6 +235,7 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 		counts[workspaceNativeKey(w)]++
 	}
 	present := map[string]bool{}
+	var additions []workspaceSession
 	for _, w := range native {
 		if !registeredAgent(w.Agent) || !validConversationID(w.Agent, w.NativeID) || w.Binding == "" {
 			continue
@@ -253,11 +258,11 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 			// A transcript can become visible just before the launching
 			// process provides its native ID. Defer only new candidates
 			// from this provider and project until the ID is known.
-			if len(idx.Rows) >= workspaceSessionCount || starting[w.Agent+"\x00"+w.Directory] {
-				continue
+			if !starting[w.Agent+"\x00"+w.Directory] {
+				w.ID = id
+				additions = append(additions, w)
 			}
-			r = &workspaceRow{Project: conversationWorkspace(w.Directory)}
-			idx.Rows[id] = r
+			continue
 		}
 		if r.Active != "" {
 			continue
@@ -266,24 +271,45 @@ func (srv *agentSessionService) refreshWorkspace(ctx context.Context, q workspac
 	}
 	for id, r := range idx.Rows {
 		if r.Session.Source == "external" && !present[id] && r.Active == "" {
+			incomplete := issues[r.Session.Agent].pending(r)
 			// Never reuse a stale live action after the provider lost its session.
-			if r.Name == "" && !r.Session.Archived && !r.Session.Pinned && !r.Session.Muted {
+			if !incomplete && !r.customized() {
 				delete(idx.Rows, id)
 				continue
 			}
+			r.DiscoveryPending = incomplete
 			r.Session.Actions, r.Session.State = nil, "unknown"
 		}
 	}
+	// Reclaim absent rows before admitting new ones, even at capacity.
+	idx.trimPending(len(additions))
+	for _, w := range additions {
+		if len(idx.Rows) >= workspaceSessionCount {
+			break
+		}
+		r := &workspaceRow{Project: conversationWorkspace(w.Directory)}
+		r.setExternal(w.ID, w)
+		idx.Rows[w.ID] = r
+	}
+	for _, r := range idx.Rows {
+		if r.DiscoveryPending && r.Storage != "" {
+			// A repair can change only the file, leaving its parent
+			// directory's mtime unchanged.
+			native = append(native, workspaceSession{Storage: r.Storage})
+		}
+	}
+	srv.board.observeNativeFiles(native)
 	if runtimeWatchHash(idx.Rows) != before {
 		if err := idx.save(srv.store); err != nil {
 			return err
 		}
-		srv.board.generation.Add(1)
+		srv.board.indexChanged(idx)
 	}
 	return nil
 }
 
 func (r *workspaceRow) setExternal(id string, w workspaceSession) {
+	r.DiscoveryPending = false
 	w.Pinned, w.Muted, w.Archived = r.Session.Pinned, r.Session.Muted, r.Session.Archived
 	w.Unread = r.Session.Unread || r.Session.Updated > 0 && w.Updated > r.Session.Updated
 	w.ID, w.Source = id, "external"
@@ -306,6 +332,12 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b workspaceSession) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		}
 		left, right := max(a.Updated, a.LastActivityAt), max(b.Updated, b.LastActivityAt)
 		if left > right {
 			return -1
@@ -317,9 +349,17 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 	})
 	out := q.result("completed", "")
 	if q.Query == "" {
-		out.DirectoryDigest = runtimeWatchHash(rows)
 		out.RunningCount = &running
 		out.AttentionCount = &attention
+		if q.DirectoryWindow != 0 {
+			var complete bool
+			out, complete = srv.board.directories.update(p, q, rows, out)
+			if complete {
+				return out
+			}
+		} else {
+			out.DirectoryDigest = runtimeWatchHash(rows)
+		}
 	}
 	if q.Cursor != "" {
 		at := slices.IndexFunc(rows, func(w workspaceSession) bool { return w.ID == q.Cursor })
@@ -331,6 +371,9 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 	limit := q.Limit
 	if limit == 0 {
 		limit = 50
+	}
+	if q.DirectoryWindow != 0 {
+		limit = min(limit, q.DirectoryWindow)
 	}
 	size := 1024
 	query := strings.ToLower(strings.TrimSpace(q.Query))
@@ -351,6 +394,9 @@ func (srv *agentSessionService) workspaceSessionPage(ctx context.Context, idx wo
 		}
 		out.Sessions = append(out.Sessions, v)
 		size += len(b) + 1
+	}
+	if q.DirectoryWindow != 0 {
+		out.DirectoryWindow = new(len(out.Sessions))
 	}
 	return out
 }
@@ -375,7 +421,9 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 		}
 		// Capture exactly the file or database version used by this read.
 		// A subsequent list must not rediscover the displayed messages as new.
-		if !r.Closed && r.Active == "" && r.Legacy == "" {
+		observeActivity := !r.Closed && r.Active == "" && r.Legacy == ""
+		managedClaude := r.Session.Source == "managed" && r.Session.Agent == "claude" && r.Active == ""
+		if observeActivity || managedClaude {
 			r.Session.sample = &workspaceActivitySample{}
 		}
 		var observation codexObservation
@@ -386,7 +434,19 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 		if err != nil {
 			return q.result("failed", safeCode(err.Error()))
 		}
-		r, err = srv.currentHistoryRow(ctx, p, q, r, observation)
+		preview := latestWorkspacePreview(r.Session.Agent, history)
+		clipped := managedClaude && r.Session.sample.Size > workspaceHistoryTailBytes
+		if clipped {
+			// A clipped history cannot rule out an earlier project switch.
+			preview = workspacePreview{}
+		}
+		if !observeActivity {
+			r.Session.sample = nil
+		}
+		if observation.row.Binding != "" {
+			observation.row.setPreview(preview)
+		}
+		r, err = srv.currentHistoryRow(ctx, p, q, r, observation, preview)
 		if errors.Is(err, errWorkspaceAdvanced) {
 			continue
 		}
@@ -394,13 +454,19 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 			return q.result("failed", safeCode(err.Error()))
 		}
 		public := r.public(p)
-		if !r.Closed && r.Active == "" && r.Session.Source == "external" && nativeCompletionAgent(r.Session.Agent) {
+		if len(history) > 0 || clipped {
+			preview.at = min(preview.at, max(public.Updated, public.LastActivityAt))
+			public.setPreview(preview)
+		}
+		if r.DiscoveryPending {
+			requests = nil
+		} else if !r.Closed && r.Active == "" && r.Session.Source == "external" && nativeCompletionAgent(r.Session.Agent) {
 			if held := workspacePendingPrompt(srv.store, p, r.native()); held != nil {
 				requests = append(requests, held.request)
 			}
 		}
 		public.includeRequests(requests)
-		if !r.Closed {
+		if !r.Closed && !r.DiscoveryPending {
 			for _, followup := range r.Followups {
 				if followup.Reservation != "" {
 					continue
@@ -422,7 +488,7 @@ func (srv *agentSessionService) inspectWorkspaceHistory(ctx context.Context, p P
 // A frontmost chat can receive native changes without a directory refresh.
 // Publish the state and actions from the same daemon as its messages. A
 // concurrent list refresh, local mutation or new owner invalidates this read.
-func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q workspaceRequestFrame, prior *workspaceRow, o codexObservation) (*workspaceRow, error) {
+func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q workspaceRequestFrame, prior *workspaceRow, o codexObservation, preview workspacePreview) (*workspaceRow, error) {
 	fresh := o.row
 	observed := prior.Session.Agent == "codex" && prior.Session.Source == "external" && !prior.Closed && prior.Active == "" &&
 		fresh.Binding != "" && fresh.Binding == prior.Binding && fresh.NativeID == prior.NativeID && fresh.Storage == prior.Storage && fresh.Directory == prior.Session.Directory
@@ -432,6 +498,12 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 		candidate.observeActivity(fresh)
 	} else if sample := prior.Session.sample; sample != nil && sample.Stamp > 0 {
 		candidate.observeActivity(workspaceSession{sample: sample})
+		// Persist the same projection as the managed history alongside its
+		// exact sample. A same-second list may see no further movement.
+		if prior.Session.Source == "managed" && *sample == candidate.Activity.workspaceActivitySample {
+			candidate.Session.setPreview(preview)
+			update = candidate.Session.preview() != prior.Session.preview()
+		}
 	}
 	if sample := prior.Session.sample; prior.Active == "" && !prior.Closed && len(prior.Followups) != 0 &&
 		sample != nil && sample.Stamp > 0 && *sample != prior.AnswerSample && workspaceProjectRoot(prior) {
@@ -472,11 +544,14 @@ func (srv *agentSessionService) currentHistoryRow(ctx context.Context, p Pair, q
 			current.setExternal(q.SessionID, fresh)
 		} else {
 			current.Activity = candidate.Activity
+			if candidate.Session.preview() != prior.Session.preview() {
+				current.Session.setPreview(candidate.Session.preview())
+			}
 		}
 		if err := latest.save(srv.store); err != nil {
 			return nil, err
 		}
-		srv.board.generation.Add(1)
+		srv.board.indexChanged(latest)
 	}
 	if observed && len(o.questions) > 0 {
 		o.source.Installation = q.Installation

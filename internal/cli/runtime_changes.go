@@ -209,10 +209,10 @@ func (ws runtimeWatches) add(w runtimeWatch) {
 func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtimeRecord) map[runtimeChange]runtimeWatch {
 	sessions := sync.OnceValue(func() workspaceFingerprints { return watchWorkspaceDirectory(ctx, s, key) })
 	hub, _ := ctx.Value(workspaceStreamKey{}).(*workspaceStreams)
-	if hub != nil {
-		hub.poll(ctx, s, key, r, sessions)
-	}
 	changes := map[runtimeChange]runtimeWatch{}
+	if hub != nil {
+		changes = hub.poll(ctx, s, key, r, sessions)
+	}
 	now := time.Now()
 	due := slices.SortedFunc(maps.Values(ws), func(a, b runtimeWatch) int {
 		return a.next.Compare(b.next)
@@ -308,6 +308,13 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeRecord, in <-chan runtimeWatch, c *websocket.Conn) {
 	ws := runtimeWatches{}
 	hub := ctx.Value(workspaceStreamKey{}).(*workspaceStreams)
+	var urgent <-chan struct{}
+	if srv, ok := ctx.Value(sessionServiceKey{}).(*agentSessionService); ok {
+		srv.board.mu.Lock()
+		srv.board.urgent = make(chan struct{}, 1)
+		urgent = srv.board.urgent
+		srv.board.mu.Unlock()
+	}
 	var tick <-chan time.Time
 	var queue []runtimeChange
 	var nextBurst time.Time
@@ -329,6 +336,13 @@ func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeReco
 			ws.add(w)
 		case <-hub.wake:
 			// New subscription while idle. Keep any earlier scheduled tick.
+		case <-urgent:
+			if hub.active() && !hub.urgent {
+				// Coalesce near-simultaneous starts, first text, questions
+				// and completions. Ordinary edits stay on the regular timer.
+				hub.urgent = true
+				tick = time.After(25 * time.Millisecond)
+			}
 		case <-tick:
 			tick = nil
 			for event, w := range ws.poll(ctx, s, key, r) {

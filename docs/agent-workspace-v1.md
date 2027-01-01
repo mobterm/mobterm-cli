@@ -46,7 +46,8 @@ resolve the operation. A session alone cannot establish that match.
 
 | action | Additional request fields | Receipt fields |
 | --- | --- | --- |
-| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` newest first including archived items, optional `next_cursor`, `directory_digest`, `running_count` and `attention_count` |
+| list | optional `query` (up to 512 UTF-8 bytes), opaque `cursor`, `limit` (1–100), [`directory_window` and `after_digest`](#directory-windows), [`directory_mode` and `stream`](#live-directory-and-history) | `sessions` including archived items, pinned first, optional `next_cursor`, `directory_digest`, `running_count`, `attention_count` and negotiated changes |
+| activity_index | optional opaque `cursor`, `limit` (1–100, default 100) | `activity_digest`, `activities` for non-archived conversations and optional `next_cursor` |
 | history | `session_id`, optional `limit` (1–100), `cursor` or the pair `after_epoch,after_sequence` | `session`, `epoch`, `sequence`, `tail_position`, `messages` in position order, `requests`, optional `next_cursor` for older messages and `next_request_cursor` for pending requests |
 | history | `session_id` and `request_cursor` alone | `session`, the next page of `requests` and optional `next_request_cursor` |
 | queue_list | `session_id`, optional `cursor` and current `revision` | `session`, `queue_items` and optional `next_cursor` |
@@ -161,6 +162,25 @@ An App can save the displayed position locally without sending any host
 command. Keep pending decisions and notification delivery independent.
 Use local fallback for older rows missing either field. Neither field is
 a command revision, a timeline cursor or a notification route.
+
+A windowed directory head or update includes an opaque `activity_digest`
+for the entire non-archived index, including unloaded sessions. After
+reading the directory, use `inspect` with `action:"activity_index"` to
+initialize the local index. Follow `next_cursor` in ascending ID order.
+Each entry includes `id` (the session's `sync_id`), `agent`, `activity_seq`,
+optional `notification_session` scoped to this Pair, and optional `unread`
+(defaults to false). The host reads the existing index without running
+provider discovery, changing streams or renewing native prompt observation.
+Accept only complete pages matching the same `activity_digest`. On
+`cursor_expired` or a digest change, refresh the head and restart the index.
+
+When a directory delta includes `activity_base` matching the local index,
+remove `activity_removed_ids` and upsert `activities` before committing the
+new `activity_digest`. Missing arrays mean no changes. A session entering
+the archive leaves this index even if it remains in the directory window.
+The host can omit the activity delta to fit the frame. If the digest
+changed and the base is missing or mismatched, rebuild the activity index
+by page. An unchanged digest needs no index read.
 
 ### Open the current terminal
 
@@ -311,10 +331,47 @@ existing messages so it stays visible while the new reply streams. This
 requires the same active operation, transcript revision and original
 snapshot. The combined history must fit the storage limits.
 
-The opaque `directory_digest` covers the ordered, unfiltered directory.
-On a change, rebuild the loaded range using fresh cursors. Discard a
-partial refresh if the digest changes between pages. Hosts that omit the
-digest require re-reading the range on refresh.
+### Directory windows
+
+The host sorts the whole directory before pagination. Pinned sessions
+come first, followed within each group by descending
+`max(updated_at, last_activity_at)`, then ascending session ID. The
+opaque `directory_digest` covers the ordered, unfiltered directory.
+Discard a partial refresh if the digest changes between pages. Without
+window support, rebuild the loaded range using fresh cursors on a change.
+Hosts that omit the digest require re-reading the range on refresh.
+
+For an unfiltered first `list` without a cursor or picker mode, include
+`directory_window` (1–2048) to opt in. It specifies the number of leading
+rows being synchronized. A first request might use `limit:60` and
+`directory_window:60`. The host returns an ordinary first page bounded by
+the limit, window and byte budget, including `directory_window` with the
+actual row count, possibly zero. Use ordinary cursor requests without
+window fields to extend the range at the same digest.
+
+To refresh or subscribe to the loaded range, include `after_digest` with
+its last `directory_digest`. Set the requested window to a prefix already
+loaded at that digest. It can exceed the page limit. If the prefix ended
+at the end of the directory, a larger window can include new sessions.
+The same rules apply to ordinary reads, live and ambient subscriptions,
+and transitions between these modes. All fields stay inside the existing
+encrypted business exchange on the relay.
+
+When `directory_base` matches the client's digest, remove `removed_ids`
+from the old prefix, upsert the complete new and changed rows in
+`sessions`, and reapply the directory order. Missing arrays mean no
+changes. A removal can indicate movement beyond the window. Verify the
+returned `directory_window` count before committing the new digest, totals
+and `next_cursor`, which now follows the whole window. An update can
+contain only totals, digests and activity changes. Discard updates with
+a mismatched base.
+
+The daemon keeps bounded in-memory fingerprints for up to two recent
+versions per Pair. After eviction, restart, a changed Pair binding or an
+oversized delta, an inspect can return a fresh first page without
+`directory_base`. Rebuild later pages before subscribing to a larger
+window. A stream unable to deliver the complete delta ends with
+`refresh_required`.
 
 Unfiltered pages and replacement frames can include two independent totals
 over all non-archived sessions in the snapshot, including later pages.
@@ -328,6 +385,19 @@ For ordering and display, use the later of `updated_at` and the optional
 to this display clock within each minute, at intervals of at least 15 seconds.
 The first output of a new minute can advance it sooner. Only the active
 turn supplies this clock. Action revisions and read positions remain independent.
+
+When verified text is available, the optional `last_message_preview`
+contains a plain excerpt of at most 120 Unicode code points and 512 UTF-8
+bytes. `last_message_role` is `user` or `assistant` and `last_message_at`
+is in Unix seconds, capped at the display clock. Tool output, reasoning,
+media and private provider metadata are excluded. The excerpt can be
+absent when a bounded transcript tail or read-only database query cannot
+establish the latest prose. A managed history read can refresh this excerpt
+before the directory observes the same activity, including multiple writes
+within one second. A temporary discovery failure can leave an affected
+external row as `unknown` without live actions. [Provider discovery](agent-workspace-providers.md)
+limits retention of unverified rows and excludes unverified project text
+from managed previews.
 
 Follow `next_request_cursor` separately from message pagination, even if
 the first page has no requests. A continuation identifies the same Pair,
@@ -391,21 +461,24 @@ The separate session `revision` continues to protect actions.
 ### Live directory and history
 
 On an unfiltered first `list` page, `stream:true` requests encrypted
-replacement pages. The optional `directory_mode` field lets a foreground
+replacement pages or [window deltas](#directory-windows). The optional
+`directory_mode` field lets a foreground
 client maintain the directory while reading one conversation on the same
 Pair and connector.
 
 | Mode | Request | Effect |
 | --- | --- | --- |
-| `live` | Unfiltered head with `stream:true` | Subscribe to the visible directory. Keep the current history. |
+| `live` | Unfiltered head with `stream:true` or `directory_window` | Read or subscribe to the visible directory. Keep the current history. |
 | `ambient` | Unfiltered list, optional `stream:true` on the head only | Refresh the offscreen directory. Keep history and avoid extending the native prompt observer lease. |
 | `picker` | List with optional search and pagination, no `stream` | Read a session picker page without changing either subscription, change watches or the native prompt observer lease. |
-| Omitted | Existing `list` requests | A successful head replaces both subscriptions, as on older hosts. |
+| Omitted | Existing `list` requests or a windowed head | A successful legacy head replaces both subscriptions. A windowed head replaces only the directory. |
 
 A successful list receipt echoes the requested mode. Only a Runtime
 receipt with `stream:true` confirms a subscription. A nonstreaming
 `ambient` read is also valid over SSH and on continuation pages. Older
-hosts can reject the mode. Cache a rejection for the connector incarnation.
+hosts can reject the window fields or mode. On an unsupported query,
+retry a compatible read without `directory_window` and `after_digest`
+before dropping the mode. Cache a rejection for the connector incarnation.
 Retry a visible, idempotent list read without the mode only when it is
 safe to replace history. If the host also rejects `stream`, drop that field
 for the next attempt. Avoid substituting a legacy list read for an offscreen
@@ -423,8 +496,9 @@ leave active subscriptions alone. Each stream has its own original
 request ID, sequence and expiry.
 
 The directory frame contains the original operation, `frame_sequence`,
-`directory_digest`, the first page and any continuation cursor. An empty
-page can omit `sessions`. Check the digest and sequence before replacing
+`directory_digest`, a [window delta](#directory-windows) or the first
+page, and any continuation cursor. An empty page can omit `sessions`.
+Check the digest and sequence before replacing
 the head. If this would truncate loaded pages, reconcile them through
 a regular inspect. The host coalesces native provider scans per tick,
 then projects the index separately for each Pair. Streaming text updates
@@ -446,16 +520,28 @@ The lease ends at the original request's `issued_at + 90` seconds or on
 connector loss. Up to 32 Pairs can hold leases on a connector. The daemon
 checks local authorization before reading and before sending. The relay
 checks the committed inspect receipt, current access and original socket
-before delivery. The daemon checks history and visible directories every
-500 ms, then processes any due ambient samples. After the initial sample
+before delivery. The daemon waits for the initial receipt write before
+sampling a lease. Managed turns wake the observer on first text, prompt
+and completion, coalescing nearby signals for 25 ms. Further edits to
+the same role's directory preview are coalesced within the same second.
+The normal sampling interval for visible directories and histories is
+500 ms. After the initial sample
 an ambient directory is checked every two seconds if either total is
-positive or its first page has working, waiting or queued sessions,
+positive or its window has working, waiting or queued sessions,
 and every five seconds otherwise.
 An ambient head without a stream uses the same interval for change
 hints, based on its last successful first page. This allows the client
 to maintain a paginated directory without receiving replacement pages.
-Changes are coalesced. Each connector can send 120 frames per UTC minute
-and each request allows up to 90 frames. A dropped frame is recoverable.
+Changes are coalesced. Each connector can send 120 frames per UTC minute,
+reserving the last 12 for changes in state, attention, speaker or totals
+and refresh instructions. Ordinary frames are paced with an initial burst
+of six. When clients compete for limited capacity, the least recently
+served lease goes first. A throttled stream retains its last delivered
+position and can send a coalesced `changed` hint on topic `sessions`
+at most once per five seconds per lease. Each request allows up to 90
+frames. A dropped frame is recoverable. A relay supporting opt-in
+workspace synchronization can briefly buffer up to six encrypted frames
+for a reconnecting controller. The daemon requires no new outer fields.
 
 A `workspace_stream` uses the 16-field Runtime envelope for
 `agent.workspace/v1` `inspect`. Preserve the original request ID and all
@@ -464,12 +550,12 @@ other AAD fields including the 30-second request deadline. Set the type to
 `mobterm/runtime/agent-workspace/1/stream` as both HKDF info and the
 first AAD field. The outer text frame is limited to 192 KiB and ciphertext
 to 128 KiB plus the authentication tag. The encrypted business reply
-contains the original operation ID, a directory replacement or complete history delta and
+contains the original operation ID, a directory page, directory delta or complete history delta and
 `frame_sequence` starting at one. A metadata-only update can have an
 unchanged history sequence. Discard stale frames, and on gaps or epoch
 mismatch recover through a fresh authenticated history request. The
 encrypted error `refresh_required` ends a lease if approvals change,
-the sample times out, the update cannot fit, or the frame budget is
+the sample times out, the update cannot fit, or the per-request frame budget is
 exhausted. A stream never confirms an action or supplies an approval target.
 
 The daemon serializes publication per session and rechecks the active
@@ -922,8 +1008,8 @@ Multiple paired devices share names, archive, pin, mute and read state.
 Receipts and uploads remain Pair-bound.
 
 A history read or a list read with `directory_mode` omitted or set to
-`live` renews a 90-second observer lease. Offscreen refreshes and
-reference picker reads leave this lease unchanged.
+`live` renews a 90-second observer lease. Offscreen refreshes,
+activity index reads and reference picker reads leave this lease unchanged.
 On supported, already installed adapters a live observer can receive a held request.
 This lease never grants a response. The waiter needs the same physical
 owner, current native cursor and confirmed workspace grant. Pi's external TUI

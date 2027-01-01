@@ -116,7 +116,7 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 		return
 	}
 	if os.Getenv("MOBTERM_FIXTURE_MODE") == "embedded" {
-		rows, err := discoverWorkspaceSessions(ctx, store)
+		rows, _, err := discoverWorkspaceSessions(ctx, store)
 		if err != nil || len(rows) != 1 || !rows[0].TextOnly || !slices.Contains(rows[0].Actions, "reply") {
 			t.Fatalf("embedded discovery: %d rows, %v", len(rows), err)
 		}
@@ -278,7 +278,7 @@ func TestWorkspaceProviderCodexIsolatedFixture(t *testing.T) {
 		t.Fatal("waiting thread lost")
 	}
 	find := func(state string) workspaceSession {
-		rows, err := discoverWorkspaceSessions(ctx, store)
+		rows, _, err := discoverWorkspaceSessions(ctx, store)
 		if err != nil {
 			t.Fatal(err)
 		}
