@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +105,7 @@ func (id agentSessionID) failure(op, reason string) agentSessionReceipt {
 // The two-byte negotiation is separate from the read-only status greeting.
 // Never submit a frame to a daemon that did not acknowledge.
 const (
+	agentSessionBusy     byte = 0
 	agentSessionGreeting byte = 2
 	conversationGreeting byte = 3
 )
@@ -133,6 +135,11 @@ func agentSessionCommand(ctx context.Context, s Store, op string, in io.Reader) 
 	}
 	c, reason := dialAgentService(ctx, s, q.agentSessionID, q.greeting())
 	if reason != "" {
+		if reason == "runtime_busy" {
+			// Existing agent-session clients already recognize this
+			// pre-submission capacity refusal on both protocol versions.
+			reason = "session_busy"
+		}
 		return q.failure(op, reason), nil
 	}
 	defer c.Close()
@@ -160,9 +167,30 @@ func dialAgentService(ctx context.Context, s Store, q agentSessionID, greeting b
 	if err != nil || live == nil {
 		return nil, "runtime_unavailable"
 	}
+	capability := runtimeSessionCapability
+	if greeting == workspaceGreeting {
+		capability = runtimeAgentWorkspace
+	}
+	if !slices.Contains(live.Business.Capabilities, capability) {
+		return nil, "runtime_upgrade_required"
+	}
+	// Only retry the one-byte negotiation. No operation frame has been
+	// written yet. Pin both attempts to the original verified process.
+	for attempt := 0; ; attempt++ {
+		if ctx.Err() != nil {
+			return nil, "runtime_unavailable"
+		}
+		c, reason, retry := greetAgentService(ctx, r, live, greeting)
+		if !retry || attempt > 0 || !sleepRuntime(ctx, 100*time.Millisecond) {
+			return c, reason
+		}
+	}
+}
+
+func greetAgentService(ctx context.Context, r runtimeRecord, live *runtimeLive, greeting byte) (*net.UnixConn, string, bool) {
 	c, pid, err := dialRuntimePeer(runtimeSocket(r), codexSocketPeer)
 	if err != nil {
-		return nil, "runtime_unavailable"
+		return nil, "runtime_unavailable", false
 	}
 	ready := false
 	defer func() {
@@ -171,24 +199,34 @@ func dialAgentService(ctx context.Context, s Store, q agentSessionID, greeting b
 		}
 	}()
 	if pid != live.PID || !sameQuickProcess(pid, live.Birth) {
-		return nil, "runtime_unavailable"
+		return nil, "runtime_unavailable", false
 	}
-	c.SetDeadline(time.Now().Add(2 * time.Second))
+	deadline := time.Now().Add(2 * time.Second)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	c.SetDeadline(deadline)
 	if _, err = c.Write([]byte{greeting}); err != nil {
-		return nil, "runtime_unavailable"
+		return nil, "runtime_unavailable", true
 	}
 	var ok [1]byte
-	if _, err = io.ReadFull(c, ok[:]); err != nil || ok[0] != greeting {
-		return nil, "runtime_upgrade_required"
+	if _, err = io.ReadFull(c, ok[:]); err != nil {
+		return nil, "runtime_unavailable", true
 	}
 	if ctx.Err() != nil || !sameQuickProcess(pid, live.Birth) || !runtimeProcessImage(ctx, pid, r.Executable) {
-		return nil, "runtime_upgrade_required"
+		return nil, "runtime_unavailable", false
+	}
+	if ok[0] == agentSessionBusy {
+		return nil, "runtime_busy", true
+	}
+	if ok[0] != greeting {
+		return nil, "runtime_upgrade_required", false
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		c.SetDeadline(deadline)
 	}
 	ready = true
-	return c, ""
+	return c, "", false
 }
 
 type agentSessionService struct {
@@ -214,6 +252,9 @@ func (srv *agentSessionService) accept(c *net.UnixConn, pid int, greeting byte) 
 	select {
 	case srv.slots <- struct{}{}:
 	default:
+		// The peer's UID was verified before reading the greeting. No
+		// operation or private data crosses a rejected connection.
+		_, _ = c.Write([]byte{agentSessionBusy})
 		c.Close()
 		return
 	}

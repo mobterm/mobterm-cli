@@ -444,6 +444,11 @@ fi
 			if before.Error != "turn_interrupted" || after.State != "completed" || after.Session.State != "idle" {
 				t.Fatal("ACP cancellation", before.State, before.Error, after.State, after.Error)
 			}
+			page = f.call(t, "inspect", f.frame("history", after.Session))
+			if len(page.Messages) != 2 || page.Messages[0].ID != q.Operation || page.Messages[1].ID != id.Operation ||
+				page.Messages[1].Role != "user" || page.Messages[1].quotedText(true) != "Replacement" {
+				t.Fatal("ACP replacement missing from history", page.Error)
+			}
 		})
 	}
 }
@@ -581,6 +586,14 @@ func TestWorkspaceQueueHeldAnswerAndPagination(t *testing.T) {
 		}
 		w = got.Session
 	}
+	overflow := f.frame("queue", w)
+	overflow.Text = "overflow"
+	if out := f.relay(t, "send", overflow); out.Error != "queue_full" || out.State != "failed" {
+		t.Fatal("full queue", out.State, out.Error)
+	}
+	if out := f.call(t, "status", workspaceRequestFrame{agentSessionID: overflow.agentSessionID}); !out.ClaimFound || out.Error != "queue_full" {
+		t.Fatal("missing overflow receipt", out.State, out.Error)
+	}
 	current := f.frame("queue_list", w)
 	first := f.relay(t, "inspect", current)
 	if len(first.QueueItems) < 1 || first.Next == "" {
@@ -604,7 +617,7 @@ func TestWorkspaceQueueHeldAnswerAndPagination(t *testing.T) {
 	}
 	resume := f.frame("queue_resume", removed.Session)
 	f.denied.Store(true)
-	if _, err := runAgentWorkspace(f.ctx, f.srv.store, f.api, "send", resume); err == nil {
+	if got := f.call(t, "send", resume); got.State != "failed" || got.Error != "runtime_cloud_grant_unconfirmed" {
 		t.Fatal("revoked grant resumed held queue")
 	}
 	f.denied.Store(false)

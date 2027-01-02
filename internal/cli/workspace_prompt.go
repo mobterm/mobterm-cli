@@ -132,6 +132,9 @@ func (w *workspacePrompt) authorize(ctx context.Context, s Store, api API, p Pai
 		return deny
 	}
 	g, err := readRuntimeCloudGrant(ctx, api, r, p.PairID, "agent-workspace")
+	if _, temporary := promptRetryAfter(err); temporary {
+		return err
+	}
 	if err != nil || g.GrantGeneration != r.Grants[p.PairID].Generation || !slices.Contains(g.Capabilities, runtimeAgentWorkspace) {
 		return deny
 	}

@@ -468,10 +468,16 @@ func (h *workspaceStreams) push(ctx context.Context, s Store, key string, r runt
 	if _, ok := l.watch.authorizedRecord(s, key, r); !ok {
 		return false
 	}
-	h.count++
-	if h.write(ctx, b) != nil {
+	if err := h.write(ctx, b); err != nil {
+		if err == context.DeadlineExceeded {
+			// No frame started in the time left to this sample. Keep
+			// the same lease, digest and cursor for the next poll.
+			l.throttled = true
+			return true
+		}
 		return false
 	}
+	h.count++
 	h.metrics.streamFrames.Add(1)
 	if !body.OK {
 		return false

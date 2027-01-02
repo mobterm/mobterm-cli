@@ -318,18 +318,21 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 	c.SetReadLimit(runtimeQuickWireLimit)
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream = context.WithValue(stream, runtimeJournalIndexKey{}, &runtimeJournalIndex{})
-	stream = context.WithValue(stream, quickStreamContextKey{}, &runtimeQuickStreams{
-		write: func(ctx context.Context, raw []byte) error { return c.Write(ctx, websocket.MessageText, raw) },
+	writer := newRuntimeRelayWriter(stream, func(ctx context.Context, raw []byte) error {
+		return c.Write(ctx, websocket.MessageText, raw)
 	})
 	var workers sync.WaitGroup
+	workers.Go(func() {
+		defer cancel()
+		writer.run()
+	})
+	stream = context.WithValue(stream, runtimeJournalIndexKey{}, &runtimeJournalIndex{})
+	stream = context.WithValue(stream, quickStreamContextKey{}, &runtimeQuickStreams{write: writer.optional})
 	var migrated atomic.Bool
 	directories := &runtimeDirectoryCache{}
 	defer directories.close()
 	stream = context.WithValue(stream, runtimeDirectoryCacheKey{}, directories)
-	workspaces := newWorkspaceStreams(func(ctx context.Context, raw []byte) error {
-		return c.Write(ctx, websocket.MessageText, raw)
-	}, &health.metrics)
+	workspaces := newWorkspaceStreams(writer.optional, &health.metrics)
 	stream = context.WithValue(stream, workspaceStreamKey{}, workspaces)
 	var lanes runtimeLanes
 	rejectSlots := make(chan struct{}, runtimeBusinessSlots)
@@ -356,12 +359,12 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			migrated.Store(route.watchSocket(stream, host, health))
 		})
 	}
-	workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, c) })
-	workers.Go(func() { publishRuntimeSnapshots(stream, s, key, r, health.snapshotWake, c) })
+	workers.Go(func() { watchRuntimeChanges(stream, s, key, r, watches, writer.optional) })
+	workers.Go(func() { publishRuntimeSnapshots(stream, s, key, r, health.snapshotWake, writer.optional) })
 	pong := make(chan struct{}, 1)
 	workers.Go(func() {
 		defer cancel()
-		runtimeKeepAlive(stream, c, pong, func(ms int64) {
+		runtimeKeepAlive(stream, writer, pong, func(ms int64) {
 			if host != "" {
 				route.observe(host, ms, true)
 			}
@@ -386,12 +389,9 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 				if err != nil {
 					return
 				}
-				write, stop := context.WithTimeout(stream, 2*time.Second)
-				err = c.Write(write, websocket.MessageText, body)
+				write, stop := context.WithTimeout(stream, runtimeRelayReplyWait)
+				_ = writer.send(write, runtimeControlWrite, body)
 				stop()
-				if err != nil {
-					return
-				}
 			}
 		}
 	})
@@ -460,7 +460,8 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 			if json.Unmarshal(fields["capability"], &capability) != nil || json.Unmarshal(fields["operation"], &operation) != nil {
 				continue
 			}
-			lane := lanes.try(runtimeWorkFor(capability, operation))
+			work := runtimeWorkFor(capability, operation)
+			lane := lanes.try(work)
 			if lane < 0 {
 				health.metrics.overload.Add(1)
 				select {
@@ -507,9 +508,17 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 				if err != nil {
 					return
 				}
-				write, stop := context.WithTimeout(stream, runtimeReceiptBudget)
+				priority := runtimeReplyWrite
+				if work == runtimeControl {
+					priority = runtimeControlWrite
+				}
+				write, stop := context.WithTimeout(stream, runtimeRelayReplyWait)
 				defer stop()
-				if c.Write(write, websocket.MessageText, body) == nil {
+				if lane >= 0 {
+					deadline, _ := write.Deadline()
+					health.watch(lane, deadline)
+				}
+				if writer.send(write, priority, body) == nil {
 					sent = true
 					health.metrics.receipts.Add(1)
 				}
@@ -532,7 +541,7 @@ func runtimePresenceConnectionWithAPI(ctx context.Context, s Store, key string, 
 // A text heartbeat lets the relay notice a lost connector even
 // when its platform still answers protocol pings. Only the socket reader
 // consumes replies. A timeout cancels this stream and drains its workers.
-func runtimeKeepAlive(ctx context.Context, c *websocket.Conn, pong <-chan struct{}, observe func(int64)) {
+func runtimeKeepAlive(ctx context.Context, writer *runtimeRelayWriter, pong <-chan struct{}, observe func(int64)) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
@@ -541,23 +550,27 @@ func runtimeKeepAlive(ctx context.Context, c *websocket.Conn, pong <-chan struct
 			return
 		case <-tick.C:
 		}
-		ping, done := context.WithTimeout(ctx, 8*time.Second)
+		ping, done := context.WithTimeout(ctx, runtimeRelayReplyWait)
 		// Discard a duplicate left over from the previous interval.
 		select {
 		case <-pong:
 		default:
 		}
-		started := time.Now()
-		err := c.Write(ping, websocket.MessageText, []byte(`{"type":"ping"}`))
+		err := writer.send(ping, runtimeHeartbeatWrite, []byte(`{"type":"ping"}`))
+		done()
 		if err == nil {
+			// A preceding frame may have used much of the queue budget.
+			// Measure the relay response from the completed ping write.
+			started := time.Now()
 			select {
+			case <-ctx.Done():
+				return
 			case <-pong:
 				observe(max(int64(1), time.Since(started).Milliseconds()))
-			case <-ping.Done():
-				err = ping.Err()
+			case <-time.After(8 * time.Second):
+				err = context.DeadlineExceeded
 			}
 		}
-		done()
 		if err != nil {
 			if ctx.Err() == nil {
 				observe(0)

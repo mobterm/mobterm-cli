@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 const (
@@ -154,7 +152,7 @@ func snapshotLifecycleStatus(ctx context.Context, s Store, r runtimeRecord) *lif
 	return &host
 }
 
-func (p *runtimeSnapshotPublisher) report(ctx context.Context, s Store, key string, r runtimeRecord, c *websocket.Conn, ids []string, schedule *snapshotSchedule) {
+func (p *runtimeSnapshotPublisher) report(ctx context.Context, s Store, key string, r runtimeRecord, send func(context.Context, []byte) error, ids []string, schedule *snapshotSchedule) {
 	now := time.Now()
 	fingerprint, due := p.due(r, ids, now, schedule)
 	if !due {
@@ -184,7 +182,7 @@ func (p *runtimeSnapshotPublisher) report(ctx context.Context, s Store, key stri
 			continue
 		}
 		write, stop := context.WithTimeout(ctx, runtimeReceiptBudget)
-		err = c.Write(write, websocket.MessageText, wire)
+		err = send(write, wire)
 		stop()
 		if err != nil {
 			break
@@ -192,7 +190,9 @@ func (p *runtimeSnapshotPublisher) report(ctx context.Context, s Store, key stri
 		sent++
 	}
 	p.sent += sent
-	if sent > 0 {
+	// A partial batch should use the shorter repair interval. One slow
+	// recipient cannot establish successful renewal for every other Pair.
+	if sent == len(ids) {
 		schedule.renew = now.Add(runtimeSnapshotRenewal)
 	}
 }
@@ -200,7 +200,7 @@ func (p *runtimeSnapshotPublisher) report(ctx context.Context, s Store, key stri
 // One worker per negotiated connector. Reuse the daemon's IPC and consent
 // cycle for change detection. A timer repairs missed wakeups and renews a
 // healthy snapshot even when no client is polling.
-func publishRuntimeSnapshots(ctx context.Context, s Store, key string, r runtimeRecord, wake <-chan struct{}, c *websocket.Conn) {
+func publishRuntimeSnapshots(ctx context.Context, s Store, key string, r runtimeRecord, wake <-chan struct{}, send func(context.Context, []byte) error) {
 	var p runtimeSnapshotPublisher
 	full := snapshotSchedule{includeInstallation: true}
 	var minimal snapshotSchedule
@@ -216,7 +216,7 @@ func publishRuntimeSnapshots(ctx context.Context, s Store, key string, r runtime
 					continue
 				}
 				check, cancel := context.WithTimeout(ctx, 5*time.Second)
-				p.report(check, s, key, current, c, group.ids, group.schedule)
+				p.report(check, s, key, current, send, group.ids, group.schedule)
 				cancel()
 				delay = min(delay, max(5*time.Second, time.Until(group.schedule.renew)))
 			}

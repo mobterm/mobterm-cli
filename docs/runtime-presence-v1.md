@@ -14,6 +14,14 @@ byte 3 for managed conversations and byte 2 for v1. An independent
 `agent.session/v1` grant enables encrypted relay operations.
 [Agent workspace v1](agent-workspace-v1.md) uses greeting byte 4 and
 requires the confirmed `agent.workspace/v1` grant on both transports.
+For these three greetings a saturated daemon can answer with byte 0.
+The CLI retries a busy or interrupted greeting once after 100 ms, pinned
+to the same PID and process birth. A second busy response reports
+`runtime_busy` for Agent workspace or the existing `session_busy` for
+Agent session clients. A lost acknowledgement reports `runtime_unavailable`.
+Only a missing capability or incompatible acknowledgement indicates a
+protocol upgrade. Once the CLI writes an operation frame it never retries
+the negotiation for that action.
 
 ## Confirming enrollment
 
@@ -95,8 +103,18 @@ An unsupported request receives HTTP 426 `unsupported_version`. The CLI
 requires a 101 response echoing each value exactly once before starting
 workers or declaring the relay connected. It sends the exact text frame
 `{"type":"ping"}` every 15 seconds and expects `{"type":"pong"}` within
-eight seconds. On timeout it cancels the stream and drains its workers
+eight seconds of writing the ping. Local queue time is excluded from
+that interval. On timeout it cancels the stream and drains its workers
 before reconnecting.
+
+One writer serializes frames on the shared connector. When several frames
+are waiting it selects heartbeats first, then presence and control replies,
+other business receipts and finally optional snapshots, hints and streams.
+Business replies can wait up to eight seconds for a turn. A queued optional
+sample can expire without interrupting the socket or advancing the workspace
+cursor. A frame already in progress gets a six-second write deadline on
+the connector. A failed socket write closes the connection. An incomplete
+snapshot batch becomes eligible for repair after 30 seconds.
 
 After 30 seconds without a heartbeat the relay can discard a
 stale socket during a route lookup or a new authenticated connection.

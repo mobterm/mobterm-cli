@@ -372,6 +372,18 @@ func agentWorkspaceCommand(ctx context.Context, s Store, op string, in io.Reader
 	}
 	c, reason := dialAgentService(ctx, s, q.agentSessionID, workspaceGreeting)
 	if reason != "" {
+		if reason == "runtime_busy" && (op == "send" || op == "upload") {
+			// Even an IPC refusal can race a relay submission of the same
+			// ID. Claim only a locally authorized, unclaimed operation.
+			r, err := readRuntimeRecord(s, digest(q.Origin))
+			if err == nil {
+				srv := agentSessionService{store: s, runtime: r}
+				if gate, e := srv.localWorkspaceGate(ctx, q, op); e == nil {
+					return refuseWorkspaceWrite(gate, s, q, reason), nil
+				}
+			}
+			return q.result("unknown", "outcome_unknown"), nil
+		}
 		if reason == "runtime_unavailable" && op == "inspect" && (q.Action == "terminal" || q.Action == "terminal_resolve") {
 			api, done := s.ownedAPI()
 			defer done()
@@ -466,6 +478,9 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 		ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate).readGrantAt = time.Time{}
 	}
 	if err := refreshRuntimeBusinessGrant(ctx, s, api); err != nil {
+		if op == "send" || op == "upload" {
+			return refuseWorkspaceWrite(ctx, s, q, err.Error()), nil
+		}
 		return workspaceReceipt{}, err
 	}
 	ctx = withWorkspaceAPI(ctx, api)
@@ -517,14 +532,21 @@ func runAgentWorkspace(ctx context.Context, s Store, api API, op string, q works
 // at the last point before native submission. Provider-only local probes have
 // no runtime envelope and do not acquire an authorization through this helper.
 func workspaceBeforeNative(ctx context.Context) error {
-	return workspaceBeforeProvider(ctx, "send")
+	return workspaceBeforeProvider(ctx, "send", false)
+}
+
+// Use only for setup and a prompt that has not crossed the provider's
+// submission boundary. Control messages keep their own independent gate.
+func workspaceBeforePrompt(ctx context.Context) error {
+	turn, _ := ctx.Value(workspaceQueuedTurnKey{}).(*workspaceQueuedTurn)
+	return workspaceBeforeProvider(ctx, "send", turn != nil && turn.publish != nil)
 }
 
 func workspaceBeforeCatalog(ctx context.Context) error {
-	return workspaceBeforeProvider(ctx, "inspect")
+	return workspaceBeforeProvider(ctx, "inspect", false)
 }
 
-func workspaceBeforeProvider(ctx context.Context, operation string) error {
+func workspaceBeforeProvider(ctx context.Context, operation string, queued bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -541,8 +563,18 @@ func workspaceBeforeProvider(ctx context.Context, operation string) error {
 	g := *original
 	ctx = context.WithValue(ctx, runtimeBusinessContextKey{}, &g)
 	q := workspaceRequestFrame{agentSessionID: agentSessionID{V: 1, Origin: srv.runtime.APIURL, Installation: g.Pair.InstallationID, Pair: g.Pair.PairID}}
-	if !srv.workspaceAllowed(ctx, q) || !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(ctx, srv.store, api) != nil ||
-		runtimeBusinessClaim(ctx, srv.store) != nil || !srv.workspaceAllowed(ctx, q) {
+	if !srv.workspaceAllowed(ctx, q) {
+		return denied
+	}
+	if queued {
+		q.Action = "queue"
+		if err := srv.checkWorkspaceTurnGrant(ctx, api, q); err != nil {
+			return err
+		}
+	} else if !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(ctx, srv.store, api) != nil {
+		return denied
+	}
+	if runtimeBusinessClaim(ctx, srv.store) != nil || !srv.workspaceAllowed(ctx, q) {
 		return denied
 	}
 	if agent, ok := ctx.Value(workspaceReplyAgent{}).(string); ok && !workspaceReplyAllowed(srv.store, g.Pair, agent) {

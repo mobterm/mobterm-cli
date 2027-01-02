@@ -77,7 +77,7 @@ func startWorkspaceCodex(ctx context.Context, s Store, dir string) (*workspaceCo
 }
 
 func startWorkspaceCodexChild(ctx context.Context, s Store, dir string, l agentLaunch) (*workspaceCodex, error) {
-	return launchWorkspaceCodexChild(ctx, s, dir, l, workspaceBeforeNative)
+	return launchWorkspaceCodexChild(ctx, s, dir, l, workspaceBeforePrompt)
 }
 
 func launchWorkspaceCodexChild(ctx context.Context, s Store, dir string, l agentLaunch, beforeStart func(context.Context) error) (*workspaceCodex, error) {

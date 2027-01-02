@@ -828,6 +828,20 @@ func encodeRunIntent(ctx context.Context, s Store, key string, intent RunIntent,
 	if current.Envelope != nil {
 		return current, nil
 	}
+	// A generic wait loses the actionable hint and its later outbox checks.
+	// Under the same lock as resolution, keep that fallback only for a live
+	// question which this particular Pair cannot answer.
+	if hint := current.Payload.Interaction; hint != nil && intent.Kind == "needs_input" && intent.Payload.Interaction == nil {
+		r, err := interactionRead(s, hint.RequestID)
+		if err != nil || r.State != "pending" || r.Digest != hint.Digest || r.Kind != hint.Kind ||
+			r.ExpiresAt != hint.ExpiresAt || r.ExpiresAt <= time.Now().Unix() || !interactionAlive(r) || !interactionSourceCurrent(s, r) {
+			delete(db.Intents, key)
+			if err := saveRuns(s, db); err != nil {
+				return current, err
+			}
+			return current, errNoticeSuppressed
+		}
+	}
 	// Another worker can discover pending enrollment while this worker is
 	// negotiating. Check the durable marker again at the sealing boundary.
 	if current.FirstInboxPending {
@@ -1072,12 +1086,17 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 			if intent.Payload.Interaction != nil || intent.Payload.Approval != nil || nativeCompletion {
 				// A new grant may postdate the observation cache. Never strip a
 				// freshly registered request using a stale authorization clock.
-				c, e = runCapabilities(ctx, s, api, p)
+				c, e = readReminderGrant(ctx, s, api, p, intent, runCapabilities)
 			} else {
 				c, e = completionCapabilities(ctx, s, api, p)
 			}
 			if e != nil {
 				last = e
+				if delay, retry := promptRetryAfter(e); retry && delay > 0 && (intent.Payload.Interaction != nil || intent.Payload.Approval != nil) {
+					if err := delayRunIntent(ctx, s, key, intent, delay); err != nil {
+						last = err
+					}
+				}
 				continue
 			}
 			if recovery != nil && recovery.checkPair(p) != nil {
@@ -1133,11 +1152,17 @@ func flushSelectedRunIntents(ctx context.Context, s Store, api API, states bool,
 					hint.Digest, hint.UnavailableReason = request.Digest, request.UnavailableReason
 				}
 				if readErr == nil && request.Digest == hint.Digest && request.Kind == hint.Kind && request.Pairs[p.PairID] > 0 && request.Pairs[p.PairID] == c.PolicyGeneration {
-					grant, grantErr := interactionCapabilities(ctx, s, api, p)
-					if recovery != nil && grantErr != nil {
-						// A failed read cannot establish that a pending interaction
-						// should be stripped from the recovered notification.
+					grant, grantErr := readReminderGrant(ctx, s, api, p, intent, interactionCapabilities)
+					if delay, retry := promptRetryAfter(grantErr); grantErr != nil && (recovery != nil || retry || ctx.Err() != nil ||
+						errors.Is(grantErr, errNoticeSuppressed) || errors.Is(grantErr, context.DeadlineExceeded)) {
+						// A temporary failed read cannot strip the action from an
+						// existing intent, including the hook's very first flush.
 						last = grantErr
+						if delay > 0 {
+							if err := delayRunIntent(ctx, s, key, intent, delay); err != nil {
+								last = err
+							}
+						}
 						continue
 					}
 					interactionAllowed = grantErr == nil && grant.Enabled && grant.PolicyGeneration == c.PolicyGeneration && grant.Interactions[request.Agent][request.Kind] && (request.State == "unavailable" || interactionNotificationValid(s, hint, p.PairID))

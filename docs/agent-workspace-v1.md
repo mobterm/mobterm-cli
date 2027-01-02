@@ -42,6 +42,17 @@ original operation ID until its outcome is known or the user explicitly
 finishes checking. A failed status must include `claim_found:true` to
 resolve the operation. A session alone cannot establish that match.
 
+For `send` and `upload`, the host can record an early refusal under the
+operation UUID shared by SSH and Runtime. The scoped `failed` receipt can
+report `runtime_busy` for transport capacity, `runtime_cloud_grant_unavailable`
+for a temporary verification failure or `runtime_cloud_grant_unconfirmed`
+for an unconfirmed grant. A managed session can also report `workspace_busy`
+when all eight execution slots are occupied or `queue_full` when all eight
+pending positions are taken. `session_busy` describes the individual session.
+If the host cannot safely record an early refusal, including when it finds
+an earlier claim without authority to disclose it, the outcome stays
+`unknown`. An outer transport error alone cannot settle an operation.
+
 ## Reads
 
 | action | Additional request fields | Receipt fields |
@@ -876,6 +887,26 @@ resume into an unknown turn. Uploads retain their original 24-hour limit.
 If an attachment has expired, remove the affected item and upload the
 file again before submitting a new message.
 
+For a queued message, including an `interrupt_send` replacement, `working`
+means the daemon has assigned a worker. The worker may still be preparing
+the provider. The prompt enters history and the directory preview only
+after handoff to the provider. Until the matching user row appears or a
+terminal receipt arrives, keep the queued indicator on the local message.
+
+Before submitting a queued turn, the daemon allows up to three rounds of
+grant checks within 12 seconds and the original gate deadline. Each round
+uses the [ordinary grant check](runtime-business-v1.md#relay-and-execution-semantics)
+and respects `Retry-After`. Only a temporary read failure can start another
+round. If verification remains unavailable, the daemon seals the unsent
+messages in order, including the current message, and reports
+`queue_paused:true`. The current message returns to `queued` with its
+original ID. If another Pair took ownership of the pending queue or all
+eight positions filled during the check, the current message fails with
+`runtime_cloud_grant_unavailable` and the pending queue stays paused.
+Resume requires the same explicit request as a user pause. An explicit
+denial, changed grant or uncertain provider handoff cannot trigger this
+recovery.
+
 ### Native history and checkpoint recovery
 
 For a managed Codex chat, intersect `session.actions` with the user message’s
@@ -991,6 +1022,14 @@ session within the same Pair and reads the current history. The user must
 review and answer a current request in the Agent page. Push failure cannot
 block an answer or resume a closed request.
 
+For managed requests and observed external waits, the daemon may make up
+to three delivery attempts after temporary failures, honoring `Retry-After`.
+It rechecks liveness, the original workspace grant and notification settings
+on each attempt. A repeat POST uses the same encrypted envelope, event ID
+and source order. The sender stops at expiry or after 20 seconds for managed
+requests and 10 seconds for an external observation, whichever comes first.
+These links never enter the durable completion outbox.
+
 For [external observations](agent-workspace-providers.md#notifications-for-manually-started-sessions)
 each eligible Pair has its own delivery decision. The daemon retains the
 original grant generations for completion recovery. A wait can open the
@@ -1023,7 +1062,7 @@ original Pair and generation. Automatic advancement requires confirmed
 completion. Explicit replacements follow the [mid-turn rules](#mid-turn-input-and-the-managed-queue).
 When Codex reports an interruption, the session is `stopped`
 and the original turn receipt is `failed` with `turn_interrupted`. The
-daemon sends no completion reminder. Outside an explicit hold or confirmed
+daemon sends no completion reminder. Outside a held queue or confirmed
 replacement, interruption, failure or an uncertain result cancels unstarted
 messages with `queue_cancelled`.
 

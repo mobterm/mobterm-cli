@@ -171,6 +171,63 @@ func TestExternalWaitLiveChecks(t *testing.T) {
 	}
 }
 
+func TestExternalWaitRetriesOnlyTheSameLiveNotification(t *testing.T) {
+	for _, mode := range []string{"caps", "post", "resolved", "muted", "changed", "denied", "retry-after"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkspaceFixture(t)
+			g := f.srv.externalRecipients(f.ctx)[0]
+			p := g.Pair
+			api := f.interceptNotices(t)
+			base := f.api.Client.Transport
+			var reads int
+			f.api.Client.Transport = releaseTransport(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/capabilities") {
+					reads++
+					if mode == "caps" && reads == 1 {
+						return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+					}
+					c := activityCaps(p)
+					c["workspace_requests_v1"] = true
+					c["policy"].(map[string]any)["needs_input"] = mode != "muted" || reads == 1
+					if mode == "changed" && reads > 1 {
+						c["capability_generation"] = 2
+					}
+					data, _ := json.Marshal(c)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+				}
+				if strings.HasSuffix(r.URL.Path, "/events") && mode != "caps" {
+					api.eventStatus = 200
+					if len(api.posts) == 0 {
+						api.eventStatus = 503
+						f.denied.Store(mode == "denied")
+					}
+					res, err := base.RoundTrip(r)
+					if mode == "retry-after" {
+						res.Header.Set("Retry-After", "120")
+					}
+					return res, err
+				}
+				return base.RoundTrip(r)
+			})
+			e := externalTestEvent()
+			e.State = "waiting_input"
+			e.Live = func(context.Context) bool { return mode != "resolved" || len(api.posts) == 0 }
+			f.srv.sendExternal(f.ctx, f.api, g, e, e.logical(), nil)
+			want := 1
+			if mode == "post" {
+				want = 2
+			}
+			if len(api.posts) != want || want == 2 && api.posts[0] != api.posts[1] {
+				t.Fatal("unexpected live notification attempts", len(api.posts))
+			}
+			db, err := loadRuns(f.srv.store)
+			if err != nil || len(db.Intents) != 0 || db.LastSourceOrder != sourceOrderBase {
+				t.Fatal("live retry created a second order or durable stale prompt", err)
+			}
+		})
+	}
+}
+
 func TestExternalOpenCodeCorrelation(t *testing.T) {
 	root, _ := workspaceProviderFixture(t)
 	path := filepath.Join(root, "data/opencode/current.db")

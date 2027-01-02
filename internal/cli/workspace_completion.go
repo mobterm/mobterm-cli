@@ -206,7 +206,7 @@ func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, int
 					return discard()
 				}
 				if remote.RetryAfter > 0 {
-					if e := delayWorkspaceCompletion(ctx, s, intent, remote.RetryAfter); e != nil {
+					if e := delayRunIntent(ctx, s, intent.Key, intent, remote.RetryAfter); e != nil {
 						return e
 					}
 				}
@@ -225,7 +225,7 @@ func flushWorkspaceCompletion(ctx context.Context, s Store, api API, p Pair, int
 	return deliverRunReminder(ctx, s, api, intent.Key, intent)
 }
 
-func delayWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent, delay time.Duration) error {
+func delayRunIntent(ctx context.Context, s Store, key string, intent RunIntent, delay time.Duration) error {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return err
@@ -235,12 +235,12 @@ func delayWorkspaceCompletion(ctx context.Context, s Store, intent RunIntent, de
 	if err != nil {
 		return err
 	}
-	current, ok := db.Intents[intent.Key]
+	current, ok := db.Intents[key]
 	if !ok || current.Occurrence != intent.Occurrence || current.Envelope != nil {
 		return nil
 	}
 	current.RetryAt = max(current.RetryAt, time.Now().Add(delay+time.Second-time.Nanosecond).Unix())
-	db.Intents[intent.Key] = current
+	db.Intents[key] = current
 	return saveRuns(s, db)
 }
 

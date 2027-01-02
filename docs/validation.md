@@ -50,10 +50,16 @@ to check message capabilities, incremental updates and preservation of the
 original checkout. On Darwin, run the [pinned Codex fixture](agent-workspace-providers.md)
 with `--mode history` to verify native forks, rewinds and edited retries.
 
-Run `go test -race ./internal/cli -run '^TestWorkspaceQueue' -count=1`
+Run `go test -race ./internal/cli -run '^Test(WorkspaceQueue|WorkspaceWriteRefusal|AgentWorkspaceIPCGreeting)' -count=1`
 to check queue visibility across Pairs, pagination, preserving attachments
-on edit, expiry, rejection, simultaneous completion, a new daemon epoch and
-ACP cancellation followed by a replacement turn.
+on edit, expiry, grant recovery and pause, overload receipts across IPC and
+relay, simultaneous completion, a new daemon epoch and ACP cancellation
+followed by a replacement turn. During a slow provider startup, check that
+neither Pair sees the queued prompt in history until native submission.
+
+Run `go test -race ./internal/cli -run '^TestRuntime(RelayWriter|Snapshot|Heartbeat|WorkspaceStream)' -count=1`
+to check write priorities, bounded socket stalls, partial snapshot repair,
+heartbeat timeouts and cursor preservation during backpressure.
 
 On Darwin, run the [pinned Codex fixture](agent-workspace-providers.md)
 with `--mode queue` to verify steering and interrupting the same running

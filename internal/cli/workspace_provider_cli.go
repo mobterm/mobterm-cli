@@ -127,7 +127,7 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 	} else {
 		cmd.Stdin = bytes.NewReader(prompt)
 	}
-	if err := workspaceBeforeNative(ctx); err != nil {
+	if err := workspaceBeforePrompt(ctx); err != nil {
 		return out, err
 	}
 	if cmd.Start() != nil {
@@ -172,10 +172,15 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 			return out, errProviderUnavailable
 		}
 		awaitingClaude = time.After(15 * time.Second)
-	} else if control != nil {
-		if _, err = control.Write(prompt); err != nil {
-			return out, errProviderUnknown
+	} else {
+		// OpenCode receives its stdin from cmd.Start. Claude without
+		// negotiated options accepts its prompt on the control pipe.
+		if control != nil {
+			if _, err = control.Write(prompt); err != nil {
+				return out, errProviderUnknown
+			}
 		}
+		workspacePromptSubmitted(ctx)
 	}
 	state := workspaceCLIStream{out: &out, emit: emit, run: run, operation: q.Operation}
 	for {
@@ -246,12 +251,13 @@ func execWorkspaceCLI(ctx context.Context, s Store, session workspaceSession, q 
 				if !status.accepts(q) {
 					return out, errProviderInvalid
 				}
-				if err := workspaceBeforeNative(ctx); err != nil {
+				if err := workspaceBeforePrompt(ctx); err != nil {
 					return out, err
 				}
 				if _, err = control.Write(prompt); err != nil {
 					return out, errProviderUnknown
 				}
+				workspacePromptSubmitted(ctx)
 				awaitingClaude = nil
 				continue
 			}

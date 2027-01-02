@@ -28,6 +28,12 @@ func TestAgentWorkspacePromptSharesHookAndObserverOrder(t *testing.T) {
 			data, _ := json.Marshal(caps)
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
 		}
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			api.eventStatus = 200
+			if len(api.posts) == 0 {
+				api.eventStatus = 503
+			}
+		}
 		return old.RoundTrip(r)
 	})
 	e := externalTestEvent()
@@ -75,8 +81,8 @@ func TestAgentWorkspacePromptSharesHookAndObserverOrder(t *testing.T) {
 	}
 	f.srv.notifyWorkspacePrompt(f.api, input, w.ID, req)
 	f.api.Client.Transport = old
-	if len(api.posts) != 1 {
-		t.Fatal("missing targeted request")
+	if len(api.posts) != 2 || api.posts[0] != api.posts[1] {
+		t.Fatal("a transient delivery failure must retry the identical targeted request")
 	}
 	body := summaryPlaintext(t, p, api.posts[0])
 	source := body["source"].(map[string]any)

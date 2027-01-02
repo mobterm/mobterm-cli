@@ -13,6 +13,17 @@ its own original source, grant, host mode and native schema.
 
 [Pair remote access](remote-access-v1.md) coordinates these native scopes after explicit consent. The optional Pi tool gate requires a separate decision. Codex append uses a verified completion notification and its own default-off local grant. It can queue behind active work, a Question or approval, or wait for the user to restore an unloaded thread. See [reply v2](reply-v2.md).
 
+For a held Hook, `decision_recorded` means the host saved a choice. Before
+consuming an approval or dispatching an answer it checks the original grant
+and target again. If the grant read encounters a network failure, HTTP 408,
+429 or a server error, the waiter can repeat the check twice with backoff.
+Each attempt has a two-second budget. The full check stops within eight
+seconds or at the earlier request or callback deadline. A longer
+`Retry-After` ends the check. Revocation, a changed target or generation,
+and invalid grants stop dispatch. Exhaustion cancels the unconsumed choice.
+After consumption or dispatch starts, only the original receipt can be
+queried. The CLI never retries the native action.
+
 For Claude, OpenCode and Pi follow [reply wire v1](reply-v1.md). A real host event
 registers one source. After its initial helper exits, an authorized inspection
 can wake the current host to create a fresh short lease. A user-restored session can acquire a new unclaimed waiter after the adapter proves the same native storage, session and completed turn. Claude uses one Mod timer,

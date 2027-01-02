@@ -114,7 +114,7 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 		if session.Storage != "" && original.Path != session.Storage {
 			return out, errProviderTarget
 		}
-		if err := workspaceBeforeNative(ctx); err != nil {
+		if err := workspaceBeforePrompt(ctx); err != nil {
 			return out, err
 		}
 		if t, err = c.thread(ctx, session.NativeID, true); err != nil {
@@ -150,7 +150,7 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 		if err = srv.consumeFollowup(ctx, q, session, t.Path); err != nil {
 			return out, err
 		}
-	} else if err := workspaceBeforeNative(ctx); err != nil {
+	} else if err := workspaceBeforePrompt(ctx); err != nil {
 		return out, err
 	}
 	if q.expectedHistoryHead != nil && !c.hasHistoryHead(ctx, t.ID, *q.expectedHistoryHead) {
@@ -159,6 +159,7 @@ func runWorkspaceCodex(ctx context.Context, s Store, session workspaceSession, q
 	if err = c.call(ctx, "turn/start", args, &result); err != nil || !nativeInteractionID(result.Turn.ID) {
 		return out, errProviderUnknown
 	}
+	workspacePromptSubmitted(ctx)
 	if q.RequestID != "" && emit != nil {
 		emit(workspaceMessage{ID: q.Operation, Role: "user", Created: time.Now().Unix(), Blocks: []workspaceBlock{{Kind: "text", Text: q.Text}}})
 	}

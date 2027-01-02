@@ -595,12 +595,24 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 		if !ok {
 			return nil, finishApproval(s, id, "cancelled")
 		}
-		check, cancel := context.WithTimeout(ctx, 2*time.Second)
-		e = current.workspaceOrApprovalGrant(check, s, api, p)
-		if e == nil {
-			e = current.Workspace.verifyTarget(check, s, l)
+		recorded := func(live ApprovalRequest) bool {
+			return live.State == "decision_recorded" && live.DecisionID == current.DecisionID &&
+				live.DecidingPair == p.PairID && live.Action == current.Action && live.Digest == current.Digest &&
+				live.DecisionGeneration == current.DecisionGeneration && live.Locator == l &&
+				live.ExpiresAt == expires && time.Now().Unix() < expires && live.workspaceOrApprovalAllowed(s, p) &&
+				approvalAlive(live) && approvalRunWaiting(s, live) &&
+				nativeRequestCurrent(s, live.Agent, live.Session, live.RequestID, live.Locator, live.LogicalSession)
 		}
-		cancel()
+		e = retryLivePrompt(ctx, expires, 2*time.Second, func(check context.Context) error {
+			live, err := approvalRead(s, id)
+			if err != nil || !recorded(live) {
+				return errors.New("approval_consume_conflict")
+			}
+			if err := current.workspaceOrApprovalGrant(check, s, api, p); err != nil {
+				return err
+			}
+			return current.Workspace.verifyTarget(check, s, l)
+		})
 		if e != nil {
 			return nil, finishApproval(s, id, "cancelled")
 		}
@@ -609,7 +621,7 @@ func approvalWait(ctx context.Context, s Store, api API, l Locator, a Activity, 
 			return nil, e
 		}
 		again, e := approvalRead(s, id)
-		if e == nil && again.workspaceOrApprovalAllowed(s, p) && again.State == "decision_recorded" && again.DecisionID == current.DecisionID && time.Now().Unix() < expires && approvalAlive(again) && approvalRunWaiting(s, again) && nativeRequestCurrent(s, again.Agent, again.Session, again.RequestID, again.Locator, again.LogicalSession) {
+		if e == nil && recorded(again) && ctx.Err() == nil && time.Now().Unix() < expires {
 			again.State = "consumed"
 			again.OperationJSON = ""
 			e = s.writeJSON("approval-"+id+".json", again)

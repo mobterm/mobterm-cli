@@ -878,6 +878,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+		sendCtx = context.WithValue(sendCtx, liveReminderKey{}, r)
 		// This sender already runs independently of the native callback.
 		// Its 5s context covers delivery; the shorter synchronous hook
 		// budget would also count the local store's durable writes.
@@ -925,12 +926,26 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 		if !ok {
 			return nil, errors.New("pair_not_active")
 		}
-		check, cancel := context.WithTimeout(ctx, 2*time.Second)
-		e = interactionDispatchEligible(check, s, api, p, current)
-		if e == nil {
-			e = current.verifyTarget(check, s)
+		recorded := func(live InteractionRecord) bool {
+			if live.State != "decision_recorded" || live.Frame == nil || *live.Frame != *f ||
+				live.OwnerToken != r.OwnerToken || live.Locator != r.Locator || live.Digest != r.Digest ||
+				live.ExpiresAt != expires || time.Now().Unix() >= expires {
+				return false
+			}
+			policy, err := localInteractions(s, f.PairID)
+			return err == nil && live.locallyAllowed(s, policy, f.PairID) && interactionCurrentPair(s, p) &&
+				interactionAlive(live) && interactionSourceCurrent(s, live)
 		}
-		cancel()
+		e = retryLivePrompt(ctx, expires, 2*time.Second, func(check context.Context) error {
+			live, err := interactionRead(s, r.RequestID)
+			if err != nil || !recorded(live) {
+				return errors.New("interaction_dispatch_conflict")
+			}
+			if err := interactionDispatchEligible(check, s, api, p, current); err != nil {
+				return err
+			}
+			return current.verifyTarget(check, s)
+		})
 		if e != nil {
 			_ = interactionComplete(s, r.RequestID, "native_cancelled")
 			return nil, e
@@ -940,8 +955,7 @@ func interactionNativeWait(ctx context.Context, s Store, api API, l Locator, a A
 			return nil, e
 		}
 		again, e := interactionRead(s, r.RequestID)
-		policy, policyErr := localInteractions(s, f.PairID)
-		if e == nil && policyErr == nil && again.locallyAllowed(s, policy, f.PairID) && interactionCurrentPair(s, p) && interactionSourceCurrent(s, again) && again.State == "decision_recorded" && again.Frame != nil && again.Frame.DecisionID == f.DecisionID && time.Now().Unix() < expires && interactionAlive(again) {
+		if e == nil && recorded(again) && ctx.Err() == nil && time.Now().Unix() < expires {
 			again.State = "dispatching"
 			e = s.writeJSON("interaction-"+r.RequestID+".json", again)
 		} else {

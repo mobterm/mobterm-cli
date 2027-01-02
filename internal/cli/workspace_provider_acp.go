@@ -166,7 +166,7 @@ func openWorkspaceACP(ctx context.Context, s Store, w workspaceSession, q worksp
 		stdin.Close()
 		return nil, errProviderUnavailable
 	}
-	if err = workspaceBeforeNative(ctx); err == nil && cmd.Start() != nil {
+	if err = workspaceBeforePrompt(ctx); err == nil && cmd.Start() != nil {
 		err = errProviderUnavailable
 	}
 	if err != nil {
@@ -259,7 +259,7 @@ func (c *workspaceACP) write(ctx context.Context, msg any) error {
 	if err != nil || len(body) > 32<<20 {
 		return errProviderInvalid
 	}
-	if err := workspaceBeforeNative(ctx); err != nil {
+	if err := workspaceBeforePrompt(ctx); err != nil {
 		return err
 	}
 	wake := context.AfterFunc(ctx, c.cancel)
@@ -274,6 +274,9 @@ func (c *workspaceACP) call(ctx context.Context, method string, params any, turn
 	id := newRuntimeUUID()
 	if err := c.write(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return nil, err
+	}
+	if method == "session/prompt" {
+		workspacePromptSubmitted(ctx)
 	}
 	var controls <-chan workspaceDelivery
 	if turn != nil {

@@ -341,7 +341,7 @@ func (srv *agentSessionService) notifyExternalCodexTurn(api API, input workspace
 }
 
 // Only the original workspace grant may receive observations. A native
-// wait is an expiring hint, never an approval, a queued action or a retry.
+// wait is an expiring hint, never an approval or a queued action.
 func (srv *agentSessionService) sendExternal(ctx context.Context, api API, g runtimeBusinessGate, e externalEvent, logical string, wake chan<- struct{}) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -388,35 +388,17 @@ func (srv *agentSessionService) sendExternal(ctx context.Context, api API, g run
 		}
 		return
 	}
-	if !e.waiting() || e.Live == nil || now >= e.At+180 || !e.Live(ctx) {
-		return
-	}
-	caps, err := runCapabilities(ctx, s, api, p)
-	if err != nil || !caps.Enabled || !caps.NotificationsEnabled || !caps.Inbox || !caps.States || !caps.WorkspaceRequests || !caps.Policy.NeedsInput {
-		return
-	}
-	secret, err := decode64(p.EncryptionKey, 32)
-	if err != nil || refreshRuntimeBusinessGrant(check, s, api) != nil || !e.Live(ctx) {
-		return
-	}
-	if !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(check, s, api) != nil {
+	if !e.waiting() || e.Live == nil || now >= e.At+180 {
 		return
 	}
 	// Equal Pair-scoped digests encode an untargeted workspace link.
 	// No native IDs, prompt text, request authority or terminal locator.
 	body.WorkspaceRequest = source
-	if !g.cloudGrantFresh() || time.Now().Unix() >= min(caps.ExpiresAt, e.At+180) || !srv.claimExternal(check, p, e, logical, nil, body.Source) {
-		return
-	}
-	envelope, err := sealRun(secret, Envelope{V: 2, PairID: p.PairID, EventID: event, Kind: "needs_input", StreamID: stream,
-		Revision: 1, CapabilityGeneration: caps.CapabilityGeneration, ExpiresAt: e.At + 180}, body, nil)
-	if err != nil || time.Now().Unix() >= min(caps.ExpiresAt, envelope.ExpiresAt) {
-		return
-	}
-	if !g.cloudGrantFresh() || !allowed() {
-		return
-	}
-	_, _ = api.pairQuery(ctx, s, p, "POST", "/v2/pairs/"+p.PairID+"/events", envelope)
+	srv.deliverLivePrompt(check, api, &g, event, e.At+180, body, func(ctx context.Context) bool {
+		return allowed() && e.Live(ctx)
+	}, func(ctx context.Context) bool {
+		return srv.claimExternal(ctx, p, e, logical, nil, body.Source)
+	})
 }
 
 func (srv *agentSessionService) claimExternal(ctx context.Context, p Pair, e externalEvent, logical string, intent *RunIntent, source *noticeSource) bool {
@@ -468,6 +450,12 @@ func (srv *agentSessionService) claimExternal(ctx context.Context, p Pair, e ext
 	ttl := int64(3600)
 	if e.waiting() && e.Agent != "opencode" {
 		ttl = 15
+	}
+	// This sender lives at most ten seconds, shorter than any mark. Only
+	// the original notification's local source carries its reserved order.
+	if e.waiting() && source.RunOrder != 0 {
+		m := db.External[digest(p.PairID+"\x00"+key)]
+		return m.Observed && m.Until > now
 	}
 	if !db.externalClaim(p.PairID, key, externalObserver, ttl, now) {
 		return false

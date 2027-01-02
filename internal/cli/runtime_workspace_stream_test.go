@@ -74,6 +74,13 @@ func TestRuntimeWorkspaceStream(t *testing.T) {
 		t.Fatal("unrelated update caused a frame")
 	}
 	f.appendStreamMessage(t, path, "synthetic message")
+	write := hub.write
+	hub.write = func(context.Context, []byte) error { return context.DeadlineExceeded }
+	poll()
+	if !hub.active() || !lease.throttled || lease.frames != 0 || lease.mark != *first.WorkspaceWatermark || hub.count != 0 {
+		t.Fatal("an expired write discarded the lease or advanced the cursor")
+	}
+	hub.write = write
 	poll()
 	if len(frames) != 1 || frames[0].RequestID != lease.envelope.RequestID || frames[0].IssuedAt != lease.envelope.IssuedAt {
 		t.Fatal("missing targeted update", len(frames))

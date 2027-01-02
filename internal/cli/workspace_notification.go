@@ -8,13 +8,13 @@ import (
 )
 
 // A waiting reminder carries only a link to the requesting Pair's workspace.
-// It is offered once while that exact request is live. Never move this into
+// It is offered only while that exact request is live. Never move this into
 // the ordinary retry queue, where a stale question could outlive its owner.
 func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQueued, id string, req workspaceRequest) {
 	if !bodyHashPattern.MatchString(req.ID) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(srv.ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(srv.ctx, 20*time.Second)
 	defer cancel()
 	q, g := input.q, input.gate
 	g.Envelope.Deadline = time.Now().Unix() + 30
@@ -55,15 +55,6 @@ func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQu
 	w := row.public(p)
 	order, err := reservePromptOrder(srv.store, row, req.nativeTurn)
 	unlock()
-	if err != nil || refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
-		return
-	}
-	c, err := runCapabilities(ctx, srv.store, api, p)
-	if err != nil || !c.Enabled || !c.States || !c.Inbox || !c.WorkspaceRequests || !c.Policy.NeedsInput ||
-		!c.NotificationsEnabled {
-		return
-	}
-	key, err := decode64(p.EncryptionKey, 32)
 	if err != nil {
 		return
 	}
@@ -84,14 +75,60 @@ func (srv *agentSessionService) notifyWorkspacePrompt(api API, input workspaceQu
 		Source: &noticeSource{Session: w.NotificationSession, RunOrder: order},
 	}
 	event := digest(strings.Join([]string{"agent-workspace-prompt", q.Pair, q.Operation, id, req.ID}, "\x00"))
-	sealed, err := sealRun(key, Envelope{V: 2, PairID: p.PairID, EventID: event, Kind: "needs_input", StreamID: stream, Revision: 1, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: expires}, payload, nil)
-	if err != nil || !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
+	srv.deliverLivePrompt(check, api, &g, event, expires, payload, func(ctx context.Context) bool {
+		return srv.workspaceAllowed(ctx, q) && current() != nil
+	}, nil)
+}
+
+// A lost response may follow a successful write. Keep the first ciphertext,
+// event identity and source order, even when refreshing authorization. The
+// observer's optional claim must also still belong to this exact live wait.
+func (srv *agentSessionService) deliverLivePrompt(ctx context.Context, api API, g *runtimeBusinessGate, event string, expires int64, payload RunPayload, live, claim func(context.Context) bool) {
+	p := g.Pair
+	key, err := decode64(p.EncryptionKey, 32)
+	if err != nil {
 		return
 	}
-	if current() == nil || time.Now().Unix() >= min(c.ExpiresAt, expires) || !srv.workspaceAllowed(check, q) {
-		return
-	}
-	_, _ = api.pairQuery(ctx, srv.store, p, "POST", "/v2/pairs/"+p.PairID+"/events", sealed)
+	var sealed Envelope
+	_ = retryLivePrompt(ctx, expires, 5*time.Second, func(check context.Context) error {
+		if !live(check) {
+			return errNoticeSuppressed
+		}
+		c, err := runCapabilities(check, srv.store, api, p)
+		if err != nil {
+			return err
+		}
+		if !c.Enabled || !c.States || !c.Inbox || !c.WorkspaceRequests || !c.Policy.NeedsInput || !c.NotificationsEnabled ||
+			sealed.EventID != "" && sealed.CapabilityGeneration != c.CapabilityGeneration {
+			return errNoticeSuppressed
+		}
+		if err := refreshRuntimeBusinessGrant(check, srv.store, api); err != nil {
+			return err
+		}
+		if !live(check) {
+			return errNoticeSuppressed
+		}
+		if !g.cloudGrantFresh() {
+			if err := refreshRuntimeBusinessGrant(check, srv.store, api); err != nil {
+				return err
+			}
+		}
+		if time.Now().Unix() >= min(c.ExpiresAt, expires) || claim != nil && !claim(check) {
+			return errNoticeSuppressed
+		}
+		if sealed.EventID == "" {
+			sealed, err = sealRun(key, Envelope{V: 2, PairID: p.PairID, EventID: event, Kind: "needs_input", StreamID: payload.StreamID,
+				Revision: 1, CapabilityGeneration: c.CapabilityGeneration, ExpiresAt: expires}, payload, nil)
+			if err != nil {
+				return err
+			}
+		}
+		if !g.cloudGrantFresh() || time.Now().Unix() >= min(c.ExpiresAt, expires) || runtimeBusinessLocalCheck(check, srv.store) != nil {
+			return errNoticeSuppressed
+		}
+		_, err = api.pairQuery(check, srv.store, p, "POST", "/v2/pairs/"+p.PairID+"/events", sealed)
+		return err
+	})
 }
 
 // The caller holds the store lock. Only persist the sequence, never the prompt.

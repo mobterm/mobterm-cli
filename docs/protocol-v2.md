@@ -52,8 +52,9 @@ knowing a workspace request ID. In this variant the three fields
 same Pair-scoped digest. The `run_id` is a new observation UUID. This
 combination means open the session without targeting a request. It
 cannot be submitted as a decision. Older clients can encounter a missing
-request. An observer verifies that the wait remains active before sending
-and never queues it for retry.
+request. An observer verifies that the wait remains active before each
+[short-lived delivery attempt](agent-workspace-v1.md#optional-reminders).
+It never queues these links for later recovery.
 
 ### Completions without a terminal locator
 
@@ -260,7 +261,11 @@ including capability negotiation before a reminder. Completion/test/explicit out
 commands may retry ordinary capability negotiation once on transient failures,
 with jittered backoff and Retry-After respected within that budget. The retry wait
 occurs outside the capability-cache lock; approval authorization remains fresh
-and does not gain this retry. Short observation callers retain their
+and does not gain this retry. The live interaction Hook's asynchronous sender
+can retry temporary policy and interaction grant reads twice within its five-second
+budget, respecting Retry-After and the original expiry. Each read requires the
+same live waiter, Pair and local approval. This loop never resubmits a
+notification or a native decision. Short observation callers retain their
 600 ms phase slices within the existing two-second deadline. A durable
 per-phase Pair cursor interleaves up to four intents so failed capabilities
 cannot pin every later flush to the same senders. All phases

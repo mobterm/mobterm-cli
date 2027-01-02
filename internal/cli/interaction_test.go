@@ -320,6 +320,10 @@ func TestInteractionHeldDispatchNeverReplays(t *testing.T) {
 	testInteractionHeldDispatch(t, "")
 }
 
+func TestInteractionRecoversBeforeDispatch(t *testing.T) {
+	testInteractionHeldDispatch(t, "retry")
+}
+
 func TestInteractionHeldSenderCleanup(t *testing.T) {
 	for _, mode := range []string{"complete", "cancel"} {
 		t.Run(mode, func(t *testing.T) { testInteractionHeldDispatch(t, mode) })
@@ -335,6 +339,11 @@ func testInteractionHeldDispatch(t *testing.T, delayed string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	ctx, waitSenders := withInteractionSenders(ctx)
+	if delayed == "retry" {
+		// Keep the unrelated notification sender at its gate so only the
+		// consumer can encounter the injected failure.
+		api = interruptPromptCheck(t, api, s, "interaction", false)
+	}
 	senderStarted, releaseSender, transportDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var gate sync.Once
 	if delayed != "" {
@@ -422,7 +431,7 @@ func testInteractionHeldDispatch(t *testing.T, delayed string) {
 		}
 	}
 	f := interactionTestFrame(pairs[0], r)
-	if _, e := interactionCommand(ctx, s, api, "respond", bytes.NewReader(interactionFrameBytes(f))); e != nil {
+	if ack, e := interactionCommand(ctx, s, api, "respond", bytes.NewReader(interactionFrameBytes(f))); e != nil || ack.(map[string]any)["state"] != "decision_recorded" {
 		t.Fatal(e)
 	}
 	var delivered *InteractionDecision
@@ -744,17 +753,134 @@ func TestInteractionNativeOwnerMustMatchBirth(t *testing.T) {
 }
 
 func TestInteractionNewGrantDoesNotLoseHintToOldCapabilityCache(t *testing.T) {
+	testFreshInteractionHint(t, "")
+}
+
+func TestInteractionFirstFlushRetainsHintAfterTemporaryFailure(t *testing.T) {
+	testFreshInteractionHint(t, "recover")
+}
+
+func TestInteractionFirstFlushDoesNotAlertAfterResolution(t *testing.T) {
+	testFreshInteractionHint(t, "resolved")
+}
+
+// Run the native waiter without a Runtime or another flush. Only its own
+// sender can recover the unsealed reminder while the terminal is blocked.
+func TestInteractionNativeWaitRetriesReminderReads(t *testing.T) {
+	for _, failure := range []string{"policy", "grant", "resolved"} {
+		t.Run(failure, func(t *testing.T) {
+			claudeNotifyEnvironment(t)
+			s := testStore(t)
+			id, err := s.installation()
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := captureTarget(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			ctx, join := withInteractionSenders(ctx)
+			p := testPair(id, "")
+			var mu sync.Mutex
+			var grants, policies, reminders int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/interaction-capabilities"):
+					grants++
+					if grants == 2 && failure != "policy" {
+						if failure == "resolved" {
+							entries, _ := os.ReadDir(s.Dir)
+							for _, entry := range entries {
+								if request, ok := interactionFileID(entry.Name()); ok {
+									if err := interactionComplete(s, request, "native_cancelled"); err != nil {
+										t.Error(err)
+									}
+								}
+							}
+						}
+						w.WriteHeader(http.StatusServiceUnavailable)
+						printJSON(w, map[string]any{"error": "unavailable"})
+						return
+					}
+					printJSON(w, interactionTestGrant(p))
+				case strings.HasSuffix(r.URL.Path, "/capabilities"):
+					policies++
+					if policies == 1 && failure == "policy" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						printJSON(w, map[string]any{"error": "unavailable"})
+						return
+					}
+					c := activityCaps(p)
+					c["policy"].(map[string]any)["needs_input"] = true
+					printJSON(w, c)
+				default:
+					var event Envelope
+					if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+						t.Error(err)
+					}
+					if event.Kind == "needs_input" {
+						reminders++
+						key := deliveryKey(p.PairID, event.EventID)
+						shard, err := s.loadShard(key)
+						if err != nil || shard.Records[key].Interaction == nil {
+							t.Error("lost interactive action during retry", err)
+						}
+						cancel()
+					}
+					printJSON(w, map[string]any{"v": 2, "event_id": event.EventID, "state": "accepted", "outbox_handoff": true})
+				}
+			}))
+			defer server.Close()
+			p.APIURL = server.URL
+			if err := s.savePair(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.writeJSON("interaction-policy-v1.json", InteractionPolicy{p.PairID: {"claude": {"question": 3}}}); err != nil {
+				t.Fatal(err)
+			}
+			spec := InteractionSpec{Kind: "question", NativeID: "native/question/one", AgentVersion: "2.1.317", Fields: []InteractionField{{ID: "q0", Type: "string", Label: "Q", Required: true}}, SupportedActions: []string{"answer", "release"}}
+			a := Activity{Agent: "claude", Session: "session", Run: "turn", Instance: "runtime", State: "waiting_input", Reminder: "needs_input", Occurrence: "observed"}
+			_, err = interactionNativeWait(ctx, s, API{server.Client()}, l, a, spec)
+			join()
+			mu.Lock()
+			defer mu.Unlock()
+			if failure == "resolved" {
+				if reminders != 0 || grants != 2 {
+					t.Fatal("retried after completion", grants, reminders, err)
+				}
+			} else if reminders != 1 || failure == "grant" && grants < 3 || failure == "policy" && policies < 2 {
+				t.Fatal("missing or duplicated live reminder", grants, policies, reminders, err)
+			}
+		})
+	}
+}
+
+func testFreshInteractionHint(t *testing.T, mode string) {
+	t.Helper()
 	s := testStore(t)
 	id, _ := s.installation()
 	p := testPair(id, "")
 	posts := 0
+	var grantChecks int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "interaction-capabilities") {
+			grantChecks++
+			if mode != "" && grantChecks == 1 {
+				w.WriteHeader(503)
+				printJSON(w, map[string]any{"error": "unavailable"})
+				return
+			}
 			printJSON(w, interactionTestGrant(p))
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "capabilities") {
-			printJSON(w, activityCaps(p))
+			caps := activityCaps(p)
+			caps["policy"].(map[string]any)["needs_input"] = mode == "resolved"
+			printJSON(w, caps)
 			return
 		}
 		var event Envelope
@@ -784,10 +910,27 @@ func TestInteractionNewGrantDoesNotLoseHintToOldCapabilityCache(t *testing.T) {
 	}
 	s.writeJSON("interaction-"+r.RequestID+".json", r)
 	a := Activity{Agent: "claude", Session: "s", Run: "r", Instance: "i", Occurrence: "fresh-grant", RequestID: "native-one", State: "waiting_input", Reminder: "needs_input", Interaction: &InteractionHint{V: 1, RequestID: r.RequestID, Digest: r.Digest, Kind: r.Kind, ExpiresAt: r.ExpiresAt}}
-	if e := publishActivity(context.Background(), s, API{server.Client()}, l, a); e != nil {
+	e := publishActivity(context.Background(), s, API{server.Client()}, l, a)
+	if mode != "" {
+		db, err := loadRuns(s)
+		if e == nil || err != nil || len(db.Intents) == 0 || posts != 0 {
+			t.Fatal("temporary failure did not preserve the actionable intent", e, err)
+		}
+		if mode == "resolved" {
+			if err := interactionComplete(s, r.RequestID, "native_cancelled"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e = flushRunSnapshots(context.Background(), s, API{server.Client()})
+	}
+	if e != nil {
 		t.Fatal(e)
 	}
-	if posts != 1 {
+	if mode == "resolved" {
+		if posts != 0 {
+			t.Fatal("a resolved question became a stale generic alert")
+		}
+	} else if posts != 1 {
 		t.Fatal("fresh interaction grant was downgraded by stale observation cache", posts)
 	}
 }

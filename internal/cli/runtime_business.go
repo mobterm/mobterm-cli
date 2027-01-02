@@ -508,7 +508,7 @@ func refreshRuntimeBusinessGrant(ctx context.Context, s Store, api API) error {
 		end, bounded := ctx.Deadline()
 		if attempt != 0 || delay > runtimeGrantWindow || bounded && time.Until(end) < delay+250*time.Millisecond ||
 			!sleepRuntime(ctx, delay) {
-			return errors.New("runtime_cloud_grant_unavailable")
+			return &runtimeReadFailure{code: "runtime_cloud_grant_unavailable", after: transient.after}
 		}
 		if err := runtimeBusinessLocalCheck(ctx, s); err != nil {
 			return err
@@ -802,7 +802,17 @@ func admitRuntimeBusiness(ctx context.Context, s Store, key string, connected ru
 	}
 	attempt = runtimeBusinessAttempt{PairID: e.PairID, Digest: requestDigest, Recorded: now}
 	if rejectBusy {
-		receipt, err := fail(errors.New("runtime_busy"))
+		var receipt *runtimeBusinessEnvelope
+		if q.agentWorkspace != nil && kind == runtimeSessionWrites {
+			// The workspace journal is shared with SSH. A busy transport
+			// can only report a definitive refusal after fencing that ID.
+			out := refuseWorkspaceWriteLocked(requestCtx, s, *q.agentWorkspace, "runtime_busy")
+			var sealed runtimeBusinessEnvelope
+			sealed, err = runtimeBusinessReceipt(keyBytes, connected.APIURL, e, out, nil)
+			receipt = &sealed
+		} else {
+			receipt, err = fail(errors.New("runtime_busy"))
+		}
 		if err != nil {
 			unlock()
 			return nil, err

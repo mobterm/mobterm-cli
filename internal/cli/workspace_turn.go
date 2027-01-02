@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +54,70 @@ func (b *workspaceController) recordOutput(job *workspaceJob, now int64) {
 	}
 }
 
+// Only a pre-submission check may return the sentinel. A similar error after
+// native submission must never cause a turn to be queued a second time.
+var errWorkspaceQueueGrant = errors.New("runtime_cloud_grant_unavailable")
+
+type workspaceQueuedTurnKey struct{}
+
+// Only the turn worker owns this callback. Provider setup can still pause
+// the queue or switch launchers. The first successful prompt handoff ends
+// that window and publishes the user row before processing any output.
+type workspaceQueuedTurn struct {
+	publish func()
+}
+
+func workspacePromptSubmitted(ctx context.Context) {
+	turn, _ := ctx.Value(workspaceQueuedTurnKey{}).(*workspaceQueuedTurn)
+	if turn != nil && turn.publish != nil {
+		publish := turn.publish
+		turn.publish = nil
+		publish()
+	}
+}
+
+func (srv *agentSessionService) checkWorkspaceTurnGrant(ctx context.Context, api API, q workspaceRequestFrame) error {
+	g := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	if g.cloudGrantFresh() {
+		return nil
+	}
+	// Queued turns have no client waiting on a request deadline. Allow two
+	// more short rounds of GETs, never extending the grant's freshness.
+	check := ctx
+	if q.Action == "queue" {
+		var cancel context.CancelFunc
+		check, cancel = context.WithTimeout(ctx, min(12*time.Second, time.Until(time.Unix(g.Envelope.Deadline, 0))))
+		defer cancel()
+	}
+	for round := 0; ; round++ {
+		if !srv.workspaceAllowed(ctx, q) {
+			return errors.New("authorization_changed")
+		}
+		err := refreshRuntimeBusinessGrant(check, srv.store, api)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var transient *runtimeReadFailure
+		if !errors.As(err, &transient) {
+			return errors.New("authorization_changed")
+		}
+		if q.Action != "queue" {
+			return err
+		}
+		end, _ := check.Deadline()
+		delay := max(transient.after, (500*time.Millisecond<<round)+rand.N(250*time.Millisecond))
+		if round >= 2 || time.Until(end) < delay+250*time.Millisecond || !sleepRuntime(check, delay) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errWorkspaceQueueGrant
+		}
+	}
+}
+
 func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w workspaceSession, input workspaceQueued, history []workspaceMessage, job *workspaceJob) (workspaceProviderResult, error) {
 	q, g := input.q, input.gate
 	empty := workspaceProviderResult{Session: w}
@@ -73,8 +138,8 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 	if !srv.workspaceAllowed(check, q) {
 		return empty, errors.New("authorization_changed")
 	}
-	if !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(check, srv.store, api) != nil {
-		return empty, errors.New("authorization_changed")
+	if err := srv.checkWorkspaceTurnGrant(check, api, input.q); err != nil {
+		return empty, err
 	}
 	idx, e := srv.loadWorkspace(q)
 	r := idx.Rows[w.ID]
@@ -147,11 +212,14 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 				return empty, err
 			}
 		}
-		if q.RequestID == "" {
+		if q.RequestID == "" && input.q.Action != "queue" {
 			emit(user)
 		}
 	}
-	if !g.cloudGrantFresh() && refreshRuntimeBusinessGrant(check, srv.store, api) != nil || !srv.workspaceAllowed(check, q) || runtimeBusinessClaim(check, srv.store) != nil {
+	if err := srv.checkWorkspaceTurnGrant(check, api, input.q); err != nil {
+		return empty, err
+	}
+	if !srv.workspaceAllowed(check, q) || runtimeBusinessClaim(check, srv.store) != nil {
 		return empty, errors.New("authorization_changed")
 	}
 	// Provider processes are bound to the daemon lifetime, never to an HTTP
@@ -178,6 +246,14 @@ func (srv *agentSessionService) doWorkspaceTurn(ctx context.Context, api API, w 
 		}()
 	}
 	checkpoint := srv.captureHistoryCheckpoint(check, w, q)
+	if input.q.Action == "queue" {
+		check = context.WithValue(check, workspaceQueuedTurnKey{}, &workspaceQueuedTurn{publish: func() {
+			// Codex publishes a structured answer after validating its turn.
+			if q.RequestID == "" {
+				emit(user)
+			}
+		}})
+	}
 	result, err := actWorkspaceSession(withWorkspaceAPI(context.WithValue(check, sessionServiceKey{}, srv), api), srv.store, w, q, emit)
 	result.checkpoint = checkpoint
 	return result, err
@@ -261,6 +337,13 @@ func (srv *agentSessionService) finishWorkspaceTurn(w workspaceSession, input wo
 	r := idx.Rows[w.ID]
 	a, ok := idx.Claims[q.Operation]
 	if e != nil || !ok || r == nil || r.Active != q.Operation || a.Epoch != srv.runtime.Epoch || a.Binding != accessBinding(input.gate.Pair) {
+		return none, false, w, false
+	}
+	if errors.Is(runErr, errWorkspaceQueueGrant) && q.Action == "queue" && job.stop == "" && job.uncertainStop == "" &&
+		r.Session.Source == "managed" && r.NativeID != "" && !r.Closed {
+		if r.pauseUnsubmitted(idx, input, job.pending) == nil {
+			committed = idx.save(srv.store) == nil
+		}
 		return none, false, w, false
 	}
 	a.Epoch, a.State, a.Error = "", result.State, ""

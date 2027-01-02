@@ -1246,7 +1246,9 @@ func TestRuntimeWorkspaceReadGrantScope(t *testing.T) {
 		}
 	}
 	write := request(p, "send", f.frame("close", &list.Sessions[0]))
-	if got := run(p, write, write); got.Error != "runtime_cloud_grant_unconfirmed" || f.grants.Load() != 3 {
+	var refusal workspaceReceipt
+	if got := run(p, write, write); !got.OK || json.Unmarshal(got.Result, &refusal) != nil || refusal.State != "failed" ||
+		refusal.Error != "runtime_cloud_grant_unconfirmed" || refusal.Session != nil || f.grants.Load() != 3 {
 		t.Fatal("write skipped independent grant check", got.Error)
 	}
 	stopped := r

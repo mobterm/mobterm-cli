@@ -181,7 +181,7 @@ func (srv *agentSessionService) consumeFollowup(ctx context.Context, q workspace
 	if err != nil {
 		return err
 	}
-	if err := workspaceBeforeNative(ctx); err != nil {
+	if err := workspaceBeforePrompt(ctx); err != nil {
 		return err
 	}
 	unlock, err := srv.store.lock(ctx)

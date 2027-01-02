@@ -248,13 +248,14 @@ func (p *workspacePiRPC) receive(ctx context.Context, s *workspaceCLIStream, raw
 			if v.Model.ID != "" {
 				s.model = providerText(strings.TrimPrefix(v.Model.Provider+"/"+v.Model.ID, "/"), 128)
 			}
-			if err := workspaceBeforeNative(ctx); err != nil {
+			if err := workspaceBeforePrompt(ctx); err != nil {
 				return err
 			}
 			p.started = true
 			if _, err := control.Write(prompt); err != nil {
 				return errProviderUnknown
 			}
+			workspacePromptSubmitted(ctx)
 		case "prompt":
 			var v struct{ Disposition string }
 			if !p.started || p.accepted || e.ID != s.operation || json.Unmarshal(e.Data, &v) != nil {

@@ -146,6 +146,47 @@ func workspaceCreatedID(origin, installation, operation string) string {
 	return digest(strings.Join([]string{origin, installation, operation}, "\x00"))
 }
 
+// A transport refusal is conclusive only when we can durably fence the
+// same operation against any concurrent submission, including over SSH.
+// Caller holds Store.lock. Never disclose an existing result without a
+// fresh grant. The controller can use its ordinary status lookup later.
+func refuseWorkspaceWriteLocked(ctx context.Context, s Store, q workspaceRequestFrame, reason string) workspaceReceipt {
+	unknown := q.result("unknown", "outcome_unknown")
+	g, ok := ctx.Value(runtimeBusinessContextKey{}).(*runtimeBusinessGate)
+	if !ok || (g.Envelope.Operation != "send" && g.Envelope.Operation != "upload") ||
+		!workspaceAccessAllowed(ctx, s, q.Pair, q.Installation) {
+		return unknown
+	}
+	idx, err := readWorkspaceIndex(s, q)
+	if _, exists := idx.Claims[q.Operation]; err != nil || exists {
+		return unknown
+	}
+	now := time.Now().Unix()
+	idx.gc(now)
+	if len(idx.Claims) >= workspaceClaimLimit {
+		return unknown
+	}
+	// No target, prompt, grant or plaintext is needed to settle a refusal.
+	idx.Claims[q.Operation] = workspaceClaim{Binding: accessBinding(g.Pair), Hash: runtimeWatchHash(q),
+		Created: now, State: "failed", Error: reason}
+	if idx.save(s) != nil {
+		return unknown
+	}
+	return q.result("failed", reason)
+}
+
+func refuseWorkspaceWrite(ctx context.Context, s Store, q workspaceRequestFrame, reason string) workspaceReceipt {
+	switch reason {
+	case "runtime_cloud_grant_unavailable", "runtime_cloud_grant_unconfirmed", "runtime_busy":
+		unlock, lockErr := s.lock(ctx)
+		if lockErr == nil {
+			defer unlock()
+			return refuseWorkspaceWriteLocked(ctx, s, q, reason)
+		}
+	}
+	return q.result("unknown", "outcome_unknown")
+}
+
 // Commit an operation claim and the session compare-and-set together before
 // doing any remote or native work. This journal is shared by SSH and WSS.
 func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, q workspaceRequestFrame) workspaceReceipt {
@@ -161,6 +202,9 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 	}
 	if !gate.cloudGrantFresh() {
 		if err := refreshRuntimeBusinessGrant(ctx, s, ctx.Value(workspaceAPIKey{}).(API)); err != nil {
+			if op == "send" || op == "upload" {
+				return refuseWorkspaceWrite(ctx, s, q, err.Error())
+			}
 			return fail("pair_unavailable")
 		}
 	}
@@ -198,6 +242,7 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		return fail("storage_unavailable")
 	}
 	a := workspaceClaim{Binding: binding, Hash: hash, Created: now, SessionID: q.SessionID, State: "completed"}
+	original := q // Before any native follow-up substitution or path resolution.
 	save := func() workspaceReceipt {
 		idx.Claims[q.Operation] = a
 		if idx.save(s) != nil {
@@ -255,7 +300,11 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		}
 	}
 	if slices.Contains([]string{"queue", "queue_pause", "queue_resume", "queue_edit", "queue_move", "queue_remove"}, q.Action) || q.Action == "queue_now" && r.Active == "" {
-		return srv.changeWorkspaceQueue(ctx, q, idx, r, a, *gate)
+		out := srv.changeWorkspaceQueue(ctx, q, idx, r, a, *gate)
+		if out.State == "failed" && (out.Error == "workspace_busy" || out.Error == "queue_full") {
+			return refuseWorkspaceWriteLocked(ctx, s, original, out.Error)
+		}
+		return out
 	}
 	queueReply := r != nil && r.Session.codexQueueReply(q)
 	if queueReply || slices.Contains([]string{"close", "interrupt", "respond", "worktree", "steer", "interrupt_send", "interrupt_hold", "queue_now", "stop_task", "interrupt_terminal"}, q.Action) {
@@ -367,8 +416,11 @@ func (srv *agentSessionService) changeWorkspace(ctx context.Context, op string, 
 		}
 		srv.board.mu.Lock()
 		defer srv.board.mu.Unlock()
-		if len(srv.board.active) >= 8 || srv.board.active[a.SessionID] != nil {
+		if srv.board.active[a.SessionID] != nil {
 			return fail("session_busy")
+		}
+		if len(srv.board.active) >= workspaceActiveLimit {
+			return refuseWorkspaceWriteLocked(ctx, s, original, "workspace_busy")
 		}
 		a.State, a.Epoch = "working", srv.runtime.Epoch
 		r.Active, r.Epoch, r.Stamp = q.Operation, srv.runtime.Epoch, q.Operation

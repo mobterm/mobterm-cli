@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 const (
@@ -305,7 +303,7 @@ func (ws runtimeWatches) poll(ctx context.Context, s Store, key string, r runtim
 	return changes
 }
 
-func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeRecord, in <-chan runtimeWatch, c *websocket.Conn) {
+func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeRecord, in <-chan runtimeWatch, send func(context.Context, []byte) error) {
 	ws := runtimeWatches{}
 	hub := ctx.Value(workspaceStreamKey{}).(*workspaceStreams)
 	var urgent <-chan struct{}
@@ -368,10 +366,14 @@ func watchRuntimeChanges(ctx context.Context, s Store, key string, r runtimeReco
 				}
 				raw, _ := json.Marshal(event)
 				write, stop := context.WithTimeout(ctx, runtimeReceiptBudget)
-				err := c.Write(write, websocket.MessageText, raw)
+				err := send(write, raw)
 				stop()
 				if err != nil {
-					return
+					// Retry a coalesced hint on the next authorized sample.
+					// A real socket failure cancels the connector.
+					pending[event] = w
+					queue = append(queue, event)
+					break
 				}
 			}
 		}

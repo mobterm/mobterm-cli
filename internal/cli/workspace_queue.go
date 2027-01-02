@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const workspaceQueueLimit = 8
+const (
+	workspaceQueueLimit  = 8
+	workspaceActiveLimit = 8
+)
 
 type workspaceQueueItem struct {
 	ID              string `json:"id"`
@@ -18,7 +21,7 @@ type workspaceQueueItem struct {
 	Model           string `json:"model,omitempty"`
 }
 
-// Pausing is explicit. Keep unsent content out of the plaintext index, and
+// Resuming is explicit. Keep unsent content out of the plaintext index, and
 // never persist a gate, bearer token or provider credentials for later use.
 type workspaceHeld struct {
 	ID      string `json:"id"`
@@ -220,6 +223,34 @@ func (r *workspaceRow) discardHeld(idx workspaceIndex) {
 	r.Session.Queued = 0
 }
 
+// A transient grant failure happened before native submission. Commit the
+// paused queue and its original claims together. While the head waited, the
+// user could have paused, filled or replaced the tail from another Pair.
+func (r *workspaceRow) pauseUnsubmitted(idx workspaceIndex, head workspaceQueued, tail []workspaceQueued) error {
+	id := head.q.Operation
+	a := idx.Claims[id]
+	sameOwner := (len(r.Held) == 0 || r.Held[0].Binding == a.Binding) &&
+		(len(tail) == 0 || accessBinding(tail[0].gate.Pair) == a.Binding)
+	if sameOwner && len(tail)+len(r.Held) < workspaceQueueLimit {
+		a.State, a.Error, a.Epoch = "queued", "", ""
+		tail = append([]workspaceQueued{head}, tail...)
+	} else {
+		// Do not mix owners or evict another already acknowledged item.
+		a.State, a.Error, a.Epoch = "failed", errWorkspaceQueueGrant.Error(), ""
+		r.releaseFollowup(id)
+	}
+	idx.Claims[id] = a
+	held, err := holdWorkspaceQueue(idx, tail)
+	if err != nil {
+		return err
+	}
+	r.Held = append(held, r.Held...)
+	r.Active, r.Epoch, r.Stamp = "", "", newRuntimeUUID()
+	r.Session.State, r.Session.Queued = "idle", len(r.Held)
+	r.Session.Unread, r.Resume = true, false
+	return nil
+}
+
 // Caller owns the store lock. Publish changes to the worker only after the
 // matching queue, session revision and operation receipts commit together.
 func (srv *agentSessionService) changeWorkspaceQueue(ctx context.Context, q workspaceRequestFrame, idx workspaceIndex, r *workspaceRow, a workspaceClaim, gate runtimeBusinessGate) workspaceReceipt {
@@ -243,7 +274,7 @@ func (srv *agentSessionService) changeWorkspaceQueue(ctx context.Context, q work
 	switch q.Action {
 	case "queue":
 		if len(queue) >= workspaceQueueLimit {
-			return fail("session_busy")
+			return fail("queue_full")
 		}
 		for _, id := range q.Attachments {
 			q.queueFiles = append(q.queueFiles, runtimeWatchHash(idx.Uploads[workspaceUploadKey(q, id)]))
@@ -280,8 +311,11 @@ func (srv *agentSessionService) changeWorkspaceQueue(ctx context.Context, q work
 			at = 0
 		}
 		if job == nil {
-			if len(srv.board.active) >= 8 || len(queue) == 0 || !workspaceProjectRoot(r) || !workspaceBindingMatches(r.native(), r.Project) {
+			if len(queue) == 0 || !workspaceProjectRoot(r) || !workspaceBindingMatches(r.native(), r.Project) {
 				return fail("target_unverified")
+			}
+			if len(srv.board.active) >= workspaceActiveLimit {
+				return fail("workspace_busy")
 			}
 			selected := queue[at]
 			start = &selected

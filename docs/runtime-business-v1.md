@@ -468,6 +468,10 @@ of waiting. A denial, malformed grant or generation mismatch stops the read.
 access. `runtime_cloud_grant_unconfirmed` covers rejection and mismatches. Neither result licenses
 a resend or a switch to a different transport for the action.
 
+An unsubmitted [queued workspace turn](agent-workspace-v1.md#mid-turn-input-and-the-managed-queue)
+can make two further rounds of grant reads. No retry extends the two-second
+freshness window or repeats a native submission.
+
 For replies and human decisions, select a transport before claiming the immutable Decision.
 Once a send might have been submitted, use the original request/Decision for
 queries, including trusted SSH `reply status` where available. Do not regenerate
@@ -516,6 +520,14 @@ its original outcome. If refusal capacity or storage is exhausted the
 controller may receive no answer.
 After a send may have crossed its claim boundary, even an authenticated busy
 result permits only a query for the original Decision.
+
+For workspace sends and uploads the daemon can durably refuse an unclaimed
+operation in its shared workspace journal. In that case the encrypted
+business reply carries `ok:true` with a scoped `failed` workspace result.
+The same operation ID cannot then start over SSH. If the daemon cannot
+establish a fresh refusal, it preserves any earlier claim and returns an
+`unknown` workspace result. Use [workspace status](agent-workspace-v1.md)
+to recover a lost receipt.
 
 Each host scope uses seven independent journals and checks request identity
 across all seven. Each Pair can occupy up to three quarters of the rows in a

@@ -277,6 +277,19 @@ func TestApprovalInputRefusesUnknownAndOversize(t *testing.T) {
 }
 
 func TestNativeWaitConsumedWithoutReplay(t *testing.T) {
+	testNativeApprovalDispatch(t, "")
+}
+
+func TestNativeApprovalRecoversBeforeConsumption(t *testing.T) {
+	testNativeApprovalDispatch(t, "retry")
+}
+
+func TestNativeApprovalRevokedWhileRecovering(t *testing.T) {
+	testNativeApprovalDispatch(t, "revoke")
+}
+
+func testNativeApprovalDispatch(t *testing.T, mode string) {
+	t.Helper()
 	claudeNotifyEnvironment(t)
 	s := testStore(t)
 	holdApprovalDispatch(t, s)
@@ -302,6 +315,9 @@ func TestNativeWaitConsumedWithoutReplay(t *testing.T) {
 	s.savePair(ctx, p)
 	s.writeJSON("approval-policy-v2.json", map[string]map[string]int64{p.PairID: {"codex": 1}})
 	api := API{server.Client()}
+	if mode != "" {
+		api = interruptPromptCheck(t, api, s, "approval", mode == "revoke")
+	}
 	a := Activity{Agent: "codex", Session: "session", Instance: "instance", Run: "run", Occurrence: "native-wait", State: "waiting_approval", Reminder: "needs_input"}
 	input := activityInput{Cwd: "/work/project", HookEventName: "PermissionRequest", ToolName: "Bash", ToolUseID: "native-request-1", ToolInput: json.RawMessage(`{"command":"printf fixture"}`)}
 	type result struct {
@@ -334,13 +350,20 @@ func TestNativeWaitConsumedWithoutReplay(t *testing.T) {
 	f := ApprovalFrame{V: 3, PairID: p.PairID, RequestID: request.RequestID, Digest: request.Digest, DecisionID: randomID(), Action: "allow_once", PolicyGeneration: 3, ExpiresAt: request.ExpiresAt}
 	key, _ := decode64(p.EncryptionKey, 32)
 	f.Proof, _ = approvalMAC(key, f)
-	if _, err = approvalCommand(ctx, s, api, "decide", bytes.NewReader(framed(f))); err != nil {
+	if ack, err := approvalCommand(ctx, s, api, "decide", bytes.NewReader(framed(f))); err != nil || ack.(map[string]any)["state"] != "decision_recorded" {
 		t.Fatal(err)
 	}
 	select {
 	case r := <-done:
 		if r.err != nil {
 			t.Fatal(r.err)
+		}
+		if mode == "revoke" {
+			stored, err := approvalRead(s, request.RequestID)
+			if err != nil || stored.State != "cancelled" || stored.OperationJSON != "" || r.value != nil {
+				t.Fatal("revoked approval consumed or retained", err)
+			}
+			return
 		}
 		raw, _ := json.Marshal(r.value)
 		if !bytes.Contains(raw, []byte(`"behavior":"allow"`)) {
